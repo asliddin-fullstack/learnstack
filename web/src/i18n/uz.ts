@@ -19,7 +19,7 @@ export const uz: Dict = {
   common: {
     min: (n) => `${n} daq`, xp: (n) => `+${n} xp`, lessons: (n) => `${n} ta dars`,
     lessonsOf: (a, b) => `${a}/${b} dars`, practice: 'amaliyot', outline: 'konspekt', optional: 'ixtiyoriy',
-    tracks: { foundations: 'Asoslar', frontend: 'Frontend', backend: 'Backend', fullstack: 'Fullstack va production', ai: 'AI muhandisligi' },
+    tracks: { foundations: 'Asoslar', frontend: 'Frontend', backend: 'Backend', fullstack: 'Fullstack va production', ai: 'AI muhandisligi', ml: 'ML muhandisligi' },
     backToDashboard: 'Bosh sahifaga qaytish', close: 'Yopish',
   },
   home: {

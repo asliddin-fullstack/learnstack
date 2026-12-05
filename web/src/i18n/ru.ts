@@ -25,7 +25,7 @@ export const ru: Dict = {
   common: {
     min: (n) => `${n} мин`, xp: (n) => `+${n} xp`, lessons: (n) => pl(n, 'урок', 'урока', 'уроков'),
     lessonsOf: (a, b) => `${a}/${b} уроков`, practice: 'практика', outline: 'конспект', optional: 'по желанию',
-    tracks: { foundations: 'Основы', frontend: 'Фронтенд', backend: 'Бэкенд', fullstack: 'Фулстек и продакшен', ai: 'AI-инженерия' },
+    tracks: { foundations: 'Основы', frontend: 'Фронтенд', backend: 'Бэкенд', fullstack: 'Фулстек и продакшен', ai: 'AI-инженерия', ml: 'ML-инженерия' },
     backToDashboard: 'На главную', close: 'Закрыть',
   },
   home: {

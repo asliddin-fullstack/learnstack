@@ -1,8 +1,8 @@
 # Route Map — learn full-stack development
 
-A learning app built from `Full-Stack Syllabus.md`, extended since: 35 courses, 285 lessons in five tracks — Foundations, Frontend, Backend, Fullstack & production (deploy, containers & cloud, DSA, system design, product) and AI engineering (LLM apps, AI in production). Each lesson has a plain-language explanation, a real-life analogy, code tasks you run in the browser, a quiz, and flashcards with spaced repetition. You also earn XP, streaks and badges.
+A learning app built from `Full-Stack Syllabus.md`, extended since: 40 courses, 339 lessons in six tracks — Foundations, Frontend, Backend, Fullstack & production (deploy, containers & cloud, DSA, system design, product), AI engineering (LLM apps, AI in production) and ML engineering (math, data analysis, classical ML, deep learning, MLOps). Each lesson has a plain-language explanation, a real-life analogy, code tasks you run in the browser, a quiz, and flashcards with spaced repetition. You also earn XP, streaks and badges.
 
-The **Foundation, HTML, CSS and JavaScript** courses (53 lessons) are fully written, in English, Russian and Uzbek. The other 232 lessons are outlines built from the syllabus (topics + recall card), ready to be written.
+The **Foundation, HTML, CSS and JavaScript** courses (53 lessons) are fully written, in English, Russian and Uzbek. The other 286 lessons are outlines built from the syllabus (topics + recall card), ready to be written.
 
 ```
 content/   lessons as MDX files (the source of truth) + courses.json
