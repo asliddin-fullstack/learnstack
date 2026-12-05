@@ -1,17 +1,82 @@
 ---
 title: "Utility types"
-summary: "Partial, Required, Pick, Omit, Record"
-stub: true
-minutes: 8
-xp: 20
+summary: "Built-in types that transform other types: Partial, Required, Pick, Omit, Record, ReturnType. With keyof and typeof you derive new types from existing ones instead of rewriting them."
+minutes: 14
+xp: 40
+takeaways:
+  - "Partial<T> makes every property optional, Required<T> makes all required, Readonly<T> makes them read-only."
+  - "Pick<T, 'a' | 'b'> keeps some properties, Omit<T, 'password'> removes some; Record<K, V> builds an object type from keys and a value type."
+  - "keyof T is the union of T's property names; typeof value gives the type of a value; ReturnType<typeof fn> the type a function returns."
+quiz:
+  - q: "What does Partial<User> do?"
+    options: ["Deletes User", "Makes every property of User optional", "Picks the first property", "Makes User read-only"]
+    answer: 1
+  - q: "You want a user type without password. Which?"
+    options: ["Pick<User, 'password'>", "Omit<User, 'password'>", "Partial<User>", "Record<User, 'password'>"]
+    answer: 1
+  - q: "type User = { id: number; name: string }. What is keyof User?"
+    options: ["number | string", "'id' | 'name'", "User[]", "string"]
+    answer: 1
 cards:
   - q: "What does Partial<User> do?"
     a: "Makes every property of User optional."
+  - q: "Pick vs Omit?"
+    a: "Pick<T, K> keeps only the listed keys; Omit<T, K> keeps everything except them."
+  - q: "What does Record<'en' | 'ru', string> describe?"
+    a: "An object with exactly the keys en and ru, each a string."
 ---
-<Draft />
 
-## What you'll learn
+Once you have a `User` type, you'll need variations: a user being edited (fields optional), a user sent to the browser (no password), a lookup of users by id. Writing each by hand means they drift apart. **Utility types** derive them from the original — change `User`, and everything follows.
 
-- Partial, Required, Pick, Omit, Record
-- ReturnType and typeof
-- keyof and indexed access
+<Analogy title="photocopier settings">
+
+You don't retype a document to get a version without the last page or with everything enlarged. You put the original on the copier and choose a setting. `Omit`, `Pick` and `Partial` are copier settings; the original type stays the single source of truth.
+
+</Analogy>
+
+## Changing properties
+
+```ts
+type User = { id: number; name: string; email: string; password: string };
+
+type UserDraft = Partial<User>;       // every field optional — e.g. a form in progress
+type FullUser = Required<UserDraft>;  // all required again
+type FrozenUser = Readonly<User>;     // nothing can be reassigned
+
+function updateUser(id: number, changes: Partial<User>) { … }
+updateUser(1, { name: 'Ada' });       // only send what changed
+```
+
+## Choosing properties
+
+```ts
+type PublicUser = Omit<User, 'password'>;          // everything except password
+type LoginForm = Pick<User, 'email' | 'password'>; // only these two
+```
+
+## Record
+
+```ts
+type Locale = 'en' | 'ru' | 'uz';
+const greetings: Record<Locale, string> = { en: 'Hello', ru: 'Привет', uz: 'Salom' };
+// forget one locale → error; add an unknown one → error
+
+const usersById: Record<number, User> = {};
+```
+
+## keyof, typeof and indexed access
+
+```ts
+type UserKey = keyof User;            // 'id' | 'name' | 'email' | 'password'
+type Email = User['email'];           // string  (indexed access)
+
+const config = { apiUrl: '/api', retries: 3 };
+type Config = typeof config;          // { apiUrl: string; retries: number }
+
+function createUser(name: string) { return { id: Date.now(), name }; }
+type Created = ReturnType<typeof createUser>;   // { id: number; name: string }
+```
+
+`typeof` here is the TypeScript operator: it turns a **value** into its **type**, so you can write the object first and get the type for free.
+
+<Note>Playground exercise: from a `Product` type with `id`, `name`, `price`, `stock`, derive `ProductPreview` (only `name` and `price`) and `ProductUpdate` (everything optional except `id`). Hint: `Pick<Product, 'id'> & Partial<Omit<Product, 'id'>>`.</Note>

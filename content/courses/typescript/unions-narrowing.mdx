@@ -1,16 +1,95 @@
 ---
 title: Unions & narrowing
-summary: string | number
-stub: true
-minutes: 6
-xp: 20
+summary: "A union type says a value can be one of several types: string | number, 'idle' | 'loading' | 'done'. Narrowing — typeof, in, === checks — tells TypeScript which one you have inside each branch."
+minutes: 14
+xp: 40
+takeaways:
+  - "A | B means the value is either A or B. Literal unions like 'sm' | 'md' | 'lg' list exact allowed values."
+  - "Narrowing: after if (typeof x === 'string'), TypeScript knows x is a string in that branch. Also in, instanceof, === and Array.isArray."
+  - "Discriminated unions — objects with a shared kind/status field — model states safely: { status: 'error'; message: string } | { status: 'success'; data: User }."
+quiz:
+  - q: "What can a variable of type 'light' | 'dark' hold?"
+    options: ["Any string", "Only the exact strings 'light' or 'dark'", "Booleans", "Nothing"]
+    answer: 1
+  - q: What is narrowing?
+    options: ["Making a type shorter to type", "A check that tells TypeScript the exact type inside a branch", "Removing properties from an object", "Converting numbers to strings"]
+    answer: 1
+  - q: "id: string | number. Why is id.toUpperCase() an error?"
+    options: ["toUpperCase doesn't exist", "id might be a number, which has no toUpperCase — narrow it first", "Strings are immutable", "It isn't an error"]
+    answer: 1
 cards:
   - q: What is narrowing?
-    a: Checks that tell TS the exact type inside a branch.
+    a: "Checks that tell TS the exact type inside a branch."
+  - q: Name four ways to narrow a union.
+    a: "typeof x === 'string', 'key' in obj, x instanceof Date, x.kind === 'circle' (also Array.isArray)."
+  - q: What is a discriminated union?
+    a: "A union of object types that share a literal field (like status or kind) so a check on that field narrows to one member."
 ---
-<Draft />
 
-## What you'll learn
+Values aren't always one type. An id might be a number or a string; a request is loading, done or failed. **Union types** describe "one of these", and **narrowing** lets you handle each case safely.
 
-- string | number
-- typeof and in checks narrow types
+<Analogy title="a parcel at the post office">
+
+A parcel marked "documents OR fragile" can't be thrown on the pile until someone checks which it is. Once the label is checked, everyone knows how to handle it. Narrowing is checking the label: before it, TypeScript only allows what's safe for *every* option; after it, it knows exactly what's inside.
+
+</Analogy>
+
+## Union types
+
+```ts
+let id: string | number;
+id = 42;      // ✅
+id = 'A-42';  // ✅
+id = true;    // ❌
+
+type Theme = 'light' | 'dark' | 'system';   // literal union: only these strings
+let theme: Theme = 'dark';
+theme = 'blue';   // ❌ Type '"blue"' is not assignable to type 'Theme'.
+```
+
+Literal unions are great for options and states — your editor even autocompletes the allowed values.
+
+## Narrowing
+
+With a union, you may only do what works for **all** members. To do more, check first:
+
+```ts
+function format(id: string | number): string {
+  if (typeof id === 'number') {
+    return id.toFixed(0);       // here id is a number
+  }
+  return id.toUpperCase();      // here id must be a string
+}
+```
+
+Other narrowing checks:
+
+```ts
+if (Array.isArray(value)) { value.length }        // arrays
+if (date instanceof Date) { date.getFullYear() }  // classes
+if ('email' in contact) { contact.email }         // objects with a property
+if (user !== null) { user.name }                  // null checks
+```
+
+## Discriminated unions
+
+The most useful pattern: objects that share one field describing *which* kind they are.
+
+```ts
+type Request =
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  | { status: 'success'; data: string[] };
+
+function render(r: Request): string {
+  switch (r.status) {
+    case 'loading': return 'Loading…';
+    case 'error':   return `Error: ${r.message}`;        // message exists only here
+    case 'success': return `${r.data.length} items`;     // data exists only here
+  }
+}
+```
+
+Impossible states — "success with an error message", "loading with data" — can't even be written.
+
+<Note>Playground exercise: write `type Shape = { kind: 'circle'; radius: number } | { kind: 'square'; side: number }` and a function `area(s: Shape)` with a switch on `s.kind`.</Note>

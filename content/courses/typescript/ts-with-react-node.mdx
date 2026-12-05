@@ -1,16 +1,106 @@
 ---
 title: TS with React & Node
-summary: 'Typing props, useState<T>, Express Request/Response'
-stub: true
-minutes: 6
-xp: 20
+summary: "A preview of how TypeScript looks in the two places you'll use it most: typing React props and state, and typing Express requests and responses. You'll use these patterns in the React and Express courses."
+minutes: 12
+xp: 40
+takeaways:
+  - "React: describe props with a type and annotate the function parameter; give useState a type when the initial value doesn't say enough: useState<User | null>(null)."
+  - "Events have types too: React.ChangeEvent<HTMLInputElement>, React.FormEvent<HTMLFormElement>."
+  - "Express: Request and Response from 'express' (with @types/express); type the body you expect and validate it — types alone don't check real input."
+quiz:
+  - q: How do you type component props?
+    options: ["You can't", "type Props = { … }; function Card(props: Props)", "props: any", "With PropTypes only"]
+    answer: 1
+  - q: "Why useState<User | null>(null) instead of useState(null)?"
+    options: ["It's faster", "Without the type, TypeScript thinks the state can only ever be null", "null isn't allowed in React", "It's required by Vite"]
+    answer: 1
+  - q: "An Express handler's req.body is typed as { email: string }. Is the incoming data guaranteed to match?"
+    options: ["Yes, TypeScript checks it at runtime", "No — types are erased; validate the body (e.g. with zod)", "Only in production", "Only for POST requests"]
+    answer: 1
 cards:
   - q: How do you type component props?
-    a: 'type Props = {...}; function C(p: Props)'
+    a: "type Props = {...}; function C(p: Props) — or destructure: function C({ title }: Props)."
+  - q: How do you type an input change handler in React?
+    a: "(e: React.ChangeEvent<HTMLInputElement>) => setValue(e.target.value)"
+  - q: Which package gives Express its types?
+    a: "@types/express (dev dependency)."
 ---
-<Draft />
 
-## What you'll learn
+You'll meet TypeScript again in almost every course that follows. This lesson is a short tour of the two places it shows up most, so the syntax looks familiar when you get there.
 
-- Typing props, useState&lt;T>, Express Request/Response
-- --
+<Analogy title="labels on an electrical panel">
+
+An electrician labels every circuit: "kitchen, 16 A". Whoever works on the panel next knows what each switch expects. Typed props and typed request bodies are those labels on your components and API routes — the next developer (often you, a month later) knows exactly what goes in and what comes out.
+
+</Analogy>
+
+## React: props
+
+```tsx
+type ProductCardProps = {
+  name: string;
+  price: number;
+  onAdd?: (name: string) => void;   // optional callback
+};
+
+function ProductCard({ name, price, onAdd }: ProductCardProps) {
+  return (
+    <article>
+      <h3>{name}</h3>
+      <p>€{price.toFixed(2)}</p>
+      {onAdd && <button onClick={() => onAdd(name)}>Add</button>}
+    </article>
+  );
+}
+
+<ProductCard name="Latte" price={3.4} />    // ✅
+<ProductCard name="Latte" />                // ❌ Property 'price' is missing
+```
+
+Files with JSX use the `.tsx` extension.
+
+## React: state and events
+
+```tsx
+const [count, setCount] = useState(0);                 // inferred: number
+const [user, setUser] = useState<User | null>(null);   // explicit: will be a User later
+
+function handleChange(e: React.ChangeEvent<HTMLInputElement>) {
+  setQuery(e.target.value);
+}
+
+function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
+  e.preventDefault();
+}
+```
+
+Don't memorise event type names — hover the `onChange` prop in VS Code and it tells you.
+
+## Node & Express
+
+```ts
+import express, { type Request, type Response } from 'express';
+
+type CreateOrderBody = { itemId: number; quantity: number };
+
+const app = express();
+app.use(express.json());
+
+app.post('/orders', (req: Request<{}, {}, CreateOrderBody>, res: Response) => {
+  const { itemId, quantity } = req.body;    // typed
+  res.status(201).json({ itemId, quantity });
+});
+```
+
+<Warning>The body type is a *promise you make*, not a check. Anyone can send `{ "quantity": "lots" }`. In the API courses you'll validate input with **zod**, which checks data at runtime and gives you the TypeScript type from the same schema.</Warning>
+
+## Sharing types
+
+In a full-stack project the front end and the API can share one definition:
+
+```ts
+// shared/types.ts
+export type MenuItem = { id: number; name: string; price: number };
+```
+
+Change the API's response shape and the front end gets a compile error instead of a blank screen in production. This is one of the biggest wins of using TypeScript on both sides.

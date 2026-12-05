@@ -1,17 +1,101 @@
 ---
 title: "Objects, interfaces & type aliases"
-summary: "type vs interface"
-stub: true
-minutes: 8
-xp: 20
+summary: "Describe the shape of an object once — with an interface or a type alias — and reuse it everywhere: properties, optional fields, readonly fields, function and array types."
+minutes: 14
+xp: 40
+takeaways:
+  - "interface User { name: string; age?: number } describes an object shape. ? makes a property optional, readonly prevents changes."
+  - "type can name any type: object shapes, unions, functions. interface is for object shapes and can be extended and merged."
+  - "Pick one style per project; many teams use type for everything and interface when extending."
+quiz:
+  - q: "What does the ? in age?: number mean?"
+    options: ["age must be a question", "age is optional — it may be missing (undefined)", "age can be any type", "age is private"]
+    answer: 1
+  - q: "type or interface?"
+    options: ["They're identical in every way", "Both describe object shapes; interfaces can be extended and merged, types can also name unions and other types", "interface is only for classes", "type is deprecated"]
+    answer: 1
+  - q: How do you type an array of products?
+    options: ["Product[] or Array<Product>", "[Product]", "Product{}", "array(Product)"]
+    answer: 0
 cards:
   - q: "type or interface?"
     a: "Both describe object shapes; interfaces can be extended and merged, types can also describe unions."
+  - q: What does readonly do?
+    a: "The property can be set when the object is created but not changed afterwards."
+  - q: How do you type a function value?
+    a: "type Handler = (event: string, id: number) => void;"
 ---
-<Draft />
 
-## What you'll learn
+Real data comes in objects: a user, an order, a menu item. Instead of repeating `{ name: string; price: number }` everywhere, you give the shape a **name** and reuse it.
 
-- type vs interface
-- optional and readonly properties
-- typing functions and arrays of objects
+<Analogy title="a form template">
+
+A bank doesn't invent a new form for every customer. It prints one template — name, address, optional second phone — and everyone fills it in. An interface is that template: TypeScript checks every object against it and points out missing or misspelled fields.
+
+</Analogy>
+
+## Interfaces
+
+```ts
+interface MenuItem {
+  readonly id: number;
+  name: string;
+  price: number;
+  description?: string;      // optional
+  tags: string[];
+}
+
+const latte: MenuItem = { id: 1, name: 'Latte', price: 3.4, tags: ['coffee'] };
+
+latte.price = 3.6;   // ✅
+latte.id = 2;        // ❌ Cannot assign to 'id' because it is a read-only property.
+latte.prcie = 4;     // ❌ Property 'prcie' does not exist… Did you mean 'price'?
+```
+
+- `?` — the property may be missing; its type becomes `string | undefined`.
+- `readonly` — set once, never reassigned.
+
+## Type aliases
+
+`type` gives a name to **any** type, not only objects:
+
+```ts
+type MenuItem = {
+  id: number;
+  name: string;
+  price: number;
+};
+
+type Id = number | string;                                   // a union (next lesson)
+type PriceFormatter = (price: number, currency: string) => string;   // a function type
+```
+
+## Extending shapes
+
+```ts
+interface Person { name: string; }
+interface Employee extends Person { role: string; }
+
+type Admin = Person & { permissions: string[] };   // the same idea with type: an intersection
+```
+
+Interfaces can also be *merged* (declaring the same interface twice adds fields) — mostly useful for libraries.
+
+<Note>So which one? Both are fine. A common convention: `type` for everything, `interface` when you extend a lot. What matters is being consistent in a project.</Note>
+
+## Functions and arrays of objects
+
+```ts
+type Order = { id: number; items: MenuItem[]; paid: boolean };
+
+function total(order: Order): number {
+  return order.items.reduce((sum, item) => sum + item.price, 0);
+}
+
+const orders: Order[] = [];
+orders.push({ id: 1, items: [latte], paid: false });
+```
+
+Nested shapes are just types inside types — and now `order.items[0].` autocompletes in your editor with `id`, `name`, `price`…
+
+<Note>Playground exercise: write a `type Product` with `name`, `price` and an optional `discount`, then a function `finalPrice(p: Product): number` that applies the discount if it's there.</Note>

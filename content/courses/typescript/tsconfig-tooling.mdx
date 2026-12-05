@@ -1,17 +1,99 @@
 ---
 title: "tsconfig & tooling"
-summary: "strict mode and why to keep it on"
-stub: true
-minutes: 8
-xp: 20
+summary: "tsconfig.json tells TypeScript how strict to be and what to compile. Keep strict on, type-check with tsc --noEmit in CI, run files with tsx, and get types for libraries from @types packages."
+minutes: 12
+xp: 40
+takeaways:
+  - "\"strict\": true turns on the important checks (null/undefined, implicit any). Start every project with it and keep it on."
+  - "tsc --noEmit type-checks without writing files — run it in CI so type errors block a merge. Bundlers (Vite, Next.js) strip types but don't check them."
+  - "Libraries ship their own types or have them in @types/<name> (e.g. @types/express)."
+quiz:
+  - q: "Why turn on \"strict\"?"
+    options: ["It makes the code run faster", "It catches null/undefined and implicit any bugs at compile time", "It's required by browsers", "It removes comments"]
+    answer: 1
+  - q: "Does Vite check your types when it builds?"
+    options: ["Yes, always", "No — it only strips them; run tsc --noEmit separately (e.g. in CI)", "Only for React", "Only on Windows"]
+    answer: 1
+  - q: "A library has no types. Where do you usually find them?"
+    options: ["In @types/<library>", "In package.json", "In the browser", "You can't use it"]
+    answer: 0
 cards:
   - q: "Why turn on \"strict\"?"
     a: "It catches null/undefined and implicit any bugs at compile time."
+  - q: How do you type-check a project without building it?
+    a: "npx tsc --noEmit"
+  - q: How do you run a .ts file directly in Node?
+    a: "npx tsx file.ts (newer Node versions can also run simple .ts files directly)."
 ---
-<Draft />
 
-## What you'll learn
+TypeScript only helps as much as you let it. **tsconfig.json** sets the rules: how strict the checks are, which files belong to the project, what JavaScript comes out. Getting it right once saves you from a whole class of bugs.
 
-- strict mode and why to keep it on
-- tsc, tsx and type-checking in CI
-- types for libraries (@types)
+<Analogy title="the settings on a spell checker">
+
+A spell checker set to "ignore everything" is useless; one set to the right language catches every typo. `tsconfig.json` is that settings page. `strict` is the "check properly" switch — turning it off makes the tool quiet, not your code correct.
+
+</Analogy>
+
+## tsconfig.json
+
+`npx tsc --init` creates one. The settings that matter most:
+
+```json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true,
+    "outDir": "dist"
+  },
+  "include": ["src"]
+}
+```
+
+- **strict** — the big one (see below).
+- **target / module** — which JavaScript to produce; modern values are fine for current browsers and Node.
+- **include** — which files are part of the project.
+- Frameworks (Vite, Next.js) generate a good tsconfig for you — read it rather than writing one from scratch.
+
+## Why strict matters
+
+`strict` turns on several checks; the two you'll feel most:
+
+```ts
+// strictNullChecks
+const user = users.find((u) => u.id === 7);   // User | undefined
+user.name;            // ❌ 'user' is possibly 'undefined'.
+user?.name;           // ✅
+
+// noImplicitAny
+function total(items) { … }   // ❌ Parameter 'items' implicitly has an 'any' type.
+```
+
+"Cannot read properties of undefined" is one of the most common JavaScript crashes. Strict mode makes TypeScript point at every place it could happen.
+
+<Warning>Don't "fix" errors by sprinkling `any` or `!` (the non-null assertion) everywhere. Each one switches the safety off at that spot. Handle the case instead: a check, a default value, an early return.</Warning>
+
+## Checking vs. building
+
+- **Vite, Next.js, esbuild, tsx** remove types and run or bundle your code — fast, but they **don't check** types.
+- **tsc** checks them. Run `npx tsc --noEmit` before pushing, and in CI so a pull request with type errors can't be merged:
+
+```json
+"scripts": { "typecheck": "tsc --noEmit" }
+```
+
+Your editor (VS Code) runs the same checker live, which is where you'll see most errors.
+
+## Types for libraries
+
+Most modern packages include types. For older ones, the community publishes them separately:
+
+```bash
+npm install express
+npm install -D @types/express @types/node
+```
+
+Now `req`, `res` and Node's built-ins autocomplete and are checked. If a package has neither, you can declare a minimal type yourself in a `.d.ts` file.
