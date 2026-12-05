@@ -2,6 +2,8 @@
 import { css as cssLang } from '@codemirror/lang-css';
 import { html as htmlLang } from '@codemirror/lang-html';
 import { javascript } from '@codemirror/lang-javascript';
+import { Prec } from '@codemirror/state';
+import { keymap } from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
 import { createTheme } from '@uiw/codemirror-themes';
 import CodeMirror from '@uiw/react-codemirror';
@@ -11,6 +13,7 @@ import { errorText, useI18n } from '@/i18n/I18nProvider';
 import { useCelebrate } from '@/lib/hooks';
 import { buildSrcdoc, parseRunnerMessage, type Files, type LogLine, type TestResult } from '@/lib/srcdoc';
 import { IconCheck, IconPlay, IconReset, IconX } from '../Icons';
+import { snippetExtensions } from './snippets';
 
 export interface TaskData {
   id: string;
@@ -26,7 +29,7 @@ export interface TaskData {
 
 type Tab = 'html' | 'css' | 'js';
 const TAB_FILE: Record<Tab, string> = { html: 'index.html', css: 'style.css', js: 'script.js' };
-const LANGS = { html: [htmlLang()], css: [cssLang()], js: [javascript()] };
+const LANGS = { html: [htmlLang(), snippetExtensions.html], css: [cssLang(), snippetExtensions.css], js: [javascript(), snippetExtensions.js] };
 
 // Colours are CSS variables (globals.css), so the editor follows the light/dark theme.
 const theme = createTheme({
@@ -112,6 +115,7 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
   }, [onResults]);
 
   function runChecks() {
+    if (running) return;
     setError(null);
     setResults(null);
     setLogs([]);
@@ -123,6 +127,12 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
       setError(t.task.timeout);
     }, 4000);
   }
+
+  // Ctrl/Cmd+Enter in the editor runs the checks; the ref keeps the keymap pointed at the latest files.
+  const runRef = useRef(runChecks);
+  runRef.current = runChecks;
+  const runKey = useMemo(() => Prec.highest(keymap.of([{ key: 'Mod-Enter', run: () => { runRef.current(); return true; } }])), []);
+  const extensions = useMemo(() => [...LANGS[tab], runKey], [tab, runKey]);
 
   function reset() {
     localStorage.removeItem(draftKey(task.id));
@@ -160,7 +170,7 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
           <button onClick={reset} className="grid size-9 place-items-center rounded-md text-muted hover:bg-surface-3 hover:text-ink" title={t.task.reset} aria-label={t.task.reset}>
             <IconReset width={15} height={15} />
           </button>
-          <button onClick={runChecks} disabled={running} className="btn-primary min-h-9 px-3 py-1.5 text-xs">
+          <button onClick={runChecks} disabled={running} title={`${t.task.run} (Ctrl+Enter)`} className="btn-primary min-h-9 px-3 py-1.5 text-xs">
             <IconPlay width={13} height={13} />{running ? t.task.running : t.task.run}
           </button>
         </div>
@@ -169,7 +179,7 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
       <CodeMirror
         value={files[tab] ?? ''}
         onChange={(v) => setFiles((f) => ({ ...f, [tab]: v }))}
-        extensions={LANGS[tab]}
+        extensions={extensions}
         theme={theme}
         height="240px"
         basicSetup={{ foldGutter: false, highlightActiveLineGutter: false, autocompletion: true }}

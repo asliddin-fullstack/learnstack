@@ -22,7 +22,8 @@ export async function generateMetadata({ params }: LayoutProps<'/[lang]'>): Prom
 }
 
 // Runs before first paint so a saved light theme, text size or wide sidebar never flashes the default.
-const PREFS_SCRIPT = `try{var d=document.documentElement,t=localStorage.getItem('rm:theme')||'dark';if(t==='system')t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';d.dataset.theme=t;var z=localStorage.getItem('rm:size');if(z)d.dataset.size=z;if(localStorage.getItem('rm:sidebar')==='wide')d.dataset.sidebar='wide'}catch(e){}`;
+// It also marks Tab navigation (data-kbd) so the focus ring shows for keyboard users only.
+const PREFS_SCRIPT = `try{var d=document.documentElement,t=localStorage.getItem('rm:theme')||'dark';if(t==='system')t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';d.dataset.theme=t;var z=localStorage.getItem('rm:size');if(z)d.dataset.size=z;if(localStorage.getItem('rm:sidebar')==='wide')d.dataset.sidebar='wide'}catch(e){}var r=document.documentElement;addEventListener('keydown',function(e){if(e.key==='Tab')r.dataset.kbd=''},true);addEventListener('pointerdown',function(){delete r.dataset.kbd},true)`;
 
 export default async function RootLayout({ children, params }: LayoutProps<'/[lang]'>) {
   const { lang } = await params;
