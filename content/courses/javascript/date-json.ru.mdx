@@ -1,0 +1,101 @@
+---
+title: "Date и JSON"
+summary: "Даты хранятся как миллисекунды с 1 января 1970 года (эпоха Unix), поэтому их легко сравнивать и вычитать. JSON — текстовый формат для отправки и сохранения данных: JSON.stringify записывает его, а JSON.parse читает обратно."
+takeaways:
+  - "Date — это число миллисекунд с 1970-01-01 UTC: его показывает date.getTime(); разность двух дат — миллисекунды."
+  - "Месяцы считаются с 0: new Date(2026, 0, 15) — это 15 января."
+  - "JSON.stringify(value) → текст; JSON.parse(text) → значение. По дороге даты превращаются в строки, так что превращайте их обратно в Date сами."
+tasks:
+  - title: "Даты туда и обратно"
+    prompt: "1) daysBetween(a, b): a и b — строки вида 'YYYY-MM-DD'; верните число целых дней от a до b. 2) formatDate(date): верните дату в виде 'DD.MM.YYYY' с ведущими нулями. 3) reviveOrder(json): разберите JSON-текст и верните объект, в котором поле at снова стало Date."
+    tests: ["daysBetween считает целые дни", "formatDate(new Date(2026, 2, 5)) — это '05.03.2026'", "reviveOrder превращает at обратно в Date"]
+quiz:
+  - q: "Что делает JSON.parse?"
+    options: ["Превращает JS-значение в JSON-строку", "Превращает JSON-строку в JS-значение", "Проверяет, правильная ли строка", "Отправляет JSON на сервер"]
+  - q: "Какая дата получится из new Date(2026, 1, 10)?"
+    options: ["10 января 2026", "10 февраля 2026", "1 октября 2026", "2 октября 2026"]
+    explain: "Месяцы начинаются с 0, поэтому 1 — это февраль."
+  - q: "Что происходит с Date внутри JSON.stringify?"
+    options: ["Она удаляется", "Она становится ISO-строкой вида '2026-01-02T09:30:00.000Z'", "Она остаётся Date", "Она становится числом"]
+cards:
+  - q: "Что делает JSON.parse?"
+    a: "Превращает JSON-строку в JS-значение."
+  - q: "Как узнать время между двумя датами?"
+    a: "Вычесть их: date2 - date1 даёт миллисекунды. Разделите на 86 400 000, чтобы получить дни."
+---
+
+Две повседневные задачи: работа с **датами** (дедлайны, «2 дня назад», часы работы) и превращение данных в **текст**, который можно отправить на сервер или сохранить.
+
+<Analogy title="секундомер, запущенный в 1970-м">
+
+Представьте секундомер, который запустили в полночь 1 января 1970 года (UTC), и с тех пор он считает миллисекунды. Каждая Date в JavaScript — просто показание этого секундомера. Поэтому даты легко сравнивать: большее число — позже, а разность двух показаний говорит, сколько времени прошло.
+
+</Analogy>
+
+## Создание дат
+
+```js
+const now = new Date();
+const launch = new Date('2026-03-01');        // from an ISO string (UTC midnight)
+const party = new Date(2026, 11, 31, 20, 0);  // year, month (0–11!), day, hours, minutes — local time
+
+now.getTime();     // e.g. 1767225600000 — milliseconds since 1970
+Date.now();        // the same number, without creating a Date
+```
+
+## Чтение частей
+
+```js
+party.getFullYear();  // 2026
+party.getMonth();     // 11 → December (0-based!)
+party.getDate();      // 31 — the day of the month
+party.getDay();       // 0–6, Sunday = 0
+party.getHours();     // 20
+```
+
+## Сравнение и вычисления
+
+```js
+const DAY = 24 * 60 * 60 * 1000;
+const daysLeft = Math.ceil((party - now) / DAY);   // subtracting dates gives ms
+
+if (now > launch) console.log('Launched!');
+```
+
+## Показываем даты людям
+
+```js
+const d = new Date(2026, 2, 5);
+`${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`; // '05.03.2026'
+
+d.toLocaleDateString('en-GB');                       // '05/03/2026'
+d.toLocaleDateString('ru-RU', { dateStyle: 'long' }); // '5 марта 2026 г.'
+```
+
+`toLocaleDateString` форматирует дату на языке пользователя — обычно лучший выбор для интерфейса.
+
+## JSON
+
+JSON (JavaScript Object Notation) — обычный текст, похожий на объекты JavaScript. На нём говорят серверы, API и localStorage.
+
+```js
+const order = { drink: 'latte', sizes: ['S', 'M'], paid: true };
+
+const text = JSON.stringify(order);   // '{"drink":"latte","sizes":["S","M"],"paid":true}'
+const back = JSON.parse(text);        // a new object with the same data
+
+JSON.stringify(order, null, 2);       // pretty-printed with 2-space indents
+```
+
+Правила JSON: ключи в двойных кавычках, никаких функций, `undefined`, комментариев и запятых в конце.
+
+## Даты внутри JSON
+
+```js
+const text = JSON.stringify({ at: new Date() });  // '{"at":"2026-01-02T09:30:00.000Z"}'
+const data = JSON.parse(text);
+data.at;                     // a string, not a Date!
+const at = new Date(data.at);  // turn it back
+```
+
+<Warning>JSON.parse выбрасывает SyntaxError на сломанном тексте. Оборачивайте его в try / catch, когда текст приходит извне (с сервера, из файла, из localStorage).</Warning>

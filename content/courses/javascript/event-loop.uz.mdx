@@ -1,0 +1,84 @@
+---
+title: "Hodisalar sikli"
+summary: "JavaScript yagona chaqiruvlar stekida bir vaqtda bitta ishni bajaradi. Kutayotgan ishlar (taymerlar, bosishlar, tarmoq javoblari) navbatlarga tushadi, hodisalar sikli esa stek boʻshaganda keyingi ishni oladi. Promise callback lari (mikrovazifalar) har doim keyingi taymer yoki hodisadan (makrovazifadan) oldin bajariladi."
+takeaways:
+  - "Bitta chaqiruvlar steki: kodingiz ishlayotganda boshqa hech narsa — na bosishlar, na taymerlar, na qayta chizish — ishlay olmaydi."
+  - "Har bir vazifadan keyin sikl butun mikrovazifalar navbatini (promise callback lari, queueMicrotask) boʻshatadi, keyin keyingi makrovazifani (setTimeout, hodisalar) oladi."
+  - "setTimeout(fn, 0) “hozir” emas, “joriy ish va barcha mikrovazifalardan keyin imkon qadar tez” degani."
+tasks:
+  - title: "Tartibni oldindan ayting va boshqaring"
+    prompt: "1) Izohdagi parchani oʻqing va prediction ga harflarni ular chiqariladigan tartibda yozing. 2) yieldToBrowser() ni yozing: yangi makrovazifada (setTimeout 0 bilan) bajariladigan promise qaytaring, shunda allaqachon kutib turgan promise callback lari oldin bajariladi."
+    tests: ["Bashorat toʻgʻri", "yieldToBrowser kutayotgan mikrovazifalardan keyin, lekin keyingi taymerlardan oldin bajariladi"]
+quiz:
+  - q: "Tartib: setTimeout 0 mi yoki Promise.then mi?"
+    options: ["Avval setTimeout", "Avval Promise.then (mikrovazifa)", "Bir vaqtda", "Tasodifiy"]
+  - q: "Bosish ishlovchisi 3 soniya davom etadigan siklni ishga tushiradi. Nima boʻladi?"
+    options: ["Brauzer uni fonda bajaradi", "Sahifa 3 soniyaga qotib qoladi — na bosish, na qayta chizish", "Faqat animatsiyalar ishlashda davom etadi", "Sikl tashlab ketiladi"]
+  - q: "Chaqiruvlar steki nima?"
+    options: ["Tugagan funksiyalar roʻyxati", "Hozir bajarilayotgan funksiyalar roʻyxati, eng oxirgisi tepada", "Taymerlar navbati", "Promise lar saqlanadigan joy"]
+cards:
+  - q: "Tartib: setTimeout 0 mi yoki Promise.then mi?"
+    a: "Avval Promise.then (mikrovazifa)."
+  - q: "Hodisalar sikli nima qiladi?"
+    a: "Chaqiruvlar steki boʻshaganda u barcha mikrovazifalarni bajaradi, keyin navbatdan keyingi makrovazifani (taymer, hodisa) oladi — va shu tarzda takrorlanadi."
+---
+
+JavaScript bir vaqtda faqat bitta ish qila olsa, qanday qilib serverni, taymerni va uchta bosishni birdaniga kuta oladi? Javob — **hodisalar sikli** (event loop), uni koʻrganingizdan keyin asinxron kod sehrdek tuyulmay qoladi.
+
+<Analogy title="bir juft qoʻlli oshpaz">
+
+Oshpaz bir vaqtda faqat bitta narsani toʻgʻray oladi (**chaqiruvlar steki**). U band paytida kelgan buyurtmalar taxtaga ilinadi (**vazifalar navbati**: taymerlar, bosishlar, tarmoq javoblari). Yana oshpazning yengida yopishqoq qogʻozcha bor (**mikrovazifalar navbati**: promise callback lari). Har bir taomni tugatganda oshpaz avval barcha qogʻozchalarni bajaradi, keyin taxtadan keyingi buyurtmani oladi. Bitta taomga oʻn daqiqa sarflagan oshpaz qolgan barcha buyurtmalarni kuttirib qoʻyadi — mana shu qotib qolgan sahifa.
+
+</Analogy>
+
+## Chaqiruvlar steki
+
+```js
+function a() { b(); }
+function b() { console.log('in b'); }
+a();
+```
+
+Stek oʻsadi: `a` → `a, b` → `a, b, console.log` → keyin qisqaradi. Stekda biror narsa boʻlsa, boshqa hech narsa bajarilmaydi.
+
+## Navbatlar
+
+- **Makrovazifalar** (“vazifalar navbati”): `setTimeout`, `setInterval`, bosish kabi hodisalar, tarmoq callback lari.
+- **Mikrovazifalar**: `.then` / `.catch` / `.finally` callback lari, `await` dan keyingi kod, `queueMicrotask`.
+
+Sikl soddalashtirilgan holda:
+
+1. Joriy vazifani stek boʻshaguncha bajarish.
+2. Yoʻl-yoʻlakay qoʻshilganlari bilan birga **barcha** mikrovazifalarni bajarish.
+3. Kerak boʻlsa, brauzerga sahifani qayta chizishga imkon berish.
+4. Keyingi makrovazifani olib, 1-qadamga qaytish.
+
+## Tartibni oldindan ayting
+
+```js
+console.log('1');
+setTimeout(() => console.log('timeout'), 0);
+Promise.resolve().then(() => console.log('promise'));
+console.log('2');
+
+// 1, 2, promise, timeout
+```
+
+Avval sinxron kod, keyin mikrovazifalar, keyin taymer — kechikish 0 boʻlsa ham.
+
+## Nega bu muhim
+
+```js
+button.addEventListener('click', () => {
+  const end = Date.now() + 3000;
+  while (Date.now() < end) {}     // blocks the stack: the page freezes for 3 s
+});
+```
+
+Uzoq ish hamma narsani toʻsib qoʻyadi. Yechimlar:
+
+- uni boʻlaklarga ajratib, orada brauzerga navbat berish (`await new Promise((r) => setTimeout(r, 0))`),
+- ogʻir hisob-kitoblarni oʻz oqimiga ega **Web Worker** ga koʻchirish,
+- animatsiyalar uchun keyingi qayta chizishdan oldin ishlaydigan `requestAnimationFrame` dan foydalanish.
+
+<Note>await stekni toʻsmaydi: async funksiya pauzaga qoʻyiladi, uning qolgan qismi esa mikrovazifaga aylanadi, shuning uchun sahifaning qolgani ishlashda davom etadi.</Note>

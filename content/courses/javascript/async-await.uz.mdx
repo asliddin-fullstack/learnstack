@@ -1,0 +1,94 @@
+---
+title: "async / await"
+summary: "async funksiyalar promise li kodni yuqoridan pastga oʻqiladigan qilib yozish imkonini beradi. await funksiyani promise yakunlanguncha toʻxtatib turadi va uning qiymatini beradi; xatolar oddiy try / catch bilan ushlanadi."
+takeaways:
+  - "await faqat async funksiya ichida (yoki modulning yuqori darajasida) ishlaydi."
+  - "async funksiya har doim promise qaytaradi."
+  - "Rad etilgan promise larni ishlash uchun await larni try { } catch (e) { } ichiga oling."
+tasks:
+  - title: "Profilni yuklang"
+    prompt: "getUser va getOrders — promise qaytaradigan soxta server soʻrovlari. async loadProfile(id) ni yozing: foydalanuvchini, keyin uning buyurtmalarini await qiling va { name, orderCount } ni qaytaring. async safeLoad(id) ni yozing: loadProfile(id) natijasini qaytarsin, xato boʻlsa — 'Error: ' va xato matnini."
+    tests: ["loadProfile(1) { name, orderCount } bilan bajariladi", "loadProfile(2) rad etiladi", "safeLoad(2) 'Error: User not found' qaytaradi", "safeLoad(1) profilni qaytaradi"]
+quiz:
+  - q: "await da xatoni qanday ushlash mumkin?"
+    options: [".then() bilan", "try { } catch (e) { } ichiga olib", "await xatolarni oʻzi ushlaydi", "if (error) bilan"]
+  - q: "async funksiya nima qaytaradi?"
+    options: ["Qaytarganingizni oʻzgarishsiz", "Har doim promise", "undefined", "Callback"]
+  - q: "Ikki mustaqil soʻrov: qaysi biri tezroq?"
+    options: ["await a(); await b();", "await Promise.all([a(), b()])", "Bir xil", "a().b()"]
+    explain: "Ketma-ket await qilinganda b a tugamaguncha boshlanmaydi ham. Promise.all ikkalasini birdaniga boshlaydi."
+cards:
+  - q: "await da xatoni qanday ushlash mumkin?"
+    a: "try { } catch (e) { } ichiga olib."
+  - q: "Ikki mustaqil await ni qanday parallel bajarish mumkin?"
+    a: "const [a, b] = await Promise.all([getA(), getB()]);"
+---
+
+Promise zanjirlari ishlaydi, lekin uzun `.then().then().catch()` zanjirlarini oʻqish qiyin. `async` / `await` xuddi shu narsani oddiy, yuqoridan pastga oʻqiladigan kod kabi yozish imkonini beradi.
+
+<Analogy title="choynakni kutish">
+
+`.then` bilan shunday deysiz: “Choynak qaynaganda, keyin choy damla, keyin quy.” `await` bilan esa qadamlarni retsept kabi yozasiz: “choynakni qaynat — **kut** — choy damla — quy”. Lekin kutish butun oshxonani muzlatmaydi: bu retsept pauzada turganda JavaScript boshqa ishlar (bosishlar, animatsiyalar) bilan shugʻullanadi va choynak oʻchganda qaytib keladi.
+
+</Analogy>
+
+## Bitta kod, ikki usulda
+
+```js
+// with then
+function showOrders() {
+  return getUser(1)
+    .then((user) => getOrders(user.id))
+    .then((orders) => console.log(orders));
+}
+
+// with async / await
+async function showOrders() {
+  const user = await getUser(1);
+  const orders = await getOrders(user.id);
+  console.log(orders);
+}
+```
+
+- Funksiya oldidagi `async` uni promise qaytaradigan qiladi va ichida `await` ga ruxsat beradi.
+- `await somePromise` promise yakunlanguncha *shu funksiyani* toʻxtatib turadi, keyin uning qiymatini beradi.
+
+## Xatolar: try / catch
+
+Rad etilgan promise `await` ni xato tashlashga majbur qiladi, shuning uchun uni boshqa har qanday xato kabi ishlang:
+
+```js
+async function loadMenu() {
+  try {
+    const menu = await fetchMenu();
+    render(menu);
+  } catch (error) {
+    showMessage('Could not load the menu: ' + error.message);
+  } finally {
+    hideSpinner();
+  }
+}
+```
+
+## Kerak boʻlmasa, navbatda turmang
+
+```js
+// slow: b doesn't start until a is finished
+const a = await getUser(1);
+const b = await fetchMenu();
+
+// fast: both start at once
+const [user, menu] = await Promise.all([getUser(1), fetchMenu()]);
+```
+
+Ketma-ket `await` ni faqat ikkinchi qadamga birinchisining natijasi kerak boʻlganda yozing.
+
+## async funksiyani chaqirish
+
+```js
+loadMenu();                           // starts it; you don't have to wait
+const profile = await loadProfile(1); // inside another async function
+loadProfile(1).then(console.log);     // or with then
+```
+
+<Warning>`await` ni unutish — keng tarqalgan xato: `const user = getUser(1)` sizga foydalanuvchini emas, kutish holatidagi promise ni beradi. Maʼlumot boʻlishi kerak joyda `[object Promise]` yoki `undefined` koʻrsangiz, tushib qolgan await ni qidiring.</Warning>

@@ -30,6 +30,11 @@ export function buildSrcdoc(files: Files, runId: string, tests?: TestSpec[]): st
     };
   });
   window.addEventListener('error',function(e){post({type:'log',line:{level:'error',text:String(e.message)}});});
+  // shortcut: the sandbox has no origin, so localStorage throws; an in-memory stand-in lets storage lessons run (it resets on every run).
+  try{window.localStorage;}catch(e){var m={};Object.defineProperty(window,'localStorage',{configurable:true,value:{
+    getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(m,k)?m[k]:null;},
+    setItem:function(k,v){m[String(k)]=String(v);},removeItem:function(k){delete m[String(k)];},
+    clear:function(){m={};},key:function(i){return Object.keys(m)[i]||null;},get length(){return Object.keys(m).length;}}});}
   window.__rmPost=post;
 })();`;
 

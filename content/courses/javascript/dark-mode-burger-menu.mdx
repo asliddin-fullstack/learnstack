@@ -1,16 +1,165 @@
 ---
 title: Dark mode & burger menu
-summary: Toggle a class on body
-stub: true
-minutes: 6
-xp: 20
+summary: "Practice: build two features almost every site has. A theme switch that toggles a class on body and remembers the choice in localStorage, and a burger button that opens and closes the mobile menu accessibly."
+minutes: 18
+xp: 60
+takeaways:
+  - JavaScript toggles a class; CSS decides what the class looks like.
+  - localStorage.setItem / getItem keep small strings between visits — read it on page load.
+  - A burger button needs aria-expanded so screen readers know whether the menu is open.
+tasks:
+  - id: theme-menu
+    title: Theme switch and burger menu
+    prompt: "1) Clicking #theme-toggle toggles the class dark on body and saves 'dark' or 'light' in localStorage under the key theme. 2) Write applySavedTheme(): it adds dark to body if the saved theme is 'dark' and removes it otherwise — call it once at the start. 3) Clicking #burger toggles the class open on #nav and sets the button's aria-expanded to 'true' or 'false'."
+    focus: js
+    html: |
+      <header>
+        <strong>Brewly</strong>
+        <button id="theme-toggle">🌙 Theme</button>
+        <button id="burger" aria-expanded="false" aria-controls="nav">☰ Menu</button>
+      </header>
+      <nav id="nav">
+        <a href="#">Menu</a> <a href="#">Locations</a> <a href="#">Order</a>
+      </nav>
+      <p>Fresh coffee, every morning.</p>
+    css: |
+      body { transition: background 0.2s, color 0.2s; }
+      body.dark { background: #111; color: #eee; }
+      #nav { display: none; padding: 8px 0; }
+      #nav.open { display: block; }
+    js: |
+      // 1) theme toggle + localStorage
+
+      // 2) applySavedTheme() — call it on load
+
+      // 3) burger menu
+    solution:
+      js: |
+        const toggle = document.querySelector('#theme-toggle');
+        const burger = document.querySelector('#burger');
+        const nav = document.querySelector('#nav');
+
+        toggle.addEventListener('click', () => {
+          const isDark = document.body.classList.toggle('dark');
+          localStorage.setItem('theme', isDark ? 'dark' : 'light');
+        });
+
+        function applySavedTheme() {
+          const saved = localStorage.getItem('theme');
+          document.body.classList.toggle('dark', saved === 'dark');
+        }
+        applySavedTheme();
+
+        burger.addEventListener('click', () => {
+          const isOpen = nav.classList.toggle('open');
+          burger.setAttribute('aria-expanded', String(isOpen));
+        });
+    tests:
+      - name: The toggle switches dark on and off and saves the choice
+        code: |
+          $('#theme-toggle').click();
+          const on = document.body.classList.contains('dark') && localStorage.getItem('theme') === 'dark';
+          $('#theme-toggle').click();
+          return on && !document.body.classList.contains('dark') && localStorage.getItem('theme') === 'light'
+      - name: applySavedTheme() applies the saved theme
+        code: |
+          localStorage.setItem('theme', 'dark');
+          document.body.classList.remove('dark');
+          applySavedTheme();
+          const dark = document.body.classList.contains('dark');
+          localStorage.setItem('theme', 'light');
+          applySavedTheme();
+          return dark && !document.body.classList.contains('dark')
+      - name: The burger opens the menu and sets aria-expanded
+        code: |
+          $('#burger').click();
+          const opened = $('#nav').classList.contains('open') && $('#burger').getAttribute('aria-expanded') === 'true';
+          $('#burger').click();
+          return opened && !$('#nav').classList.contains('open') && $('#burger').getAttribute('aria-expanded') === 'false'
+quiz:
+  - q: How do you remember a theme choice?
+    options: ["In a global variable", "Save it in localStorage and apply it on load", "In the CSS file", "In the page title"]
+    answer: 1
+  - q: What does document.body.classList.toggle('dark') return?
+    options: ["Nothing", "true if the class is now on, false if it's now off", "The body element", "The class list"]
+    answer: 1
+  - q: Why set aria-expanded on the burger button?
+    options: ["It animates the icon", "Screen readers announce whether the menu is open or closed", "It's required for click events", "It hides the menu"]
+    answer: 1
 cards:
   - q: How do you remember a theme choice?
     a: Save it in localStorage and apply it on load.
+  - q: What can localStorage store?
+    a: Strings only, per site, with no expiry. Use JSON.stringify / JSON.parse for objects.
 ---
-<Draft />
 
-## What you'll learn
+Time to combine the DOM and events into two features you'll find on almost every modern site.
 
-- Toggle a class on body
-- store the choice in localStorage
+## The pattern: JavaScript flips a switch, CSS does the rest
+
+<Analogy title="a light switch and the wiring">
+
+JavaScript is the light switch on the wall — it only goes on or off. The CSS is the wiring and bulbs that decide *what* happens when it's on. Keep it that way: JavaScript adds or removes a class, and every colour, size and animation lives in CSS. Then a designer can restyle dark mode without touching your JavaScript.
+
+</Analogy>
+
+```css
+body.dark { background: #111; color: #eee; }
+#nav { display: none; }
+#nav.open { display: block; }
+```
+
+## 1. The theme switch
+
+```js
+const toggle = document.querySelector('#theme-toggle');
+
+toggle.addEventListener('click', () => {
+  const isDark = document.body.classList.toggle('dark');   // returns the new state
+  localStorage.setItem('theme', isDark ? 'dark' : 'light');
+});
+```
+
+## 2. Remembering it with localStorage
+
+`localStorage` is a small key-value store the browser keeps for your site, even after the tab is closed.
+
+```js
+localStorage.setItem('theme', 'dark');   // save (strings only)
+localStorage.getItem('theme');           // 'dark' — or null if never saved
+localStorage.removeItem('theme');
+```
+
+Apply the saved choice as soon as the page loads:
+
+```js
+function applySavedTheme() {
+  const saved = localStorage.getItem('theme');
+  document.body.classList.toggle('dark', saved === 'dark');   // 2nd argument forces on/off
+}
+applySavedTheme();
+```
+
+A nice extra: if nothing is saved, follow the system setting with `matchMedia('(prefers-color-scheme: dark)').matches`.
+
+<Note>In this site's editor, storage starts empty on every run, so "remember after reload" can only be tested through applySavedTheme(). In a real page, it survives reloads and restarts.</Note>
+
+## 3. The burger menu
+
+```js
+const burger = document.querySelector('#burger');
+const nav = document.querySelector('#nav');
+
+burger.addEventListener('click', () => {
+  const isOpen = nav.classList.toggle('open');
+  burger.setAttribute('aria-expanded', String(isOpen));
+});
+```
+
+Use a real `<button>` (keyboard and screen readers work for free) and keep `aria-expanded` in sync, so a screen reader says "Menu, expanded" or "Menu, collapsed".
+
+## Going further
+
+- Hide the burger and always show the nav from 700px up with a media query.
+- Close the menu when a link inside it is clicked, or when Escape is pressed.
+- Swap the 🌙 icon for ☀️ when dark mode is on.

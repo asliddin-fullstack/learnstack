@@ -1,17 +1,184 @@
 ---
-title: 'this, classes & prototypes'
-summary: 'class, constructor, extends, super'
-stub: true
-minutes: 6
-xp: 20
+title: this, classes & prototypes
+summary: "A class is a blueprint for objects: a constructor sets up each one, methods are shared, extends and super build on another class. Inside a method, this is the object the method was called on — and arrow functions keep the this of the code around them."
+minutes: 16
+xp: 60
+takeaways:
+  - "class + constructor + methods; new ClassName() makes an instance."
+  - "extends inherits from a parent class; call super(...) first in the child's constructor, and super.method() to reuse a parent method."
+  - "this depends on how a function is called. Arrow functions don't have their own this, so they're safe inside callbacks."
+tasks:
+  - id: drinks-class
+    title: A drinks class family
+    prompt: "1) Write class Drink: the constructor stores name and price; describe() returns '<name> costs <price>'. 2) Write class Coffee extends Drink: it also stores shots, and describe() returns the parent's text plus ' with <shots> shots'. 3) machine.start() should add 1 to machine.brewed for each cup, but brewed stays 0 — fix the callback so this points at machine."
+    focus: js
+    js: |
+      class Drink {
+
+      }
+
+      class Coffee extends Drink {
+
+      }
+
+      const machine = {
+        brewed: 0,
+        start() {
+          ['cup 1', 'cup 2', 'cup 3'].forEach(function () {
+            this.brewed++;
+          });
+        },
+      };
+    solution:
+      js: |
+        class Drink {
+          constructor(name, price) {
+            this.name = name;
+            this.price = price;
+          }
+          describe() {
+            return `${this.name} costs ${this.price}`;
+          }
+        }
+
+        class Coffee extends Drink {
+          constructor(name, price, shots) {
+            super(name, price);
+            this.shots = shots;
+          }
+          describe() {
+            return `${super.describe()} with ${this.shots} shots`;
+          }
+        }
+
+        const machine = {
+          brewed: 0,
+          start() {
+            ['cup 1', 'cup 2', 'cup 3'].forEach(() => {
+              this.brewed++;
+            });
+          },
+        };
+    tests:
+      - name: "new Drink('tea', 2).describe() is 'tea costs 2'"
+        code: |
+          const d = new Drink('tea', 2);
+          return d.name === 'tea' && d.price === 2 && d.describe() === 'tea costs 2'
+      - name: Coffee extends Drink and adds the shots
+        code: |
+          const c = new Coffee('latte', 4.5, 2);
+          return c instanceof Drink && c.shots === 2 && c.describe() === 'latte costs 4.5 with 2 shots'
+      - name: machine.start() counts 3 cups
+        code: |
+          machine.brewed = 0;
+          machine.start();
+          return machine.brewed === 3
+quiz:
+  - q: Why do arrow functions help in callbacks?
+    options: ["They run faster", "They keep the surrounding this", "They can't be called twice", "They create a new this"]
+    answer: 1
+  - q: In a child class constructor, what must come before using this?
+    options: ["return", "super(...)", "new", "Nothing"]
+    answer: 1
+  - q: "const f = user.greet; f(); — what's this inside greet?"
+    options: ["user", "Not user — it's lost, because greet was called without user. in front", "The function f", "Always window"]
+    answer: 1
+    explain: this is decided by the call. user.greet() sets this to user; a bare f() doesn't.
 cards:
   - q: Why do arrow functions help in callbacks?
     a: They keep the surrounding this.
+  - q: What is a prototype?
+    a: The shared object an instance looks up methods on. Class methods live on ClassName.prototype, so every instance shares one copy.
 ---
-<Draft />
 
-## What you'll learn
+When you need many objects of the same shape — users, products, enemies in a game — writing each one by hand gets old fast. A **class** is the blueprint.
 
-- class, constructor, extends, super
-- this depends on how a function is called
-- arrows don't bind this
+<Analogy title="a cookie cutter">
+
+The class is the cookie cutter; each cookie is an **instance**. The `constructor` is pressing the cutter into the dough, giving that cookie its own toppings (`name`, `price`). Methods are the recipe card pinned by the oven — one copy that every cookie follows, not one per cookie. That shared card is the **prototype**.
+
+</Analogy>
+
+## A class
+
+```js
+class Drink {
+  constructor(name, price) {   // runs on `new`
+    this.name = name;          // this = the new object
+    this.price = price;
+  }
+
+  describe() {                 // a method, shared by every Drink
+    return `${this.name} costs ${this.price}`;
+  }
+}
+
+const tea = new Drink('tea', 2);
+tea.describe();                // 'tea costs 2'
+```
+
+## Inheritance: extends and super
+
+```js
+class Coffee extends Drink {
+  constructor(name, price, shots) {
+    super(name, price);        // run Drink's constructor first
+    this.shots = shots;
+  }
+
+  describe() {
+    return `${super.describe()} with ${this.shots} shots`;  // reuse the parent's version
+  }
+}
+
+const latte = new Coffee('latte', 4.5, 2);
+latte instanceof Drink;        // true
+```
+
+Also handy: `static` methods belong to the class itself (`Drink.fromJSON(...)`), and `#private` fields can only be used inside the class:
+
+```js
+class Wallet {
+  #balance = 0;                // nobody outside can read or change this
+  deposit(amount) { this.#balance += amount; }
+  get balance() { return this.#balance; }
+}
+```
+
+## Prototypes, briefly
+
+Classes are a nicer way to write JavaScript's older system: **prototypes**. Each object has a hidden link to another object. When a property isn't found on the object itself, JavaScript follows the link:
+
+```js
+Object.getPrototypeOf(tea) === Drink.prototype;   // true
+tea.hasOwnProperty('describe');                   // false — it lives on the prototype
+```
+
+That's why a method is stored once, however many instances you create.
+
+## this depends on the call
+
+```js
+const user = {
+  name: 'Aziza',
+  greet() { return 'Hi, ' + this.name; },
+};
+
+user.greet();          // 'Hi, Aziza' — called on user, so this = user
+const f = user.greet;
+f();                   // this is lost: no "user." in front of the call
+```
+
+The classic trap is a regular function inside a method:
+
+```js
+const machine = {
+  brewed: 0,
+  start() {
+    [1, 2, 3].forEach(function () { this.brewed++; });  // this is NOT machine here
+    [1, 2, 3].forEach(() => { this.brewed++; });        // arrow: uses start()'s this ✔
+  },
+};
+```
+
+Arrow functions have no `this` of their own, so they use the one around them. That makes them the right choice for callbacks inside methods — and the wrong choice for the methods themselves.

@@ -1,0 +1,87 @@
+---
+title: "Промисы"
+summary: "Промис (promise) — это обещание результата, который ещё не готов. Сначала он в ожидании, потом выполняется со значением или отклоняется с ошибкой. then, catch и finally реагируют на это, а Promise.all ждёт сразу несколько."
+takeaways:
+  - "Промис: pending → fulfilled (со значением) или rejected (с ошибкой) — и завершается только один раз."
+  - ".then обрабатывает значение, .catch — ошибки, .finally выполняется в любом случае."
+  - "Promise.all ждёт все промисы и отклоняется, как только отклонится любой из них."
+tasks:
+  - title: "Кофемашина на промисах"
+    prompt: "Напишите wait(ms): промис, который выполняется через ms миллисекунд (используйте setTimeout). Напишите brew(drink): после wait(50) выполнитесь с '<drink> is ready', если напиток есть в меню, иначе отклонитесь с new Error('Unknown drink'). Напишите brewAll(drinks): сварите все сразу через Promise.all."
+    tests: ["wait(100) возвращает промис, который длится около 100 мс", "brew('tea') выполняется с 'tea is ready'", "brew('cola') отклоняется с 'Unknown drink'", "brewAll варит несколько напитков параллельно"]
+quiz:
+  - q: "Что делает Promise.all?"
+    options: ["Запускает промисы один за другим", "Ждёт все промисы; отклоняется, если отклонился любой", "Возвращает самый быстрый промис", "Отменяет остальные промисы"]
+  - q: "Какие три состояния у промиса?"
+    options: ["start, middle, end", "pending, fulfilled, rejected", "waiting, running, done", "open, closed, error"]
+  - q: "В p.then(a).catch(b).finally(c) когда выполнится c?"
+    options: ["Только при успехе", "Только при ошибке", "Всегда, после завершения промиса", "Никогда"]
+cards:
+  - q: "Что делает Promise.all?"
+    a: "Ждёт все промисы; отклоняется, если отклонился любой."
+  - q: "Как создать промис, который выполнится через 1 секунду?"
+    a: "new Promise((resolve) => setTimeout(resolve, 1000))"
+---
+
+Некоторые дела требуют времени: загрузка данных с сервера, чтение файла, ожидание таймера. JavaScript не останавливается и не ждёт — он продолжает работу и выдаёт вам **промис** на результат.
+
+<Analogy title="пейджер в ресторане">
+
+Вы заказываете у стойки и вместо еды получаете пейджер. Пейджер — это **промис**: сейчас он *в ожидании*. Потом он либо завибрирует, потому что заказ готов (*выполнен*, и значение — ваша еда), либо кассир скажет, что блюдо закончилось (*отклонён*, с причиной). А пока вы спокойно ищете столик — ничто не заблокировано.
+
+</Analogy>
+
+## Как пользоваться промисом
+
+```js
+fetchMenu()                                // returns a promise
+  .then((menu) => console.log(menu))       // runs when it's fulfilled
+  .catch((error) => console.error(error))  // runs if it's rejected
+  .finally(() => hideSpinner());           // runs either way
+```
+
+## Цепочки
+
+Всё, что возвращает `.then`, передаётся в следующий. Если он возвращает промис, цепочка его дождётся:
+
+```js
+getUser(1)
+  .then((user) => getOrders(user.id))      // returns another promise
+  .then((orders) => console.log(orders.length))
+  .catch((error) => console.error('Something failed:', error.message));
+```
+
+Один `.catch` в конце ловит ошибку на любом шаге выше.
+
+## Создание промиса
+
+Чаще всего вы будете *пользоваться* промисами, которые даёт другой код, но можно создать и свой:
+
+```js
+function wait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function checkStock(item) {
+  return new Promise((resolve, reject) => {
+    if (item === 'latte') resolve(12);
+    else reject(new Error('Out of stock'));
+  });
+}
+
+wait(1000).then(() => console.log('One second later'));
+```
+
+## Несколько сразу
+
+```js
+Promise.all([getUser(1), fetchMenu()])        // both run in parallel
+  .then(([user, menu]) => console.log(user.name, menu.length));
+```
+
+- `Promise.all` — ждёт все; сразу падает, если упал любой.
+- `Promise.allSettled` — ждёт все и сообщает результат каждого, успех или ошибку.
+- `Promise.race` — завершается вместе с первым завершившимся (удобно для таймаутов).
+- `Promise.any` — первый *успешный*.
+
+<Note>Промис завершается только один раз. Вызов resolve после reject (или повторный) игнорируется.</Note>

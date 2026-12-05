@@ -1,0 +1,97 @@
+---
+title: "Xatolarni boshqarish"
+summary: "Ishlar buziladi: notoʻgʻri kiritish, buzilgan JSON, ishlamayotgan server. throw new Error kodni tushunarli xabar bilan toʻxtatadi, try / catch xatoni sahifani buzmasdan ishlaydi, finally esa har qanday holatda tozalashni bajaradi."
+takeaways:
+  - "throw new Error('tushunarli xabar') — satrlarni emas, doim Error obyektlarini tashlang."
+  - "try { } catch (error) { } xatolarni ishlaydi; matn error.message da."
+  - "finally try/catch dan keyin, xato boʻlgan-boʻlmaganidan qatʼi nazar bajariladi — tozalash uchun ideal."
+tasks:
+  - title: "Xavfsiz yiqiling"
+    prompt: "1) parseQuantity(text): matnni songa aylantiring; agar u 1 dan 10 gacha butun son boʻlmasa, new Error('Quantity must be 1-10') tashlang; aks holda sonni qaytaring. 2) safeParse(json): JSON.parse(json) ni qaytaring, JSON buzilgan boʻlsa null. 3) attempt(fn): fn ni chaqiring va natijasini qaytaring; xato tashlasa, 'Failed: ' va xabarni qaytaring; har qanday holatda finally blokida 'done' ni chiqaring."
+    tests: ["parseQuantity('3') 3 qaytaradi; '0', '11', '2.5' va 'abc' xato tashlaydi", "safeParse maʼlumotni yoki buzilgan JSON uchun null qaytaradi", "attempt natijani yoki 'Failed: …' ni qaytaradi va doim 'done' chiqaradi"]
+quiz:
+  - q: "finally qachon bajariladi?"
+    options: ["Faqat xato boʻlganda", "Faqat muvaffaqiyatda", "Har doim, try/catch dan keyin, xato boʻlsa ham, boʻlmasa ham", "return boʻlsa, hech qachon"]
+  - q: "Nimani tashlash kerak?"
+    options: ["Satrni: throw 'oops'", "Error obyektini: throw new Error('oops')", "Sonni", "Hech narsani — console.log ishlating"]
+    explain: "Error obyektlari xabar va muammo qayerda boʻlganini koʻrsatadigan stek izini olib yuradi."
+  - q: "catch (e) { } (boʻsh catch) da nima xato?"
+    options: ["Hech narsa", "U xatoni yashiradi, shuning uchun xatolar jimgina oʻtib ketadi", "Bu sintaksis xatosi", "U xatoni qayta tashlaydi"]
+cards:
+  - q: "finally qachon bajariladi?"
+    a: "Har doim, try/catch dan keyin, xato boʻlsa ham, boʻlmasa ham."
+  - q: "Oʻz xatongizni qanday yaratib tashlaysiz?"
+    a: "throw new Error('Nima notoʻgʻri ketgani haqida tushunarli xabar');"
+---
+
+Har bir haqiqiy dastur notoʻgʻri kiritish, buzilgan maʼlumot va javob bermaydigan serverlarga duch keladi. Yaxshi kod buni kutadi: u **tushunarli xabar** bilan yiqiladi va sahifaning qolgan qismini ishlatib turadi.
+
+<Analogy title="sirkdagi himoya toʻri">
+
+Akrobat (`try`) nayrangni bajaradi. Agar u yiqilsa (xato **tashlansa**), toʻr (`catch`) uni ushlaydi va tomosha davom etadi. Toʻrsiz bitta yiqilish butun shouni tugatadi — ushlanmagan xato skriptni toʻxtatadi. Nima boʻlishidan qatʼi nazar, oxirida kimdir sahnani supuradi (`finally`).
+
+</Analogy>
+
+## Xato tashlash
+
+```js
+function withdraw(balance, amount) {
+  if (amount > balance) {
+    throw new Error('Not enough money');   // stops this function right here
+  }
+  return balance - amount;
+}
+```
+
+`throw` funksiyani darhol toʻxtatadi va xatoni uni chaqirganga, keyin uni chaqirganga va hokazo, kimdir ushlaguncha uzatadi.
+
+## Uni ushlash
+
+```js
+try {
+  const left = withdraw(10, 50);
+  console.log(left);                 // skipped: the line above threw
+} catch (error) {
+  console.log(error.message);        // 'Not enough money'
+  console.log(error.name);           // 'Error'
+} finally {
+  console.log('Transaction ended');  // runs either way
+}
+```
+
+Uchraydigan oʻrnatilgan xatolar: `TypeError` (funksiya boʻlmagan narsani chaqirish, undefined ning xususiyatini oʻqish), `ReferenceError` (mavjud boʻlmagan oʻzgaruvchi), `SyntaxError` (masalan, buzilgan matnda `JSON.parse` dan).
+
+## Faqat ishlay oladiganingizni ushlang
+
+```js
+function safeParse(json) {
+  try {
+    return JSON.parse(json);
+  } catch {
+    return null;    // broken JSON → "no data", and the caller can decide what to do
+  }
+}
+```
+
+<Warning>Hamma narsani eʼtiborsiz qoldiradigan boʻsh `catch {}` xatolarni yashiradi. Yo xatoni ishlang (xabar koʻrsating, sukut qiymatini oling), yo uni `console.error` bilan chiqaring — yoki uni eplay oladiganga yuqoriga oʻtkazing.</Warning>
+
+## Asinxron koddagi xatolar
+
+`await` bilan rad etilgan promise boshqa har qanday xato kabi tashlanadi, shuning uchun oʻsha `try / catch` ishlaydi:
+
+```js
+async function load() {
+  try {
+    const res = await fetch('/api/menu');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return await res.json();
+  } catch (error) {
+    showMessage('Could not load the menu');
+    console.error(error);
+  }
+}
+```
+
+## Xabarlar — odamlar uchun, tafsilotlar — dasturchilar uchun
+
+Foydalanuvchilarga xotirjam va foydali narsa koʻrsating (“Saqlab boʻlmadi. Ulanishni tekshirib, qaytadan urinib koʻring.”). Texnik tafsilotlarni (`error.stack`) konsolda yoki xatolar jurnalida qoldiring.

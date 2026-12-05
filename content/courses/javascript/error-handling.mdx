@@ -1,15 +1,161 @@
 ---
 title: Error handling
-summary: 'try/catch/finally, throw new Error, custom messages'
-stub: true
-minutes: 6
-xp: 20
+summary: "Things go wrong: bad input, broken JSON, a server that's down. throw new Error stops the code with a clear message, try / catch handles it without crashing the page, and finally runs clean-up either way."
+minutes: 12
+xp: 50
+takeaways:
+  - "throw new Error('clear message') — always throw Error objects, not strings."
+  - "try { } catch (error) { } handles errors; error.message holds the text."
+  - "finally runs after try/catch, whether there was an error or not — perfect for clean-up."
+tasks:
+  - id: safe-orders
+    title: Fail safely
+    prompt: "1) parseQuantity(text): turn the text into a number; if it isn't a whole number from 1 to 10, throw new Error('Quantity must be 1-10'); otherwise return the number. 2) safeParse(json): return JSON.parse(json), or null if the JSON is broken. 3) attempt(fn): call fn and return its result; if it throws, return 'Failed: ' plus the message; either way, log 'done' in a finally block."
+    focus: js
+    js: |
+      function parseQuantity(text) {
+
+      }
+
+      function safeParse(json) {
+
+      }
+
+      function attempt(fn) {
+
+      }
+    solution:
+      js: |
+        function parseQuantity(text) {
+          const qty = Number(text);
+          if (!Number.isInteger(qty) || qty < 1 || qty > 10) {
+            throw new Error('Quantity must be 1-10');
+          }
+          return qty;
+        }
+
+        function safeParse(json) {
+          try {
+            return JSON.parse(json);
+          } catch {
+            return null;
+          }
+        }
+
+        function attempt(fn) {
+          try {
+            return fn();
+          } catch (error) {
+            return 'Failed: ' + error.message;
+          } finally {
+            console.log('done');
+          }
+        }
+    tests:
+      - name: "parseQuantity('3') returns 3; '0', '11', '2.5' and 'abc' throw"
+        code: |
+          if (parseQuantity('3') !== 3) return false;
+          for (const bad of ['0', '11', '2.5', 'abc']) {
+            try { parseQuantity(bad); return false; } catch (e) { if (e.message !== 'Quantity must be 1-10') return false; }
+          }
+          return true
+      - name: safeParse returns the data, or null for broken JSON
+        code: |
+          const ok = safeParse('{"drink":"tea"}');
+          return ok && ok.drink === 'tea' && safeParse('{oops') === null
+      - name: "attempt returns the result or 'Failed: …', and always logs 'done'"
+        code: |
+          const before = logs.filter((l) => l === 'done').length;
+          const good = attempt(() => 42);
+          const bad = attempt(() => { throw new Error('boom'); });
+          const after = logs.filter((l) => l === 'done').length;
+          return good === 42 && bad === 'Failed: boom' && after - before === 2
+quiz:
+  - q: When does finally run?
+    options: ["Only when there's an error", "Only on success", "Always, after try/catch, error or not", "Never if there's a return"]
+    answer: 2
+  - q: What should you throw?
+    options: ["A string: throw 'oops'", "An Error object: throw new Error('oops')", "A number", "Nothing — use console.log"]
+    answer: 1
+    explain: Error objects carry a message and a stack trace that shows where the problem happened.
+  - q: "What's wrong with catch (e) { } (an empty catch)?"
+    options: ["Nothing", "It hides the error, so bugs fail silently", "It's a syntax error", "It rethrows the error"]
+    answer: 1
 cards:
   - q: When does finally run?
-    a: 'Always, after try/catch, error or not.'
+    a: "Always, after try/catch, error or not."
+  - q: How do you create and throw your own error?
+    a: "throw new Error('A clear message about what went wrong');"
 ---
-<Draft />
 
-## What you'll learn
+Every real program meets bad input, broken data and servers that don't answer. Good code expects this: it fails with a **clear message** and keeps the rest of the page working.
 
-- try/catch/finally, throw new Error, custom messages
+<Analogy title="a circus safety net">
+
+The acrobat (`try`) attempts the trick. If they fall (an error is **thrown**), the net (`catch`) catches them, and the show goes on. Without the net, one fall ends the whole show — an uncaught error stops your script. And whatever happens, at the end someone sweeps the stage (`finally`).
+
+</Analogy>
+
+## Throwing an error
+
+```js
+function withdraw(balance, amount) {
+  if (amount > balance) {
+    throw new Error('Not enough money');   // stops this function right here
+  }
+  return balance - amount;
+}
+```
+
+`throw` stops the function immediately and passes the error up to whoever called it, then their caller, and so on, until something catches it.
+
+## Catching it
+
+```js
+try {
+  const left = withdraw(10, 50);
+  console.log(left);                 // skipped: the line above threw
+} catch (error) {
+  console.log(error.message);        // 'Not enough money'
+  console.log(error.name);           // 'Error'
+} finally {
+  console.log('Transaction ended');  // runs either way
+}
+```
+
+Built-in errors you'll meet: `TypeError` (calling something that isn't a function, reading a property of undefined), `ReferenceError` (a variable that doesn't exist), `SyntaxError` (for example from `JSON.parse` on broken text).
+
+## Catch only what you can handle
+
+```js
+function safeParse(json) {
+  try {
+    return JSON.parse(json);
+  } catch {
+    return null;    // broken JSON → "no data", and the caller can decide what to do
+  }
+}
+```
+
+<Warning>An empty `catch {}` that ignores everything hides bugs. Either handle the error (show a message, use a default) or log it with `console.error` — or let it go up to someone who can.</Warning>
+
+## Errors in async code
+
+With `await`, a rejected promise is thrown like any other error, so the same `try / catch` works:
+
+```js
+async function load() {
+  try {
+    const res = await fetch('/api/menu');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return await res.json();
+  } catch (error) {
+    showMessage('Could not load the menu');
+    console.error(error);
+  }
+}
+```
+
+## Messages for people, details for developers
+
+Show users something calm and useful ("Could not save. Check your connection and try again."). Keep the technical detail (`error.stack`) in the console or your error logs.

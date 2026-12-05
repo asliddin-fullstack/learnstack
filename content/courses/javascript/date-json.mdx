@@ -1,16 +1,149 @@
 ---
 title: Date & JSON
-summary: 'new Date(), getTime, unix epoch 1970'
-stub: true
-minutes: 6
-xp: 20
+summary: "Dates are stored as milliseconds since 1 January 1970 (the Unix epoch), which makes them easy to compare and subtract. JSON is the text format for sending and saving data: JSON.stringify writes it, and JSON.parse reads it back."
+minutes: 12
+xp: 50
+takeaways:
+  - "A Date is a number of milliseconds since 1970-01-01 UTC — date.getTime() shows it; subtracting two dates gives milliseconds."
+  - "Months are counted from 0: new Date(2026, 0, 15) is 15 January."
+  - "JSON.stringify(value) → text; JSON.parse(text) → value. Dates become strings on the way, so turn them back into Date objects yourself."
+tasks:
+  - id: dates
+    title: Dates in and out
+    prompt: "1) daysBetween(a, b): a and b are 'YYYY-MM-DD' strings; return the number of whole days from a to b. 2) formatDate(date): return the date as 'DD.MM.YYYY' with leading zeros. 3) reviveOrder(json): parse the JSON text and return the object with its at field turned back into a Date."
+    focus: js
+    js: |
+      function daysBetween(a, b) {
+
+      }
+
+      function formatDate(date) {
+
+      }
+
+      function reviveOrder(json) {
+
+      }
+    solution:
+      js: |
+        const DAY = 24 * 60 * 60 * 1000;
+
+        function daysBetween(a, b) {
+          return Math.round((new Date(b) - new Date(a)) / DAY);
+        }
+
+        function formatDate(date) {
+          const dd = String(date.getDate()).padStart(2, '0');
+          const mm = String(date.getMonth() + 1).padStart(2, '0');
+          return `${dd}.${mm}.${date.getFullYear()}`;
+        }
+
+        function reviveOrder(json) {
+          const order = JSON.parse(json);
+          return { ...order, at: new Date(order.at) };
+        }
+    tests:
+      - name: daysBetween counts whole days
+        code: |
+          return daysBetween('2026-01-01', '2026-03-01') === 59 && daysBetween('2026-12-31', '2027-01-01') === 1
+      - name: "formatDate(new Date(2026, 2, 5)) is '05.03.2026'"
+        code: |
+          return formatDate(new Date(2026, 2, 5)) === '05.03.2026' && formatDate(new Date(2026, 11, 25)) === '25.12.2026'
+      - name: reviveOrder turns at back into a Date
+        code: |
+          const at = new Date(Date.UTC(2026, 0, 2, 9, 30));
+          const o = reviveOrder(JSON.stringify({ drink: 'tea', at }));
+          return o && o.drink === 'tea' && o.at instanceof Date && o.at.getTime() === at.getTime()
+quiz:
+  - q: What does JSON.parse do?
+    options: ["Turns a JS value into a JSON string", "Turns a JSON string into a JS value", "Checks if a string is valid", "Sends JSON to a server"]
+    answer: 1
+  - q: Which date is new Date(2026, 1, 10)?
+    options: ["10 January 2026", "10 February 2026", "1 October 2026", "2 October 2026"]
+    answer: 1
+    explain: Months start at 0, so 1 is February.
+  - q: "What happens to a Date inside JSON.stringify?"
+    options: ["It's removed", "It becomes an ISO string like '2026-01-02T09:30:00.000Z'", "It stays a Date", "It becomes a number"]
+    answer: 1
 cards:
   - q: What does JSON.parse do?
     a: Turns a JSON string into a JS value.
+  - q: How do you get the time between two dates?
+    a: "Subtract them: date2 - date1 gives milliseconds. Divide by 86 400 000 for days."
 ---
-<Draft />
 
-## What you'll learn
+Two everyday needs: working with **dates** (deadlines, "2 days ago", opening hours) and turning data into **text** you can send to a server or save.
 
-- new Date(), getTime, unix epoch 1970
-- JSON.stringify / JSON.parse
+<Analogy title="a stopwatch started in 1970">
+
+Imagine a stopwatch that was started at midnight on 1 January 1970 (UTC) and has been counting milliseconds ever since. Every Date in JavaScript is just a reading from that stopwatch. That's why comparing dates is easy: a bigger number is later, and subtracting two readings tells you how much time passed.
+
+</Analogy>
+
+## Creating dates
+
+```js
+const now = new Date();
+const launch = new Date('2026-03-01');        // from an ISO string (UTC midnight)
+const party = new Date(2026, 11, 31, 20, 0);  // year, month (0–11!), day, hours, minutes — local time
+
+now.getTime();     // e.g. 1767225600000 — milliseconds since 1970
+Date.now();        // the same number, without creating a Date
+```
+
+## Reading parts
+
+```js
+party.getFullYear();  // 2026
+party.getMonth();     // 11 → December (0-based!)
+party.getDate();      // 31 — the day of the month
+party.getDay();       // 0–6, Sunday = 0
+party.getHours();     // 20
+```
+
+## Comparing and doing maths
+
+```js
+const DAY = 24 * 60 * 60 * 1000;
+const daysLeft = Math.ceil((party - now) / DAY);   // subtracting dates gives ms
+
+if (now > launch) console.log('Launched!');
+```
+
+## Showing dates to people
+
+```js
+const d = new Date(2026, 2, 5);
+`${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`; // '05.03.2026'
+
+d.toLocaleDateString('en-GB');                       // '05/03/2026'
+d.toLocaleDateString('ru-RU', { dateStyle: 'long' }); // '5 марта 2026 г.'
+```
+
+`toLocaleDateString` formats a date in the user's language — usually the best choice for the interface.
+
+## JSON
+
+JSON (JavaScript Object Notation) is plain text that looks like JavaScript objects. Servers, APIs and localStorage all speak it.
+
+```js
+const order = { drink: 'latte', sizes: ['S', 'M'], paid: true };
+
+const text = JSON.stringify(order);   // '{"drink":"latte","sizes":["S","M"],"paid":true}'
+const back = JSON.parse(text);        // a new object with the same data
+
+JSON.stringify(order, null, 2);       // pretty-printed with 2-space indents
+```
+
+JSON rules: keys in double quotes, no functions, no `undefined`, no comments, no trailing commas.
+
+## Dates inside JSON
+
+```js
+const text = JSON.stringify({ at: new Date() });  // '{"at":"2026-01-02T09:30:00.000Z"}'
+const data = JSON.parse(text);
+data.at;                     // a string, not a Date!
+const at = new Date(data.at);  // turn it back
+```
+
+<Warning>JSON.parse throws a SyntaxError on broken text. Wrap it in try / catch when the text comes from outside (a server, a file, localStorage).</Warning>

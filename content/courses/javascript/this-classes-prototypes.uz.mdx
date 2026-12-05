@@ -1,0 +1,117 @@
+---
+title: "this, klasslar va prototiplar"
+summary: "Klass — obyektlar uchun chizma: konstruktor har birini sozlaydi, metodlar umumiy, extends va super esa boshqa klass ustiga qurish imkonini beradi. Metod ichida this — metod chaqirilgan obyekt, strelkali funksiyalar esa atrofdagi kodning this ini saqlaydi."
+takeaways:
+  - "class + constructor + metodlar; new ClassName() nusxa (instance) yaratadi."
+  - "extends ota klassdan meros oladi; voris konstruktorida avval super(...) ni chaqiring, ota metodidan foydalanish uchun esa super.method() ni."
+  - "this funksiya qanday chaqirilganiga bogʻliq. Strelkali funksiyalarning oʻz this i yoʻq, shuning uchun ular callback larda xavfsiz."
+tasks:
+  - title: "Ichimliklar klasslari oilasi"
+    prompt: "1) class Drink ni yozing: konstruktor name va price ni saqlaydi; describe() '<name> costs <price>' ni qaytaradi. 2) class Coffee extends Drink ni yozing: u shots ni ham saqlaydi, describe() esa ota matniga ' with <shots> shots' ni qoʻshib qaytaradi. 3) machine.start() har bir chashka uchun machine.brewed ga 1 qoʻshishi kerak, lekin brewed 0 boʻlib qolyapti — this machine ni koʻrsatishi uchun callback ni tuzating."
+    tests: ["new Drink('tea', 2).describe() — 'tea costs 2'", "Coffee Drink dan meros oladi va shots ni qoʻshadi", "machine.start() 3 chashkani sanaydi"]
+quiz:
+  - q: "Strelkali funksiyalar callback larda nega yordam beradi?"
+    options: ["Ular tezroq ishlaydi", "Ular atrofdagi this ni saqlaydi", "Ularni ikki marta chaqirib boʻlmaydi", "Ular yangi this yaratadi"]
+  - q: "Voris klass konstruktorida this dan oldin nima boʻlishi kerak?"
+    options: ["return", "super(...)", "new", "Hech narsa"]
+  - q: "const f = user.greet; f(); — greet ichida this nima?"
+    options: ["user", "user emas — u yoʻqoladi, chunki greet oldida user. siz chaqirildi", "f funksiyasi", "Har doim window"]
+    explain: "this chaqiruv bilan belgilanadi. user.greet() this ni user qiladi; yalangʻoch f() — yoʻq."
+cards:
+  - q: "Strelkali funksiyalar callback larda nega yordam beradi?"
+    a: "Ular atrofdagi this ni saqlaydi."
+  - q: "Prototip nima?"
+    a: "Nusxa metodlarni qidiradigan umumiy obyekt. Klass metodlari ClassName.prototype da turadi, shuning uchun barcha nusxalar bitta nusxadan foydalanadi."
+---
+
+Bir xil shakldagi koʻp obyekt kerak boʻlganda — foydalanuvchilar, mahsulotlar, oʻyindagi dushmanlar — har birini qoʻlda yozish tezda joningizga tegadi. **Klass** — chizma.
+
+<Analogy title="pechenye qolipi">
+
+Klass — pechenye qolipi; har bir pechenye — **nusxa**. `constructor` — qolipni xamirga bosish, shunda pechenye oʻz sepkisini oladi (`name`, `price`). Metodlar — pech yonidagi retsept kartochkasi: har biriga bittadan emas, barcha pechenyelar amal qiladigan bitta nusxa. Ana shu umumiy kartochka — **prototip**.
+
+</Analogy>
+
+## Klass
+
+```js
+class Drink {
+  constructor(name, price) {   // runs on `new`
+    this.name = name;          // this = the new object
+    this.price = price;
+  }
+
+  describe() {                 // a method, shared by every Drink
+    return `${this.name} costs ${this.price}`;
+  }
+}
+
+const tea = new Drink('tea', 2);
+tea.describe();                // 'tea costs 2'
+```
+
+## Meros: extends va super
+
+```js
+class Coffee extends Drink {
+  constructor(name, price, shots) {
+    super(name, price);        // run Drink's constructor first
+    this.shots = shots;
+  }
+
+  describe() {
+    return `${super.describe()} with ${this.shots} shots`;  // reuse the parent's version
+  }
+}
+
+const latte = new Coffee('latte', 4.5, 2);
+latte instanceof Drink;        // true
+```
+
+Yana foydali: `static` metodlar klassning oʻziga tegishli (`Drink.fromJSON(...)`), `#private` maydonlardan esa faqat klass ichida foydalanish mumkin:
+
+```js
+class Wallet {
+  #balance = 0;                // nobody outside can read or change this
+  deposit(amount) { this.#balance += amount; }
+  get balance() { return this.#balance; }
+}
+```
+
+## Prototiplar haqida qisqacha
+
+Klasslar — JavaScript ning eski tizimi, **prototiplar**ni yozishning qulayroq usuli. Har bir obyektda boshqa obyektga yashirin havola bor. Xususiyat obyektning oʻzida topilmasa, JavaScript shu havola boʻyicha boradi:
+
+```js
+Object.getPrototypeOf(tea) === Drink.prototype;   // true
+tea.hasOwnProperty('describe');                   // false — it lives on the prototype
+```
+
+Shuning uchun qancha nusxa yaratmang, metod bir marta saqlanadi.
+
+## this chaqiruvga bogʻliq
+
+```js
+const user = {
+  name: 'Aziza',
+  greet() { return 'Hi, ' + this.name; },
+};
+
+user.greet();          // 'Hi, Aziza' — called on user, so this = user
+const f = user.greet;
+f();                   // this is lost: no "user." in front of the call
+```
+
+Klassik tuzoq — metod ichidagi oddiy funksiya:
+
+```js
+const machine = {
+  brewed: 0,
+  start() {
+    [1, 2, 3].forEach(function () { this.brewed++; });  // this is NOT machine here
+    [1, 2, 3].forEach(() => { this.brewed++; });        // arrow: uses start()'s this ✔
+  },
+};
+```
+
+Strelkali funksiyalarning oʻz `this` i yoʻq, shuning uchun ular atrofdagisini oladi. Bu ularni metodlar ichidagi callback lar uchun toʻgʻri tanlov qiladi — metodlarning oʻzi uchun esa notoʻgʻri.

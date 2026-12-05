@@ -1,16 +1,160 @@
 ---
 title: async / await
-summary: await pauses inside an async function until a promise settles
-stub: true
-minutes: 6
-xp: 20
+summary: async functions let you write promise code that reads top to bottom. await pauses the function until a promise settles and gives you its value; errors are caught with ordinary try / catch.
+minutes: 12
+xp: 50
+takeaways:
+  - "await only works inside an async function (or at the top of a module)."
+  - An async function always returns a promise.
+  - "Wrap awaits in try { } catch (e) { } to handle rejected promises."
+tasks:
+  - id: profile
+    title: Load a profile
+    prompt: "getUser and getOrders are fake server calls that return promises. Write async loadProfile(id): await the user, then await their orders, and return { name, orderCount }. Write async safeLoad(id): return loadProfile(id)'s result, but if it fails, return 'Error: ' plus the error's message."
+    focus: js
+    js: |
+      // Fake server calls — don't change these
+      function getUser(id) {
+        return new Promise((resolve, reject) => setTimeout(() => {
+          if (id === 1) resolve({ id: 1, name: 'Aziza' });
+          else reject(new Error('User not found'));
+        }, 30));
+      }
+      function getOrders(userId) {
+        return new Promise((resolve) => setTimeout(() => resolve(['latte', 'tea', 'mocha']), 30));
+      }
+
+      async function loadProfile(id) {
+
+      }
+
+      async function safeLoad(id) {
+
+      }
+    solution:
+      js: |
+        // Fake server calls — don't change these
+        function getUser(id) {
+          return new Promise((resolve, reject) => setTimeout(() => {
+            if (id === 1) resolve({ id: 1, name: 'Aziza' });
+            else reject(new Error('User not found'));
+          }, 30));
+        }
+        function getOrders(userId) {
+          return new Promise((resolve) => setTimeout(() => resolve(['latte', 'tea', 'mocha']), 30));
+        }
+
+        async function loadProfile(id) {
+          const user = await getUser(id);
+          const orders = await getOrders(user.id);
+          return { name: user.name, orderCount: orders.length };
+        }
+
+        async function safeLoad(id) {
+          try {
+            return await loadProfile(id);
+          } catch (e) {
+            return 'Error: ' + e.message;
+          }
+        }
+    tests:
+      - name: loadProfile(1) resolves with { name, orderCount }
+        code: |
+          const p = await loadProfile(1);
+          return p && p.name === 'Aziza' && p.orderCount === 3
+      - name: loadProfile(2) rejects
+        code: |
+          try { await loadProfile(2); return false; } catch (e) { return e.message === 'User not found'; }
+      - name: "safeLoad(2) returns 'Error: User not found'"
+        code: |
+          return (await safeLoad(2)) === 'Error: User not found'
+      - name: safeLoad(1) returns the profile
+        code: |
+          const p = await safeLoad(1);
+          return p && p.name === 'Aziza'
+quiz:
+  - q: How do you catch an error with await?
+    options: ["With .then()", "Wrap it in try { } catch (e) { }", "await catches errors automatically", "With if (error)"]
+    answer: 1
+  - q: What does an async function return?
+    options: ["Whatever you return, unchanged", "Always a promise", "undefined", "A callback"]
+    answer: 1
+  - q: "Two independent requests: which is faster?"
+    options: ["await a(); await b();", "await Promise.all([a(), b()])", "They take the same time", "a().b()"]
+    answer: 1
+    explain: Awaiting one after the other waits for a to finish before b even starts. Promise.all starts both at once.
 cards:
   - q: How do you catch an error with await?
-    a: 'Wrap it in try { } catch (e) { }.'
+    a: "Wrap it in try { } catch (e) { }."
+  - q: How do you run two independent awaits in parallel?
+    a: "const [a, b] = await Promise.all([getA(), getB()]);"
 ---
-<Draft />
 
-## What you'll learn
+Promise chains work, but long `.then().then().catch()` chains get hard to read. `async` / `await` lets you write the same thing as if it were ordinary, top-to-bottom code.
 
-- await pauses inside an async function until a promise settles
-- try/catch for errors
+<Analogy title="waiting for a kettle">
+
+With `.then` you say: "When the kettle boils, then make tea, then pour it." With `await` you write the steps like a recipe: "boil the kettle — **wait** for it — make the tea — pour". Waiting doesn't freeze the whole kitchen, though: while this recipe is paused, JavaScript gets on with other jobs (clicks, animations) and comes back when the kettle clicks off.
+
+</Analogy>
+
+## The same code, two ways
+
+```js
+// with then
+function showOrders() {
+  return getUser(1)
+    .then((user) => getOrders(user.id))
+    .then((orders) => console.log(orders));
+}
+
+// with async / await
+async function showOrders() {
+  const user = await getUser(1);
+  const orders = await getOrders(user.id);
+  console.log(orders);
+}
+```
+
+- `async` before a function makes it return a promise and allows `await` inside.
+- `await somePromise` pauses *this function* until the promise settles, then gives you its value.
+
+## Errors: try / catch
+
+A rejected promise makes `await` throw, so you handle it like any other error:
+
+```js
+async function loadMenu() {
+  try {
+    const menu = await fetchMenu();
+    render(menu);
+  } catch (error) {
+    showMessage('Could not load the menu: ' + error.message);
+  } finally {
+    hideSpinner();
+  }
+}
+```
+
+## Don't wait in line when you don't have to
+
+```js
+// slow: b doesn't start until a is finished
+const a = await getUser(1);
+const b = await fetchMenu();
+
+// fast: both start at once
+const [user, menu] = await Promise.all([getUser(1), fetchMenu()]);
+```
+
+Only `await` one after the other when the second step needs the first one's result.
+
+## Calling an async function
+
+```js
+loadMenu();                           // starts it; you don't have to wait
+const profile = await loadProfile(1); // inside another async function
+loadProfile(1).then(console.log);     // or with then
+```
+
+<Warning>Forgetting `await` is a common bug: `const user = getUser(1)` gives you a pending promise, not the user. If you see `[object Promise]` or `undefined` where data should be, look for a missing await.</Warning>

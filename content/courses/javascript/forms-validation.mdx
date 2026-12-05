@@ -1,15 +1,151 @@
 ---
 title: Forms & validation
-summary: 'submit event, preventDefault, read values, validate, show errors'
-stub: true
-minutes: 6
-xp: 20
+summary: "Handle a form with JavaScript: listen for submit, call preventDefault, read the values, check them, and show clear error messages next to the fields — or a success message when everything is right."
+minutes: 14
+xp: 50
+takeaways:
+  - "Listen to the form's submit event (not the button's click) — it also fires when someone presses Enter."
+  - Trim values before checking them, and show each error next to its field.
+  - Client-side checks help the user; the server must still check everything again.
+tasks:
+  - id: signup
+    title: Validate a sign-up form
+    prompt: "On submit, stop the page reload and check the fields. The email (trimmed) must contain '@', otherwise show 'Enter a valid email' in #email-error. The password must be at least 8 characters, otherwise show 'At least 8 characters' in #password-error. Clear an error when its field is fine. When both are fine, show 'Welcome!' in #success (and clear it when there are errors)."
+    focus: js
+    html: |
+      <form id="signup" novalidate>
+        <label>Email <input id="email" type="email"></label>
+        <p class="error" id="email-error"></p>
+        <label>Password <input id="password" type="password"></label>
+        <p class="error" id="password-error"></p>
+        <button>Sign up</button>
+      </form>
+      <p id="success"></p>
+    css: |
+      label { display: block; margin-top: 8px; }
+      .error { color: #b03030; font-size: 13px; margin: 2px 0; min-height: 1em; }
+      #success { color: #2f6f57; font-weight: 700; }
+    js: |
+      const form = document.querySelector('#signup');
+
+      // listen for submit, prevent the reload, validate, show messages
+    solution:
+      js: |
+        const form = document.querySelector('#signup');
+        const emailError = document.querySelector('#email-error');
+        const passwordError = document.querySelector('#password-error');
+        const success = document.querySelector('#success');
+
+        form.addEventListener('submit', (event) => {
+          event.preventDefault();
+          const email = document.querySelector('#email').value.trim();
+          const password = document.querySelector('#password').value;
+
+          emailError.textContent = email.includes('@') ? '' : 'Enter a valid email';
+          passwordError.textContent = password.length >= 8 ? '' : 'At least 8 characters';
+
+          const ok = !emailError.textContent && !passwordError.textContent;
+          success.textContent = ok ? 'Welcome!' : '';
+        });
+    tests:
+      - name: An empty form shows both errors and no success
+        code: |
+          $('#email').value = ''; $('#password').value = '';
+          $('#signup').requestSubmit();
+          return $('#email-error').textContent === 'Enter a valid email' && $('#password-error').textContent === 'At least 8 characters' && $('#success').textContent === ''
+      - name: A short password only shows the password error
+        code: |
+          $('#email').value = 'ali@example.com'; $('#password').value = 'abc';
+          $('#signup').requestSubmit();
+          return $('#email-error').textContent === '' && $('#password-error').textContent === 'At least 8 characters'
+      - name: Valid input shows 'Welcome!' and no errors
+        code: |
+          $('#email').value = '  zara@example.com '; $('#password').value = 'longenough';
+          $('#signup').requestSubmit();
+          return $('#success').textContent === 'Welcome!' && $('#email-error').textContent === '' && $('#password-error').textContent === ''
+quiz:
+  - q: Why call preventDefault on submit?
+    options: ["To clear the form", "It stops the page reload so JS can handle it", "To validate the fields automatically", "To send the form faster"]
+    answer: 1
+  - q: Why listen to the form's submit event rather than the button's click?
+    options: ["Clicks don't work on buttons", "Submit also fires when the user presses Enter in a field", "Submit is faster", "There's no difference"]
+    answer: 1
+  - q: Your JavaScript validation passes. Can the server skip validating?
+    options: ["Yes, it's already checked", "No — anyone can bypass the browser and send data directly, so the server must check too", "Only for passwords", "Only on HTTPS"]
+    answer: 1
 cards:
   - q: Why call preventDefault on submit?
     a: Stops the page reload so JS can handle it.
+  - q: How do you read what's typed in an input?
+    a: "input.value — always a string. Trim it with .trim() before checking."
 ---
-<Draft />
 
-## What you'll learn
+Forms are where users give you information — sign-ups, searches, orders. Good forms catch mistakes **before** sending and explain clearly how to fix them.
 
-- submit event, preventDefault, read values, validate, show errors
+<Analogy title="a friendly receptionist">
+
+A receptionist checks your paperwork before sending it upstairs: "You've left the phone number blank, and this date is in the wrong format." That saves a trip and some frustration. Client-side validation is that receptionist. But the office upstairs (the server) checks the papers again anyway — because someone could always walk past the front desk.
+
+</Analogy>
+
+## 1. Catch the submit
+
+```js
+const form = document.querySelector('#signup');
+
+form.addEventListener('submit', (event) => {
+  event.preventDefault();      // stop the reload
+  // …validate here
+});
+```
+
+Listen on the **form**, not the button: `submit` also fires when the user presses Enter.
+
+## 2. Read the values
+
+```js
+const email = document.querySelector('#email').value.trim();
+const password = document.querySelector('#password').value;
+const agreed = document.querySelector('#terms').checked;   // checkboxes
+const size = document.querySelector('#size').value;        // selects
+
+const data = Object.fromEntries(new FormData(form));       // every named field at once
+```
+
+Values are **always strings** — convert numbers with `Number()`.
+
+## 3. Check and show errors
+
+```js
+const errors = {};
+if (!email.includes('@')) errors.email = 'Enter a valid email';
+if (password.length < 8)  errors.password = 'At least 8 characters';
+
+document.querySelector('#email-error').textContent = errors.email ?? '';
+document.querySelector('#password-error').textContent = errors.password ?? '';
+
+if (Object.keys(errors).length === 0) {
+  // all good — send the data (you'll learn fetch soon)
+}
+```
+
+Good error messages:
+
+- appear **next to the field** they're about,
+- say **how to fix** it ("At least 8 characters"), not just "Invalid",
+- disappear as soon as the field is correct.
+
+## Built-in HTML validation
+
+HTML already has `required`, `type="email"`, `minlength`, `pattern`. The browser checks them and shows its own bubbles. Add `novalidate` to the form when you show your own messages with JavaScript, as in the task, so the two don't fight.
+
+<Warning>Never trust the browser alone. Anyone can open DevTools, remove your checks and send anything. The server must validate every field again.</Warning>
+
+## Accessibility touches
+
+```html
+<input id="email" aria-describedby="email-error" aria-invalid="true">
+<p id="email-error">Enter a valid email</p>
+```
+
+`aria-describedby` makes screen readers read the error with the field, and `aria-invalid` marks it as wrong.

@@ -1,0 +1,117 @@
+---
+title: "this, классы и прототипы"
+summary: "Класс — это чертёж для объектов: конструктор настраивает каждый из них, методы общие, а extends и super позволяют строить на основе другого класса. Внутри метода this — объект, у которого вызвали метод, а стрелочные функции сохраняют this окружающего кода."
+takeaways:
+  - "class + constructor + методы; new ClassName() создаёт экземпляр."
+  - "extends наследует от родительского класса; в конструкторе потомка сначала вызовите super(...), а super.method() позволяет переиспользовать метод родителя."
+  - "this зависит от того, как вызвана функция. У стрелочных функций нет своего this, поэтому они безопасны в колбэках."
+tasks:
+  - title: "Семейство классов напитков"
+    prompt: "1) Напишите class Drink: конструктор сохраняет name и price; describe() возвращает '<name> costs <price>'. 2) Напишите class Coffee extends Drink: он также сохраняет shots, а describe() возвращает текст родителя плюс ' with <shots> shots'. 3) machine.start() должен прибавлять 1 к machine.brewed за каждую чашку, но brewed остаётся 0 — исправьте колбэк, чтобы this указывал на machine."
+    tests: ["new Drink('tea', 2).describe() — это 'tea costs 2'", "Coffee наследует Drink и добавляет shots", "machine.start() насчитывает 3 чашки"]
+quiz:
+  - q: "Чем стрелочные функции помогают в колбэках?"
+    options: ["Они быстрее работают", "Они сохраняют окружающий this", "Их нельзя вызвать дважды", "Они создают новый this"]
+  - q: "Что должно стоять в конструкторе потомка до использования this?"
+    options: ["return", "super(...)", "new", "Ничего"]
+  - q: "const f = user.greet; f(); — чему равен this внутри greet?"
+    options: ["user", "Не user — он потерян, потому что greet вызвали без user. впереди", "Функции f", "Всегда window"]
+    explain: "this определяется вызовом. user.greet() делает this равным user; голый f() — нет."
+cards:
+  - q: "Чем стрелочные функции помогают в колбэках?"
+    a: "Они сохраняют окружающий this."
+  - q: "Что такое прототип?"
+    a: "Общий объект, в котором экземпляр ищет методы. Методы класса лежат в ClassName.prototype, поэтому у всех экземпляров одна их копия."
+---
+
+Когда нужно много объектов одной формы — пользователи, товары, враги в игре, — писать каждый вручную быстро надоедает. **Класс** — это чертёж.
+
+<Analogy title="форма для печенья">
+
+Класс — форма для печенья; каждое печенье — **экземпляр**. `constructor` — момент, когда форму вдавливают в тесто и печенье получает свою посыпку (`name`, `price`). Методы — карточка с рецептом у духовки: одна копия, по которой работает каждое печенье, а не по одной на каждое. Эта общая карточка и есть **прототип**.
+
+</Analogy>
+
+## Класс
+
+```js
+class Drink {
+  constructor(name, price) {   // runs on `new`
+    this.name = name;          // this = the new object
+    this.price = price;
+  }
+
+  describe() {                 // a method, shared by every Drink
+    return `${this.name} costs ${this.price}`;
+  }
+}
+
+const tea = new Drink('tea', 2);
+tea.describe();                // 'tea costs 2'
+```
+
+## Наследование: extends и super
+
+```js
+class Coffee extends Drink {
+  constructor(name, price, shots) {
+    super(name, price);        // run Drink's constructor first
+    this.shots = shots;
+  }
+
+  describe() {
+    return `${super.describe()} with ${this.shots} shots`;  // reuse the parent's version
+  }
+}
+
+const latte = new Coffee('latte', 4.5, 2);
+latte instanceof Drink;        // true
+```
+
+Ещё пригодится: `static`-методы принадлежат самому классу (`Drink.fromJSON(...)`), а поля `#private` можно использовать только внутри класса:
+
+```js
+class Wallet {
+  #balance = 0;                // nobody outside can read or change this
+  deposit(amount) { this.#balance += amount; }
+  get balance() { return this.#balance; }
+}
+```
+
+## Коротко о прототипах
+
+Классы — более удобная запись старой системы JavaScript: **прототипов**. У каждого объекта есть скрытая ссылка на другой объект. Если свойство не найдено в самом объекте, JavaScript идёт по этой ссылке:
+
+```js
+Object.getPrototypeOf(tea) === Drink.prototype;   // true
+tea.hasOwnProperty('describe');                   // false — it lives on the prototype
+```
+
+Поэтому метод хранится один раз, сколько бы экземпляров вы ни создали.
+
+## this зависит от вызова
+
+```js
+const user = {
+  name: 'Aziza',
+  greet() { return 'Hi, ' + this.name; },
+};
+
+user.greet();          // 'Hi, Aziza' — called on user, so this = user
+const f = user.greet;
+f();                   // this is lost: no "user." in front of the call
+```
+
+Классическая ловушка — обычная функция внутри метода:
+
+```js
+const machine = {
+  brewed: 0,
+  start() {
+    [1, 2, 3].forEach(function () { this.brewed++; });  // this is NOT machine here
+    [1, 2, 3].forEach(() => { this.brewed++; });        // arrow: uses start()'s this ✔
+  },
+};
+```
+
+У стрелочных функций нет своего `this`, поэтому они берут тот, что вокруг. Это делает их правильным выбором для колбэков внутри методов — и неправильным для самих методов.

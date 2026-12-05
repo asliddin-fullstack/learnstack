@@ -1,0 +1,94 @@
+---
+title: "async / await"
+summary: "Асинхронные функции позволяют писать код с промисами так, что он читается сверху вниз. await приостанавливает функцию, пока промис не завершится, и отдаёт его значение; ошибки ловятся обычным try / catch."
+takeaways:
+  - "await работает только внутри async-функции (или на верхнем уровне модуля)."
+  - "async-функция всегда возвращает промис."
+  - "Оборачивайте await в try { } catch (e) { }, чтобы обработать отклонённые промисы."
+tasks:
+  - title: "Загрузите профиль"
+    prompt: "getUser и getOrders — ненастоящие запросы к серверу, они возвращают промисы. Напишите async loadProfile(id): дождитесь пользователя, затем его заказов и верните { name, orderCount }. Напишите async safeLoad(id): верните результат loadProfile(id), а если он упал — 'Error: ' плюс текст ошибки."
+    tests: ["loadProfile(1) выполняется с { name, orderCount }", "loadProfile(2) отклоняется", "safeLoad(2) возвращает 'Error: User not found'", "safeLoad(1) возвращает профиль"]
+quiz:
+  - q: "Как поймать ошибку при await?"
+    options: ["Через .then()", "Обернуть в try { } catch (e) { }", "await ловит ошибки сам", "Через if (error)"]
+  - q: "Что возвращает async-функция?"
+    options: ["То, что вы вернули, без изменений", "Всегда промис", "undefined", "Колбэк"]
+  - q: "Два независимых запроса: что быстрее?"
+    options: ["await a(); await b();", "await Promise.all([a(), b()])", "Одинаково", "a().b()"]
+    explain: "При await подряд b даже не начнётся, пока не закончится a. Promise.all запускает оба сразу."
+cards:
+  - q: "Как поймать ошибку при await?"
+    a: "Обернуть в try { } catch (e) { }."
+  - q: "Как выполнить два независимых await параллельно?"
+    a: "const [a, b] = await Promise.all([getA(), getB()]);"
+---
+
+Цепочки промисов работают, но длинные `.then().then().catch()` трудно читать. `async` / `await` позволяет записать то же самое как обычный код сверху вниз.
+
+<Analogy title="ждём чайник">
+
+С `.then` вы говорите: «Когда чайник закипит, тогда завари чай, тогда разлей». С `await` вы пишете шаги как рецепт: «вскипяти чайник — **подожди** — завари чай — разлей». При этом ожидание не замораживает всю кухню: пока этот рецепт на паузе, JavaScript занимается другими делами (клики, анимации) и возвращается, когда чайник щёлкнет.
+
+</Analogy>
+
+## Один и тот же код двумя способами
+
+```js
+// with then
+function showOrders() {
+  return getUser(1)
+    .then((user) => getOrders(user.id))
+    .then((orders) => console.log(orders));
+}
+
+// with async / await
+async function showOrders() {
+  const user = await getUser(1);
+  const orders = await getOrders(user.id);
+  console.log(orders);
+}
+```
+
+- `async` перед функцией заставляет её возвращать промис и разрешает `await` внутри.
+- `await somePromise` приостанавливает *эту функцию*, пока промис не завершится, и отдаёт его значение.
+
+## Ошибки: try / catch
+
+Отклонённый промис заставляет `await` выбросить ошибку, поэтому обрабатывайте её как любую другую:
+
+```js
+async function loadMenu() {
+  try {
+    const menu = await fetchMenu();
+    render(menu);
+  } catch (error) {
+    showMessage('Could not load the menu: ' + error.message);
+  } finally {
+    hideSpinner();
+  }
+}
+```
+
+## Не стойте в очереди без нужды
+
+```js
+// slow: b doesn't start until a is finished
+const a = await getUser(1);
+const b = await fetchMenu();
+
+// fast: both start at once
+const [user, menu] = await Promise.all([getUser(1), fetchMenu()]);
+```
+
+Пишите `await` подряд, только когда второму шагу нужен результат первого.
+
+## Вызов async-функции
+
+```js
+loadMenu();                           // starts it; you don't have to wait
+const profile = await loadProfile(1); // inside another async function
+loadProfile(1).then(console.log);     // or with then
+```
+
+<Warning>Забытый `await` — частая ошибка: `const user = getUser(1)` даст вам промис в ожидании, а не пользователя. Если там, где должны быть данные, вы видите `[object Promise]` или `undefined`, ищите пропущенный await.</Warning>

@@ -1,0 +1,90 @@
+---
+title: "Fetch"
+summary: "fetch(url) запрашивает данные у сервера и возвращает промис ответа. Проверяйте response.ok, читайте тело через response.json() и отправляйте JSON с методом, заголовками и телом."
+takeaways:
+  - "fetch отклоняется только при сбое сети — 404 или 500 всё равно выполняются, поэтому всегда проверяйте response.ok."
+  - "response.json() — тоже промис: дождитесь его через await."
+  - "Чтобы отправить JSON: method 'POST', заголовок Content-Type: application/json и body: JSON.stringify(data)."
+tasks:
+  - title: "Поговорите с кофейным API"
+    prompt: "Напишите async loadMenu(url): запросите url; если ответ не ok, выбросьте new Error('HTTP ' + status); иначе верните разобранный JSON. Напишите async postOrder(url, order): отправьте заказ как JSON методом POST с заголовком Content-Type: application/json и верните разобранный JSON-ответ. (Проверки подменяют fetch ненастоящим сервером, так что настоящая сеть не используется.)"
+    tests: ["loadMenu возвращает разобранный JSON", "loadMenu выбрасывает 'HTTP 404', когда ответ не ok", "postOrder отправляет JSON методом POST с нужным заголовком"]
+quiz:
+  - q: "Отклоняется ли fetch при 404?"
+    options: ["Да, всегда", "Нет — промис выполняется; проверяйте response.ok", "Только для POST-запросов", "Только в старых браузерах"]
+  - q: "Что возвращает response.json()?"
+    options: ["Строку", "Промис разобранных данных", "Сырые байты", "Код статуса"]
+  - q: "Что нужно, чтобы отправить JSON?"
+    options: ["Только body: data", "method, заголовок Content-Type: application/json и body: JSON.stringify(data)", "Элемент form", "XMLHttpRequest"]
+cards:
+  - q: "Отклоняется ли fetch при 404?"
+    a: "Нет: проверяйте response.ok."
+  - q: "Как отправить JSON через fetch?"
+    a: "fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })"
+---
+
+Большинство приложений получают данные с сервера: меню, заказы пользователя, погоду. `fetch` — встроенный в браузер способ их запросить.
+
+<Analogy title="заказ по почте">
+
+`fetch` — это письмо в магазин. Трек-номер вы получаете сразу (промис). Когда приходит ответ, сначала посмотрите на конверт — **статус** (200 OK, 404 не найдено, 500 ошибка сервера). Только потом вскрывайте и читайте содержимое (`response.json()`). Письмо «извините, такого нет» — всё равно доставленное письмо: fetch падает, только если почта вообще не дошла (нет сети).
+
+</Analogy>
+
+## Получение данных
+
+```js
+async function loadMenu() {
+  const response = await fetch('https://api.example.com/menu');
+  if (!response.ok) {
+    throw new Error('HTTP ' + response.status);
+  }
+  const menu = await response.json();   // the body, parsed from JSON
+  return menu;
+}
+```
+
+Два await: один — дождаться ответа, второй — прочитать его тело.
+
+`response` даёт вам:
+
+- `response.ok` — true для статусов 200–299
+- `response.status` — 200, 404, 500…
+- `response.json()`, `response.text()` — прочитать тело (каждый возвращает промис)
+
+## Отправка данных
+
+```js
+const response = await fetch('/api/orders', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ drink: 'latte', qty: 1 }),
+});
+const saved = await response.json();
+```
+
+Заголовок говорит серверу: «это тело — JSON». `JSON.stringify` превращает объект в такой текст. Другие методы: `PUT`/`PATCH` — обновить, `DELETE` — удалить.
+
+## Показываем на странице
+
+```js
+const status = document.querySelector('#status');
+status.textContent = 'Loading…';
+try {
+  const menu = await loadMenu();
+  list.replaceChildren(...menu.map((drink) => {
+    const li = document.createElement('li');
+    li.textContent = drink;
+    return li;
+  }));
+  status.textContent = '';
+} catch (error) {
+  status.textContent = 'Could not load the menu. Try again.';
+}
+```
+
+Всегда предусматривайте три состояния: **загрузка**, **успех**, **ошибка**.
+
+<Note>CORS: страница может читать ответы с другого домена, только если тот сервер это разрешает. Если видите ошибку «blocked by CORS policy», исправлять нужно на сервере, а не в вызове fetch.</Note>
+
+<Warning>Никогда не кладите секретные API-ключи в браузерный JavaScript — их может прочитать кто угодно в DevTools. Обращайтесь к своему серверу, и пусть ключ хранится у него.</Warning>

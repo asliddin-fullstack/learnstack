@@ -1,17 +1,144 @@
 ---
 title: Promises
-summary: pending → fulfilled / rejected
-stub: true
-minutes: 6
-xp: 20
+summary: A promise stands for a result that isn't ready yet. It starts pending, then becomes fulfilled with a value or rejected with an error. then, catch and finally react to it, and Promise.all waits for several at once.
+minutes: 14
+xp: 50
+takeaways:
+  - "A promise is pending → fulfilled (with a value) or rejected (with an error) — and it settles only once."
+  - ".then handles the value, .catch handles errors, .finally runs either way."
+  - Promise.all waits for every promise, and rejects as soon as one of them rejects.
+tasks:
+  - id: brew
+    title: A promise-based coffee machine
+    prompt: "Write wait(ms): a promise that resolves after ms milliseconds (use setTimeout). Write brew(drink): after wait(50), resolve with '<drink> is ready' if the drink is on the menu, or reject with new Error('Unknown drink'). Write brewAll(drinks): brew them all at once with Promise.all."
+    focus: js
+    js: |
+      const menu = ['latte', 'tea', 'mocha'];
+
+      function wait(ms) {
+
+      }
+
+      function brew(drink) {
+
+      }
+
+      function brewAll(drinks) {
+
+      }
+    solution:
+      js: |
+        const menu = ['latte', 'tea', 'mocha'];
+
+        function wait(ms) {
+          return new Promise((resolve) => setTimeout(resolve, ms));
+        }
+
+        function brew(drink) {
+          return wait(50).then(() => {
+            if (!menu.includes(drink)) throw new Error('Unknown drink');
+            return `${drink} is ready`;
+          });
+        }
+
+        function brewAll(drinks) {
+          return Promise.all(drinks.map(brew));
+        }
+    tests:
+      - name: wait(100) returns a promise that takes about 100ms
+        code: |
+          const start = Date.now();
+          const p = wait(100);
+          if (!(p instanceof Promise)) return false;
+          await p;
+          return Date.now() - start >= 90
+      - name: brew('tea') resolves with 'tea is ready'
+        code: |
+          return (await brew('tea')) === 'tea is ready'
+      - name: brew('cola') rejects with 'Unknown drink'
+        code: |
+          try { await brew('cola'); return false; } catch (e) { return e instanceof Error && e.message === 'Unknown drink'; }
+      - name: brewAll brews several drinks in parallel
+        code: |
+          const start = Date.now();
+          const result = await brewAll(['latte', 'tea', 'mocha']);
+          return JSON.stringify(result) === JSON.stringify(['latte is ready', 'tea is ready', 'mocha is ready']) && Date.now() - start < 140
+quiz:
+  - q: What does Promise.all do?
+    options: ["Runs promises one after another", "Waits for all promises; rejects if any rejects", "Returns the fastest promise", "Cancels the other promises"]
+    answer: 1
+  - q: "What are the three states of a promise?"
+    options: ["start, middle, end", "pending, fulfilled, rejected", "waiting, running, done", "open, closed, error"]
+    answer: 1
+  - q: "In p.then(a).catch(b).finally(c), when does c run?"
+    options: ["Only on success", "Only on error", "Always, after the promise settles", "Never"]
+    answer: 2
 cards:
   - q: What does Promise.all do?
     a: Waits for all promises; rejects if any rejects.
+  - q: How do you create a promise that resolves after 1 second?
+    a: "new Promise((resolve) => setTimeout(resolve, 1000))"
 ---
-<Draft />
 
-## What you'll learn
+Some work takes time: loading data from a server, reading a file, waiting for a timer. JavaScript doesn't stop and wait — it carries on, and gives you a **promise** for the result.
 
-- pending → fulfilled / rejected
-- then, catch, finally
-- Promise.all
+<Analogy title="a restaurant buzzer">
+
+You order at the counter and get a buzzer instead of your food. The buzzer is a **promise**: right now it's *pending*. Later it either buzzes because your meal is ready (*fulfilled*, with the food as the value), or the cashier tells you they've run out (*rejected*, with a reason). Meanwhile you're free to find a table — nothing is blocked.
+
+</Analogy>
+
+## Using a promise
+
+```js
+fetchMenu()                                // returns a promise
+  .then((menu) => console.log(menu))       // runs when it's fulfilled
+  .catch((error) => console.error(error))  // runs if it's rejected
+  .finally(() => hideSpinner());           // runs either way
+```
+
+## Chaining
+
+Whatever a `.then` returns is passed to the next one. If it returns a promise, the chain waits for it:
+
+```js
+getUser(1)
+  .then((user) => getOrders(user.id))      // returns another promise
+  .then((orders) => console.log(orders.length))
+  .catch((error) => console.error('Something failed:', error.message));
+```
+
+One `.catch` at the end catches an error from any step above it.
+
+## Creating a promise
+
+You'll mostly *use* promises that other code gives you, but you can make one:
+
+```js
+function wait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function checkStock(item) {
+  return new Promise((resolve, reject) => {
+    if (item === 'latte') resolve(12);
+    else reject(new Error('Out of stock'));
+  });
+}
+
+wait(1000).then(() => console.log('One second later'));
+```
+
+## Several at once
+
+```js
+Promise.all([getUser(1), fetchMenu()])        // both run in parallel
+  .then(([user, menu]) => console.log(user.name, menu.length));
+```
+
+- `Promise.all` — waits for all of them; fails fast if any fails.
+- `Promise.allSettled` — waits for all and reports each one's result, success or failure.
+- `Promise.race` — settles as soon as the first one does (handy for timeouts).
+- `Promise.any` — the first one that *succeeds*.
+
+<Note>A promise settles only once. Calling resolve after reject (or twice) is ignored.</Note>

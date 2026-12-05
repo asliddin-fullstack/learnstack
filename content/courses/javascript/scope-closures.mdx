@@ -1,16 +1,159 @@
 ---
 title: Scope & closures
-summary: Block scope
-stub: true
-minutes: 6
-xp: 20
+summary: "Scope decides where a variable can be seen: let and const live inside their { } block, and inner functions can see outer variables. A closure is a function that keeps access to those outer variables even after the outer function has finished — the basis of private state."
+minutes: 14
+xp: 50
+takeaways:
+  - "let and const are block-scoped: they exist only inside the nearest { }. var ignores blocks — avoid it."
+  - "A function can read variables from where it was written (lexical scope), not from where it's called."
+  - "A closure keeps its outer variables alive, so each call of a factory gets its own private copy."
+tasks:
+  - id: closures
+    title: Private counters
+    prompt: "1) makeCounter(): return an object with increment(), decrement() and value() that share a private count starting at 0 — no global variables, and each counter is independent. 2) once(fn): return a function that calls fn the first time only, and then always returns that first result. 3) makeMultipliers() has a bug: all three functions multiply by 4. Fix it so they multiply by 1, 2 and 3."
+    focus: js
+    js: |
+      function makeCounter() {
+
+      }
+
+      function once(fn) {
+
+      }
+
+      function makeMultipliers() {
+        const result = [];
+        for (var i = 1; i <= 3; i++) {
+          result.push((x) => x * i);
+        }
+        return result;
+      }
+    solution:
+      js: |
+        function makeCounter() {
+          let count = 0;
+          return {
+            increment: () => ++count,
+            decrement: () => --count,
+            value: () => count,
+          };
+        }
+
+        function once(fn) {
+          let done = false;
+          let result;
+          return (...args) => {
+            if (!done) {
+              result = fn(...args);
+              done = true;
+            }
+            return result;
+          };
+        }
+
+        function makeMultipliers() {
+          const result = [];
+          for (let i = 1; i <= 3; i++) {
+            result.push((x) => x * i);
+          }
+          return result;
+        }
+    tests:
+      - name: Two counters keep separate, private counts
+        code: |
+          const a = makeCounter(), b = makeCounter();
+          a.increment(); a.increment(); a.increment(); a.decrement();
+          b.increment();
+          return a.value() === 2 && b.value() === 1 && typeof count === 'undefined'
+      - name: once(fn) runs fn only the first time
+        code: |
+          let calls = 0;
+          const init = once((n) => { calls++; return n * 10; });
+          return init(1) === 10 && init(5) === 10 && calls === 1
+      - name: makeMultipliers multiplies by 1, 2 and 3
+        code: |
+          const [one, two, three] = makeMultipliers();
+          return one(10) === 10 && two(10) === 20 && three(10) === 30
+quiz:
+  - q: Give a use of closures.
+    options: ["Making loops faster", "Private state, e.g. a counter factory", "Declaring global variables", "Importing modules"]
+    answer: 1
+  - q: "if (true) { let x = 1; }  console.log(x); — what happens?"
+    options: ["Logs 1", "ReferenceError: x is not defined", "Logs undefined", "Logs null"]
+    answer: 1
+    explain: let is block-scoped, so x doesn't exist outside the { }.
+  - q: Which variables can a function read?
+    options: ["Only its own", "Its own, plus those of the places it was written inside (outer scopes)", "Only global ones", "Those of whoever calls it"]
+    answer: 1
 cards:
   - q: Give a use of closures.
-    a: 'Private state, e.g. a counter factory.'
+    a: "Private state, e.g. a counter factory."
+  - q: What is a closure?
+    a: A function together with the outer variables it remembers, which stay alive after the outer function has returned.
 ---
-<Draft />
 
-## What you'll learn
+Two questions sit behind many confusing bugs: *where can this variable be seen?* (scope) and *why does this function still remember that value?* (closures).
 
-- Block scope
-- a closure keeps access to outer variables after the outer function returns
+<Analogy title="a backpack">
+
+When a function is created inside another function, it packs a **backpack** with the outer variables it uses. Wherever the inner function goes later — returned, passed around, called a week later — it carries the backpack and can still open it. Nobody else can reach into that backpack: that's how closures give you private data.
+
+</Analogy>
+
+## Scope: where a variable lives
+
+```js
+const site = 'Brewly';            // global: visible everywhere
+
+function greet() {
+  const message = 'Hello';        // function scope: only inside greet
+  if (true) {
+    const extra = '!';            // block scope: only inside these { }
+    console.log(message + extra); // fine — inner blocks see outer ones
+  }
+  console.log(extra);             // ReferenceError
+}
+```
+
+Inner scopes can see outward; outer scopes can't see inward.
+
+<Warning>var ignores blocks (it's scoped to the whole function), and it can be used before its line, with the value undefined. That leads to strange bugs, so use let and const.</Warning>
+
+## Closures
+
+```js
+function makeCounter() {
+  let count = 0;                  // private: nothing outside can touch it
+  return function () {
+    count++;
+    return count;
+  };
+}
+
+const next = makeCounter();
+next();   // 1
+next();   // 2 — count survived after makeCounter() finished
+
+const other = makeCounter();
+other();  // 1 — a separate backpack
+```
+
+Where closures appear every day:
+
+- **event handlers** that remember data from when they were created,
+- **factories** like `makeCounter`,
+- `once`, `debounce` and other helpers that wrap a function.
+
+## The classic loop bug
+
+```js
+for (var i = 1; i <= 3; i++) {
+  setTimeout(() => console.log(i), 100);   // 4, 4, 4 — one shared i
+}
+
+for (let i = 1; i <= 3; i++) {
+  setTimeout(() => console.log(i), 100);   // 1, 2, 3 — a new i each time round
+}
+```
+
+With `let`, each loop iteration gets its own `i`, so each function's backpack holds a different value.

@@ -1,17 +1,125 @@
 ---
 title: Event loop
-summary: Call stack
-stub: true
-minutes: 6
-xp: 20
+summary: "JavaScript runs one thing at a time on a single call stack. Waiting work (timers, clicks, network replies) goes into queues, and the event loop takes the next job when the stack is empty. Promise callbacks (microtasks) always run before the next timer or event (macrotask)."
+minutes: 14
+xp: 60
+takeaways:
+  - "One call stack: while your code runs, nothing else can — not clicks, not timers, not repaints."
+  - "After each task, the loop empties the whole microtask queue (promise callbacks, queueMicrotask), then takes the next macrotask (setTimeout, events)."
+  - "setTimeout(fn, 0) means 'as soon as possible after the current work and all microtasks', not 'now'."
+tasks:
+  - id: order
+    title: Predict and control the order
+    prompt: "1) Read the snippet in the comment and set prediction to the letters in the order they're logged. 2) Write yieldToBrowser(): return a promise that resolves in a new macrotask (with setTimeout 0), so that promise callbacks already waiting run first."
+    focus: js
+    js: |
+      // What order does this log?
+      //
+      // console.log('A');
+      // setTimeout(() => console.log('B'), 0);
+      // Promise.resolve().then(() => console.log('C'));
+      // queueMicrotask(() => console.log('D'));
+      // console.log('E');
+
+      const prediction = ['A', 'B', 'C', 'D', 'E'];
+
+      function yieldToBrowser() {
+
+      }
+    solution:
+      js: |
+        const prediction = ['A', 'E', 'C', 'D', 'B'];
+
+        function yieldToBrowser() {
+          return new Promise((resolve) => setTimeout(resolve, 0));
+        }
+    tests:
+      - name: The prediction is right
+        code: |
+          return Array.isArray(prediction) && prediction.join('') === 'AECDB'
+      - name: yieldToBrowser resolves after waiting microtasks, before later timers
+        code: |
+          const order = [];
+          const p = yieldToBrowser();
+          if (!(p instanceof Promise)) return false;
+          p.then(() => order.push('yield'));
+          Promise.resolve().then(() => order.push('micro'));
+          setTimeout(() => order.push('timeout'), 0);
+          await new Promise((r) => setTimeout(r, 30));
+          return order.join() === 'micro,yield,timeout'
+quiz:
+  - q: "Order: setTimeout 0 vs Promise.then?"
+    options: ["setTimeout runs first", "Promise.then runs first (microtask)", "They run at the same time", "It's random"]
+    answer: 1
+  - q: "A click handler runs a loop that takes 3 seconds. What happens?"
+    options: ["The browser runs it in the background", "The page freezes for 3 seconds — no clicks, no repaints", "Only animations keep running", "The loop is skipped"]
+    answer: 1
+  - q: What is the call stack?
+    options: ["A list of finished functions", "The list of functions currently running, the latest on top", "The queue of timers", "Where promises are stored"]
+    answer: 1
 cards:
-  - q: 'Order: setTimeout 0 vs Promise.then?'
-    a: Promise.then runs first (microtask).
+  - q: "Order: setTimeout 0 vs Promise.then?"
+    a: "Promise.then runs first (microtask)."
+  - q: What does the event loop do?
+    a: When the call stack is empty, it runs all microtasks, then takes the next macrotask (timer, event) from its queue — and repeats.
 ---
-<Draft />
 
-## What you'll learn
+How can JavaScript wait for a server, a timer and three clicks at once, when it can only do one thing at a time? The answer is the **event loop** — and once you see it, async code stops feeling like magic.
 
-- Call stack
-- microtasks (promises) run before macrotasks (setTimeout)
-- --
+<Analogy title="a chef with one pair of hands">
+
+A chef can only chop one thing at a time (the **call stack**). Orders that come in while they're busy are clipped to a rail (the **task queue**: timers, clicks, network replies). There's also a sticky note on the chef's sleeve (the **microtask queue**: promise callbacks). Each time they finish a dish, the chef first deals with every sticky note, then takes the next order from the rail. A chef who spends ten minutes on one dish leaves every other order waiting — that's a frozen page.
+
+</Analogy>
+
+## The call stack
+
+```js
+function a() { b(); }
+function b() { console.log('in b'); }
+a();
+```
+
+The stack grows: `a` → `a, b` → `a, b, console.log` → then unwinds. While anything is on the stack, nothing else runs.
+
+## Queues
+
+- **Macrotasks** (the "task queue"): `setTimeout`, `setInterval`, events like clicks, network callbacks.
+- **Microtasks**: `.then` / `.catch` / `.finally` callbacks, code after an `await`, `queueMicrotask`.
+
+The loop, simplified:
+
+1. Run the current task until the stack is empty.
+2. Run **all** microtasks, including ones added along the way.
+3. Let the browser repaint if it needs to.
+4. Take the next macrotask and go back to 1.
+
+## Predict the order
+
+```js
+console.log('1');
+setTimeout(() => console.log('timeout'), 0);
+Promise.resolve().then(() => console.log('promise'));
+console.log('2');
+
+// 1, 2, promise, timeout
+```
+
+Synchronous code first, then microtasks, then the timer — even with a delay of 0.
+
+## Why it matters
+
+```js
+button.addEventListener('click', () => {
+  const end = Date.now() + 3000;
+  while (Date.now() < end) {}     // blocks the stack: the page freezes for 3 s
+});
+```
+
+Long work blocks everything. Ways out:
+
+- split it into chunks and give the browser a turn in between (`await new Promise((r) => setTimeout(r, 0))`),
+- move heavy calculations to a **Web Worker**, which has its own thread,
+- for animations, use `requestAnimationFrame`, which runs just before the next repaint.
+
+<Note>await doesn't block the stack: the async function is paused and its rest becomes a microtask, so the rest of the page keeps working.</Note>
