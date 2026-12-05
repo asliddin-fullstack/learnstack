@@ -64,6 +64,14 @@ A task test is the body of a function that runs inside the preview iframe. It ge
 
 After editing: `npm run check:content`, then `npm run verify:tasks`. Restart the API, because it loads content once at startup.
 
+## Languages (English, Russian, Uzbek)
+
+- **URLs:** English pages keep their URLs (`/learn/...`). Russian and Uzbek are under `/ru/...` and `/uz/...`. All pages live in `web/src/app/[lang]/`, and `next.config.ts` maps unprefixed URLs to `/en`.
+- **Interface text:** `web/src/i18n/{en,ru,uz}.ts`. `ru` and `uz` are typed against `en`, so a missing key is a type error.
+- **Lesson translations:** `content/courses/<course>/<lesson>.ru.mdx` and `.uz.mdx`. They hold text only: `title`, `summary`, `takeaways`, the body, `quiz` (`q`, `options`, `explain`), `tasks` (`title`, `prompt`, `tests` as a list of test names) and `cards` (`q`, `a`). Items are matched to the English lesson by position. Code, tests and answer keys always come from the English file. A lesson without a translation shows the English text with a notice.
+- **Navigation titles:** `content/i18n/{ru,uz}.json` translates course and lesson titles, so menus are localized before a lesson body is.
+- `npm run check:content` checks that each translation has the same shape as its English lesson and reports how much is translated.
+
 ## Deploy
 
 | Part | Where | Notes |

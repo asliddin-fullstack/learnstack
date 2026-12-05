@@ -1,17 +1,19 @@
 'use client';
+import { useI18n } from '@/i18n/I18nProvider';
 import { useMe, useStats } from '@/lib/hooks';
 import { Heatmap } from './Heatmap';
 
 export function Profile() {
+  const { t, locale } = useI18n();
   const me = useMe().data;
   const s = useStats().data;
   const stats = s && [
-    ['Level', s.level],
-    ['Total XP', s.xp.toLocaleString()],
-    ['Current streak', `${s.streak}d`],
-    ['Longest streak', `${s.longestStreak}d`],
-    ['Lessons done', s.lessonsCompleted],
-    ['Cards reviewed', s.cardsReviewed],
+    [t.profile.level, s.level],
+    [t.profile.totalXp, s.xp.toLocaleString(locale)],
+    [t.profile.streak, t.header.days(s.streak)],
+    [t.profile.longest, t.header.days(s.longestStreak)],
+    [t.profile.lessonsDone, s.lessonsCompleted],
+    [t.profile.cardsReviewed, s.cardsReviewed],
   ];
   return (
     <div className="mx-auto max-w-4xl px-5 py-10 md:px-8">
@@ -38,24 +40,24 @@ export function Profile() {
       </div>
 
       <section className="card mt-6 p-6">
-        <h2 className="label">Last 12 weeks</h2>
+        <h2 className="label">{t.profile.weeks}</h2>
         <div className="mt-4 max-w-md">{s && <Heatmap activity={s.activity} />}</div>
       </section>
 
       <section className="mt-10">
-        <h2 className="label">Badges · {s?.badges.filter((b) => b.earnedAt).length ?? 0}/{s?.badges.length ?? 0}</h2>
+        <h2 className="label">{t.profile.badges} · {s?.badges.filter((b) => b.earnedAt).length ?? 0}/{s?.badges.length ?? 0}</h2>
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          {s?.badges.map((b) => (
+          {s?.badges.map((b) => { const [title, description] = t.badges[b.key] ?? [b.title, b.description]; return (
             <div key={b.key} className={`card flex items-center gap-4 p-4 ${b.earnedAt ? '' : 'opacity-45'}`}>
               <span className={`grid size-10 shrink-0 place-items-center rounded-lg border font-mono text-xs ${b.earnedAt ? 'border-accent/50 bg-accent/10 text-accent' : 'border-line-strong text-faint'}`}>
-                {b.title.split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase()}
+                {title.split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase()}
               </span>
               <div className="min-w-0">
-                <div className="font-medium">{b.title}</div>
-                <div className="text-xs text-muted">{b.description}{b.earnedAt && ` · ${new Date(b.earnedAt).toLocaleDateString()}`}</div>
+                <div className="font-medium">{title}</div>
+                <div className="text-xs text-muted">{description}{b.earnedAt && ` · ${new Date(b.earnedAt).toLocaleDateString(locale)}`}</div>
               </div>
             </div>
-          ))}
+          ); })}
         </div>
       </section>
     </div>

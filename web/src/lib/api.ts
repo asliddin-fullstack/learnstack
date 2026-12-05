@@ -12,7 +12,8 @@ function localDate() {
 export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   const res = await fetch(`/api${path}`, {
     method: init.method ?? (init.body === undefined ? 'GET' : 'POST'),
-    headers: { 'Content-Type': 'application/json', 'X-Local-Date': localDate() },
+    // X-Lang: the API returns flashcards and quiz explanations in the page language (<html lang>).
+    headers: { 'Content-Type': 'application/json', 'X-Local-Date': localDate(), 'X-Lang': document.documentElement.lang || 'en' },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
     credentials: 'same-origin',
   });

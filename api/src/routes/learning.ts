@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../db.js';
-import { getCard, getLesson, getTask } from '../lib/content.js';
+import { getCard, getLesson, getTask, localized, requestLocale } from '../lib/content.js';
 import { addDays, localDate } from '../lib/dates.js';
 import { HttpError, isUniqueViolation } from '../lib/errors.js';
 import { requireAuth, uid } from '../middleware/auth.js';
@@ -102,7 +102,7 @@ learningRouter.post('/quiz/:course/:lesson', async (req, res) => {
   const lesson = lessonOr404(req.params);
   const { answers } = z.object({ answers: z.array(z.number().int().min(-1).max(20)).max(50) }).parse(req.body);
   if (!lesson.quiz.length) throw new HttpError(404, 'This lesson has no quiz');
-  const result = scoreQuiz(lesson, answers);
+  const result = scoreQuiz(localized(lesson.id, requestLocale(req)) ?? lesson, answers);
   const userId = uid(req);
   let firstAttempt = true;
   try {
@@ -128,9 +128,13 @@ learningRouter.get('/cards/due', async (req, res) => {
     orderBy: { dueAt: 'asc' },
     take: limit,
   });
+  const locale = requestLocale(req);
   const cards = rows.flatMap((r) => {
     const found = getCard(r.cardId);
-    return found ? [{ id: r.cardId, q: found.card.q, a: found.card.a, lessonId: found.lesson.id, lessonTitle: found.lesson.title }] : [];
+    if (!found) return [];
+    const text = localized(found.lesson.id, locale);
+    const card = text?.cards.find((c) => c.id === r.cardId) ?? found.card;
+    return [{ id: r.cardId, q: card.q, a: card.a, lessonId: found.lesson.id, lessonTitle: text?.title ?? found.lesson.title }];
   });
   res.json({ cards });
 });

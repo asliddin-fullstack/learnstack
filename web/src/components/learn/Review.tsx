@@ -3,22 +3,24 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type Reward } from '@/lib/api';
+import { errorText, useI18n } from '@/i18n/I18nProvider';
 import { useCelebrate } from '@/lib/hooks';
 
 interface DueCard { id: string; q: string; a: string; lessonId: string; lessonTitle: string }
 
 const GRADES = [
-  { grade: 1, label: 'Again', hint: '10 min', key: '1' },
-  { grade: 3, label: 'Hard', hint: 'sooner', key: '2' },
-  { grade: 4, label: 'Good', hint: 'on time', key: '3' },
-  { grade: 5, label: 'Easy', hint: 'later', key: '4' },
+  { grade: 1, name: 'again', key: '1' },
+  { grade: 3, name: 'hard', key: '2' },
+  { grade: 4, name: 'good', key: '3' },
+  { grade: 5, name: 'easy', key: '4' },
 ] as const;
 
 export function Review() {
+  const { t, href, locale } = useI18n();
   const qc = useQueryClient();
   const celebrate = useCelebrate();
   // Snapshot of the due queue for this session; refreshed only when it runs out.
-  const due = useQuery({ queryKey: ['cards-due'], queryFn: () => api<{ cards: DueCard[] }>('/cards/due?limit=30').then((r) => r.cards), staleTime: Infinity });
+  const due = useQuery({ queryKey: ['cards-due', locale], queryFn: () => api<{ cards: DueCard[] }>('/cards/due?limit=30').then((r) => r.cards), staleTime: Infinity });
   const [index, setIndex] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const [reviewed, setReviewed] = useState(0);
@@ -41,12 +43,12 @@ export function Review() {
       setRevealed(false);
       setIndex((i) => i + 1);
     } catch (e) {
-      setError((e as Error).message);
+      setError(errorText(t, e));
     } finally {
       inFlight.current = false;
       setBusy(false);
     }
-  }, [card, celebrate]);
+  }, [card, celebrate, t]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -66,13 +68,13 @@ export function Review() {
   if (!card) {
     return (
       <div className="mx-auto max-w-2xl px-5 py-16 text-center">
-        <div className="label">Review</div>
-        <h1 className="mt-3 text-2xl font-semibold tracking-tight">{reviewed ? `Done — ${reviewed} card${reviewed > 1 ? 's' : ''} reviewed.` : 'Nothing due right now.'}</h1>
-        <p className="mt-2 text-muted">{reviewed ? 'Cards come back when they are about to slip from memory.' : 'Complete lessons to add their flashcards to your queue.'}</p>
+        <div className="label">{t.review.label}</div>
+        <h1 className="mt-3 text-2xl font-semibold tracking-tight">{reviewed ? t.review.done(reviewed) : t.review.nothing}</h1>
+        <p className="mt-2 text-muted">{reviewed ? t.review.doneHint : t.review.emptyHint}</p>
         <div className="mt-8 flex justify-center gap-3">
-          <Link href="/learn" className="btn-ghost">Back to dashboard</Link>
+          <Link href={href('/learn')} className="btn-ghost">{t.common.backToDashboard}</Link>
           {reviewed > 0 && (
-            <button className="btn-primary" onClick={() => { setIndex(0); setReviewed(0); qc.invalidateQueries({ queryKey: ['cards-due'] }); }}>Check again</button>
+            <button className="btn-primary" onClick={() => { setIndex(0); setReviewed(0); qc.invalidateQueries({ queryKey: ['cards-due'] }); }}>{t.review.again}</button>
           )}
         </div>
       </div>
@@ -82,31 +84,31 @@ export function Review() {
   return (
     <div className="mx-auto max-w-2xl px-5 py-10">
       <div className="flex items-center justify-between font-mono text-xs text-muted">
-        <span>review</span>
+        <span>{t.review.label.toLowerCase()}</span>
         <span>{index + 1} / {cards.length}</span>
       </div>
       <div className="mt-2 h-1 overflow-hidden rounded-full bg-surface-3">
         <div className="h-full bg-accent transition-[width]" style={{ width: `${(index / cards.length) * 100}%` }} />
       </div>
 
-      <section className="card mt-8 flex min-h-72 flex-col p-8" aria-live="polite">
-        <Link href={`/learn/${card.lessonId}`} className="font-mono text-xs text-muted hover:text-ink">{card.lessonTitle}</Link>
+      <section className="card mt-6 flex min-h-64 flex-col p-5 sm:mt-8 sm:min-h-72 sm:p-8" aria-live="polite">
+        <Link href={href(`/learn/${card.lessonId}`)} className="font-mono text-xs text-muted hover:text-ink">{card.lessonTitle}</Link>
         <p className="mt-6 text-xl leading-relaxed font-medium">{card.q}</p>
         {revealed && <p className="mt-6 border-t border-line pt-6 text-lg leading-relaxed text-ink-2">{card.a}</p>}
       </section>
 
       <div className="mt-6">
         {revealed ? (
-          <div className="grid grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             {GRADES.map((g) => (
               <button key={g.grade} disabled={busy} onClick={() => grade(g.grade)}
-                className={`btn flex-col gap-0.5 border py-3 ${g.grade === 1 ? 'border-danger/40 text-danger hover:bg-danger/10' : 'border-line-strong text-ink hover:bg-surface-2'}`}>
-                <span>{g.label}</span><span className="font-mono text-[10px] text-muted">{g.key} · {g.hint}</span>
+                className={`btn min-h-14 flex-col gap-0.5 border py-3 ${g.grade === 1 ? 'border-danger/40 text-danger hover:bg-danger/10' : 'border-line-strong text-ink hover:bg-surface-2'}`}>
+                <span>{t.review.grades[g.name]}</span><span className="font-mono text-[10px] text-muted">{g.key} · {t.review.hints[g.name]}</span>
               </button>
             ))}
           </div>
         ) : (
-          <button className="btn-primary w-full py-3" onClick={() => setRevealed(true)}>Show answer <span className="font-mono text-xs opacity-60">space</span></button>
+          <button className="btn-primary min-h-12 w-full py-3" onClick={() => setRevealed(true)}>{t.review.show} <span className="hidden font-mono text-xs opacity-60 sm:inline">{t.review.space}</span></button>
         )}
         {error && <p role="alert" className="mt-3 text-sm text-danger">{error}</p>}
       </div>

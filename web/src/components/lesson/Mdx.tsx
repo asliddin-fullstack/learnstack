@@ -2,6 +2,7 @@ import { MDXRemote } from 'next-mdx-remote/rsc';
 import type { ReactElement, ReactNode } from 'react';
 import remarkGfm from 'remark-gfm';
 import { highlight, type LanguageName } from 'sugar-high';
+import type { Dict } from '@/i18n';
 import { Preview } from './Preview';
 
 const LANG_ALIASES: Record<string, LanguageName> = {
@@ -26,39 +27,41 @@ function Pre({ children }: { children?: ReactNode }) {
 
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+type Labels = Dict['lesson'];
+
 /** "In real life" box: the everyday comparison that makes the idea click. */
-function Analogy({ title, children }: { title?: string; children: ReactNode }) {
+const makeAnalogy = (l: Labels) => function Analogy({ title, children }: { title?: string; children: ReactNode }) {
   return (
     <aside className="rounded-xl border border-amber/25 bg-amber/[0.05] px-5 py-4">
-      <div className="font-mono text-[11px] tracking-[0.12em] text-amber uppercase">In real life{title ? ` — ${title}` : ''}</div>
+      <div className="font-mono text-[11px] tracking-[0.12em] text-amber uppercase">{l.analogy}{title ? ` — ${title}` : ''}</div>
       <div className="mt-2 space-y-3 text-ink-2 [&_strong]:text-ink">{children}</div>
     </aside>
   );
 }
 
-function Note({ children }: { children: ReactNode }) {
+const makeNote = (l: Labels) => function Note({ children }: { children: ReactNode }) {
   return (
     <aside className="rounded-xl border border-info/25 bg-info/[0.05] px-5 py-4">
-      <div className="label text-info">Note</div>
+      <div className="label text-info">{l.note}</div>
       <div className="mt-1.5 space-y-3">{children}</div>
     </aside>
   );
 }
 
-function Warning({ children }: { children: ReactNode }) {
+const makeWarning = (l: Labels) => function Warning({ children }: { children: ReactNode }) {
   return (
     <aside className="rounded-xl border border-danger/30 bg-danger/[0.05] px-5 py-4">
-      <div className="label text-danger">Watch out</div>
+      <div className="label text-danger">{l.warning}</div>
       <div className="mt-1.5 space-y-3">{children}</div>
     </aside>
   );
 }
 
-function Draft() {
+const makeDraft = (l: Labels) => function Draft() {
   return (
     <aside className="rounded-xl border border-dashed border-line-strong px-5 py-4 text-sm text-muted">
-      <span className="label">Outline</span>
-      <p className="mt-1.5">This lesson is an outline from the syllabus. The full explanation, examples and exercises are coming in a later batch — the key points and flashcard below are ready to use.</p>
+      <span className="label">{l.outline}</span>
+      <p className="mt-1.5">{l.outlineText}</p>
     </aside>
   );
 }
@@ -78,12 +81,18 @@ function Layers({ items }: { items: string[] }) {
   return <div className="not-prose mx-auto w-fit">{render(0)}</div>;
 }
 
-const components = { pre: Pre, Analogy, Note, Warning, Draft, Layers, Preview };
+function components(l: Labels) {
+  return {
+    pre: Pre, Layers,
+    Analogy: makeAnalogy(l), Note: makeNote(l), Warning: makeWarning(l), Draft: makeDraft(l),
+    Preview: (p: Parameters<typeof Preview>[0]) => <Preview title={l.result} {...p} />,
+  };
+}
 
-export function Mdx({ source }: { source: string }) {
+export function Mdx({ source, labels }: { source: string; labels: Labels }) {
   return (
     <div className="prose-lesson">
-      <MDXRemote source={source} components={components} options={{ blockJS: false, mdxOptions: { remarkPlugins: [remarkGfm] } }} />
+      <MDXRemote source={source} components={components(labels)} options={{ blockJS: false, mdxOptions: { remarkPlugins: [remarkGfm] } }} />
     </div>
   );
 }

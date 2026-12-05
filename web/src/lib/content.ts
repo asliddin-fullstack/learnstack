@@ -1,5 +1,6 @@
 import 'server-only';
 import { loadAllLessons, loadCatalog, loadLesson, neighbours, type Lesson } from '@learnstack/content';
+import { localePath, type Locale } from '@/i18n/config';
 
 export { loadCatalog, loadLesson, loadAllLessons };
 
@@ -10,10 +11,10 @@ export function publicLesson(lesson: Lesson) {
 }
 export type PublicLesson = ReturnType<typeof publicLesson>;
 
-/** Slim catalog for client components: course → lesson ids/titles. */
-export function catalogSummary() {
-  const all = loadAllLessons();
-  return loadCatalog().map((c) => ({
+/** Slim catalog for client components: course → lesson ids/titles, in the page language. */
+export function catalogSummary(locale: Locale) {
+  const all = loadAllLessons(locale);
+  return loadCatalog(locale).map((c) => ({
     slug: c.slug,
     n: c.n,
     title: c.title,
@@ -25,9 +26,9 @@ export function catalogSummary() {
 }
 export type CatalogSummary = ReturnType<typeof catalogSummary>;
 
-export function lessonNav(id: string) {
+export function lessonNav(id: string, locale: Locale) {
   const { prev, next } = neighbours(id);
-  const all = loadAllLessons();
-  const link = (lid: string | null) => (lid ? { href: `/learn/${lid}`, title: all.get(lid)!.title } : null);
+  const all = loadAllLessons(locale);
+  const link = (lid: string | null) => (lid ? { href: localePath(locale, `/learn/${lid}`), title: all.get(lid)!.title } : null);
   return { prev: link(prev), next: link(next) };
 }

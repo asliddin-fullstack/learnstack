@@ -59,6 +59,8 @@ export interface Lesson {
   stub: boolean;
   kind: 'lesson' | 'practice';
   standard: boolean;
+  /** False when shown in English because this locale has no translation yet. */
+  translated: boolean;
   tasks: Task[];
   quiz: QuizQuestion[];
   cards: Card[];
@@ -66,8 +68,12 @@ export interface Lesson {
   body: string;
 }
 
+export type Locale = 'en' | 'ru' | 'uz';
+export const LOCALES: Locale[];
+export const DEFAULT_LOCALE: Locale;
 export function contentDir(): string;
-export function loadCatalog(): Course[];
-export function loadLesson(courseSlug: string, lessonSlug: string): Lesson | null;
-export function loadAllLessons(): Map<string, Lesson>;
+export function loadCatalog(locale?: string): Course[];
+export function loadLesson(courseSlug: string, lessonSlug: string, locale?: string): Lesson | null;
+export function loadAllLessons(locale?: string): Map<string, Lesson>;
+export function applyTranslation(base: Lesson, data: Record<string, unknown>, body: string): Lesson;
 export function neighbours(id: string): { prev: string | null; next: string | null };

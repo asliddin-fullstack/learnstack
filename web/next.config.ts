@@ -6,7 +6,16 @@ const monorepoRoot = path.resolve(process.cwd(), '..');
 const config: NextConfig = {
   // Same-origin API: the browser only ever talks to this app, so the session cookie is first-party.
   async rewrites() {
-    return [{ source: '/api/:path*', destination: `${process.env.API_URL ?? 'http://localhost:4000'}/api/:path*` }];
+    return {
+      // English keeps its original URLs (/learn, /login…); pages live under app/[lang], so map them to /en.
+      beforeFiles: ['/', '/learn', '/learn/:path*', '/login', '/privacy', '/terms'].map((source) => ({ source, destination: source === '/' ? '/en' : `/en${source}` })),
+      afterFiles: [{ source: '/api/:path*', destination: `${process.env.API_URL ?? 'http://localhost:4000'}/api/:path*` }],
+      fallback: [],
+    };
+  },
+  async redirects() {
+    // One URL per page: /en/... is the internal path, the public one has no prefix.
+    return [{ source: '/en', destination: '/', permanent: false }, { source: '/en/:path*', destination: '/:path*', permanent: false }];
   },
   async headers() {
     return [{
@@ -20,6 +29,7 @@ const config: NextConfig = {
       ],
     }];
   },
+  experimental: { globalNotFound: true },
   transpilePackages: ['@learnstack/content'],
   outputFileTracingRoot: monorepoRoot,
   turbopack: { root: monorepoRoot },

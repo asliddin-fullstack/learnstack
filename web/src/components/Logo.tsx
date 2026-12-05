@@ -13,9 +13,9 @@ export function LogoMark({ size = 32 }: { size?: number }) {
   );
 }
 
-export function Logo({ compact = false }: { compact?: boolean }) {
+export function Logo({ compact = false, href = '/' }: { compact?: boolean; href?: string }) {
   return (
-    <Link href="/" className="flex items-center gap-2.5" aria-label="Route Map home">
+    <Link href={href} className="flex items-center gap-2.5" aria-label="Route Map home">
       <LogoMark />
       {!compact && <span className="text-[15px] font-semibold tracking-tight">Route Map</span>}
     </Link>

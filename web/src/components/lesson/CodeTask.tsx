@@ -7,6 +7,7 @@ import { createTheme } from '@uiw/codemirror-themes';
 import CodeMirror from '@uiw/react-codemirror';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type Reward } from '@/lib/api';
+import { errorText, useI18n } from '@/i18n/I18nProvider';
 import { useCelebrate } from '@/lib/hooks';
 import { buildSrcdoc, parseRunnerMessage, type Files, type LogLine, type TestResult } from '@/lib/srcdoc';
 import { IconCheck, IconPlay, IconReset, IconX } from '../Icons';
@@ -27,22 +28,23 @@ type Tab = 'html' | 'css' | 'js';
 const TAB_FILE: Record<Tab, string> = { html: 'index.html', css: 'style.css', js: 'script.js' };
 const LANGS = { html: [htmlLang()], css: [cssLang()], js: [javascript()] };
 
+// Colours are CSS variables (globals.css), so the editor follows the light/dark theme.
 const theme = createTheme({
   theme: 'dark',
   settings: {
-    background: '#0e1013', foreground: '#d5d9de', caret: '#8cc2a8', selection: '#8cc2a833', selectionMatch: '#8cc2a81f',
-    lineHighlight: '#ffffff06', gutterBackground: '#0e1013', gutterForeground: '#3d434d', gutterBorder: 'transparent',
+    background: 'var(--color-bg)', foreground: 'var(--syn-ident)', caret: 'var(--color-accent)', selection: 'var(--syn-selection)', selectionMatch: 'var(--syn-selection)',
+    lineHighlight: 'var(--syn-line)', gutterBackground: 'var(--color-bg)', gutterForeground: 'var(--color-faint)', gutterBorder: 'transparent',
     fontFamily: 'var(--font-jetbrains), ui-monospace, monospace',
   },
   styles: [
-    { tag: [t.comment], color: '#5c6370' },
-    { tag: [t.keyword, t.modifier], color: '#c7b3e0' },
-    { tag: [t.string, t.special(t.string), t.attributeValue], color: '#d6a866' },
-    { tag: [t.number, t.bool, t.null, t.unit], color: '#e0a08a' },
-    { tag: [t.propertyName, t.attributeName], color: '#8cc2a8' },
-    { tag: [t.tagName, t.className, t.typeName], color: '#93b4d6' },
-    { tag: [t.function(t.variableName), t.function(t.propertyName)], color: '#a6c8e8' },
-    { tag: [t.operator, t.punctuation, t.bracket, t.angleBracket], color: '#7c838e' },
+    { tag: [t.comment], color: 'var(--syn-comment)' },
+    { tag: [t.keyword, t.modifier], color: 'var(--syn-keyword)' },
+    { tag: [t.string, t.special(t.string), t.attributeValue], color: 'var(--syn-string)' },
+    { tag: [t.number, t.bool, t.null, t.unit], color: 'var(--syn-number)' },
+    { tag: [t.propertyName, t.attributeName], color: 'var(--syn-property)' },
+    { tag: [t.tagName, t.className, t.typeName], color: 'var(--syn-tag)' },
+    { tag: [t.function(t.variableName), t.function(t.propertyName)], color: 'var(--syn-fn)' },
+    { tag: [t.operator, t.punctuation, t.bracket, t.angleBracket], color: 'var(--syn-sign)' },
   ],
 });
 
@@ -63,6 +65,7 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
   const frame = useRef<HTMLIFrameElement>(null);
   const timeout = useRef<ReturnType<typeof setTimeout> | null>(null);
   const celebrate = useCelebrate();
+  const { t } = useI18n();
 
   // Restore an unfinished draft for this task.
   useEffect(() => {
@@ -91,10 +94,10 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
       try {
         celebrate(await api<Reward>('/tasks/attempt', { body: { taskId: task.id, passed: true, code: files } }));
       } catch (e) {
-        setError((e as Error).message);
+        setError(errorText(t, e));
       }
     }
-  }, [celebrate, files, task.id]);
+  }, [celebrate, files, task.id, t]);
 
   useEffect(() => {
     function onMessage(e: MessageEvent) {
@@ -117,7 +120,7 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
     setSrcdoc(buildSrcdoc(files, runId.current, task.tests));
     timeout.current = setTimeout(() => {
       setRunning(false);
-      setError('The checks did not finish in time. Is there an endless loop in your code?');
+      setError(t.task.timeout);
     }, 4000);
   }
 
@@ -136,11 +139,11 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
   const done = passed || allPass;
 
   return (
-    <section className="card overflow-hidden" aria-label={`Task: ${task.title}`}>
+    <section className="card overflow-hidden" aria-label={t.task.label(task.title)}>
       <div className="border-b border-line px-5 py-4">
         <div className="flex items-center justify-between gap-3">
-          <div className="label">Your turn</div>
-          {done && <span className="flex items-center gap-1 font-mono text-xs text-accent"><IconCheck width={14} height={14} />passed</span>}
+          <div className="label">{t.task.yourTurn}</div>
+          {done && <span className="flex items-center gap-1 font-mono text-xs text-accent"><IconCheck width={14} height={14} />{t.task.passed}</span>}
         </div>
         <h3 className="mt-1 font-semibold">{task.title}</h3>
         <p className="mt-1 text-sm text-ink-2">{task.prompt}</p>
@@ -149,16 +152,16 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
       <div className="flex items-center border-b border-line bg-surface font-mono text-xs" role="tablist">
         {tabs.map((k) => (
           <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
-            className={`border-r border-line px-4 py-2.5 transition-colors ${tab === k ? 'bg-bg text-ink shadow-[inset_0_2px_0_var(--color-accent)]' : 'text-muted hover:text-ink'}`}>
+            className={`min-h-11 border-r border-line px-3 transition-colors sm:px-4 ${tab === k ? 'bg-bg text-ink shadow-[inset_0_2px_0_var(--color-accent)]' : 'text-muted hover:text-ink'}`}>
             {TAB_FILE[k]}
           </button>
         ))}
         <div className="ml-auto flex items-center gap-1 px-2">
-          <button onClick={reset} className="grid size-8 place-items-center rounded-md text-muted hover:bg-surface-3 hover:text-ink" title="Reset to starter code" aria-label="Reset to starter code">
+          <button onClick={reset} className="grid size-9 place-items-center rounded-md text-muted hover:bg-surface-3 hover:text-ink" title={t.task.reset} aria-label={t.task.reset}>
             <IconReset width={15} height={15} />
           </button>
-          <button onClick={runChecks} disabled={running} className="btn-primary px-3 py-1.5 text-xs">
-            <IconPlay width={13} height={13} />{running ? 'Running…' : 'Run checks'}
+          <button onClick={runChecks} disabled={running} className="btn-primary min-h-9 px-3 py-1.5 text-xs">
+            <IconPlay width={13} height={13} />{running ? t.task.running : t.task.run}
           </button>
         </div>
       </div>
@@ -170,16 +173,16 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
         theme={theme}
         height="240px"
         basicSetup={{ foldGutter: false, highlightActiveLineGutter: false, autocompletion: true }}
-        aria-label={`${TAB_FILE[tab]} editor`}
+        aria-label={t.task.editor(TAB_FILE[tab])}
         className="text-[13px]"
       />
 
       <div className="border-t border-line">
-        <div className="label border-b border-line bg-surface px-4 py-2">Preview</div>
-        <iframe ref={frame} title="Preview" sandbox="allow-scripts allow-modals" srcDoc={srcdoc} className="block h-48 w-full bg-white" />
+        <div className="label border-b border-line bg-surface px-4 py-2">{t.task.preview}</div>
+        <iframe ref={frame} title={t.task.preview} sandbox="allow-scripts allow-modals" srcDoc={srcdoc} className="block h-48 w-full bg-white" />
       </div>
 
-      <div className="min-h-24 border-t border-line bg-[#0a0c0f] px-4 py-3 font-mono text-[12.5px] leading-relaxed" aria-live="polite">
+      <div className="min-h-24 border-t border-line bg-surface-2 px-4 py-3 font-mono text-[12.5px] leading-relaxed" aria-live="polite">
         {logs.map((l, i) => (
           <div key={i} className={l.level === 'error' ? 'text-danger' : l.level === 'warn' ? 'text-amber' : 'text-ink-2'}>
             <span className="text-faint">› </span>{l.text}
@@ -193,14 +196,14 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
         ))}
         {results && (
           <div className="mt-1 text-muted">
-            {results.filter((r) => r.pass).length} passed, {results.filter((r) => !r.pass).length} failed
-            {allPass && <span className="text-accent"> · nice work</span>}
+            {t.task.summary(results.filter((r) => r.pass).length, results.filter((r) => !r.pass).length)}
+            {allPass && <span className="text-accent"> · {t.task.nice}</span>}
             {!allPass && task.solution && (
-              <button onClick={showSolution} className="ml-3 text-ink-2 underline underline-offset-2 hover:text-ink">Stuck? Show solution</button>
+              <button onClick={showSolution} className="ml-3 text-ink-2 underline underline-offset-2 hover:text-ink">{t.task.stuck}</button>
             )}
           </div>
         )}
-        {!results && !logs.length && !running && <div className="text-faint">Press “Run checks” when you’re ready.</div>}
+        {!results && !logs.length && !running && <div className="text-faint">{t.task.ready}</div>}
         {error && <div role="alert" className="text-danger">{error}</div>}
       </div>
     </section>
