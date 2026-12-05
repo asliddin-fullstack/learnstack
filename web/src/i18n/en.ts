@@ -17,7 +17,7 @@ export const en = {
   common: {
     min: (n: number) => `${n} min`, xp: (n: number) => `+${n} xp`, lessons: (n: number) => s(n, 'lesson', 'lessons'),
     lessonsOf: (a: number, b: number) => `${a}/${b} lessons`, practice: 'practice', outline: 'outline', optional: 'optional',
-    tracks: { foundations: 'Foundations', frontend: 'Frontend', backend: 'Backend', fullstack: 'Fullstack & production', ai: 'AI engineering', ml: 'ML engineering' },
+    tracks: { frontend: 'Frontend', backend: 'Backend', fullstack: 'Fullstack & production', ai: 'AI engineering', ml: 'ML engineering' },
     backToDashboard: 'Back to dashboard', close: 'Close',
   },
   home: {
