@@ -13,7 +13,10 @@ const safeCss = (s: string) => s.replace(/<\/style/gi, '<\\/style');
 const safeJs = (s: string) => s.replace(/<\/script/gi, '<\\/script');
 const json = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c');
 
-export function buildSrcdoc(files: Files, runId: string, tests?: TestSpec[]): string {
+// Tailwind's in-browser build for Tailwind lessons. Tests check class names, so they pass even if the CDN is unreachable.
+const TAILWIND = 'https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4';
+
+export function buildSrcdoc(files: Files, runId: string, tests?: TestSpec[], opts: { tailwind?: boolean } = {}): string {
   const harness = `
 (function(){
   var RUN=${json(runId)};
@@ -45,9 +48,11 @@ window.addEventListener('load',function(){
   var $=function(s){return document.querySelector(s);};
   var $$=function(s){return Array.prototype.slice.call(document.querySelectorAll(s));};
   var css=function(s,p){var el=$(s);return el?getComputedStyle(el).getPropertyValue(p).trim():null;};
+  // has('.card', /^p-/): the element has a class matching the pattern (Tailwind tasks check classes, not computed styles).
+  var has=function(s,re){var el=typeof s==='string'?$(s):s;return !!el&&[].some.call(el.classList,function(c){return re.test(c);});};
   Promise.all(tests.map(function(t){
     return Promise.resolve().then(function(){
-      return new Function('$','$$','css','logs','return (async function(){'+t.code+'\\n})()')($,$$,css,window.__rmLogs);
+      return new Function('$','$$','css','logs','has','return (async function(){'+t.code+'\\n})()')($,$$,css,window.__rmLogs,has);
     }).then(function(ok){return {name:t.name,pass:!!ok};},function(err){return {name:t.name,pass:false,error:String(err&&err.message||err)};});
   })).then(function(results){window.__rmPost({type:'results',results:results});});
 });`
@@ -55,7 +60,7 @@ window.addEventListener('load',function(){
 
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{font-family:system-ui,sans-serif;margin:16px;color:#111}</style>
-<style>${safeCss(files.css ?? '')}</style>
+${opts.tailwind ? `<script src="${TAILWIND}"></script>\n` : ''}<style${opts.tailwind ? ' type="text/tailwindcss"' : ''}>${safeCss(files.css ?? '')}</style>
 <script>${harness}</script></head><body>
 ${files.html ?? ''}
 <script>${safeJs(files.js ?? '')}</script>

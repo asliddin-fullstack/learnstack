@@ -14,8 +14,8 @@ const runs = [];
 for (const lesson of loadAllLessons().values()) {
   for (const task of lesson.tasks) {
     const starter = { html: task.html, css: task.css, js: task.js };
-    runs.push({ id: `${task.id} [starter]`, expect: 'fail', doc: buildSrcdoc(starter, `r${runs.length}`, task.tests) });
-    runs.push({ id: `${task.id} [solution]`, expect: 'pass', doc: buildSrcdoc({ ...starter, ...task.solution }, `r${runs.length}`, task.tests) });
+    runs.push({ id: `${task.id} [starter]`, expect: 'fail', doc: buildSrcdoc(starter, `r${runs.length}`, task.tests, { tailwind: task.tailwind }) });
+    runs.push({ id: `${task.id} [solution]`, expect: 'pass', doc: buildSrcdoc({ ...starter, ...task.solution }, `r${runs.length}`, task.tests, { tailwind: task.tailwind }) });
   }
 }
 

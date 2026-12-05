@@ -34,6 +34,8 @@ export interface Task {
   css?: string;
   js?: string;
   focus?: 'html' | 'css' | 'js';
+  /** Load Tailwind (v4 browser build) in the preview; the CSS tab is then Tailwind CSS (@theme, @apply). */
+  tailwind?: boolean;
   /** Reference answer: shown on request after a failed run, and used to verify the tests. */
   solution?: { html?: string; css?: string; js?: string };
   tests: TaskTest[];

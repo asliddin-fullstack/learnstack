@@ -24,6 +24,7 @@ export interface TaskData {
   css?: string;
   js?: string;
   focus?: 'html' | 'css' | 'js';
+  tailwind?: boolean;
   solution?: Files;
   tests: { name: string; code: string }[];
 }
@@ -93,7 +94,7 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
     const id = setTimeout(() => {
       runId.current = newRunId();
       setLogs([]);
-      setSrcdoc(buildSrcdoc(files, runId.current));
+      setSrcdoc(buildSrcdoc(files, runId.current, undefined, { tailwind: task.tailwind }));
       localStorage.setItem(draftKey(task.id), JSON.stringify(files));
     }, 350);
     return () => clearTimeout(id);
@@ -131,7 +132,7 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
     setLogs([]);
     setRunning(true);
     runId.current = newRunId();
-    setSrcdoc(buildSrcdoc(files, runId.current, task.tests));
+    setSrcdoc(buildSrcdoc(files, runId.current, task.tests, { tailwind: task.tailwind }));
     timeout.current = setTimeout(() => {
       setRunning(false);
       setError(t.task.timeout);

@@ -35,6 +35,15 @@ describe('parseRunnerMessage', () => {
     expect(msg).toEqual({ source: 'rm-runner', runId: 'r1', type: 'results', results: [{ name: 'a', pass: true }] });
   });
 
+  it('loads Tailwind and treats the CSS tab as Tailwind CSS only when asked', () => {
+    const plain = buildSrcdoc({ css: '.a{}' }, 'r1');
+    expect(plain).not.toContain('@tailwindcss/browser');
+    expect(plain).toContain('<style>.a{}</style>');
+    const tw = buildSrcdoc({ css: '@theme { --color-brand: red; }' }, 'r1', [], { tailwind: true });
+    expect(tw).toContain('<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>');
+    expect(tw).toContain('<style type="text/tailwindcss">@theme { --color-brand: red; }</style>');
+  });
+
   it('ignores stale runs and foreign messages', () => {
     expect(parseRunnerMessage({ source: 'rm-runner', runId: 'old', type: 'results', results: [] }, 'r1')).toBeNull();
     expect(parseRunnerMessage({ source: 'other', runId: 'r1', type: 'results', results: [] }, 'r1')).toBeNull();
