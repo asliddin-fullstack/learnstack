@@ -1,5 +1,10 @@
 'use client';
+import { useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useI18n } from '@/i18n/I18nProvider';
+import { api, type User } from '@/lib/api';
+import { Avatar, AVATAR_COLORS } from '../Avatar';
+import { useToast } from '../Toast';
 import { useMe, useStats } from '@/lib/hooks';
 import { Heatmap } from './Heatmap';
 
@@ -7,6 +12,7 @@ export function Profile() {
   const { t, locale } = useI18n();
   const me = useMe().data;
   const s = useStats().data;
+  const [editing, setEditing] = useState(false);
   const stats = s && [
     [t.profile.level, s.level],
     [t.profile.totalXp, s.xp.toLocaleString(locale)],
@@ -17,18 +23,17 @@ export function Profile() {
   ];
   return (
     <div className="mx-auto max-w-4xl px-5 py-10 md:px-8">
-      <div className="flex items-center gap-4">
-        {me?.avatarUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={me.avatarUrl} alt="" referrerPolicy="no-referrer" className="size-14 rounded-full border border-line-strong" />
-        ) : (
-          <span className="grid size-14 place-items-center rounded-full border border-line-strong bg-surface-2 text-lg font-semibold">{me?.name[0]}</span>
-        )}
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">{me?.name ?? ' '}</h1>
-          <p className="font-mono text-xs text-muted">{me?.email}</p>
+      {me && (editing ? <ProfileForm me={me} onDone={() => setEditing(false)} /> : (
+        <div className="flex flex-wrap items-center gap-4">
+          <Avatar user={me} className="size-14 text-lg" />
+          <div className="min-w-0 flex-1">
+            <h1 className="text-2xl font-semibold tracking-tight">{me.name}</h1>
+            <p className="font-mono text-xs text-muted">{me.email}</p>
+            {me.bio && <p className="mt-2 max-w-prose text-sm text-ink-2">{me.bio}</p>}
+          </div>
+          <button onClick={() => setEditing(true)} className="btn-ghost min-h-10">{t.profile.edit}</button>
         </div>
-      </div>
+      ))}
 
       <div className="mt-8 grid grid-cols-2 gap-3 sm:grid-cols-3">
         {stats ? stats.map(([label, value]) => (
@@ -61,5 +66,57 @@ export function Profile() {
         </div>
       </section>
     </div>
+  );
+}
+
+const NAME_MAX = 40;
+const BIO_MAX = 160;
+
+function ProfileForm({ me, onDone }: { me: User; onDone: () => void }) {
+  const { t } = useI18n();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const [name, setName] = useState(me.name);
+  const [bio, setBio] = useState(me.bio);
+  const [avatar, setAvatar] = useState<string>(me.avatarColor ?? (me.photoUrl ? 'photo' : 'sage'));
+  const save = useMutation({
+    mutationFn: () => api<{ user: User }>('/auth/me', { method: 'PATCH', body: { displayName: name.trim(), bio: bio.trim(), avatarColor: avatar } }),
+    onSuccess: ({ user }) => { qc.setQueryData(['me'], user); toast(t.profile.saved); onDone(); },
+    onError: () => toast(t.profile.saveFailed),
+  });
+  const preview = { name: name.trim() || me.name, avatarColor: avatar, avatarUrl: avatar === 'photo' ? me.photoUrl : null };
+  const field = 'mt-1.5 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none';
+  const choices = [...(me.photoUrl ? ['photo'] : []), ...Object.keys(AVATAR_COLORS)];
+
+  return (
+    <form className="card grid gap-5 p-5 sm:grid-cols-[auto_1fr]" onSubmit={(e) => { e.preventDefault(); if (name.trim()) save.mutate(); }}>
+      <Avatar user={preview} className="size-16 text-xl" />
+      <div className="grid gap-4">
+        <label className="block">
+          <span className="label">{t.profile.name}</span>
+          <input className={field} value={name} maxLength={NAME_MAX} required onChange={(e) => setName(e.target.value)} autoComplete="nickname" />
+        </label>
+        <label className="block">
+          <span className="flex justify-between"><span className="label">{t.profile.bio}</span><span className="font-mono text-[11px] text-faint">{t.profile.chars(bio.length, BIO_MAX)}</span></span>
+          <textarea className={`${field} min-h-20 resize-y`} value={bio} maxLength={BIO_MAX} placeholder={t.profile.bioPlaceholder} onChange={(e) => setBio(e.target.value)} />
+        </label>
+        <fieldset>
+          <legend className="label">{t.profile.avatar}</legend>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {choices.map((c) => (
+              <button key={c} type="button" onClick={() => setAvatar(c)} aria-pressed={avatar === c}
+                aria-label={c === 'photo' ? t.profile.photo : `${t.profile.initials}: ${c}`} title={c === 'photo' ? t.profile.photo : c}
+                className={`rounded-full p-0.5 ring-2 transition ${avatar === c ? 'ring-accent' : 'ring-transparent hover:ring-line-strong'}`}>
+                <Avatar user={{ name: preview.name, avatarColor: c, avatarUrl: c === 'photo' ? me.photoUrl : null }} className="size-9 text-sm" />
+              </button>
+            ))}
+          </div>
+        </fieldset>
+        <div className="flex gap-2">
+          <button type="submit" className="btn-primary min-h-10 px-4" disabled={save.isPending || !name.trim()}>{save.isPending ? t.profile.saving : t.profile.save}</button>
+          <button type="button" className="btn-ghost min-h-10 px-4" onClick={onDone}>{t.profile.cancel}</button>
+        </div>
+      </div>
+    </form>
   );
 }

@@ -15,6 +15,8 @@ export const ru: Dict = {
   nav: {
     dashboard: 'Главная', review: 'Повторение', profile: 'Профиль', signOut: 'Выйти', signIn: 'Войти',
     search: 'Поиск уроков', settings: 'Настройки', main: 'Основное меню',
+    expand: 'Развернуть панель', collapse: 'Свернуть панель',
+    hints: { dashboard: 'Ваш маршрут, следующий урок и прогресс', review: 'Карточки, которые пора повторить', profile: 'Статистика, значки и ваши данные', signOut: 'Выйти на этом устройстве' },
   },
   header: {
     xpTitle: 'Очки опыта', streakKept: 'Серия сегодня сохранена', streakTodo: 'Заработайте XP сегодня, чтобы сохранить серию',
@@ -22,7 +24,7 @@ export const ru: Dict = {
   },
   common: {
     min: (n) => `${n} мин`, xp: (n) => `+${n} xp`, lessons: (n) => pl(n, 'урок', 'урока', 'уроков'),
-    lessonsOf: (a, b) => `${a}/${b} уроков`, practice: 'практика', outline: 'конспект',
+    lessonsOf: (a, b) => `${a}/${b} уроков`, practice: 'практика', outline: 'конспект', optional: 'по желанию',
     backToDashboard: 'На главную', close: 'Закрыть',
   },
   home: {
@@ -91,6 +93,9 @@ export const ru: Dict = {
   profile: {
     level: 'Уровень', totalXp: 'Всего XP', streak: 'Текущая серия', longest: 'Лучшая серия',
     lessonsDone: 'Пройдено уроков', cardsReviewed: 'Повторено карточек', weeks: 'Последние 12 недель', badges: 'Значки',
+    edit: 'Изменить профиль', name: 'Отображаемое имя', bio: 'О себе', bioPlaceholder: 'Зачем вы учитесь?', avatar: 'Аватар',
+    photo: 'Фото Google', initials: 'Инициалы', save: 'Сохранить', saving: 'Сохраняем…', cancel: 'Отмена', saved: 'Профиль сохранён',
+    saveFailed: 'Не удалось сохранить. Попробуйте ещё раз.', chars: (n, max) => `${n}/${max}`,
   },
   heatmap: {
     less: 'меньше', more: 'больше', aria: (n) => `Активность за 12 недель: ${pl(n, 'активный день', 'активных дня', 'активных дней')}`,

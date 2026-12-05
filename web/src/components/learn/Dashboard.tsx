@@ -99,7 +99,7 @@ export function Dashboard() {
                 <span className={`font-mono text-xs ${complete || current ? 'text-accent' : 'text-faint'}`}>{String(c.n).padStart(2, '0')}</span>
                 {complete ? <IconCheck width={15} height={15} className="text-accent" /> : current ? <span className="font-mono text-[10px] text-accent uppercase">{t.dashboard.now}</span> : null}
               </div>
-              <div className="font-medium leading-snug text-ink group-hover:text-accent">{c.title}</div>
+              <div className="font-medium leading-snug text-ink group-hover:text-accent">{c.title}{c.optional && <span className="ml-2 font-mono text-[10px] font-normal text-faint uppercase">{t.common.optional}</span>}</div>
               <div>
                 <div className="h-1 overflow-hidden rounded-full bg-surface-3">
                   <div className="h-full bg-accent" style={{ width: `${(count / c.lessons.length) * 100}%` }} />

@@ -1,17 +1,18 @@
 'use client';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { stripLocale } from '@/i18n/config';
 import { useI18n } from '@/i18n/I18nProvider';
 import { api, ApiError } from '@/lib/api';
 import type { CatalogSummary } from '@/lib/content';
 import { useMe, useStats } from '@/lib/hooks';
-import { IconBolt, IconCards, IconFlame, IconHome, IconLogout, IconSearch, IconUser } from './Icons';
+import { IconBolt, IconCards, IconFlame, IconHome, IconLogout, IconSearch, IconSidebar, IconUser } from './Icons';
 import { CatalogProvider } from './learn/CatalogContext';
 import { SearchPalette } from './learn/SearchPalette';
 import { Tour } from './learn/Tour';
+import { Avatar } from './Avatar';
 import { Logo } from './Logo';
 import { SettingsMenu } from './Settings';
 
@@ -20,6 +21,8 @@ const NAV = [
   { path: '/learn/review', key: 'review', icon: IconCards },
   { path: '/learn/profile', key: 'profile', icon: IconUser },
 ] as const;
+
+const ITEM = 'flex min-h-10 items-center gap-3 rounded-lg px-[11px] py-2 text-left transition-colors';
 
 function isActive(path: string, target: string) {
   if (target === '/learn') return path === '/learn' || !NAV.slice(1).some((n) => path.startsWith(n.path));
@@ -34,6 +37,15 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
   const qc = useQueryClient();
   const me = useMe();
   const stats = useStats();
+  // Wide state lives on <html data-sidebar> (set before paint from localStorage); React mirrors it for aria/tooltips.
+  const [wide, setWide] = useState(false);
+  useEffect(() => setWide(document.documentElement.dataset.sidebar === 'wide'), []);
+  function toggleSidebar() {
+    const next = !wide;
+    setWide(next);
+    if (next) document.documentElement.dataset.sidebar = 'wide'; else delete document.documentElement.dataset.sidebar;
+    try { localStorage.setItem('rm:sidebar', next ? 'wide' : 'narrow'); } catch {}
+  }
 
   useEffect(() => {
     if (me.error instanceof ApiError && me.error.status === 401) router.replace(`${href('/login')}?next=${encodeURIComponent(pathname)}`);
@@ -59,19 +71,39 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
   return (
     <CatalogProvider catalog={catalog}>
       <div className="flex min-h-dvh">
-        <aside className="sticky top-0 hidden h-dvh w-16 shrink-0 flex-col items-center gap-2 border-r border-line bg-surface py-4 md:flex">
-          <Logo compact href={href('/learn')} />
+        <aside id="sidebar" className="rm-sidebar sticky top-0 hidden h-dvh w-16 shrink-0 flex-col items-center gap-2 overflow-hidden border-r border-line bg-surface py-4 md:flex">
+          <span className="rm-narrow"><Logo compact href={href('/learn')} /></span>
+          <span className="rm-wide px-1.5"><Logo href={href('/learn')} /></span>
           <nav className="mt-6 flex flex-col gap-1" aria-label={t.nav.main}>
             {NAV.map(({ path: p, key, icon: Icon }) => (
-              <Link key={p} href={href(p)} title={t.nav[key]} aria-label={t.nav[key]} aria-current={isActive(path, p) ? 'page' : undefined}
-                className={`grid size-10 place-items-center rounded-lg transition-colors ${isActive(path, p) ? 'bg-surface-3 text-accent' : 'text-muted hover:bg-surface-2 hover:text-ink'}`}>
-                <Icon />
+              <Link key={p} href={href(p)} title={wide ? undefined : t.nav[key]} aria-current={isActive(path, p) ? 'page' : undefined}
+                className={`${ITEM} ${isActive(path, p) ? 'bg-surface-3 text-accent' : 'text-muted hover:bg-surface-2 hover:text-ink'}`}>
+                <Icon className="shrink-0" />
+                <span className="rm-narrow sr-only">{t.nav[key]}</span>
+                <span className="rm-wide min-w-0">
+                  <span className="block text-sm font-medium">{t.nav[key]}</span>
+                  <span className="block text-[11px] leading-snug text-faint">{t.nav.hints[key]}</span>
+                </span>
               </Link>
             ))}
           </nav>
-          <button onClick={logout} title={t.nav.signOut} aria-label={t.nav.signOut} className="mt-auto grid size-10 place-items-center rounded-lg text-muted hover:bg-surface-2 hover:text-ink">
-            <IconLogout />
-          </button>
+          <div className="mt-auto flex flex-col gap-1">
+            <button onClick={toggleSidebar} aria-expanded={wide} aria-controls="sidebar" title={wide ? undefined : t.nav.expand}
+              className={`${ITEM} text-muted hover:bg-surface-2 hover:text-ink`}>
+              <IconSidebar className="rm-flip shrink-0" />
+              <span className="rm-narrow sr-only">{t.nav.expand}</span>
+              <span className="rm-wide text-sm">{t.nav.collapse}</span>
+            </button>
+            <button onClick={logout} title={wide ? undefined : t.nav.signOut}
+              className={`${ITEM} text-muted hover:bg-surface-2 hover:text-ink`}>
+              <IconLogout className="shrink-0" />
+              <span className="rm-narrow sr-only">{t.nav.signOut}</span>
+              <span className="rm-wide min-w-0">
+                <span className="block text-sm">{t.nav.signOut}</span>
+                <span className="block text-[11px] leading-snug text-faint">{t.nav.hints.signOut}</span>
+              </span>
+            </button>
+          </div>
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col">
@@ -106,12 +138,9 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
                 <kbd className="hidden font-mono text-[10px] text-faint xl:inline">Ctrl K</kbd>
               </button>
               <SettingsMenu />
-              {me.data?.avatarUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={me.data.avatarUrl} alt="" referrerPolicy="no-referrer" className="ml-1 hidden size-8 rounded-full border border-line-strong sm:block" />
-              ) : me.data ? (
-                <span className="ml-1 hidden size-8 place-items-center rounded-full border border-line-strong bg-surface-2 text-xs font-semibold sm:grid">{me.data.name[0]}</span>
-              ) : null}
+              {me.data && (
+                <Link href={href('/learn/profile')} title={me.data.name} className="ml-1 hidden sm:block"><Avatar user={me.data} /></Link>
+              )}
             </div>
           </header>
 

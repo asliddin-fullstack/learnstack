@@ -1,8 +1,8 @@
 # Route Map — learn full-stack development
 
-A learning app built from `Full-Stack Syllabus.md`: 22 courses, 196 lessons. Each lesson has a plain-language explanation, a real-life analogy, code tasks you run in the browser, a quiz, and flashcards with spaced repetition. You also earn XP, streaks and badges.
+A learning app built from `Full-Stack Syllabus.md`, extended since: 31 courses, 259 lessons (frontend, React Native, Node/Express/NestJS, databases, Supabase, Python/Django, AI engineering, deploy, product & launch). Each lesson has a plain-language explanation, a real-life analogy, code tasks you run in the browser, a quiz, and flashcards with spaced repetition. You also earn XP, streaks and badges.
 
-The **Foundation, HTML, CSS and JavaScript** courses (53 lessons) are fully written, in English, Russian and Uzbek. The other 143 lessons are outlines built from the syllabus (topics + recall card), ready to be written.
+The **Foundation, HTML, CSS and JavaScript** courses (53 lessons) are fully written, in English, Russian and Uzbek. The other 206 lessons are outlines built from the syllabus (topics + recall card), ready to be written.
 
 ```
 content/   lessons as MDX files (the source of truth) + courses.json

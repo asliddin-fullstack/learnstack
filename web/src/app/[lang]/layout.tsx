@@ -21,8 +21,8 @@ export async function generateMetadata({ params }: LayoutProps<'/[lang]'>): Prom
   return { title: { default: t.meta.title, template: '%s · Route Map' }, description: t.meta.description };
 }
 
-// Runs before first paint so a saved light theme or text size never flashes dark/default.
-const PREFS_SCRIPT = `try{var d=document.documentElement,t=localStorage.getItem('rm:theme')||'dark';if(t==='system')t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';d.dataset.theme=t;var z=localStorage.getItem('rm:size');if(z)d.dataset.size=z}catch(e){}`;
+// Runs before first paint so a saved light theme, text size or wide sidebar never flashes the default.
+const PREFS_SCRIPT = `try{var d=document.documentElement,t=localStorage.getItem('rm:theme')||'dark';if(t==='system')t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';d.dataset.theme=t;var z=localStorage.getItem('rm:size');if(z)d.dataset.size=z;if(localStorage.getItem('rm:sidebar')==='wide')d.dataset.sidebar='wide'}catch(e){}`;
 
 export default async function RootLayout({ children, params }: LayoutProps<'/[lang]'>) {
   const { lang } = await params;

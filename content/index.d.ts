@@ -11,6 +11,8 @@ export interface Course {
   n: number;
   title: string;
   source: string;
+  /** Elective course: shown in the route but not needed to finish it. */
+  optional?: boolean;
   lessons: CourseLessonEntry[];
 }
 

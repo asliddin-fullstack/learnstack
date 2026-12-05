@@ -59,11 +59,20 @@ describe('auth', () => {
     db.prisma.user.upsert.mockResolvedValue(user);
     const res = await request(app).post('/api/auth/google').send({ credential: 'token' });
     expect(res.status).toBe(200);
-    expect(res.body.user).toEqual({ id: 'u1', name: 'Ada', email: 'ada@example.com', avatarUrl: null });
+    expect(res.body.user).toEqual({ id: 'u1', name: 'Ada', email: 'ada@example.com', avatarUrl: null, photoUrl: null, avatarColor: null, bio: '' });
     const setCookie = String(res.headers['set-cookie']);
     expect(setCookie).toMatch(/rm_session=/);
     expect(setCookie).toMatch(/HttpOnly/i);
     expect(setCookie).toMatch(/SameSite=Lax/i);
+  });
+
+  it('keeps a chosen display name when Google sign-in refreshes the profile', async () => {
+    google.verifyIdToken.mockResolvedValue({ getPayload: () => ({ sub: 'g1', email: 'ada@example.com', email_verified: true, name: 'Ada Lovelace' }) });
+    db.prisma.user.upsert.mockResolvedValue({ ...user, name: 'Ada Lovelace', displayName: 'Countess' });
+    const res = await request(app).post('/api/auth/google').send({ credential: 'token' });
+    expect(res.body.user.name).toBe('Countess');
+    const update = db.prisma.user.upsert.mock.calls[0][0].update;
+    expect(update).not.toHaveProperty('displayName');
   });
 
   it('refuses an invalid Google token', async () => {
@@ -134,5 +143,56 @@ describe('learning', () => {
   it('validates request bodies', async () => {
     const res = await request(app).post('/api/cards/review').set('Cookie', cookie).send({ cardId: 'x', grade: 2 });
     expect(res.status).toBe(400);
+  });
+});
+
+describe('profile', () => {
+  it('requires a session', async () => {
+    const res = await request(app).patch('/api/auth/me').send({ bio: 'hi' });
+    expect(res.status).toBe(401);
+  });
+
+  it('updates name, bio and avatar colour', async () => {
+    db.prisma.user.update.mockImplementation(async ({ data }: { data: object }) => ({ ...user, avatarUrl: 'https://x/p.png', ...data }));
+    const res = await request(app).patch('/api/auth/me').set('Cookie', cookie).send({ displayName: '  Ada L. ', bio: 'Learning full-stack', avatarColor: 'sky' });
+    expect(res.status).toBe(200);
+    expect(db.prisma.user.update).toHaveBeenCalledWith({ where: { id: 'u1' }, data: { displayName: 'Ada L.', bio: 'Learning full-stack', avatarColor: 'sky' } });
+    expect(res.body.user).toMatchObject({ name: 'Ada L.', bio: 'Learning full-stack', avatarColor: 'sky', avatarUrl: null, photoUrl: 'https://x/p.png' });
+  });
+
+  it('rejects bad input', async () => {
+    for (const body of [{ displayName: '' }, { bio: 'x'.repeat(161) }, { avatarColor: 'neon' }, { email: 'evil@example.com' }]) {
+      const res = await request(app).patch('/api/auth/me').set('Cookie', cookie).send(body);
+      expect(res.status).toBe(400);
+    }
+    expect(db.prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it('null display name falls back to the Google name', async () => {
+    db.prisma.user.update.mockImplementation(async ({ data }: { data: object }) => ({ ...user, ...data }));
+    const res = await request(app).patch('/api/auth/me').set('Cookie', cookie).send({ displayName: null });
+    expect(res.body.user.name).toBe('Ada');
+  });
+});
+
+describe('progress after a syllabus change', () => {
+  it('skips review cards of lessons that no longer exist', async () => {
+    const due = new Date(0);
+    db.prisma.cardReview.findMany.mockResolvedValue([
+      { cardId: 'react/demo-day#0', dueAt: due },
+      { cardId: 'css/box-model#0', dueAt: due },
+    ]);
+    const res = await request(app).get('/api/cards/due').set('Cookie', cookie);
+    expect(res.status).toBe(200);
+    expect(res.body.cards.map((c: { id: string }) => c.id)).toEqual(['css/box-model#0']);
+  });
+
+  it('still reports stats when completed lessons were removed', async () => {
+    db.prisma.lessonProgress.count.mockResolvedValue(2);
+    db.prisma.cardReview.count.mockResolvedValue(0);
+    db.prisma.activity.findMany.mockResolvedValue([]);
+    const res = await request(app).get('/api/me/stats').set('Cookie', cookie);
+    expect(res.status).toBe(200);
+    expect(res.body.lessonsCompleted).toBe(2);
   });
 });

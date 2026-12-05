@@ -11,8 +11,18 @@ import { authLimiter } from '../middleware/security.js';
 export const authRouter = Router();
 const google = new OAuth2Client(env.GOOGLE_CLIENT_ID);
 
-export const publicUser = (u: { id: string; name: string; email: string; avatarUrl: string | null }) => ({
-  id: u.id, name: u.name, email: u.email, avatarUrl: u.avatarUrl,
+export const AVATAR_COLORS = ['sage', 'sky', 'amber', 'rose', 'violet', 'slate'] as const;
+
+type UserRow = { id: string; name: string; email: string; avatarUrl: string | null; displayName?: string | null; bio?: string | null; avatarColor?: string | null };
+export const publicUser = (u: UserRow) => ({
+  id: u.id,
+  name: u.displayName || u.name,
+  email: u.email,
+  // An initials colour hides the Google photo; 'photo' (or nothing) shows it when there is one.
+  avatarUrl: u.avatarColor && u.avatarColor !== 'photo' ? null : u.avatarUrl,
+  photoUrl: u.avatarUrl,
+  avatarColor: u.avatarColor ?? null,
+  bio: u.bio ?? '',
 });
 
 authRouter.post('/google', authLimiter, async (req, res) => {
@@ -50,6 +60,21 @@ authRouter.post('/dev', authLimiter, async (req, res) => {
 authRouter.get('/me', requireAuth, async (req, res) => {
   const user = await prisma.user.findUnique({ where: { id: uid(req) } });
   if (!user) throw new HttpError(401, 'Not signed in');
+  res.json({ user: publicUser(user) });
+});
+
+const profileSchema = z.object({
+  displayName: z.string().trim().min(1).max(40).nullable().optional(),
+  bio: z.string().trim().max(160).optional(),
+  avatarColor: z.enum(['photo', ...AVATAR_COLORS]).optional(),
+}).strict();
+
+authRouter.patch('/me', requireAuth, async (req, res) => {
+  const { displayName, bio, avatarColor } = profileSchema.parse(req.body);
+  const user = await prisma.user.update({
+    where: { id: uid(req) },
+    data: { displayName, bio: bio === undefined ? undefined : bio || null, avatarColor },
+  });
   res.json({ user: publicUser(user) });
 });
 

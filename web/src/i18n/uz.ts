@@ -9,6 +9,8 @@ export const uz: Dict = {
   nav: {
     dashboard: 'Bosh sahifa', review: 'Takrorlash', profile: 'Profil', signOut: 'Chiqish', signIn: 'Kirish',
     search: 'Darslarni qidirish', settings: 'Sozlamalar', main: 'Asosiy menyu',
+    expand: 'Panelni kengaytirish', collapse: 'Panelni yigʻish',
+    hints: { dashboard: 'Yoʻnalishingiz, keyingi dars va natijalar', review: 'Takrorlash vaqti kelgan kartochkalar', profile: 'Statistika, nishonlar va maʼlumotlaringiz', signOut: 'Bu qurilmadan chiqish' },
   },
   header: {
     xpTitle: 'Tajriba ballari', streakKept: 'Bugungi seriya saqlandi', streakTodo: 'Seriyani saqlash uchun bugun XP toʻplang',
@@ -16,7 +18,7 @@ export const uz: Dict = {
   },
   common: {
     min: (n) => `${n} daq`, xp: (n) => `+${n} xp`, lessons: (n) => `${n} ta dars`,
-    lessonsOf: (a, b) => `${a}/${b} dars`, practice: 'amaliyot', outline: 'konspekt',
+    lessonsOf: (a, b) => `${a}/${b} dars`, practice: 'amaliyot', outline: 'konspekt', optional: 'ixtiyoriy',
     backToDashboard: 'Bosh sahifaga qaytish', close: 'Yopish',
   },
   home: {
@@ -85,6 +87,9 @@ export const uz: Dict = {
   profile: {
     level: 'Daraja', totalXp: 'Jami XP', streak: 'Joriy seriya', longest: 'Eng uzun seriya',
     lessonsDone: 'Tugallangan darslar', cardsReviewed: 'Takrorlangan kartalar', weeks: 'Soʻnggi 12 hafta', badges: 'Nishonlar',
+    edit: 'Profilni tahrirlash', name: 'Koʻrsatiladigan ism', bio: 'Oʻzingiz haqingizda', bioPlaceholder: 'Nima uchun oʻqiyapsiz?', avatar: 'Avatar',
+    photo: 'Google surati', initials: 'Bosh harflar', save: 'Saqlash', saving: 'Saqlanmoqda…', cancel: 'Bekor qilish', saved: 'Profil saqlandi',
+    saveFailed: 'Saqlab boʻlmadi. Qayta urinib koʻring.', chars: (n, max) => `${n}/${max}`,
   },
   heatmap: {
     less: 'kam', more: 'koʻp', aria: (n) => `Soʻnggi 12 haftadagi faollik: ${n} ta faol kun`,

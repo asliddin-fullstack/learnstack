@@ -8,6 +8,8 @@ export const en = {
   nav: {
     dashboard: 'Dashboard', review: 'Review', profile: 'Profile', signOut: 'Sign out', signIn: 'Sign in',
     search: 'Search lessons', settings: 'Settings', main: 'Main',
+    expand: 'Expand sidebar', collapse: 'Collapse sidebar',
+    hints: { dashboard: 'Your route, next lesson and progress', review: 'Flashcards due for spaced repetition', profile: 'Stats, badges and your details', signOut: 'Leave this device' },
   },
   header: {
     xpTitle: 'Experience points', streakKept: 'Streak kept today', streakTodo: 'Earn XP today to keep your streak',
@@ -15,7 +17,7 @@ export const en = {
   },
   common: {
     min: (n: number) => `${n} min`, xp: (n: number) => `+${n} xp`, lessons: (n: number) => s(n, 'lesson', 'lessons'),
-    lessonsOf: (a: number, b: number) => `${a}/${b} lessons`, practice: 'practice', outline: 'outline',
+    lessonsOf: (a: number, b: number) => `${a}/${b} lessons`, practice: 'practice', outline: 'outline', optional: 'optional',
     backToDashboard: 'Back to dashboard', close: 'Close',
   },
   home: {
@@ -84,6 +86,9 @@ export const en = {
   profile: {
     level: 'Level', totalXp: 'Total XP', streak: 'Current streak', longest: 'Longest streak',
     lessonsDone: 'Lessons done', cardsReviewed: 'Cards reviewed', weeks: 'Last 12 weeks', badges: 'Badges',
+    edit: 'Edit profile', name: 'Display name', bio: 'About you', bioPlaceholder: 'What are you learning for?', avatar: 'Avatar',
+    photo: 'Google photo', initials: 'Initials', save: 'Save', saving: 'Saving…', cancel: 'Cancel', saved: 'Profile saved',
+    saveFailed: 'Could not save. Try again.', chars: (n: number, max: number) => `${n}/${max}`,
   },
   heatmap: {
     less: 'less', more: 'more', aria: (n: number) => `Activity over the last 12 weeks: ${s(n, 'active day', 'active days')}`,

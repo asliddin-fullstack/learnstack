@@ -22,7 +22,7 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   return data as T;
 }
 
-export interface User { id: string; name: string; email: string; avatarUrl: string | null }
+export interface User { id: string; name: string; email: string; avatarUrl: string | null; photoUrl: string | null; avatarColor: string | null; bio: string }
 export interface Badge { key: string; title: string; description: string; earnedAt?: string | null }
 export interface Reward { xpGained: number; newBadges: Badge[] }
 export interface Stats {
