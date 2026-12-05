@@ -71,7 +71,7 @@ export const uz: Dict = {
     answered: (a, b) => `${a}/${b} ta javob berildi`, check: 'Javoblarni tekshirish', checking: 'Tekshirilmoqda…',
   },
   task: {
-    yourTurn: 'Endi siz', openEditor: 'Muharrirni ochish', passed: 'bajarildi', tab: (n) => `${n}-topshiriq`, tasks: 'Topshiriqlar', label: (t) => `Topshiriq: ${t}`,
+    yourTurn: 'Endi siz', console: 'Konsol', openEditor: 'Muharrirni ochish', passed: 'bajarildi', tab: (n) => `${n}-topshiriq`, tasks: 'Topshiriqlar', label: (t) => `Topshiriq: ${t}`,
     reset: 'Boshlangʻich kodga qaytarish', run: 'Tekshirish', running: 'Tekshirilmoqda…', preview: 'Koʻrinish', editor: (f) => `${f} muharriri`,
     timeout: 'Tekshiruvlar vaqtida tugamadi. Kodingizda cheksiz sikl yoʻqmi?',
     summary: (p, f) => `${p} ta oʻtdi, ${f} ta oʻtmadi`, nice: 'barakalla', stuck: 'Qiynalyapsizmi? Yechimni koʻrsatish',

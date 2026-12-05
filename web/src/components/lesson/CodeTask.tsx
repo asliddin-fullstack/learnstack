@@ -159,17 +159,16 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
   const done = passed || allPass;
 
   return (
-    <section className="card overflow-hidden" aria-label={t.task.label(task.title)}>
-      <div className="border-b border-line px-5 py-4">
-        <div className="flex items-center justify-between gap-3">
-          <div className="label">{t.task.yourTurn}</div>
-          {done && <span className="flex items-center gap-1 font-mono text-xs text-accent"><IconCheck width={14} height={14} />{t.task.passed}</span>}
+    <section className="flex h-full flex-col overflow-y-auto md:overflow-hidden" aria-label={t.task.label(task.title)}>
+      <div className="max-h-[30vh] shrink-0 overflow-y-auto border-b border-line px-4 py-3 md:px-5">
+        <div className="flex items-baseline justify-between gap-3">
+          <h3 className="font-semibold">{task.title}</h3>
+          {done && <span className="flex shrink-0 items-center gap-1 font-mono text-xs text-accent"><IconCheck width={14} height={14} />{t.task.passed}</span>}
         </div>
-        <h3 className="mt-1 font-semibold">{task.title}</h3>
-        <p className="mt-1 text-sm text-ink-2">{task.prompt}</p>
+        <p className="mt-1 max-w-4xl text-sm text-ink-2">{task.prompt}</p>
       </div>
 
-      <div className="flex items-center border-b border-line bg-surface font-mono text-xs" role="tablist">
+      <div className="flex shrink-0 items-center border-b border-line bg-surface font-mono text-xs" role="tablist">
         {tabs.map((k) => (
           <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
             className={`min-h-11 border-r border-line px-3 transition-colors sm:px-4 ${tab === k ? 'bg-bg text-ink shadow-[inset_0_2px_0_var(--color-accent)]' : 'text-muted hover:text-ink'}`}>
@@ -186,23 +185,28 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
         </div>
       </div>
 
+      <div className="grid shrink-0 md:min-h-0 md:flex-1 md:shrink md:grid-cols-2">
+      <div className="h-[45vh] min-h-0 overflow-hidden md:h-auto">
       <CodeMirror
         value={files[tab] ?? ''}
         onChange={(v) => setFiles((f) => ({ ...f, [tab]: v }))}
         extensions={extensions}
         theme={theme}
-        height="240px"
+        height="100%"
         basicSetup={{ foldGutter: false, highlightActiveLineGutter: false, autocompletion: true }}
         aria-label={t.task.editor(TAB_FILE[tab])}
-        className="text-[13px]"
+        className="h-full text-[13px]"
       />
-
-      <div className="border-t border-line">
-        <div className="label border-b border-line bg-surface px-4 py-2">{t.task.preview}</div>
-        <iframe ref={frame} title={t.task.preview} sandbox="allow-scripts allow-modals allow-forms" srcDoc={srcdoc} className="block h-48 w-full bg-white" />
       </div>
 
-      <div className="min-h-24 border-t border-line bg-surface-2 px-4 py-3 font-mono text-[12.5px] leading-relaxed" aria-live="polite">
+      <div className="flex h-[35vh] flex-col border-t border-line md:h-auto md:border-t-0 md:border-l">
+        <div className="label shrink-0 border-b border-line bg-surface px-4 py-2">{t.task.preview}</div>
+        <iframe ref={frame} title={t.task.preview} sandbox="allow-scripts allow-modals allow-forms" srcDoc={srcdoc} className="block min-h-0 w-full flex-1 bg-white" />
+      </div>
+      </div>
+
+      <div className="label shrink-0 border-t border-line bg-surface px-4 py-2">{t.task.console}</div>
+      <div className="h-44 shrink-0 overflow-y-auto bg-surface-2 px-4 py-3 font-mono text-[12.5px] leading-relaxed" aria-live="polite">
         {logs.map((l, i) => (
           <div key={i} className={l.level === 'error' ? 'text-danger' : l.level === 'warn' ? 'text-amber' : 'text-ink-2'}>
             <span className="text-faint">› </span>{l.text}

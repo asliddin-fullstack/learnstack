@@ -1,16 +1,18 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '@/i18n/I18nProvider';
-import { IconArrowRight, IconX } from '../Icons';
-import type { TaskData } from './CodeTask';
-import { Tasks } from './Tasks';
+import { useProgress } from '@/lib/hooks';
+import { IconArrowRight, IconCheck, IconX } from '../Icons';
+import { CodeTask, type TaskData } from './CodeTask';
 
 const OPEN_EVENT = 'rm:tasks';
 
-/** "Your turn" side panel, opened on demand. Closing unmounts the editor; drafts persist in CodeTask's localStorage. */
+/** Full-screen "Your turn" workspace, opened on demand. Closing unmounts the editor; drafts persist in CodeTask's localStorage. */
 export function TaskPanel({ tasks }: { tasks: TaskData[] }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const passed = new Set(useProgress().data?.tasks ?? []);
   const closeRef = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLElement | null>(null);
 
@@ -23,11 +25,13 @@ export function TaskPanel({ tasks }: { tasks: TaskData[] }) {
   useEffect(() => {
     if (!open) return;
     closeRef.current?.focus();
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden'; // the page behind must not scroll
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !(e.target instanceof HTMLElement && e.target.closest('.cm-editor'))) close();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = overflow; };
   }, [open]);
 
   function close() {
@@ -36,20 +40,27 @@ export function TaskPanel({ tasks }: { tasks: TaskData[] }) {
   }
 
   if (!open) return null;
+  const task = tasks[active];
   return (
-    <>
-      <div className="fixed inset-0 z-40 bg-black/40 lg:bg-transparent" onClick={close} aria-hidden />
-      <section role="dialog" aria-label={t.task.yourTurn}
-        className="rm-slide-in fixed inset-y-0 right-0 z-50 flex w-full flex-col border-l border-line-strong bg-bg shadow-2xl shadow-black/40 md:w-[600px]">
-        <div className="flex h-14 shrink-0 items-center justify-between border-b border-line px-4">
-          <span className="font-mono text-xs text-muted">{t.lesson.tasks(tasks.length)}</span>
-          <button ref={closeRef} onClick={close} aria-label={t.common.close} className="grid size-10 place-items-center rounded-lg text-muted hover:bg-surface-2 hover:text-ink">
-            <IconX width={18} height={18} />
-          </button>
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"><Tasks tasks={tasks} /></div>
-      </section>
-    </>
+    <section role="dialog" aria-modal aria-label={t.task.yourTurn} className="rm-slide-in fixed inset-0 z-50 flex flex-col bg-bg">
+      <div className="flex h-12 shrink-0 items-center gap-3 border-b border-line px-3 md:px-4">
+        <span className="label">{t.task.yourTurn}</span>
+        {tasks.length > 1 && (
+          <div className="flex gap-1.5 overflow-x-auto" role="tablist" aria-label={t.task.tasks}>
+            {tasks.map((x, i) => (
+              <button key={x.id} role="tab" aria-selected={i === active} onClick={() => setActive(i)}
+                className={`flex min-h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 font-mono text-xs ${i === active ? 'bg-surface-3 text-ink' : 'text-muted hover:text-ink'}`}>
+                {passed.has(x.id) && <IconCheck width={12} height={12} className="text-accent" />}{t.task.tab(i + 1)}
+              </button>
+            ))}
+          </div>
+        )}
+        <button ref={closeRef} onClick={close} aria-label={t.common.close} className="ml-auto grid size-9 place-items-center rounded-lg text-muted hover:bg-surface-2 hover:text-ink">
+          <IconX width={18} height={18} />
+        </button>
+      </div>
+      <div className="min-h-0 flex-1"><CodeTask key={task.id} task={task} passed={passed.has(task.id)} /></div>
+    </section>
   );
 }
 

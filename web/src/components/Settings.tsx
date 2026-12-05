@@ -1,6 +1,7 @@
 'use client';
 import { usePathname } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useDismiss } from '@/lib/useDismiss';
 import { LOCALES, LOCALE_NAMES, localePath, stripLocale, type Locale } from '@/i18n/config';
 import { useI18n } from '@/i18n/I18nProvider';
 import { IconGear } from './Icons';
@@ -26,12 +27,8 @@ export function SettingsMenu({ withTour = true }: { withTour?: boolean }) {
     setSize((localStorage.getItem('rm:size') as Size) ?? 'm');
   }, []);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open]);
+  const box = useRef<HTMLDivElement>(null);
+  useDismiss(box, open, () => setOpen(false));
 
   function chooseTheme(v: Theme) {
     localStorage.setItem('rm:theme', v);
@@ -52,14 +49,13 @@ export function SettingsMenu({ withTour = true }: { withTour?: boolean }) {
     `min-h-9 flex-1 rounded-md px-2 text-xs transition-colors ${active ? 'bg-surface-3 text-ink shadow-[inset_0_0_0_1px_var(--color-line-strong)]' : 'text-muted hover:text-ink'}`;
 
   return (
-    <div className="relative">
+    <div ref={box} className="relative">
       <button onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-haspopup="dialog" title={t.settings.title} aria-label={t.settings.title}
         className="grid size-9 place-items-center rounded-lg text-muted hover:bg-surface-2 hover:text-ink">
         <IconGear width={18} height={18} />
       </button>
       {open && (
         <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} aria-hidden />
           <div role="dialog" aria-label={t.settings.title}
             className={`card absolute top-11 z-50 w-72 space-y-4 border-line-strong p-4 shadow-2xl shadow-black/30 right-0`}>
             <fieldset>

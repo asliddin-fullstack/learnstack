@@ -1,11 +1,12 @@
 'use client';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { stripLocale } from '@/i18n/config';
 import { useI18n } from '@/i18n/I18nProvider';
 import { api, ApiError, type User } from '@/lib/api';
+import { useDismiss } from '@/lib/useDismiss';
 import type { CatalogSummary } from '@/lib/content';
 import { useMe, useStats } from '@/lib/hooks';
 import { IconBolt, IconCards, IconFlame, IconHome, IconLogout, IconSearch, IconSidebar, IconUser } from './Icons';
@@ -156,22 +157,17 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
 function AccountMenu({ user, onSignOut }: { user: User; onSignOut: () => void }) {
   const { t, href } = useI18n();
   const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open]);
+  const box = useRef<HTMLDivElement>(null);
+  useDismiss(box, open, () => setOpen(false));
   const item = 'flex min-h-10 w-full items-center gap-3 rounded-md px-3 text-left text-sm text-ink-2 hover:bg-surface-2 hover:text-ink';
   return (
-    <div className="relative ml-1">
+    <div ref={box} className="relative ml-1">
       <button onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-haspopup="menu" aria-label={t.nav.account} title={user.name}
         className="grid place-items-center rounded-full focus-visible:outline-2 focus-visible:outline-accent">
         <Avatar user={user} />
       </button>
       {open && (
         <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} aria-hidden />
           <div role="menu" aria-label={t.nav.account} className="card absolute top-11 right-0 z-50 w-60 border-line-strong p-1.5 shadow-2xl shadow-black/30">
             <div className="px-3 pt-2 pb-2.5">
               <div className="truncate text-sm font-medium text-ink">{user.name}</div>
