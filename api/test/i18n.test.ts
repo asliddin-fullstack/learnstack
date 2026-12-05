@@ -38,7 +38,7 @@ describe('lesson translations', () => {
     const ruBox = loadAllLessons('ru').get('css/box-model')!;
     expect(ruBox.translated).toBe(true);
     expect(ruBox.quiz.map((q) => q.answer)).toEqual(base.quiz.map((q) => q.answer));
-    expect(loadCatalog('ru').find((c) => c.slug === 'foundation')!.title).toBe('Основы');
+    expect(loadCatalog('ru').find((c) => c.slug === 'deploy')!.title).toBe('Деплой и хостинг');
     expect(loadCatalog('xx')).toBe(loadCatalog('en'));
   });
 });

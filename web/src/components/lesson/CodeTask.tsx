@@ -1,7 +1,8 @@
 'use client';
 import { css as cssLang } from '@codemirror/lang-css';
 import { html as htmlLang } from '@codemirror/lang-html';
-import { javascript } from '@codemirror/lang-javascript';
+import { acceptCompletion } from '@codemirror/autocomplete';
+import { javascript, javascriptLanguage, scopeCompletionSource } from '@codemirror/lang-javascript';
 import { Prec } from '@codemirror/state';
 import { abbreviationTracker, EmmetKnownSyntax } from '@emmetio/codemirror6-plugin';
 import { keymap } from '@codemirror/view';
@@ -29,11 +30,15 @@ export interface TaskData {
 
 type Tab = 'html' | 'css' | 'js';
 const TAB_FILE: Record<Tab, string> = { html: 'index.html', css: 'style.css', js: 'script.js' };
+// Tab: expand an Emmet abbreviation, else accept the highlighted suggestion, else indent (the wrapper's default).
+// Highest precedence, because @uiw/react-codemirror puts its indent-with-Tab keymap first.
+const tabKeys = Prec.highest(keymap.of([{ key: 'Tab', run: acceptCompletion }]));
 // Emmet in HTML and CSS: type an abbreviation (ul>li*3, .card>h2+p, m10) and press Tab to expand it.
+// JS also completes from the real browser globals: document., console., Math., localStorage., JSON. ...
 const LANGS = {
-  html: [htmlLang(), abbreviationTracker()],
-  css: [cssLang(), abbreviationTracker({ syntax: EmmetKnownSyntax.css })],
-  js: [javascript()],
+  html: [htmlLang(), Prec.highest(abbreviationTracker()), tabKeys],
+  css: [cssLang(), Prec.highest(abbreviationTracker({ syntax: EmmetKnownSyntax.css })), tabKeys],
+  js: [javascript(), javascriptLanguage.data.of({ autocomplete: scopeCompletionSource(globalThis) }), tabKeys],
 };
 
 // Colours are CSS variables (globals.css), so the editor follows the light/dark theme.
