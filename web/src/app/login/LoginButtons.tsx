@@ -41,6 +41,8 @@ export function LoginButtons() {
             onSuccess={(r) => (r.credential ? finish('/auth/google', { credential: r.credential }) : setError('Google did not return a credential'))}
             onError={() => setError('Google sign-in was cancelled or failed')}
             theme="filled_black" shape="rectangular" text="continue_with" width="300"
+            // Browser-native account dialog (Chrome/Edge) instead of a popup window, so popup blockers can't stop it.
+            use_fedcm_for_button
           />
         </div>
       ) : (
