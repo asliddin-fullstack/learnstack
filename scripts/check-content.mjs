@@ -47,7 +47,7 @@ for (const locale of LOCALES.filter((l) => l !== 'en')) {
     for (const k of ['answer', 'solution', 'code', 'html', 'css', 'js']) if (JSON.stringify(data).includes(`"${k}":`)) problems.push(`${where}: contains "${k}" — translations hold text only`);
   }
   const t = fs.existsSync(path.join(contentDir(), 'i18n', `${locale}.json`)) ? JSON.parse(fs.readFileSync(path.join(contentDir(), 'i18n', `${locale}.json`), 'utf8')) : { courses: {}, lessons: {} };
-  const missingTitles = [...loadAllLessons().keys()].filter((id) => !t.lessons?.[id]).length + loadCatalog().filter((c) => !t.courses?.[c.slug]).length;
+  const missingTitles = [...loadAllLessons(locale).values()].filter((l) => !l.translated && !t.lessons?.[l.id]).length + loadCatalog().filter((c) => !t.courses?.[c.slug]).length;
   coverage.push(`${locale}: ${files} lessons translated, ${missingTitles} titles missing`);
 }
 console.log(`${loadAllLessons().size} lessons (${written} written, ${loadAllLessons().size - written} outlines)`);
