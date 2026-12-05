@@ -1,0 +1,101 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id             String    @id @default(cuid())
+  googleId       String    @unique
+  email          String    @unique
+  name           String
+  avatarUrl      String?
+  xp             Int       @default(0)
+  currentStreak  Int       @default(0)
+  longestStreak  Int       @default(0)
+  /// Learner's local calendar day (YYYY-MM-DD) of the last XP-earning activity.
+  lastActiveDate String?
+  cardsReviewed  Int       @default(0)
+  createdAt      DateTime  @default(now())
+
+  lessons  LessonProgress[]
+  tasks    TaskPass[]
+  quizzes  QuizResult[]
+  cards    CardReview[]
+  badges   UserBadge[]
+  activity Activity[]
+}
+
+model LessonProgress {
+  id          String   @id @default(cuid())
+  userId      String
+  lessonId    String
+  completedAt DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, lessonId])
+}
+
+model TaskPass {
+  id       String   @id @default(cuid())
+  userId   String
+  taskId   String
+  code     Json
+  passedAt DateTime @default(now())
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, taskId])
+}
+
+model QuizResult {
+  id        String   @id @default(cuid())
+  userId    String
+  lessonId  String
+  bestScore Int
+  total     Int
+  attempts  Int      @default(1)
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, lessonId])
+}
+
+model CardReview {
+  id           String   @id @default(cuid())
+  userId       String
+  cardId       String
+  easeFactor   Float    @default(2.5)
+  intervalDays Int      @default(0)
+  repetitions  Int      @default(0)
+  dueAt        DateTime @default(now())
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, cardId])
+  @@index([userId, dueAt])
+}
+
+model UserBadge {
+  id       String   @id @default(cuid())
+  userId   String
+  badgeKey String
+  earnedAt DateTime @default(now())
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, badgeKey])
+}
+
+/// XP earned per learner per local day, drives the activity heatmap.
+model Activity {
+  id     String @id @default(cuid())
+  userId String
+  date   String
+  xp     Int    @default(0)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, date])
+}

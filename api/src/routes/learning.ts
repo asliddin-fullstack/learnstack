@@ -1,0 +1,146 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { prisma } from '../db.js';
+import { getCard, getLesson, getTask } from '../lib/content.js';
+import { addDays, localDate } from '../lib/dates.js';
+import { HttpError, isUniqueViolation } from '../lib/errors.js';
+import { requireAuth, uid } from '../middleware/auth.js';
+import { BADGES, XP, levelFromXp, reward, visibleStreak } from '../services/gamification.js';
+import { scoreQuiz } from '../services/quiz.js';
+import { sm2 } from '../services/srs.js';
+
+export const learningRouter = Router();
+learningRouter.use(requireAuth);
+
+const lessonParams = z.object({ course: z.string().max(60), lesson: z.string().max(80) });
+
+function lessonOr404(params: unknown) {
+  const { course, lesson } = lessonParams.parse(params);
+  const found = getLesson(`${course}/${lesson}`);
+  if (!found) throw new HttpError(404, 'Lesson not found');
+  return found;
+}
+
+/** Everything the dashboard header needs. */
+learningRouter.get('/me/stats', async (req, res) => {
+  const userId = uid(req);
+  const today = localDate(req);
+  const [user, badges, activity, dueCards, lessonsCompleted] = await Promise.all([
+    prisma.user.findUnique({ where: { id: userId } }),
+    prisma.userBadge.findMany({ where: { userId }, orderBy: { earnedAt: 'asc' } }),
+    prisma.activity.findMany({ where: { userId, date: { gte: addDays(today, -83) } }, select: { date: true, xp: true } }),
+    prisma.cardReview.count({ where: { userId, dueAt: { lte: new Date() } } }),
+    prisma.lessonProgress.count({ where: { userId } }),
+  ]);
+  if (!user) throw new HttpError(401, 'Not signed in');
+  const earned = new Map(badges.map((b) => [b.badgeKey, b.earnedAt]));
+  res.json({
+    xp: user.xp,
+    ...levelFromXp(user.xp),
+    streak: visibleStreak(user.lastActiveDate, today, user.currentStreak),
+    longestStreak: user.longestStreak,
+    activeToday: user.lastActiveDate === today,
+    cardsReviewed: user.cardsReviewed,
+    lessonsCompleted,
+    dueCards,
+    activity,
+    badges: BADGES.map((b) => ({ ...b, earnedAt: earned.get(b.key) ?? null })),
+  });
+});
+
+learningRouter.get('/progress', async (req, res) => {
+  const userId = uid(req);
+  const [lessons, tasks, quizzes] = await Promise.all([
+    prisma.lessonProgress.findMany({ where: { userId }, select: { lessonId: true } }),
+    prisma.taskPass.findMany({ where: { userId }, select: { taskId: true } }),
+    prisma.quizResult.findMany({ where: { userId }, select: { lessonId: true, bestScore: true, total: true } }),
+  ]);
+  res.json({
+    lessons: lessons.map((l) => l.lessonId),
+    tasks: tasks.map((t) => t.taskId),
+    quizzes: Object.fromEntries(quizzes.map((q) => [q.lessonId, { bestScore: q.bestScore, total: q.total }])),
+  });
+});
+
+learningRouter.post('/progress/:course/:lesson/complete', async (req, res) => {
+  const lesson = lessonOr404(req.params);
+  const userId = uid(req);
+  try {
+    await prisma.lessonProgress.create({ data: { userId, lessonId: lesson.id } });
+  } catch (e) {
+    if (isUniqueViolation(e)) return res.json({ xpGained: 0, newBadges: [], alreadyDone: true });
+    throw e;
+  }
+  // Completing a lesson puts its flashcards into the review queue.
+  if (lesson.cards.length) {
+    await prisma.cardReview.createMany({ data: lesson.cards.map((c) => ({ userId, cardId: c.id })), skipDuplicates: true });
+  }
+  res.json(await reward(userId, lesson.xp, localDate(req)));
+});
+
+const codeSchema = z.object({ html: z.string().max(20_000), css: z.string().max(20_000), js: z.string().max(20_000) }).partial();
+
+// shortcut: tests run in the learner's browser, so "passed" is self-reported; fine for XP, not for certificates.
+learningRouter.post('/tasks/attempt', async (req, res) => {
+  const { taskId, passed, code } = z.object({ taskId: z.string().max(200), passed: z.boolean(), code: codeSchema }).parse(req.body);
+  if (!getTask(taskId)) throw new HttpError(404, 'Task not found');
+  if (!passed) return res.json({ xpGained: 0, newBadges: [] });
+  const userId = uid(req);
+  try {
+    await prisma.taskPass.create({ data: { userId, taskId, code } });
+  } catch (e) {
+    if (isUniqueViolation(e)) {
+      await prisma.taskPass.update({ where: { userId_taskId: { userId, taskId } }, data: { code } });
+      return res.json({ xpGained: 0, newBadges: [], alreadyPassed: true });
+    }
+    throw e;
+  }
+  res.json(await reward(userId, XP.task, localDate(req)));
+});
+
+learningRouter.post('/quiz/:course/:lesson', async (req, res) => {
+  const lesson = lessonOr404(req.params);
+  const { answers } = z.object({ answers: z.array(z.number().int().min(-1).max(20)).max(50) }).parse(req.body);
+  if (!lesson.quiz.length) throw new HttpError(404, 'This lesson has no quiz');
+  const result = scoreQuiz(lesson, answers);
+  const userId = uid(req);
+  let firstAttempt = true;
+  try {
+    await prisma.quizResult.create({ data: { userId, lessonId: lesson.id, bestScore: result.score, total: result.total } });
+  } catch (e) {
+    if (!isUniqueViolation(e)) throw e;
+    firstAttempt = false;
+    const prev = await prisma.quizResult.findUniqueOrThrow({ where: { userId_lessonId: { userId, lessonId: lesson.id } } });
+    await prisma.quizResult.update({
+      where: { id: prev.id },
+      data: { bestScore: Math.max(prev.bestScore, result.score), total: result.total, attempts: { increment: 1 } },
+    });
+  }
+  // XP only for the first attempt, so retrying until perfect isn't farmed.
+  const gained = firstAttempt ? result.score * XP.quizCorrect : 0;
+  res.json({ ...result, ...(await reward(userId, gained, localDate(req))) });
+});
+
+learningRouter.get('/cards/due', async (req, res) => {
+  const limit = z.coerce.number().int().min(1).max(50).default(20).parse(req.query.limit);
+  const rows = await prisma.cardReview.findMany({
+    where: { userId: uid(req), dueAt: { lte: new Date() } },
+    orderBy: { dueAt: 'asc' },
+    take: limit,
+  });
+  const cards = rows.flatMap((r) => {
+    const found = getCard(r.cardId);
+    return found ? [{ id: r.cardId, q: found.card.q, a: found.card.a, lessonId: found.lesson.id, lessonTitle: found.lesson.title }] : [];
+  });
+  res.json({ cards });
+});
+
+learningRouter.post('/cards/review', async (req, res) => {
+  const { cardId, grade } = z.object({ cardId: z.string().max(200), grade: z.union([z.literal(1), z.literal(3), z.literal(4), z.literal(5)]) }).parse(req.body);
+  const userId = uid(req);
+  const row = await prisma.cardReview.findUnique({ where: { userId_cardId: { userId, cardId } } });
+  if (!row) throw new HttpError(404, 'Card not in your review queue');
+  await prisma.cardReview.update({ where: { id: row.id }, data: sm2(row, grade) });
+  await prisma.user.update({ where: { id: userId }, data: { cardsReviewed: { increment: 1 } } });
+  res.json(await reward(userId, XP.card, localDate(req)));
+});
