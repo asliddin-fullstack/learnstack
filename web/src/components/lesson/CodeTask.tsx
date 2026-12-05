@@ -25,6 +25,7 @@ export interface TaskData {
   js?: string;
   focus?: 'html' | 'css' | 'js';
   tailwind?: boolean;
+  react?: boolean;
   solution?: Files;
   tests: { name: string; code: string }[];
 }
@@ -41,6 +42,8 @@ const LANGS = {
   css: [cssLang(), Prec.highest(abbreviationTracker({ syntax: EmmetKnownSyntax.css })), tabKeys],
   js: [javascript(), javascriptLanguage.data.of({ autocomplete: scopeCompletionSource(globalThis) }), tabKeys],
 };
+// React tasks: JSX syntax in the JS tab.
+const JSX = [javascript({ jsx: true }), javascriptLanguage.data.of({ autocomplete: scopeCompletionSource(globalThis) }), tabKeys];
 
 // Colours are CSS variables (globals.css), so the editor follows the light/dark theme.
 const theme = createTheme({
@@ -94,7 +97,7 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
     const id = setTimeout(() => {
       runId.current = newRunId();
       setLogs([]);
-      setSrcdoc(buildSrcdoc(files, runId.current, undefined, { tailwind: task.tailwind }));
+      setSrcdoc(buildSrcdoc(files, runId.current, undefined, { tailwind: task.tailwind, react: task.react }));
       localStorage.setItem(draftKey(task.id), JSON.stringify(files));
     }, 350);
     return () => clearTimeout(id);
@@ -132,7 +135,7 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
     setLogs([]);
     setRunning(true);
     runId.current = newRunId();
-    setSrcdoc(buildSrcdoc(files, runId.current, task.tests, { tailwind: task.tailwind }));
+    setSrcdoc(buildSrcdoc(files, runId.current, task.tests, { tailwind: task.tailwind, react: task.react }));
     timeout.current = setTimeout(() => {
       setRunning(false);
       setError(t.task.timeout);
@@ -143,7 +146,7 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
   const runRef = useRef(runChecks);
   runRef.current = runChecks;
   const runKey = useMemo(() => Prec.highest(keymap.of([{ key: 'Mod-Enter', run: () => { runRef.current(); return true; } }])), []);
-  const extensions = useMemo(() => [...LANGS[tab], runKey], [tab, runKey]);
+  const extensions = useMemo(() => [...(tab === 'js' && task.react ? JSX : LANGS[tab]), runKey], [tab, runKey, task.react]);
 
   function reset() {
     localStorage.removeItem(draftKey(task.id));
@@ -173,7 +176,7 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
         {tabs.map((k) => (
           <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
             className={`min-h-11 border-r border-line px-3 transition-colors sm:px-4 ${tab === k ? 'bg-bg text-ink shadow-[inset_0_2px_0_var(--color-accent)]' : 'text-muted hover:text-ink'}`}>
-            {TAB_FILE[k]}
+            {k === 'js' && task.react ? 'App.jsx' : TAB_FILE[k]}
           </button>
         ))}
         <div className="ml-auto flex items-center gap-1 px-2">
@@ -195,7 +198,7 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
         theme={theme}
         height="100%"
         basicSetup={{ foldGutter: false, highlightActiveLineGutter: false, autocompletion: true }}
-        aria-label={t.task.editor(TAB_FILE[tab])}
+        aria-label={t.task.editor(tab === 'js' && task.react ? 'App.jsx' : TAB_FILE[tab])}
         className="h-full text-[13px]"
       />
       </div>

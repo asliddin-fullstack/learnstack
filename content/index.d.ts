@@ -36,6 +36,8 @@ export interface Task {
   focus?: 'html' | 'css' | 'js';
   /** Load Tailwind (v4 browser build) in the preview; the CSS tab is then Tailwind CSS (@theme, @apply). */
   tailwind?: boolean;
+  /** React lesson: the JS tab is JSX (App.jsx), compiled in the preview; React 19 is importable from 'react' / 'react-dom/client'. */
+  react?: boolean;
   /** Reference answer: shown on request after a failed run, and used to verify the tests. */
   solution?: { html?: string; css?: string; js?: string };
   tests: TaskTest[];

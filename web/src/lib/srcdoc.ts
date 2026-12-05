@@ -16,7 +16,17 @@ const json = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c');
 // Tailwind's in-browser build for Tailwind lessons. Tests check class names, so they pass even if the CDN is unreachable.
 const TAILWIND = 'https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4';
 
-export function buildSrcdoc(files: Files, runId: string, tests?: TestSpec[], opts: { tailwind?: boolean } = {}): string {
+// React lessons: JSX is compiled in the preview with Babel (automatic runtime) and run as a module; React comes from esm.sh.
+const BABEL = 'https://cdn.jsdelivr.net/npm/@babel/standalone@7.26.4/babel.min.js';
+const REACT_IMPORTS = {
+  react: 'https://esm.sh/react@19.1.0',
+  'react/jsx-runtime': 'https://esm.sh/react@19.1.0/jsx-runtime',
+  'react-dom/client': 'https://esm.sh/react-dom@19.1.0/client?deps=react@19.1.0',
+};
+// Compiles the user's code and runs it as a module; window.__rmReady marks "module finished" for the test runner.
+const REACT_BOOT = `(function(){try{var src=document.getElementById('rm-src').textContent;var out=Babel.transform(src,{presets:[['react',{runtime:'automatic'}]],filename:'App.jsx'}).code;var m=document.createElement('script');m.type='module';m.textContent=out+'\\nwindow.__rmReady=true;';document.body.appendChild(m);}catch(e){console.error(String(e&&e.message||e));window.__rmReady=true;}})();`;
+
+export function buildSrcdoc(files: Files, runId: string, tests?: TestSpec[], opts: { tailwind?: boolean; react?: boolean } = {}): string {
   const harness = `
 (function(){
   var RUN=${json(runId)};
@@ -44,26 +54,33 @@ export function buildSrcdoc(files: Files, runId: string, tests?: TestSpec[], opt
   const runner = tests
     ? `
 window.addEventListener('load',function(){
+  var t0=Date.now();
+  (function wait(){ if(${opts.react ? 'true' : 'false'}&&!window.__rmReady&&Date.now()-t0<8000) return setTimeout(wait,30); setTimeout(run,${opts.react ? 80 : 0}); })();
+});
+function run(){
   var tests=${json(tests)};
   var $=function(s){return document.querySelector(s);};
   var $$=function(s){return Array.prototype.slice.call(document.querySelectorAll(s));};
   var css=function(s,p){var el=$(s);return el?getComputedStyle(el).getPropertyValue(p).trim():null;};
   // has('.card', /^p-/): the element has a class matching the pattern (Tailwind tasks check classes, not computed styles).
   var has=function(s,re){var el=typeof s==='string'?$(s):s;return !!el&&[].some.call(el.classList,function(c){return re.test(c);});};
+  // tick(): let React re-render; type(el, text): set an input's value the way React notices.
+  var tick=function(ms){return new Promise(function(r){setTimeout(r,ms||40);});};
+  var type=function(s,v){var el=typeof s==='string'?$(s):s;var proto=el instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:el instanceof HTMLSelectElement?HTMLSelectElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));};
   Promise.all(tests.map(function(t){
     return Promise.resolve().then(function(){
-      return new Function('$','$$','css','logs','has','return (async function(){'+t.code+'\\n})()')($,$$,css,window.__rmLogs,has);
+      return new Function('$','$$','css','logs','has','tick','type','return (async function(){'+t.code+'\\n})()')($,$$,css,window.__rmLogs,has,tick,type);
     }).then(function(ok){return {name:t.name,pass:!!ok};},function(err){return {name:t.name,pass:false,error:String(err&&err.message||err)};});
   })).then(function(results){window.__rmPost({type:'results',results:results});});
-});`
+}`
     : '';
 
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{font-family:system-ui,sans-serif;margin:16px;color:#111}</style>
-${opts.tailwind ? `<script src="${TAILWIND}"></script>\n` : ''}<style${opts.tailwind ? ' type="text/tailwindcss"' : ''}>${safeCss(files.css ?? '')}</style>
+${opts.tailwind ? `<script src="${TAILWIND}"></script>\n` : ''}${opts.react ? `<script type="importmap">${JSON.stringify({ imports: REACT_IMPORTS })}</script>\n<script src="${BABEL}"></script>\n` : ''}<style${opts.tailwind ? ' type="text/tailwindcss"' : ''}>${safeCss(files.css ?? '')}</style>
 <script>${harness}</script></head><body>
 ${files.html ?? ''}
-<script>${safeJs(files.js ?? '')}</script>
+${opts.react ? `<script type="text/plain" id="rm-src">${safeJs(files.js ?? '')}</script>\n<script>${REACT_BOOT}</script>` : `<script>${safeJs(files.js ?? '')}</script>`}
 <script>${runner}</script>
 </body></html>`;
 }
