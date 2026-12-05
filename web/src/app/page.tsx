@@ -58,7 +58,7 @@ export default function Home() {
 
       <footer className="flex justify-between border-t border-line py-8 font-mono text-xs text-faint">
         <span>Route Map</span>
-        <span>Learn something every day.</span>
+        <span className="flex gap-5"><Link href="/privacy" className="hover:text-ink">Privacy</Link><Link href="/terms" className="hover:text-ink">Terms</Link></span>
       </footer>
     </div>
   );

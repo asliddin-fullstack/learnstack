@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { Suspense } from 'react';
 import { Logo } from '@/components/Logo';
 import { LoginButtons } from './LoginButtons';
@@ -17,7 +18,7 @@ export default function LoginPage() {
             <LoginButtons />
           </Suspense>
         </div>
-        <p className="mt-6 text-xs text-faint">We only read your name, email and profile photo from Google.</p>
+        <p className="mt-6 text-xs text-faint">We only read your name, email and profile photo from Google. See the <Link href="/privacy" className="underline underline-offset-2 hover:text-ink">privacy policy</Link> and <Link href="/terms" className="underline underline-offset-2 hover:text-ink">terms</Link>.</p>
       </div>
     </div>
   );

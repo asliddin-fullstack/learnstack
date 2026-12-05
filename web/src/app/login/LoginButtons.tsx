@@ -35,7 +35,8 @@ export function LoginButtons() {
   return (
     <div className="flex flex-col items-stretch gap-3">
       {hasGoogle ? (
-        <div className="flex justify-center">
+        <div className="flex justify-center" style={{ colorScheme: 'light' }}>
+          {/* Google's button is an iframe; under our dark color-scheme browsers paint it on a white box. */}
           <GoogleLogin
             onSuccess={(r) => (r.credential ? finish('/auth/google', { credential: r.credential }) : setError('Google did not return a credential'))}
             onError={() => setError('Google sign-in was cancelled or failed')}
