@@ -19,6 +19,7 @@ export function catalogSummary(locale: Locale) {
     n: c.n,
     title: c.title,
     optional: Boolean(c.optional),
+    track: c.track,
     lessons: c.lessons.map((l) => {
       const lesson = all.get(`${c.slug}/${l.slug}`)!;
       return { id: lesson.id, slug: l.slug, n: l.n, title: lesson.title, kind: l.kind, minutes: lesson.minutes, stub: lesson.stub };

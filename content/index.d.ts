@@ -1,3 +1,5 @@
+export type Track = 'foundations' | 'frontend' | 'backend' | 'fullstack' | 'ai';
+
 export interface CourseLessonEntry {
   slug: string;
   n: string; // "3.5"
@@ -13,6 +15,8 @@ export interface Course {
   source: string;
   /** Elective course: shown in the route but not needed to finish it. */
   optional?: boolean;
+  /** Group shown on the dashboard; courses of one track are contiguous in courses.json. */
+  track: Track;
   lessons: CourseLessonEntry[];
 }
 

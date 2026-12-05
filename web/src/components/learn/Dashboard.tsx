@@ -6,6 +6,7 @@ import { useMe, useProgress, useStats } from '@/lib/hooks';
 import { IconArrowRight, IconCheck } from '../Icons';
 import { LAST_LESSON_KEY, useCatalog } from './CatalogContext';
 import { Heatmap } from './Heatmap';
+import { byTrack } from '@/lib/tracks';
 
 export function Dashboard() {
   const { t, href, locale } = useI18n();
@@ -87,8 +88,25 @@ export function Dashboard() {
         <h2 className="label">{t.dashboard.route(catalog.length)}</h2>
         <span className="font-mono text-xs text-muted">{t.common.lessonsOf(done.size, all.length)}</span>
       </div>
-      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-        {catalog.map((c) => {
+      <nav aria-label={t.dashboard.route(catalog.length)} className="mt-4 flex flex-wrap gap-2">
+        {byTrack(catalog).map(({ track }) => (
+          <a key={track} href={`#track-${track}`} className="pill hover:border-line-strong hover:text-ink">{t.common.tracks[track]}</a>
+        ))}
+      </nav>
+      {byTrack(catalog).map(({ track, courses }) => {
+        const lessons = courses.flatMap((c) => c.lessons);
+        const doneHere = lessons.filter((l) => done.has(l.id)).length;
+        return (
+      <section key={track} id={`track-${track}`} aria-labelledby={`track-${track}-title`} className="mt-8 scroll-mt-20">
+        <div className="flex items-center gap-4">
+          <h3 id={`track-${track}-title`} className="text-sm font-semibold text-ink">{t.common.tracks[track]}</h3>
+          <div className="h-1 max-w-40 flex-1 overflow-hidden rounded-full bg-surface-3" aria-hidden>
+            <div className="h-full bg-accent" style={{ width: `${(doneHere / lessons.length) * 100}%` }} />
+          </div>
+          <span className="font-mono text-[11px] text-muted">{t.common.lessonsOf(doneHere, lessons.length)}</span>
+        </div>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        {courses.map((c) => {
           const count = c.lessons.filter((l) => done.has(l.id)).length;
           const complete = count === c.lessons.length;
           const current = nextLesson?.course.slug === c.slug;
@@ -110,6 +128,9 @@ export function Dashboard() {
           );
         })}
       </div>
+      </section>
+        );
+      })}
     </div>
   );
 }

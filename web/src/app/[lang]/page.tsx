@@ -5,6 +5,7 @@ import { SettingsMenu } from '@/components/Settings';
 import { localePath, type Locale } from '@/i18n/config';
 import { DICTS } from '@/i18n';
 import { loadCatalog } from '@/lib/content';
+import { byTrack } from '@/lib/tracks';
 
 export default async function Home({ params }: PageProps<'/[lang]'>) {
   const locale = (await params).lang as Locale;
@@ -44,15 +45,20 @@ export default async function Home({ params }: PageProps<'/[lang]'>) {
 
       <section id="route" className="py-24">
         <h2 className="label">{t.home.route}</h2>
-        <ol className="mt-6 grid gap-x-10 sm:grid-cols-2 lg:grid-cols-3">
-          {courses.map((c) => (
-            <li key={c.slug} className="flex items-baseline gap-4 border-b border-line py-3.5">
-              <span className="font-mono text-xs text-faint">{String(c.n).padStart(2, '0')}</span>
-              <span className="flex-1">{c.title}</span>
-              <span className="font-mono text-xs text-muted">{c.lessons.length}</span>
-            </li>
-          ))}
-        </ol>
+        {byTrack(courses).map(({ track, courses: group }) => (
+          <div key={track} className="mt-10">
+            <h3 className="text-sm font-semibold text-ink">{t.common.tracks[track]}</h3>
+            <ol className="mt-2 grid gap-x-10 sm:grid-cols-2 lg:grid-cols-3">
+              {group.map((c) => (
+                <li key={c.slug} className="flex items-baseline gap-4 border-b border-line py-3.5">
+                  <span className="font-mono text-xs text-faint">{String(c.n).padStart(2, '0')}</span>
+                  <span className="flex-1">{c.title}</span>
+                  <span className="font-mono text-xs text-muted">{c.lessons.length}</span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        ))}
       </section>
 
       <footer className="flex justify-between border-t border-line py-8 font-mono text-xs text-faint">
