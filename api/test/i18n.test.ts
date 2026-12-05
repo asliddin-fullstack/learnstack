@@ -30,9 +30,14 @@ describe('lesson translations', () => {
   });
 
   it('falls back to English for lessons without a translation file and localizes course titles', () => {
-    const ru = loadAllLessons('ru').get('css/box-model')!;
-    expect(ru.body).toBe(base.body);
-    expect(ru.quiz.map((q) => q.answer)).toEqual(base.quiz.map((q) => q.answer));
+    const ru = [...loadAllLessons('ru').values()].find((l) => !l.translated)!;
+    const en = getLesson(ru.id)!;
+    expect(ru.body).toBe(en.body);
+    expect(ru.title).toBe(en.title);
+    // translated lessons keep the English answer key
+    const ruBox = loadAllLessons('ru').get('css/box-model')!;
+    expect(ruBox.translated).toBe(true);
+    expect(ruBox.quiz.map((q) => q.answer)).toEqual(base.quiz.map((q) => q.answer));
     expect(loadCatalog('ru').find((c) => c.slug === 'foundation')!.title).toBe('Основы');
     expect(loadCatalog('xx')).toBe(loadCatalog('en'));
   });

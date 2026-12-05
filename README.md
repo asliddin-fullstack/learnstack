@@ -2,7 +2,7 @@
 
 A learning app built from `Full-Stack Syllabus.md`: 22 courses, 196 lessons. Each lesson has a plain-language explanation, a real-life analogy, code tasks you run in the browser, a quiz, and flashcards with spaced repetition. You also earn XP, streaks and badges.
 
-The **Foundation, HTML and CSS** courses (27 lessons) are fully written. The other 169 lessons are outlines built from the syllabus (topics + recall card), ready to be written.
+The **Foundation, HTML and CSS** courses (27 lessons) are fully written, in English, Russian and Uzbek. The other 169 lessons are outlines built from the syllabus (topics + recall card), ready to be written.
 
 ```
 content/   lessons as MDX files (the source of truth) + courses.json
