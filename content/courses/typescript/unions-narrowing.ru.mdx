@@ -1,0 +1,90 @@
+---
+title: "Объединения и сужение типов"
+summary: "Тип-объединение говорит, что значение может быть одним из нескольких типов: string | number, 'idle' | 'loading' | 'done'. Сужение — проверки typeof, in, === — подсказывает TypeScript, какой именно тип внутри каждой ветки."
+takeaways:
+  - "A | B значит, что значение — либо A, либо B. Литеральные объединения вроде 'sm' | 'md' | 'lg' перечисляют точные допустимые значения."
+  - "Сужение: после if (typeof x === 'string') TypeScript знает, что x в этой ветке — строка. Также работают in, instanceof, === и Array.isArray."
+  - "Размеченные объединения — объекты с общим полем kind/status — безопасно описывают состояния: { status: 'error'; message: string } | { status: 'success'; data: User }."
+quiz:
+  - q: "Что может хранить переменная типа 'light' | 'dark'?"
+    options: ["Любую строку", "Только точные строки 'light' или 'dark'", "Булевы значения", "Ничего"]
+  - q: "Что такое сужение типа?"
+    options: ["Сокращение записи типа", "Проверка, которая сообщает TypeScript точный тип внутри ветки", "Удаление свойств из объекта", "Перевод чисел в строки"]
+  - q: "id: string | number. Почему id.toUpperCase() — ошибка?"
+    options: ["toUpperCase не существует", "id может быть числом, у которого нет toUpperCase, — сначала сузьте тип", "Строки неизменяемы", "Это не ошибка"]
+cards:
+  - q: "Что такое сужение типа?"
+    a: "Проверки, которые сообщают TS точный тип внутри ветки."
+  - q: "Назовите четыре способа сузить объединение."
+    a: "typeof x === 'string', 'key' in obj, x instanceof Date, x.kind === 'circle' (а ещё Array.isArray)."
+  - q: "Что такое размеченное объединение?"
+    a: "Объединение объектных типов с общим литеральным полем (например, status или kind), чтобы проверка этого поля сужала тип до одного варианта."
+---
+
+Значения не всегда одного типа. id может быть числом или строкой; запрос загружается, завершён или упал. **Типы-объединения** описывают «одно из этого», а **сужение** позволяет безопасно обработать каждый случай.
+
+<Analogy title="посылка на почте">
+
+Посылку с пометкой «документы ИЛИ хрупкое» нельзя бросить в общую кучу, пока кто-то не проверит, что внутри. Когда метка проверена, все знают, как с ней обращаться. Сужение — это проверка метки: до неё TypeScript разрешает только то, что безопасно для *каждого* варианта; после — точно знает, что внутри.
+
+</Analogy>
+
+## Типы-объединения
+
+```ts
+let id: string | number;
+id = 42;      // ✅
+id = 'A-42';  // ✅
+id = true;    // ❌
+
+type Theme = 'light' | 'dark' | 'system';   // literal union: only these strings
+let theme: Theme = 'dark';
+theme = 'blue';   // ❌ Type '"blue"' is not assignable to type 'Theme'.
+```
+
+Литеральные объединения отлично подходят для опций и состояний — редактор даже подсказывает допустимые значения.
+
+## Сужение
+
+С объединением можно делать только то, что работает для **всех** его вариантов. Чтобы сделать больше, сначала проверьте:
+
+```ts
+function format(id: string | number): string {
+  if (typeof id === 'number') {
+    return id.toFixed(0);       // here id is a number
+  }
+  return id.toUpperCase();      // here id must be a string
+}
+```
+
+Другие проверки, сужающие тип:
+
+```ts
+if (Array.isArray(value)) { value.length }        // arrays
+if (date instanceof Date) { date.getFullYear() }  // classes
+if ('email' in contact) { contact.email }         // objects with a property
+if (user !== null) { user.name }                  // null checks
+```
+
+## Размеченные объединения
+
+Самый полезный приём: объекты, у которых есть общее поле, говорящее, *какого* они вида.
+
+```ts
+type Request =
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  | { status: 'success'; data: string[] };
+
+function render(r: Request): string {
+  switch (r.status) {
+    case 'loading': return 'Loading…';
+    case 'error':   return `Error: ${r.message}`;        // message exists only here
+    case 'success': return `${r.data.length} items`;     // data exists only here
+  }
+}
+```
+
+Невозможные состояния — «успех с сообщением об ошибке», «загрузка с данными» — даже не получится записать.
+
+<Note>Упражнение в Playground: напишите `type Shape = { kind: 'circle'; radius: number } | { kind: 'square'; side: number }` и функцию `area(s: Shape)` со switch по `s.kind`.</Note>

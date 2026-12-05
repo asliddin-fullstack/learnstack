@@ -1,0 +1,77 @@
+---
+title: "Утилитарные типы"
+summary: "Встроенные типы, преобразующие другие типы: Partial, Required, Pick, Omit, Record, ReturnType. С keyof и typeof новые типы выводятся из существующих, а не переписываются заново."
+takeaways:
+  - "Partial<T> делает все свойства необязательными, Required<T> — обязательными, Readonly<T> — только для чтения."
+  - "Pick<T, 'a' | 'b'> оставляет часть свойств, Omit<T, 'password'> убирает часть; Record<K, V> строит тип объекта из ключей и типа значения."
+  - "keyof T — объединение имён свойств T; typeof value даёт тип значения; ReturnType<typeof fn> — тип того, что возвращает функция."
+quiz:
+  - q: "Что делает Partial<User>?"
+    options: ["Удаляет User", "Делает все свойства User необязательными", "Берёт первое свойство", "Делает User только для чтения"]
+  - q: "Нужен тип пользователя без password. Какой?"
+    options: ["Pick<User, 'password'>", "Omit<User, 'password'>", "Partial<User>", "Record<User, 'password'>"]
+  - q: "type User = { id: number; name: string }. Что такое keyof User?"
+    options: ["number | string", "'id' | 'name'", "User[]", "string"]
+cards:
+  - q: "Что делает Partial<User>?"
+    a: "Делает все свойства User необязательными."
+  - q: "Pick или Omit?"
+    a: "Pick<T, K> оставляет только перечисленные ключи; Omit<T, K> оставляет всё, кроме них."
+  - q: "Что описывает Record<'en' | 'ru', string>?"
+    a: "Объект ровно с ключами en и ru, каждый — строка."
+---
+
+Когда у вас есть тип `User`, понадобятся вариации: пользователь в процессе редактирования (поля необязательны), пользователь для браузера (без пароля), справочник пользователей по id. Писать каждую вручную — значит, со временем они разойдутся. **Утилитарные типы** выводят их из оригинала: поменяли `User` — всё остальное следует за ним.
+
+<Analogy title="настройки ксерокса">
+
+Чтобы получить версию документа без последней страницы или увеличенную, его не перепечатывают. Оригинал кладут на ксерокс и выбирают настройку. `Omit`, `Pick` и `Partial` — это настройки ксерокса, а исходный тип остаётся единственным источником правды.
+
+</Analogy>
+
+## Меняем свойства
+
+```ts
+type User = { id: number; name: string; email: string; password: string };
+
+type UserDraft = Partial<User>;       // every field optional — e.g. a form in progress
+type FullUser = Required<UserDraft>;  // all required again
+type FrozenUser = Readonly<User>;     // nothing can be reassigned
+
+function updateUser(id: number, changes: Partial<User>) { … }
+updateUser(1, { name: 'Ada' });       // only send what changed
+```
+
+## Выбираем свойства
+
+```ts
+type PublicUser = Omit<User, 'password'>;          // everything except password
+type LoginForm = Pick<User, 'email' | 'password'>; // only these two
+```
+
+## Record
+
+```ts
+type Locale = 'en' | 'ru' | 'uz';
+const greetings: Record<Locale, string> = { en: 'Hello', ru: 'Привет', uz: 'Salom' };
+// forget one locale → error; add an unknown one → error
+
+const usersById: Record<number, User> = {};
+```
+
+## keyof, typeof и доступ по индексу
+
+```ts
+type UserKey = keyof User;            // 'id' | 'name' | 'email' | 'password'
+type Email = User['email'];           // string  (indexed access)
+
+const config = { apiUrl: '/api', retries: 3 };
+type Config = typeof config;          // { apiUrl: string; retries: number }
+
+function createUser(name: string) { return { id: Date.now(), name }; }
+type Created = ReturnType<typeof createUser>;   // { id: number; name: string }
+```
+
+Здесь `typeof` — оператор TypeScript: он превращает **значение** в его **тип**, так что можно сначала написать объект и получить тип бесплатно.
+
+<Note>Упражнение в Playground: из типа `Product` с `id`, `name`, `price`, `stock` выведите `ProductPreview` (только `name` и `price`) и `ProductUpdate` (всё необязательно, кроме `id`). Подсказка: `Pick<Product, 'id'> & Partial<Omit<Product, 'id'>>`.</Note>

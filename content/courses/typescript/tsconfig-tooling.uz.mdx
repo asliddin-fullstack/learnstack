@@ -1,0 +1,94 @@
+---
+title: "tsconfig va asboblar"
+summary: "tsconfig.json TypeScriptʼga qanchalik qatʼiy boʻlish va nimani kompilyatsiya qilishni aytadi. strictʼni yoqiq tuting, CIʼda tsc --noEmit bilan turlarni tekshiring, fayllarni tsx bilan ishga tushiring, kutubxonalar turlarini @types paketlaridan oling."
+takeaways:
+  - "\"strict\": true muhim tekshiruvlarni (null/undefined, yashirin any) yoqadi. Har bir loyihani u bilan boshlang va oʻchirmang."
+  - "tsc --noEmit fayl yozmasdan turlarni tekshiradi — tur xatolari birlashtirishni toʻxtatishi uchun uni CIʼda ishga tushiring. Yigʻuvchilar (Vite, Next.js) turlarni olib tashlaydi, lekin tekshirmaydi."
+  - "Kutubxonalar oʻz turlari bilan keladi yoki ular @types/<nom> da boʻladi (masalan, @types/express)."
+quiz:
+  - q: "«strict»ni nega yoqish kerak?"
+    options: ["Kod tezroq ishlashi uchun", "U null/undefined va yashirin any xatolarini kompilyatsiya paytida ushlaydi", "Brauzerlar buni talab qiladi", "U izohlarni oʻchiradi"]
+  - q: "Vite yigʻishda turlaringizni tekshiradimi?"
+    options: ["Ha, doim", "Yoʻq — u faqat ularni olib tashlaydi; tsc --noEmitʼni alohida ishga tushiring (masalan, CIʼda)", "Faqat React uchun", "Faqat Windowsʼda"]
+  - q: "Kutubxonaning turlari yoʻq. Ular odatda qayerda boʻladi?"
+    options: ["@types/<kutubxona> da", "package.jsonʼda", "Brauzerda", "Undan foydalanib boʻlmaydi"]
+cards:
+  - q: "«strict»ni nega yoqish kerak?"
+    a: "U null/undefined va yashirin any xatolarini kompilyatsiya paytida ushlaydi."
+  - q: "Loyihani yigʻmasdan turlarni qanday tekshirish mumkin?"
+    a: "npx tsc --noEmit"
+  - q: ".ts faylni toʻgʻridan-toʻgʻri Nodeʼda qanday ishga tushirish mumkin?"
+    a: "npx tsx file.ts (Nodeʼning yangi versiyalari oddiy .ts fayllarni toʻgʻridan-toʻgʻri ham ishga tushiradi)."
+---
+
+TypeScript siz qanchalik ruxsat bersangiz, shunchalik yordam beradi. **tsconfig.json** qoidalarni belgilaydi: tekshiruvlar qanchalik qatʼiy, qaysi fayllar loyihaga kiradi, natijada qanday JavaScript chiqadi. Uni bir marta toʻgʻri sozlab, butun bir xatolar sinfidan qutulasiz.
+
+<Analogy title="imlo tekshiruvchi sozlamalari">
+
+“Hammasini eʼtiborsiz qoldirish” rejimidagi imlo tekshiruvchisi foydasiz; toʻgʻri tilga sozlangani esa har bir xatoni ushlaydi. `tsconfig.json` — oʻsha sozlamalar sahifasi. `strict` — “yaxshilab tekshir” almashtirgichi: uni oʻchirsangiz, asbob jim boʻladi, lekin kodingiz toʻgʻri boʻlib qolmaydi.
+
+</Analogy>
+
+## tsconfig.json
+
+`npx tsc --init` uni yaratadi. Eng muhim sozlamalar:
+
+```json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true,
+    "outDir": "dist"
+  },
+  "include": ["src"]
+}
+```
+
+- **strict** — eng asosiysi (pastga qarang).
+- **target / module** — qanday JavaScript hosil qilish; zamonaviy qiymatlar hozirgi brauzerlar va Node uchun mos.
+- **include** — loyihaga qaysi fayllar kiradi.
+- Freymvorklar (Vite, Next.js) yaxshi tsconfigʼni oʻzi yaratadi — uni noldan yozmang, oʻqing.
+
+## strict nega muhim
+
+`strict` bir nechta tekshiruvni yoqadi; eng koʻp sezadiganingiz ikkitasi:
+
+```ts
+// strictNullChecks
+const user = users.find((u) => u.id === 7);   // User | undefined
+user.name;            // ❌ 'user' is possibly 'undefined'.
+user?.name;           // ✅
+
+// noImplicitAny
+function total(items) { … }   // ❌ Parameter 'items' implicitly has an 'any' type.
+```
+
+“Cannot read properties of undefined” — JavaScriptʼning eng koʻp uchraydigan ishdan chiqishlaridan biri. Qatʼiy rejim TypeScriptʼni bu sodir boʻlishi mumkin boʻlgan har bir joyni koʻrsatishga majbur qiladi.
+
+<Warning>Xatolarni hamma joyga `any` yoki `!` (null emaslik tasdigʻi) sepib “tuzatmang”. Ularning har biri oʻsha joyda himoyani oʻchiradi. Oʻrniga holatni qayta ishlang: tekshiruv, standart qiymat, erta chiqish.</Warning>
+
+## Tekshirish va yigʻish
+
+- **Vite, Next.js, esbuild, tsx** turlarni olib tashlab, kodni ishga tushiradi yoki yigʻadi — tez, lekin turlarni **tekshirmaydi**.
+- **tsc** tekshiradi. Yuborishdan oldin va CIʼda `npx tsc --noEmit`ni ishga tushiring, shunda tur xatoli pull requestʼni birlashtirib boʻlmaydi:
+
+```json
+"scripts": { "typecheck": "tsc --noEmit" }
+```
+
+Muharriringiz (VS Code) xuddi shu tekshiruvni jonli ishga tushiradi — koʻpchilik xatolarni oʻsha yerda koʻrasiz.
+
+## Kutubxonalar uchun turlar
+
+Koʻpchilik zamonaviy paketlar turlarni oʻz ichiga oladi. Eskilari uchun hamjamiyat ularni alohida chiqaradi:
+
+```bash
+npm install express
+npm install -D @types/express @types/node
+```
+
+Endi `req`, `res` va Nodeʼning oʻrnatilgan modullari taklif qilinadi va tekshiriladi. Paketda ikkisi ham boʻlmasa, minimal turni `.d.ts` faylda oʻzingiz eʼlon qilishingiz mumkin.

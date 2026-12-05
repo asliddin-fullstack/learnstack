@@ -1,0 +1,101 @@
+---
+title: "React va Nodeʼda TS"
+summary: "TypeScript eng koʻp ishlatiladigan ikki joyda qanday koʻrinishining qisqa sharhi: React props va holatini, Express soʻrov va javoblarini turlash. Bu usullar React va Express kurslarida kerak boʻladi."
+takeaways:
+  - "React: propsʼni tur bilan tasvirlang va funksiya parametrini izohlang; boshlangʻich qiymat yetarli boʻlmasa, useStateʼga tur bering: useState<User | null>(null)."
+  - "Hodisalarning ham turlari bor: React.ChangeEvent<HTMLInputElement>, React.FormEvent<HTMLFormElement>."
+  - "Express: 'expressʼdan Request va Response (@types/express bilan); kutilgan soʻrov tanasini turlang va tekshiring — turlarning oʻzi haqiqiy kiritishni tekshirmaydi."
+quiz:
+  - q: "Komponent propsʼi qanday turlanadi?"
+    options: ["Hech qanday", "type Props = { … }; function Card(props: Props)", "props: any", "Faqat PropTypes bilan"]
+  - q: "Nega useState(null) emas, useState<User | null>(null)?"
+    options: ["Bu tezroq", "Tursiz TypeScript holat faqat null boʻla oladi deb hisoblaydi", "Reactʼda null taqiqlangan", "Buni Vite talab qiladi"]
+  - q: "Express ishlovchisida req.body { email: string } deb turlangan. Kelgan maʼlumot mos kelishi kafolatlanganmi?"
+    options: ["Ha, TypeScript uni ishlash paytida tekshiradi", "Yoʻq — turlar oʻchiriladi; tanani tekshiring (masalan, zod bilan)", "Faqat productionda", "Faqat POST soʻrovlar uchun"]
+cards:
+  - q: "Komponent propsʼi qanday turlanadi?"
+    a: "type Props = {...}; function C(p: Props) — yoki destrukturizatsiya bilan: function C({ title }: Props)."
+  - q: "Reactʼda kiritish maydoni oʻzgarishi ishlovchisi qanday turlanadi?"
+    a: "(e: React.ChangeEvent<HTMLInputElement>) => setValue(e.target.value)"
+  - q: "Expressʼga turlarni qaysi paket beradi?"
+    a: "@types/express (dev bogʻliqlik)."
+---
+
+TypeScriptʼni keyingi deyarli barcha kurslarda uchratasiz. Bu dars u eng koʻp paydo boʻladigan ikki joyga qisqa sayohat — u yerga yetganingizda sintaksis tanish boʻlib tursin.
+
+<Analogy title="elektr shitidagi yozuvlar">
+
+Elektrik har bir liniyaga yozuv qoʻyadi: “oshxona, 16 A”. Shit bilan keyin ishlaydigan odam har bir avtomat nimani kutishini biladi. Turlangan props va soʻrov tanalari — komponentlaringiz va API marshrutlaringizdagi oʻsha yozuvlar: keyingi dasturchi (koʻpincha bir oydan keyingi oʻzingiz) nima kirishi va nima chiqishini aniq biladi.
+
+</Analogy>
+
+## React: props
+
+```tsx
+type ProductCardProps = {
+  name: string;
+  price: number;
+  onAdd?: (name: string) => void;   // optional callback
+};
+
+function ProductCard({ name, price, onAdd }: ProductCardProps) {
+  return (
+    <article>
+      <h3>{name}</h3>
+      <p>€{price.toFixed(2)}</p>
+      {onAdd && <button onClick={() => onAdd(name)}>Add</button>}
+    </article>
+  );
+}
+
+<ProductCard name="Latte" price={3.4} />    // ✅
+<ProductCard name="Latte" />                // ❌ Property 'price' is missing
+```
+
+JSXʼli fayllar `.tsx` kengaytmasiga ega.
+
+## React: holat va hodisalar
+
+```tsx
+const [count, setCount] = useState(0);                 // inferred: number
+const [user, setUser] = useState<User | null>(null);   // explicit: will be a User later
+
+function handleChange(e: React.ChangeEvent<HTMLInputElement>) {
+  setQuery(e.target.value);
+}
+
+function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
+  e.preventDefault();
+}
+```
+
+Hodisa turlarining nomlarini yodlash shart emas — VS Codeʼda `onChange` propsʼi ustiga kursorni olib boring, u aytib beradi.
+
+## Node va Express
+
+```ts
+import express, { type Request, type Response } from 'express';
+
+type CreateOrderBody = { itemId: number; quantity: number };
+
+const app = express();
+app.use(express.json());
+
+app.post('/orders', (req: Request<{}, {}, CreateOrderBody>, res: Response) => {
+  const { itemId, quantity } = req.body;    // typed
+  res.status(201).json({ itemId, quantity });
+});
+```
+
+<Warning>Tana turi — tekshiruv emas, *siz beradigan vaʼda*. Istalgan kishi `{ "quantity": "lots" }` yuborishi mumkin. API kurslarida kiritishni **zod** bilan tekshirasiz: u maʼlumotni ishlash paytida tekshiradi va xuddi shu sxemadan TypeScript turini beradi.</Warning>
+
+## Umumiy turlar
+
+Fullstack loyihada frontend va API bitta taʼrifdan foydalanishi mumkin:
+
+```ts
+// shared/types.ts
+export type MenuItem = { id: number; name: string; price: number };
+```
+
+API javobi shaklini oʻzgartirsangiz, frontend productionda boʻsh ekran emas, kompilyatsiya xatosini oladi. Bu ikkala tomonda TypeScript ishlatishning eng katta foydalaridan biri.

@@ -1,0 +1,101 @@
+---
+title: "TS в React и Node"
+summary: "Предпросмотр того, как TypeScript выглядит там, где вы будете использовать его чаще всего: типизация пропсов и состояния React, а также запросов и ответов Express. Эти приёмы пригодятся в курсах React и Express."
+takeaways:
+  - "React: опишите пропсы типом и аннотируйте параметр функции; давайте useState тип, если начального значения недостаточно: useState<User | null>(null)."
+  - "У событий тоже есть типы: React.ChangeEvent<HTMLInputElement>, React.FormEvent<HTMLFormElement>."
+  - "Express: Request и Response из 'express' (с @types/express); типизируйте ожидаемое тело запроса и проверяйте его — одни типы реальный ввод не проверяют."
+quiz:
+  - q: "Как типизировать пропсы компонента?"
+    options: ["Никак", "type Props = { … }; function Card(props: Props)", "props: any", "Только через PropTypes"]
+  - q: "Почему useState<User | null>(null), а не useState(null)?"
+    options: ["Так быстрее", "Без типа TypeScript решит, что состояние всегда может быть только null", "null запрещён в React", "Этого требует Vite"]
+  - q: "req.body в обработчике Express типизирован как { email: string }. Гарантировано ли, что пришедшие данные совпадут?"
+    options: ["Да, TypeScript проверяет их во время работы", "Нет — типы стираются; проверяйте тело (например, через zod)", "Только в продакшене", "Только для POST-запросов"]
+cards:
+  - q: "Как типизировать пропсы компонента?"
+    a: "type Props = {...}; function C(p: Props) — или с деструктуризацией: function C({ title }: Props)."
+  - q: "Как типизировать обработчик изменения поля ввода в React?"
+    a: "(e: React.ChangeEvent<HTMLInputElement>) => setValue(e.target.value)"
+  - q: "Какой пакет даёт Express типы?"
+    a: "@types/express (dev-зависимость)."
+---
+
+Вы встретите TypeScript почти во всех следующих курсах. Этот урок — короткая экскурсия по двум местам, где он появляется чаще всего, чтобы синтаксис выглядел знакомым, когда вы туда доберётесь.
+
+<Analogy title="подписи на электрощитке">
+
+Электрик подписывает каждую линию: «кухня, 16 А». Тот, кто будет работать со щитком дальше, знает, чего ждёт каждый автомат. Типизированные пропсы и тела запросов — такие подписи на ваших компонентах и маршрутах API: следующий разработчик (часто вы сами через месяц) точно знает, что входит и что выходит.
+
+</Analogy>
+
+## React: пропсы
+
+```tsx
+type ProductCardProps = {
+  name: string;
+  price: number;
+  onAdd?: (name: string) => void;   // optional callback
+};
+
+function ProductCard({ name, price, onAdd }: ProductCardProps) {
+  return (
+    <article>
+      <h3>{name}</h3>
+      <p>€{price.toFixed(2)}</p>
+      {onAdd && <button onClick={() => onAdd(name)}>Add</button>}
+    </article>
+  );
+}
+
+<ProductCard name="Latte" price={3.4} />    // ✅
+<ProductCard name="Latte" />                // ❌ Property 'price' is missing
+```
+
+Файлы с JSX имеют расширение `.tsx`.
+
+## React: состояние и события
+
+```tsx
+const [count, setCount] = useState(0);                 // inferred: number
+const [user, setUser] = useState<User | null>(null);   // explicit: will be a User later
+
+function handleChange(e: React.ChangeEvent<HTMLInputElement>) {
+  setQuery(e.target.value);
+}
+
+function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
+  e.preventDefault();
+}
+```
+
+Названия типов событий не нужно заучивать — наведите на проп `onChange` в VS Code, и он подскажет.
+
+## Node и Express
+
+```ts
+import express, { type Request, type Response } from 'express';
+
+type CreateOrderBody = { itemId: number; quantity: number };
+
+const app = express();
+app.use(express.json());
+
+app.post('/orders', (req: Request<{}, {}, CreateOrderBody>, res: Response) => {
+  const { itemId, quantity } = req.body;    // typed
+  res.status(201).json({ itemId, quantity });
+});
+```
+
+<Warning>Тип тела — это *обещание, которое даёте вы*, а не проверка. Кто угодно может прислать `{ "quantity": "lots" }`. В курсах про API вы будете проверять ввод через **zod**: он проверяет данные во время работы и выдаёт тип TypeScript из той же схемы.</Warning>
+
+## Общие типы
+
+В фулстек-проекте фронтенд и API могут использовать одно определение:
+
+```ts
+// shared/types.ts
+export type MenuItem = { id: number; name: string; price: number };
+```
+
+Поменяете форму ответа API — фронтенд получит ошибку компиляции, а не пустой экран в продакшене. Это одна из самых больших выгод TypeScript на обеих сторонах.
