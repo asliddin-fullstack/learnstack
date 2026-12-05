@@ -179,7 +179,7 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
 
       <div className="border-t border-line">
         <div className="label border-b border-line bg-surface px-4 py-2">{t.task.preview}</div>
-        <iframe ref={frame} title={t.task.preview} sandbox="allow-scripts allow-modals" srcDoc={srcdoc} className="block h-48 w-full bg-white" />
+        <iframe ref={frame} title={t.task.preview} sandbox="allow-scripts allow-modals allow-forms" srcDoc={srcdoc} className="block h-48 w-full bg-white" />
       </div>
 
       <div className="min-h-24 border-t border-line bg-surface-2 px-4 py-3 font-mono text-[12.5px] leading-relaxed" aria-live="polite">

@@ -45,7 +45,7 @@ function render() {
 }
 runs.forEach((run) => {
   const f = document.createElement('iframe');
-  f.setAttribute('sandbox', 'allow-scripts');
+  f.setAttribute('sandbox', 'allow-scripts allow-forms');
   f.srcdoc = run.doc;
   document.getElementById('frames').append(f);
 });

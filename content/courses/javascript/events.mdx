@@ -1,19 +1,163 @@
 ---
 title: Events
-summary: >-
-  addEventListener, event object, preventDefault, bubbling vs capturing,
-  delegation
-stub: true
-minutes: 6
-xp: 20
+summary: Events are things that happen — a click, a key press, a form submit. addEventListener runs your function when they do; the event object tells you what happened; preventDefault stops the browser's default action; and delegation lets one listener handle many elements.
+minutes: 14
+xp: 50
+takeaways:
+  - "element.addEventListener('click', handler) — pass the function, don't call it."
+  - "event.target is the element that was actually clicked; preventDefault() stops the default action."
+  - Events bubble up to parents, so one listener on a list can handle clicks on all its items — even ones added later.
+tasks:
+  - id: interactions
+    title: Like button, search and a to-do list
+    prompt: "1) Clicking #like adds 1 to the number in #count. 2) Submitting #search must not reload the page; show the input's value in #result. 3) With ONE listener on #todo (event delegation), clicking any .remove button removes its li — this must also work for items added later."
+    focus: js
+    html: |
+      <button id="like">♥ Like</button> <span id="count">0</span>
+
+      <form id="search">
+        <input id="q" placeholder="Search">
+        <button>Go</button>
+      </form>
+      <p id="result"></p>
+
+      <ul id="todo">
+        <li>Buy beans <button class="remove">✕</button></li>
+        <li>Clean grinder <button class="remove">✕</button></li>
+      </ul>
+    js: |
+      // 1) like counter
+
+      // 2) search form
+
+      // 3) one listener on #todo
+    solution:
+      js: |
+        let likes = 0;
+        document.querySelector('#like').addEventListener('click', () => {
+          likes++;
+          document.querySelector('#count').textContent = likes;
+        });
+
+        document.querySelector('#search').addEventListener('submit', (event) => {
+          event.preventDefault();
+          document.querySelector('#result').textContent = document.querySelector('#q').value;
+        });
+
+        document.querySelector('#todo').addEventListener('click', (event) => {
+          if (event.target.matches('.remove')) {
+            event.target.closest('li').remove();
+          }
+        });
+    tests:
+      - name: Two clicks on Like show 2
+        code: |
+          $('#like').click(); $('#like').click();
+          return $('#count').textContent === '2'
+      - name: Submitting the search shows the value without reloading
+        code: |
+          $('#q').value = 'tea';
+          $('#search').requestSubmit();
+          return $('#result').textContent === 'tea'
+      - name: Clicking ✕ removes that item
+        code: |
+          $$('#todo .remove')[0].click();
+          return $$('#todo li').length === 1 && $('#todo li').textContent.includes('Clean grinder')
+      - name: It works for items added later (delegation)
+        code: |
+          const li = document.createElement('li');
+          li.innerHTML = 'New task <button class="remove">✕</button>';
+          $('#todo').append(li);
+          li.querySelector('.remove').click();
+          return !li.isConnected
+quiz:
+  - q: What is event delegation?
+    options: ["Giving each element its own listener", "One listener on a parent handles events from many children via event.target", "Removing listeners after one use", "Sending events to the server"]
+    answer: 1
+  - q: "What's wrong with btn.addEventListener('click', save());?"
+    options: ["Nothing", "It calls save immediately and passes its result, instead of passing the function", "'click' should be 'onclick'", "addEventListener needs three arguments"]
+    answer: 1
+  - q: What does event.preventDefault() do on a form's submit event?
+    options: ["Deletes the form", "Stops the browser's default action — the page reload", "Stops other listeners", "Clears the inputs"]
+    answer: 1
 cards:
   - q: What is event delegation?
-    a: >-
-      One listener on a parent handles events from many children via
-      event.target.
+    a: One listener on a parent handles events from many children via event.target.
+  - q: Bubbling vs capturing?
+    a: An event travels down from the document to the target (capturing), then back up through the parents (bubbling). Listeners run in the bubbling phase by default.
 ---
-<Draft />
 
-## What you'll learn
+Pages wait for people to do things: click, type, scroll, submit. Each of those is an **event**, and JavaScript can listen for it.
 
-- addEventListener, event object, preventDefault, bubbling vs capturing, delegation
+<Analogy title="a doorbell">
+
+`addEventListener` is installing a doorbell: "when someone presses the button (**the event**), ring this tune (**your function**)". You don't stand at the door waiting — you get on with life, and the bell calls you. The **event object** is the note slipped under the door: who pressed it, and when.
+
+</Analogy>
+
+## Listening
+
+```js
+const button = document.querySelector('#like');
+
+button.addEventListener('click', () => {
+  console.log('Liked!');
+});
+
+function save() { console.log('Saved'); }
+button.addEventListener('click', save);     // pass the function…
+button.addEventListener('click', save());   // …not its result — a classic bug
+```
+
+Common events: `click`, `input` (every keystroke in a field), `change`, `submit`, `keydown`, `mouseenter`, `scroll`, `DOMContentLoaded`.
+
+## The event object
+
+```js
+document.addEventListener('keydown', (event) => {
+  console.log(event.key);          // 'Enter', 'a', 'Escape'…
+});
+
+input.addEventListener('input', (event) => {
+  console.log(event.target.value); // what's in the field right now
+});
+```
+
+`event.target` is the element the event happened on.
+
+## preventDefault
+
+Some elements have a built-in action: a link navigates, a form reloads the page on submit. Stop it when JavaScript should handle things instead:
+
+```js
+form.addEventListener('submit', (event) => {
+  event.preventDefault();          // no page reload
+  // read the fields and handle them here
+});
+```
+
+## Bubbling and capturing
+
+When you click a button inside a list inside a card, the event first travels **down** from the document to the button (*capturing*), then **bubbles up** through the list, the card, the body… Every parent along the way can hear it. By default, listeners run on the way up.
+
+```js
+card.addEventListener('click', () => console.log('card'));
+button.addEventListener('click', (event) => {
+  console.log('button');
+  event.stopPropagation();         // the card won't hear this one
+});
+```
+
+## Event delegation
+
+Instead of one listener per item, put one on the parent and check what was clicked:
+
+```js
+document.querySelector('#todo').addEventListener('click', (event) => {
+  if (event.target.matches('.remove')) {
+    event.target.closest('li').remove();
+  }
+});
+```
+
+It uses less memory and — the big win — it works for items you add **later**, because the parent was there all along.
