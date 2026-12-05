@@ -1,24 +1,15 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useI18n } from '@/i18n/I18nProvider';
 import { useProgress } from '@/lib/hooks';
 import { IconCheck } from '../Icons';
 import { CodeTask, type TaskData } from './CodeTask';
 
-/** Rendered in two slots (inline on small screens, sidebar on large); only the matching one mounts an editor. */
-export function Tasks({ tasks, placement }: { tasks: TaskData[]; placement: 'inline' | 'aside' }) {
+/** A lesson's code tasks as tabs, one editor at a time. */
+export function Tasks({ tasks }: { tasks: TaskData[] }) {
   const { t } = useI18n();
   const [active, setActive] = useState(0);
-  const [wide, setWide] = useState<boolean | null>(null);
   const passed = new Set(useProgress().data?.tasks ?? []);
-  useEffect(() => {
-    const mq = window.matchMedia('(min-width: 1024px)');
-    const update = () => setWide(mq.matches);
-    update();
-    mq.addEventListener('change', update);
-    return () => mq.removeEventListener('change', update);
-  }, []);
-  if (wide === null || wide !== (placement === 'aside')) return null;
   const task = tasks[active];
   return (
     <div className="space-y-3">

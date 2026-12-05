@@ -9,8 +9,7 @@ export const uz: Dict = {
   nav: {
     dashboard: 'Bosh sahifa', review: 'Takrorlash', profile: 'Profil', signOut: 'Chiqish', signIn: 'Kirish',
     search: 'Darslarni qidirish', settings: 'Sozlamalar', main: 'Asosiy menyu',
-    expand: 'Panelni kengaytirish', collapse: 'Panelni yigʻish',
-    hints: { dashboard: 'Yoʻnalishingiz, keyingi dars va natijalar', review: 'Takrorlash vaqti kelgan kartochkalar', profile: 'Statistika, nishonlar va maʼlumotlaringiz', signOut: 'Bu qurilmadan chiqish' },
+    expand: 'Panelni kengaytirish', collapse: 'Panelni yigʻish', account: 'Hisob',
   },
   header: {
     xpTitle: 'Tajriba ballari', streakKept: 'Bugungi seriya saqlandi', streakTodo: 'Seriyani saqlash uchun bugun XP toʻplang',
@@ -59,7 +58,7 @@ export const uz: Dict = {
     practice: 'amaliyot', tasks: (n) => `${n} ta topshiriq`, takeaways: 'Asosiy xulosalar', flashcards: 'Kartalar',
     flashcardsHint: 'Darsni tugatganingizda takrorlash navbatiga qoʻshiladi.',
     notTranslated: 'Bu dars hali oʻzbek tiliga tarjima qilinmagan, shuning uchun ingliz tilida koʻrsatilmoqda.',
-    contents: 'Kurs mundarijasi', focus: 'Fokus', focusHint: 'Darsdan boshqa hammasini yashirish (F)', analogy: 'Hayotda', note: 'Eslatma', warning: 'Ehtiyot boʻling', outline: 'Konspekt',
+    contents: 'Kurs mundarijasi', analogy: 'Hayotda', note: 'Eslatma', warning: 'Ehtiyot boʻling', outline: 'Konspekt',
     outlineText: 'Bu dars hozircha dastur boʻyicha konspekt. Toʻliq tushuntirish, misollar va mashqlar keyinroq qoʻshiladi; quyidagi asosiy fikrlar va karta allaqachon tayyor.',
     result: 'Natija',
   },
@@ -72,7 +71,7 @@ export const uz: Dict = {
     answered: (a, b) => `${a}/${b} ta javob berildi`, check: 'Javoblarni tekshirish', checking: 'Tekshirilmoqda…',
   },
   task: {
-    yourTurn: 'Endi siz', passed: 'bajarildi', tab: (n) => `${n}-topshiriq`, tasks: 'Topshiriqlar', label: (t) => `Topshiriq: ${t}`,
+    yourTurn: 'Endi siz', openEditor: 'Muharrirni ochish', passed: 'bajarildi', tab: (n) => `${n}-topshiriq`, tasks: 'Topshiriqlar', label: (t) => `Topshiriq: ${t}`,
     reset: 'Boshlangʻich kodga qaytarish', run: 'Tekshirish', running: 'Tekshirilmoqda…', preview: 'Koʻrinish', editor: (f) => `${f} muharriri`,
     timeout: 'Tekshiruvlar vaqtida tugamadi. Kodingizda cheksiz sikl yoʻqmi?',
     summary: (p, f) => `${p} ta oʻtdi, ${f} ta oʻtmadi`, nice: 'barakalla', stuck: 'Qiynalyapsizmi? Yechimni koʻrsatish',

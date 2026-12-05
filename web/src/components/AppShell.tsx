@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { stripLocale } from '@/i18n/config';
 import { useI18n } from '@/i18n/I18nProvider';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, type User } from '@/lib/api';
 import type { CatalogSummary } from '@/lib/content';
 import { useMe, useStats } from '@/lib/hooks';
 import { IconBolt, IconCards, IconFlame, IconHome, IconLogout, IconSearch, IconSidebar, IconUser } from './Icons';
@@ -71,19 +71,16 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
   return (
     <CatalogProvider catalog={catalog}>
       <div className="flex min-h-dvh">
-        <aside id="sidebar" className="rm-sidebar sticky top-0 hidden h-dvh w-16 shrink-0 flex-col items-center gap-2 overflow-hidden border-r border-line bg-surface py-4 md:flex">
-          <span className="rm-narrow"><Logo compact href={href('/learn')} /></span>
-          <span className="rm-wide px-1.5"><Logo href={href('/learn')} /></span>
+        <aside id="sidebar" className="rm-sidebar sticky top-0 hidden h-dvh w-16 shrink-0 flex-col gap-2 overflow-hidden border-r border-line bg-surface px-3 py-4 md:flex">
+          <span className="rm-narrow self-center"><Logo compact href={href('/learn')} /></span>
+          <span className="rm-wide whitespace-nowrap px-1.5"><Logo href={href('/learn')} /></span>
           <nav className="mt-6 flex flex-col gap-1" aria-label={t.nav.main}>
             {NAV.map(({ path: p, key, icon: Icon }) => (
               <Link key={p} href={href(p)} title={wide ? undefined : t.nav[key]} aria-current={isActive(path, p) ? 'page' : undefined}
                 className={`${ITEM} ${isActive(path, p) ? 'bg-surface-3 text-accent' : 'text-muted hover:bg-surface-2 hover:text-ink'}`}>
                 <Icon className="shrink-0" />
                 <span className="rm-narrow sr-only">{t.nav[key]}</span>
-                <span className="rm-wide min-w-0">
-                  <span className="block text-sm font-medium">{t.nav[key]}</span>
-                  <span className="block text-[11px] leading-snug text-faint">{t.nav.hints[key]}</span>
-                </span>
+                <span className="rm-wide whitespace-nowrap text-sm font-medium">{t.nav[key]}</span>
               </Link>
             ))}
           </nav>
@@ -92,22 +89,13 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
               className={`${ITEM} text-muted hover:bg-surface-2 hover:text-ink`}>
               <IconSidebar className="rm-flip shrink-0" />
               <span className="rm-narrow sr-only">{t.nav.expand}</span>
-              <span className="rm-wide text-sm">{t.nav.collapse}</span>
-            </button>
-            <button onClick={logout} title={wide ? undefined : t.nav.signOut}
-              className={`${ITEM} text-muted hover:bg-surface-2 hover:text-ink`}>
-              <IconLogout className="shrink-0" />
-              <span className="rm-narrow sr-only">{t.nav.signOut}</span>
-              <span className="rm-wide min-w-0">
-                <span className="block text-sm">{t.nav.signOut}</span>
-                <span className="block text-[11px] leading-snug text-faint">{t.nav.hints.signOut}</span>
-              </span>
+              <span className="rm-wide whitespace-nowrap text-sm">{t.nav.collapse}</span>
             </button>
           </div>
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="rm-header sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-line bg-bg/85 px-4 backdrop-blur md:px-8">
+          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-line bg-bg/85 px-4 backdrop-blur md:px-8">
             <div className="flex min-w-0 items-center gap-3">
               <span className="md:hidden"><Logo compact href={href('/learn')} /></span>
               <nav aria-label="Breadcrumb" className="hidden min-w-0 truncate font-mono text-xs text-muted sm:block">
@@ -141,30 +129,61 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
                 <kbd className="hidden font-mono text-[10px] text-faint xl:inline">Ctrl K</kbd>
               </button>
               <SettingsMenu />
-              {me.data && (
-                <Link href={href('/learn/profile')} title={me.data.name} className="ml-1 hidden sm:block"><Avatar user={me.data} /></Link>
-              )}
+              {me.data && <AccountMenu user={me.data} onSignOut={logout} />}
             </div>
           </header>
 
           <main className="flex-1 pb-24 md:pb-0">{children}</main>
         </div>
 
-        <nav aria-label={t.nav.main} className="rm-bottomnav fixed inset-x-0 bottom-0 z-30 flex justify-around border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden">
+        <nav aria-label={t.nav.main} className="fixed inset-x-0 bottom-0 z-30 flex justify-around border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden">
           {NAV.map(({ path: p, key, icon: Icon }) => (
             <Link key={p} href={href(p)} aria-current={isActive(path, p) ? 'page' : undefined}
               className={`flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] ${isActive(path, p) ? 'text-accent' : 'text-muted'}`}>
               <Icon />{t.nav[key]}
             </Link>
           ))}
-          <button onClick={logout} className="flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] text-muted">
-            <IconLogout />{t.nav.signOut}
-          </button>
         </nav>
 
         <SearchPalette />
         <Tour />
       </div>
     </CatalogProvider>
+  );
+}
+
+/** Avatar button in the header: the learner's name and email, Profile, and Sign out. */
+function AccountMenu({ user, onSignOut }: { user: User; onSignOut: () => void }) {
+  const { t, href } = useI18n();
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
+  const item = 'flex min-h-10 w-full items-center gap-3 rounded-md px-3 text-left text-sm text-ink-2 hover:bg-surface-2 hover:text-ink';
+  return (
+    <div className="relative ml-1">
+      <button onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-haspopup="menu" aria-label={t.nav.account} title={user.name}
+        className="grid place-items-center rounded-full focus-visible:outline-2 focus-visible:outline-accent">
+        <Avatar user={user} />
+      </button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} aria-hidden />
+          <div role="menu" aria-label={t.nav.account} className="card absolute top-11 right-0 z-50 w-60 border-line-strong p-1.5 shadow-2xl shadow-black/30">
+            <div className="px-3 pt-2 pb-2.5">
+              <div className="truncate text-sm font-medium text-ink">{user.name}</div>
+              <div className="truncate font-mono text-[11px] text-muted">{user.email}</div>
+            </div>
+            <div className="border-t border-line pt-1.5">
+              <Link role="menuitem" href={href('/learn/profile')} onClick={() => setOpen(false)} className={item}><IconUser width={16} height={16} />{t.nav.profile}</Link>
+              <button role="menuitem" onClick={() => { setOpen(false); onSignOut(); }} className={item}><IconLogout width={16} height={16} />{t.nav.signOut}</button>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
   );
 }

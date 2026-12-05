@@ -8,8 +8,7 @@ export const en = {
   nav: {
     dashboard: 'Dashboard', review: 'Review', profile: 'Profile', signOut: 'Sign out', signIn: 'Sign in',
     search: 'Search lessons', settings: 'Settings', main: 'Main',
-    expand: 'Expand sidebar', collapse: 'Collapse sidebar',
-    hints: { dashboard: 'Your route, next lesson and progress', review: 'Flashcards due for spaced repetition', profile: 'Stats, badges and your details', signOut: 'Leave this device' },
+    expand: 'Expand sidebar', collapse: 'Collapse sidebar', account: 'Account',
   },
   header: {
     xpTitle: 'Experience points', streakKept: 'Streak kept today', streakTodo: 'Earn XP today to keep your streak',
@@ -58,7 +57,7 @@ export const en = {
     practice: 'practice', tasks: (n: number) => s(n, 'task', 'tasks'), takeaways: 'Key takeaways', flashcards: 'Flashcards',
     flashcardsHint: 'Added to your review queue when you complete the lesson.',
     notTranslated: 'This lesson has not been translated yet, so it is shown in English.',
-    contents: 'Course contents', focus: 'Focus', focusHint: 'Hide everything but the lesson (F)', analogy: 'In real life', note: 'Note', warning: 'Watch out', outline: 'Outline',
+    contents: 'Course contents', analogy: 'In real life', note: 'Note', warning: 'Watch out', outline: 'Outline',
     outlineText: 'This lesson is an outline from the syllabus. The full explanation, examples and exercises are coming in a later batch — the key points and flashcard below are ready to use.',
     result: 'Result',
   },
@@ -71,7 +70,7 @@ export const en = {
     answered: (a: number, b: number) => `${a}/${b} answered`, check: 'Check answers', checking: 'Checking…',
   },
   task: {
-    yourTurn: 'Your turn', passed: 'passed', tab: (n: number) => `Task ${n}`, tasks: 'Tasks', label: (t: string) => `Task: ${t}`,
+    yourTurn: 'Your turn', openEditor: 'Open the editor', passed: 'passed', tab: (n: number) => `Task ${n}`, tasks: 'Tasks', label: (t: string) => `Task: ${t}`,
     reset: 'Reset to starter code', run: 'Run checks', running: 'Running…', preview: 'Preview', editor: (f: string) => `${f} editor`,
     timeout: 'The checks did not finish in time. Is there an endless loop in your code?',
     summary: (p: number, f: number) => `${p} passed, ${f} failed`, nice: 'nice work', stuck: 'Stuck? Show solution',
