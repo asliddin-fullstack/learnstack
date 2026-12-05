@@ -6,7 +6,7 @@ import { addDays, localDate } from '../lib/dates.js';
 import { HttpError, isUniqueViolation } from '../lib/errors.js';
 import { requireAuth, uid } from '../middleware/auth.js';
 import { BADGES, XP, levelFromXp, reward, visibleStreak } from '../services/gamification.js';
-import { scoreQuiz } from '../services/quiz.js';
+import { checkQuestion, scoreQuiz } from '../services/quiz.js';
 import { sm2 } from '../services/srs.js';
 
 export const learningRouter = Router();
@@ -96,6 +96,15 @@ learningRouter.post('/tasks/attempt', async (req, res) => {
     throw e;
   }
   res.json(await reward(userId, XP.task, localDate(req)));
+});
+
+// Instant feedback for one question; stores nothing and gives no XP (the full submit below does that).
+learningRouter.post('/quiz/:course/:lesson/check', async (req, res) => {
+  const lesson = lessonOr404(req.params);
+  const { index, answer } = z.object({ index: z.number().int().min(0).max(49), answer: z.number().int().min(0).max(20) }).parse(req.body);
+  const result = checkQuestion(localized(lesson.id, requestLocale(req)) ?? lesson, index, answer);
+  if (!result) throw new HttpError(404, 'No such question');
+  res.json(result);
 });
 
 learningRouter.post('/quiz/:course/:lesson', async (req, res) => {

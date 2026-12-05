@@ -5,6 +5,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type Reward } from '@/lib/api';
 import { errorText, useI18n } from '@/i18n/I18nProvider';
 import { useCelebrate } from '@/lib/hooks';
+import { useSwipe } from '@/lib/useSwipe';
+import { FlipCard } from '../FlipCard';
 
 interface DueCard { id: string; q: string; a: string; lessonId: string; lessonTitle: string }
 
@@ -26,6 +28,7 @@ export function Review() {
   const [reviewed, setReviewed] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [leaving, setLeaving] = useState<'left' | 'right' | null>(null);
 
   const cards = due.data ?? [];
   const card = cards[index];
@@ -39,6 +42,10 @@ export function Review() {
     try {
       const reward = await api<Reward>('/cards/review', { body: { cardId: card.id, grade: g } });
       celebrate({ ...reward, xpGained: 0 }); // per-card XP is tiny; skip the toast, keep badge toasts
+      // Fly the card off (left = Again, right = the rest), then bring in the next one.
+      setLeaving(g === 1 ? 'left' : 'right');
+      await new Promise((r) => setTimeout(r, 230));
+      setLeaving(null);
       setReviewed((n) => n + 1);
       setRevealed(false);
       setIndex((i) => i + 1);
@@ -52,7 +59,7 @@ export function Review() {
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.target instanceof HTMLElement && ['INPUT', 'TEXTAREA', 'BUTTON'].includes(e.target.tagName) && e.key === ' ') return;
+      if (e.target instanceof HTMLElement && ['INPUT', 'TEXTAREA', 'BUTTON'].includes(e.target.tagName) && (e.key === ' ' || e.key === 'Enter')) return; // the focused button handles it
       if (!revealed && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); setRevealed(true); }
       else if (revealed) {
         const match = GRADES.find((g) => g.key === e.key);
@@ -62,6 +69,9 @@ export function Review() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [revealed, grade]);
+
+  // Touch: swipe a flipped card left for Again, right for Good.
+  const swipe = useSwipe(() => grade(1), () => grade(4), revealed && !busy);
 
   if (due.isLoading) return <div className="mx-auto mt-16 h-72 max-w-2xl animate-pulse rounded-xl bg-surface" />;
 
@@ -91,15 +101,15 @@ export function Review() {
         <div className="h-full bg-accent transition-[width]" style={{ width: `${(index / cards.length) * 100}%` }} />
       </div>
 
-      <section className="card mt-6 flex min-h-64 flex-col p-5 sm:mt-8 sm:min-h-72 sm:p-8" aria-live="polite">
-        <Link href={href(`/learn/${card.lessonId}`)} className="font-mono text-xs text-muted hover:text-ink">{card.lessonTitle}</Link>
-        <p className="mt-6 text-xl leading-relaxed font-medium">{card.q}</p>
-        {revealed && <p className="mt-6 border-t border-line pt-6 text-lg leading-relaxed text-ink-2">{card.a}</p>}
-      </section>
+      <div className="mt-6 touch-pan-y sm:mt-8" aria-live="polite" {...swipe.handlers}>
+        <FlipCard key={card.id} className={leaving === 'left' ? 'rm-out-left' : leaving === 'right' ? 'rm-out-right' : 'rm-fade-in'}
+          flipped={revealed} onFlip={() => { if (!swipe.swiped()) setRevealed((r) => !r); }} front={card.q} back={card.a} />
+      </div>
+      <Link href={href(`/learn/${card.lessonId}`)} className="mt-3 inline-block font-mono text-xs text-muted hover:text-ink">{card.lessonTitle}</Link>
 
       <div className="mt-6">
         {revealed ? (
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="rm-fade-in grid grid-cols-2 gap-2 sm:grid-cols-4">
             {GRADES.map((g) => (
               <button key={g.grade} disabled={busy} onClick={() => grade(g.grade)}
                 className={`btn min-h-14 flex-col gap-0.5 border py-3 ${g.grade === 1 ? 'border-danger/40 text-danger hover:bg-danger/10' : 'border-line-strong text-ink hover:bg-surface-2'}`}>

@@ -69,6 +69,11 @@ export const uz: Dict = {
   quiz: {
     title: 'Oʻzingizni tekshiring', best: (a, b) => `eng yaxshi ${a}/${b}`, correct: 'toʻgʻri', retry: 'Qayta urinish',
     answered: (a, b) => `${a}/${b} ta javob berildi`, check: 'Javoblarni tekshirish', checking: 'Tekshirilmoqda…',
+    start: 'Boshlash', next: 'Keyingi', back: 'Orqaga', finish: 'Natija', question: (n, total) => `${total} tadan ${n}-savol`,
+    intro: (n) => `${n} ta savol`, keys: '1–4 tugmalari — javob, Enter — davom',
+  },
+  cards: {
+    flip: 'Aylantirish uchun bosing', question: 'Savol', answer: 'Javob', prev: 'Oldingi karta', next: 'Keyingi karta', swipe: 'Aylantirilgan kartani suring: ← yana, → yaxshi',
   },
   task: {
     yourTurn: 'Endi siz', console: 'Konsol', openEditor: 'Muharrirni ochish', passed: 'bajarildi', tab: (n) => `${n}-topshiriq`, tasks: 'Topshiriqlar', label: (t) => `Topshiriq: ${t}`,

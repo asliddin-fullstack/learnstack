@@ -140,6 +140,20 @@ describe('learning', () => {
     expect(db.prisma.quizResult.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ bestScore: answers.length }) }));
   });
 
+  it('checks one quiz question without recording anything', async () => {
+    const { getLesson } = await import('../src/lib/content.js');
+    const q = getLesson('css/box-model')!.quiz[0];
+    const wrong = (q.answer + 1) % q.options.length;
+    const ok = await request(app).post('/api/quiz/css/box-model/check').set('Cookie', cookie).send({ index: 0, answer: q.answer });
+    expect(ok.body).toEqual({ correct: true, answer: q.answer, explain: q.explain ?? null });
+    const no = await request(app).post('/api/quiz/css/box-model/check').set('Cookie', cookie).send({ index: 0, answer: wrong });
+    expect(no.body.correct).toBe(false);
+    expect((await request(app).post('/api/quiz/css/box-model/check').set('Cookie', cookie).send({ index: 49, answer: 0 })).status).toBe(404);
+    expect((await request(app).post('/api/quiz/css/box-model/check').set('Cookie', cookie).send({ index: -1, answer: 0 })).status).toBe(400);
+    expect((await request(app).post('/api/quiz/css/box-model/check').send({ index: 0, answer: 0 })).status).toBe(401);
+    expect(db.prisma.quizResult.create).not.toHaveBeenCalled();
+  });
+
   it('validates request bodies', async () => {
     const res = await request(app).post('/api/cards/review').set('Cookie', cookie).send({ cardId: 'x', grade: 2 });
     expect(res.status).toBe(400);

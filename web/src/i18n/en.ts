@@ -68,6 +68,11 @@ export const en = {
   quiz: {
     title: 'Quick check', best: (a: number, b: number) => `best ${a}/${b}`, correct: 'correct', retry: 'Try again',
     answered: (a: number, b: number) => `${a}/${b} answered`, check: 'Check answers', checking: 'Checking…',
+    start: 'Start', next: 'Next', back: 'Back', finish: 'See result', question: (n: number, total: number) => `Question ${n} of ${total}`,
+    intro: (n: number) => s(n, 'question', 'questions'), keys: 'Keys 1–4 pick, Enter goes on',
+  },
+  cards: {
+    flip: 'Click to flip', question: 'Question', answer: 'Answer', prev: 'Previous card', next: 'Next card', swipe: 'Swipe a flipped card: ← again, → good',
   },
   task: {
     yourTurn: 'Your turn', console: 'Console', openEditor: 'Open the editor', passed: 'passed', tab: (n: number) => `Task ${n}`, tasks: 'Tasks', label: (t: string) => `Task: ${t}`,

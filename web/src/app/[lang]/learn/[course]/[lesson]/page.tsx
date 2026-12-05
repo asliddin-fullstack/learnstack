@@ -6,6 +6,7 @@ import { LessonActions } from '@/components/lesson/LessonActions';
 import { Mdx } from '@/components/lesson/Mdx';
 import { Quiz } from '@/components/lesson/Quiz';
 import { TaskButton, TaskPanel } from '@/components/lesson/TaskPanel';
+import { CardDeck } from '@/components/lesson/CardDeck';
 import { localePath, type Locale } from '@/i18n/config';
 import { DICTS } from '@/i18n';
 import { lessonNav, loadAllLessons, loadCatalog, loadLesson, publicLesson } from '@/lib/content';
@@ -76,16 +77,7 @@ export default async function LessonPage({ params }: PageProps<'/[lang]/learn/[c
             <section className="mt-12">
               <h2 className="label">{t.lesson.flashcards}</h2>
               <p className="mt-1 text-sm text-muted">{t.lesson.flashcardsHint}</p>
-              <div className="mt-3 space-y-2">
-                {pub.cards.map((c) => (
-                  <details key={c.id} className="card group px-4 py-3">
-                    <summary className="cursor-pointer list-none py-0.5 text-sm text-ink marker:hidden">
-                      <span className="mr-2 font-mono text-xs text-faint group-open:text-accent">Q</span>{c.q}
-                    </summary>
-                    <p className="mt-2 border-t border-line pt-2 text-sm text-ink-2"><span className="mr-2 font-mono text-xs text-faint">A</span>{c.a}</p>
-                  </details>
-                ))}
-              </div>
+              <div className="mt-5"><CardDeck cards={pub.cards} /></div>
             </section>
           )}
 
