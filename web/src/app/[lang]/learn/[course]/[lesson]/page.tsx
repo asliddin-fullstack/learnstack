@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { FocusToggle } from '@/components/lesson/FocusToggle';
 import { LessonOutline } from '@/components/learn/LessonOutline';
 import { LessonActions } from '@/components/lesson/LessonActions';
 import { Mdx } from '@/components/lesson/Mdx';
@@ -33,17 +34,12 @@ export default async function LessonPage({ params }: PageProps<'/[lang]/learn/[c
   const nav = lessonNav(lesson.id, locale);
   const hasTasks = pub.tasks.length > 0;
 
-  // Course outline: a sidebar once there is room for it next to the text (and the editor, when there is one).
-  const grid = hasTasks
-    ? 'lg:grid-cols-[minmax(0,1fr)_minmax(0,560px)] 2xl:grid-cols-[230px_minmax(0,1fr)_minmax(0,600px)]'
-    : 'xl:grid-cols-[230px_minmax(0,720px)] xl:justify-center';
+  // Text beside the editor when there is one; the course outline lives in a drawer.
+  const grid = hasTasks ? 'lg:grid-cols-[minmax(0,1fr)_minmax(0,600px)]' : '';
 
   return (
-    <div className={`mx-auto px-4 py-6 md:px-8 md:py-10 ${hasTasks ? 'max-w-[1600px]' : 'max-w-3xl xl:max-w-[1100px]'}`}>
+    <div className={`mx-auto px-4 py-6 md:px-8 md:py-10 ${hasTasks ? 'max-w-[1400px]' : 'max-w-3xl'}`}>
       <div className={`grid gap-10 ${grid}`}>
-        <aside className={hasTasks ? 'hidden 2xl:block' : 'hidden xl:block'}>
-          <LessonOutline lessonId={lesson.id} variant="sidebar" />
-        </aside>
 
         <article className="min-w-0 max-w-[700px]">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -52,7 +48,7 @@ export default async function LessonPage({ params }: PageProps<'/[lang]/learn/[c
               <span className="text-faint"> / </span>{lesson.n}
               {lesson.kind === 'practice' && <span className="ml-2 rounded border border-line px-1.5 py-0.5 text-[10px] uppercase">{t.lesson.practice}</span>}
             </div>
-            <div className={hasTasks ? '2xl:hidden' : 'xl:hidden'}><LessonOutline lessonId={lesson.id} variant="button" /></div>
+            <div className="flex gap-2"><FocusToggle /><LessonOutline lessonId={lesson.id} /></div>
           </div>
           <h1 className="mt-4 text-[1.75rem] leading-tight font-semibold tracking-tight md:text-[2.4rem] md:leading-[1.15]">{lesson.title}</h1>
           {lesson.summary && !lesson.stub && <p className="mt-4 text-lg leading-relaxed text-ink-2">{lesson.summary}</p>}

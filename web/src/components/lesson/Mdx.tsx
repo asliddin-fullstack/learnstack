@@ -17,7 +17,6 @@ function Pre({ children }: { children?: ReactNode }) {
   const name = LANG_ALIASES[lang];
   return (
     <figure className="not-prose">
-      {lang && <figcaption className="label mb-1.5">{lang}</figcaption>}
       <pre className="codeblock">
         <code dangerouslySetInnerHTML={{ __html: name ? highlight(source, { lang: name }) : escapeHtml(source) }} />
       </pre>

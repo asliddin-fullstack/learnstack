@@ -107,7 +107,7 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-line bg-bg/85 px-4 backdrop-blur md:px-8">
+          <header className="rm-header sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-line bg-bg/85 px-4 backdrop-blur md:px-8">
             <div className="flex min-w-0 items-center gap-3">
               <span className="md:hidden"><Logo compact href={href('/learn')} /></span>
               <nav aria-label="Breadcrumb" className="hidden min-w-0 truncate font-mono text-xs text-muted sm:block">
@@ -122,19 +122,22 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
             <div className="flex items-center gap-1.5">
               {stats.data && (
                 <>
-                  <span className="pill" title={t.header.xpTitle}><IconBolt width={13} height={13} className="text-accent" />{stats.data.xp.toLocaleString()} xp</span>
-                  <span className="pill" title={stats.data.activeToday ? t.header.streakKept : t.header.streakTodo}>
-                    <IconFlame width={13} height={13} className={stats.data.activeToday ? 'text-amber' : 'text-faint'} />{t.header.days(stats.data.streak)}
-                  </span>
-                  <Link href={href('/learn/review')} className="pill hidden hover:border-line-strong lg:inline-flex" title={t.header.dueTitle}>
-                    <IconCards width={13} height={13} className="text-info" />{t.header.due(stats.data.dueCards)}
+                  {stats.data.dueCards > 0 && (
+                    <Link href={href('/learn/review')} className="pill border-info/40 text-info hover:border-info" title={t.header.dueTitle}>
+                      <IconCards width={13} height={13} />{stats.data.dueCards}
+                    </Link>
+                  )}
+                  <Link href={href('/learn/profile')} className="pill gap-2.5 hover:border-line-strong">
+                    <span className="inline-flex items-center gap-1" title={t.header.xpTitle}><IconBolt width={13} height={13} className="text-accent" />{stats.data.xp.toLocaleString()}</span>
+                    <span className="inline-flex items-center gap-1" title={stats.data.activeToday ? t.header.streakKept : t.header.streakTodo}>
+                      <IconFlame width={13} height={13} className={stats.data.activeToday ? 'text-amber' : 'text-faint'} />{t.header.days(stats.data.streak)}
+                    </span>
                   </Link>
                 </>
               )}
               <button onClick={() => window.dispatchEvent(new Event('rm:search'))} title={`${t.nav.search} (Ctrl+K)`} aria-label={t.nav.search}
-                className="ml-1 flex h-9 items-center gap-2 rounded-lg px-2 text-muted hover:bg-surface-2 hover:text-ink md:border md:border-line md:px-3">
+                className="ml-1 flex h-9 items-center gap-2 rounded-lg px-2 text-muted hover:bg-surface-2 hover:text-ink">
                 <IconSearch width={16} height={16} />
-                <span className="hidden text-xs xl:inline">{t.nav.search}</span>
                 <kbd className="hidden font-mono text-[10px] text-faint xl:inline">Ctrl K</kbd>
               </button>
               <SettingsMenu />
@@ -147,7 +150,7 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
           <main className="flex-1 pb-24 md:pb-0">{children}</main>
         </div>
 
-        <nav aria-label={t.nav.main} className="fixed inset-x-0 bottom-0 z-30 flex justify-around border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden">
+        <nav aria-label={t.nav.main} className="rm-bottomnav fixed inset-x-0 bottom-0 z-30 flex justify-around border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden">
           {NAV.map(({ path: p, key, icon: Icon }) => (
             <Link key={p} href={href(p)} aria-current={isActive(path, p) ? 'page' : undefined}
               className={`flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] ${isActive(path, p) ? 'text-accent' : 'text-muted'}`}>

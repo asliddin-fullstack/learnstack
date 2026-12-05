@@ -31,7 +31,7 @@ export function CourseLessons({ lessons, currentId, compact = false, onNavigate 
             <li key={l.id}>
               <Link href={href(`/learn/${l.id}`)} onClick={onNavigate} aria-current={current ? 'page' : undefined}
                 className={`group flex items-center gap-3 ${compact ? `rounded-lg px-2.5 py-2 ${current ? 'bg-surface-3' : 'hover:bg-surface-2'}` : 'gap-4 px-5 py-4 hover:bg-surface-2'}`}>
-                <span className={`grid shrink-0 place-items-center rounded-full border font-mono text-[10px] ${compact ? 'size-6' : 'size-7'} ${isDone ? 'border-accent/50 bg-accent/10 text-accent' : l.id === nextId ? 'border-accent/60 text-accent' : 'border-line-strong text-muted'}`}>
+                <span className={`grid shrink-0 place-items-center font-mono ${compact ? `w-5 text-[11px] ${isDone || current || l.id === nextId ? 'text-accent' : 'text-faint'}` : `size-7 rounded-full border text-[10px] ${isDone ? 'border-accent/50 bg-accent/10 text-accent' : l.id === nextId ? 'border-accent/60 text-accent' : 'border-line-strong text-muted'}`}`}>
                   {isDone ? <IconCheck width={12} height={12} /> : l.n.split('.')[1]}
                 </span>
                 <span className="min-w-0 flex-1">

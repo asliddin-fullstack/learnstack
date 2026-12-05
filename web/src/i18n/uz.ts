@@ -59,7 +59,7 @@ export const uz: Dict = {
     practice: 'amaliyot', tasks: (n) => `${n} ta topshiriq`, takeaways: 'Asosiy xulosalar', flashcards: 'Kartalar',
     flashcardsHint: 'Darsni tugatganingizda takrorlash navbatiga qoʻshiladi.',
     notTranslated: 'Bu dars hali oʻzbek tiliga tarjima qilinmagan, shuning uchun ingliz tilida koʻrsatilmoqda.',
-    contents: 'Kurs mundarijasi', analogy: 'Hayotda', note: 'Eslatma', warning: 'Ehtiyot boʻling', outline: 'Konspekt',
+    contents: 'Kurs mundarijasi', focus: 'Fokus', focusHint: 'Darsdan boshqa hammasini yashirish (F)', analogy: 'Hayotda', note: 'Eslatma', warning: 'Ehtiyot boʻling', outline: 'Konspekt',
     outlineText: 'Bu dars hozircha dastur boʻyicha konspekt. Toʻliq tushuntirish, misollar va mashqlar keyinroq qoʻshiladi; quyidagi asosiy fikrlar va karta allaqachon tayyor.',
     result: 'Natija',
   },

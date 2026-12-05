@@ -6,16 +6,16 @@ import { IconList, IconX } from '../Icons';
 import { LAST_LESSON_KEY, useCatalog } from './CatalogContext';
 import { CourseLessons } from './CourseLessons';
 
-/** The current course's lessons: a sticky sidebar on wide screens, a slide-over drawer elsewhere. */
-export function LessonOutline({ lessonId, variant }: { lessonId: string; variant: 'sidebar' | 'button' }) {
+/** The current course's lessons, in a slide-over drawer opened from a button. */
+export function LessonOutline({ lessonId }: { lessonId: string }) {
   const { t } = useI18n();
   const course = useCatalog().find((c) => c.lessons.some((l) => l.id === lessonId));
   const done = new Set(useProgress().data?.lessons ?? []);
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
-    if (variant === 'button') localStorage.setItem(LAST_LESSON_KEY, lessonId);
-  }, [lessonId, variant]);
+    localStorage.setItem(LAST_LESSON_KEY, lessonId);
+  }, [lessonId]);
 
   useEffect(() => {
     if (!open) return;
@@ -27,16 +27,6 @@ export function LessonOutline({ lessonId, variant }: { lessonId: string; variant
   if (!course) return null;
   const count = course.lessons.filter((l) => done.has(l.id)).length;
   const list = <CourseLessons lessons={course.lessons} currentId={lessonId} compact onNavigate={() => setOpen(false)} />;
-
-  if (variant === 'sidebar') {
-    return (
-      <nav aria-label={t.lesson.contents} className="sticky top-20 max-h-[calc(100dvh-6rem)] overflow-y-auto pr-1 pb-4">
-        <div className="label mb-1">{t.lesson.contents}</div>
-        <div className="mb-3 text-sm font-medium text-ink">{course.title}</div>
-        {list}
-      </nav>
-    );
-  }
 
   return (
     <>
