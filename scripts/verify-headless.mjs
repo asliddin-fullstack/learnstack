@@ -23,8 +23,13 @@ function run(files, task) {
   const doc = buildSrcdoc(files, 'r1', task.tests, { tailwind: task.tailwind, react: task.react }).replace('<head>', '<head>' + probe);
   const file = path.join(tmp, 'page.html');
   fs.writeFileSync(file, doc);
-  const out = execFileSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', `--user-data-dir=${path.join(tmp, 'profile')}`,
-    '--window-size=1200,900', '--virtual-time-budget=20000', '--dump-dom', 'file:///' + file.replace(/\\/g, '/')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 90000 });
+  let out;
+  try {
+    out = execFileSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', `--user-data-dir=${path.join(tmp, 'profile')}`,
+      '--window-size=1200,900', '--virtual-time-budget=20000', '--dump-dom', 'file:///' + file.replace(/\\/g, '/')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 90000 });
+  } catch {
+    return null; // Chrome hung or crashed (e.g. a CDN download stalled): report the run as failed, keep going
+  }
   const m = out.match(/<pre id="rm-res">([^<]*)<\/pre>/);
   return m ? JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')) : null;
 }

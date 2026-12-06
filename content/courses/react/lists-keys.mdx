@@ -1,16 +1,144 @@
 ---
 title: Lists & keys
-summary: 'items.map(i=><Li key={i.id}/>)'
-stub: true
-minutes: 6
-xp: 20
+summary: "Render arrays with .map(), giving each item a stable, unique key so React can tell items apart when the list changes. Use filter and sort before mapping."
+minutes: 12
+xp: 50
+takeaways:
+  - "{items.map((item) => <li key={item.id}>{item.name}</li>)} turns an array into elements."
+  - "key must be unique among siblings and stable — use an id from the data, not the array index (if the list can change)."
+  - "Filter, sort or search the array first, then map the result."
+tasks:
+  - id: menu
+    title: Render the menu
+    prompt: "Render every item of the menu array as <li key={item.id} className=\"item\"> with the item's name. Then make the Only drinks checkbox (state onlyDrinks) show only items whose type is drink."
+    focus: js
+    react: true
+    html: |
+      <div id="root"></div>
+    js: |
+      import { useState } from 'react';
+      import { createRoot } from 'react-dom/client';
+
+      const menu = [
+        { id: 1, name: 'Latte', type: 'drink' },
+        { id: 2, name: 'Croissant', type: 'food' },
+        { id: 3, name: 'Tea', type: 'drink' },
+        { id: 4, name: 'Carrot cake', type: 'food' },
+      ];
+
+      function Menu() {
+        const [onlyDrinks, setOnlyDrinks] = useState(false);
+        return (
+          <div>
+            <label>
+              <input type="checkbox" checked={onlyDrinks} onChange={(e) => setOnlyDrinks(e.target.checked)} /> Only drinks
+            </label>
+            <ul>{/* render the items here */}</ul>
+          </div>
+        );
+      }
+
+      createRoot(document.getElementById('root')).render(<Menu />);
+    solution:
+      js: |
+        import { useState } from 'react';
+        import { createRoot } from 'react-dom/client';
+
+        const menu = [
+          { id: 1, name: 'Latte', type: 'drink' },
+          { id: 2, name: 'Croissant', type: 'food' },
+          { id: 3, name: 'Tea', type: 'drink' },
+          { id: 4, name: 'Carrot cake', type: 'food' },
+        ];
+
+        function Menu() {
+          const [onlyDrinks, setOnlyDrinks] = useState(false);
+          const shown = onlyDrinks ? menu.filter((item) => item.type === 'drink') : menu;
+          return (
+            <div>
+              <label>
+                <input type="checkbox" checked={onlyDrinks} onChange={(e) => setOnlyDrinks(e.target.checked)} /> Only drinks
+              </label>
+              <ul>
+                {shown.map((item) => (
+                  <li key={item.id} className="item">{item.name}</li>
+                ))}
+              </ul>
+            </div>
+          );
+        }
+
+        createRoot(document.getElementById('root')).render(<Menu />);
+    tests:
+      - name: All four items are listed in order
+        code: "return $$('li.item').map((li) => li.textContent.trim()).join('|') === 'Latte|Croissant|Tea|Carrot cake'"
+      - name: Each item uses a key
+        code: "return /key=\\{/.test($('#rm-src').textContent)"
+      - name: Only drinks shows just Latte and Tea
+        code: "$('input[type=checkbox]').click(); await tick(); return $$('li.item').map((li) => li.textContent.trim()).join('|') === 'Latte|Tea'"
+quiz:
+  - q: How do you render an array of items in JSX?
+    options: ["A for loop inside JSX", "items.map((item) => <li key={item.id}>…</li>)", "items.forEach(...) inside JSX", "innerHTML"]
+    answer: 1
+  - q: What makes a good key?
+    options: ["Math.random()", "A stable, unique id from the data", "The text of the item", "Always the array index"]
+    answer: 1
+  - q: Why is the array index a risky key?
+    options: ["It's too long", "When items are added, removed or reordered, the index points to a different item and state gets mixed up", "React forbids it", "It's slower"]
+    answer: 1
 cards:
-  - q: Why not use the array index as key?
-    a: Reordering breaks state matching; use a stable id.
+  - q: How do you render a list in React?
+    a: "{items.map((item) => <Item key={item.id} {...item} />)}"
+  - q: What is a key for?
+    a: "It tells React which element is which between renders, so it updates, moves or removes the right one."
 ---
-<Draft />
 
-## What you'll learn
+Menus, carts, comments, messages — most interfaces show lists. In React you keep the data in an array and turn it into elements with `.map()`, the same method you used in the JavaScript course.
 
-- items.map(i=>&lt;Li key=\{i.id\}/>)
-- stable unique keys
+<Analogy title="numbered coat-check tickets">
+
+At a cloakroom, every coat gets a numbered ticket. Even if coats are moved around the rack, ticket 42 always finds the right coat. A **key** is that ticket: React uses it to recognise each list item between renders. Using the position on the rack (the index) works only until someone takes a coat out of the middle.
+
+</Analogy>
+
+## map to elements
+
+```jsx
+const menu = [
+  { id: 1, name: 'Latte', price: 3.4 },
+  { id: 2, name: 'Tea', price: 2.1 },
+];
+
+<ul>
+  {menu.map((item) => (
+    <li key={item.id}>
+      {item.name} — €{item.price.toFixed(2)}
+    </li>
+  ))}
+</ul>
+```
+
+Usually each item becomes a component: `menu.map((item) => <MenuItem key={item.id} item={item} />)`. The key goes on the outermost element returned by `map`.
+
+## Keys
+
+- **Unique** among siblings, **stable** across renders.
+- Best: an id from the data (database id, slug).
+- The **index** is acceptable only for static lists that never reorder, filter or change.
+- Never `Math.random()` — a new key every render throws away the element each time.
+
+Without keys React warns in the console, and items with their own state (inputs, open/closed) can get mixed up when the list changes.
+
+## Filter, sort, then map
+
+Prepare the array first, then render it:
+
+```jsx
+const visible = menu
+  .filter((item) => item.name.toLowerCase().includes(query.toLowerCase()))
+  .sort((a, b) => a.price - b.price);
+
+{visible.length === 0 ? <p>No matches.</p> : <ul>{visible.map(…)}</ul>}
+```
+
+<Note>Don't store the filtered list in state as well — compute it from the original list and the filter while rendering. One source of truth avoids lists getting out of sync.</Note>

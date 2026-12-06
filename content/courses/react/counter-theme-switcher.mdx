@@ -1,16 +1,131 @@
 ---
-title: Counter + theme switcher
-summary: State + conditional classes
-stub: true
-minutes: 6
-xp: 20
+title: Counter & theme switcher
+summary: "Practice: combine state, events and conditional classes in one small app — an order counter with a reset and a light/dark theme switch."
+minutes: 20
+xp: 70
+takeaways:
+  - "Several pieces of state can live side by side: count and theme are independent useState calls."
+  - "Derive classes and text from state: className={theme === 'dark' ? 'app dark' : 'app'}."
+  - "Keep the rules in one place: the setter logic decides limits (no negative counts), the JSX just displays."
+tasks:
+  - id: app
+    title: Counter with a theme switch
+    prompt: "Build it: state count (start 0) shown in <output>; + and − buttons (never below 0); Reset sets 0. A theme state ('light' or 'dark') toggled by the .theme button; the wrapping <div> gets className \"app dark\" in dark mode and \"app\" in light mode, and the .theme button reads Dark mode / Light mode accordingly."
+    focus: js
+    react: true
+    html: |
+      <div id="root"></div>
+    css: |
+      .app { padding: 16px; border-radius: 12px; background: #fff; color: #111; }
+      .app.dark { background: #111827; color: #f9fafb; }
+      button { margin-right: 6px; }
+    js: |
+      import { useState } from 'react';
+      import { createRoot } from 'react-dom/client';
+
+      function App() {
+        return (
+          <div className="app">
+            <button className="minus">−</button>
+            <output>0</output>
+            <button className="plus">+</button>
+            <button className="reset">Reset</button>
+            <button className="theme">Dark mode</button>
+          </div>
+        );
+      }
+
+      createRoot(document.getElementById('root')).render(<App />);
+    solution:
+      js: |
+        import { useState } from 'react';
+        import { createRoot } from 'react-dom/client';
+
+        function App() {
+          const [count, setCount] = useState(0);
+          const [theme, setTheme] = useState('light');
+          const dark = theme === 'dark';
+
+          return (
+            <div className={dark ? 'app dark' : 'app'}>
+              <button className="minus" onClick={() => setCount((c) => Math.max(0, c - 1))}>−</button>
+              <output>{count}</output>
+              <button className="plus" onClick={() => setCount((c) => c + 1)}>+</button>
+              <button className="reset" onClick={() => setCount(0)}>Reset</button>
+              <button className="theme" onClick={() => setTheme(dark ? 'light' : 'dark')}>{dark ? 'Light mode' : 'Dark mode'}</button>
+            </div>
+          );
+        }
+
+        createRoot(document.getElementById('root')).render(<App />);
+    tests:
+      - name: The counter goes up, never below 0, and resets
+        code: "$('.plus').click(); await tick(); $('.plus').click(); await tick(); if ($('output').textContent.trim() !== '2') return false; $('.reset').click(); await tick(); $('.minus').click(); await tick(); return $('output').textContent.trim() === '0'"
+      - name: The theme button switches to dark
+        code: "$('.theme').click(); await tick(); return $('#root > div').className === 'app dark' && $('.theme').textContent.trim() === 'Light mode'"
+      - name: And back to light
+        code: "$('.theme').click(); await tick(); return $('#root > div').className === 'app' && $('.theme').textContent.trim() === 'Dark mode'"
+quiz:
+  - q: Can a component have more than one piece of state?
+    options: ["No, only one useState", "Yes — call useState once per independent value", "Only two", "Only with classes"]
+    answer: 1
+  - q: How do you switch a class based on state?
+    options: ["document.body.classList inside render", "className={dark ? 'app dark' : 'app'}", "A second component", "CSS can't depend on state"]
+    answer: 1
+  - q: "Where should the rule \"never below 0\" live?"
+    options: ["In the CSS", "In the update logic: setCount((c) => Math.max(0, c - 1))", "In the HTML", "Nowhere"]
+    answer: 1
 cards:
-  - q: Where should theme state live?
-    a: In the top component (or a global store) that wraps the app.
+  - q: How do you toggle between two string states?
+    a: "setTheme((t) => (t === 'dark' ? 'light' : 'dark'))"
+  - q: Why derive values instead of storing them?
+    a: "const dark = theme === 'dark' is always in sync; a second state could get out of date."
 ---
-<Draft />
 
-## What you'll learn
+Time to put the pieces together. This small app uses everything so far: components, events, state, conditional text and conditional classes. It's tiny, but the same patterns run a real shopping cart or settings page.
 
-- State + conditional classes
-- reset count
+<Analogy title="a car dashboard">
+
+A dashboard shows several independent things at once — speed, fuel, the headlights switch. Each has its own memory and its own control. Your app is the same: `count` and `theme` are separate gauges with separate switches, drawn on one panel.
+
+</Analogy>
+
+## Plan the state
+
+Ask: *what can change?* Here, two things:
+
+```jsx
+const [count, setCount] = useState(0);
+const [theme, setTheme] = useState('light');
+```
+
+Everything else — the button labels, the wrapper's class — is **derived** from those two values while rendering:
+
+```jsx
+const dark = theme === 'dark';
+
+<div className={dark ? 'app dark' : 'app'}>
+  <button onClick={() => setTheme(dark ? 'light' : 'dark')}>
+    {dark ? 'Light mode' : 'Dark mode'}
+  </button>
+</div>
+```
+
+## Rules in the update
+
+```jsx
+<button onClick={() => setCount((c) => Math.max(0, c - 1))}>−</button>
+<button onClick={() => setCount((c) => c + 1)}>+</button>
+<button onClick={() => setCount(0)}>Reset</button>
+```
+
+The "never below zero" rule lives in one place, the update — not scattered across the JSX.
+
+## Ideas to extend it
+
+- Show "Free refill!" when the count reaches 5 (`count >= 5 && …`).
+- Disable − at zero: `disabled={count === 0}`.
+- Remember the theme after a reload with `localStorage` (you'll do this properly with `useEffect` in the next lesson).
+- Respect the system setting: `matchMedia('(prefers-color-scheme: dark)').matches` for the initial theme.
+
+<Note>Real apps set the theme on `<html>` or `<body>` so the whole page changes, often with CSS variables — exactly what this site does when you switch its theme in Settings.</Note>

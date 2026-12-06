@@ -1,16 +1,151 @@
 ---
 title: Forms
-summary: 'Controlled inputs: value + onChange'
-stub: true
-minutes: 6
-xp: 20
+summary: "Controlled inputs keep the form's values in state: value comes from state, onChange updates it. On submit, call preventDefault and use the state you already have."
+minutes: 14
+xp: 50
+takeaways:
+  - "Controlled input: <input value={name} onChange={(e) => setName(e.target.value)} /> — React state is the single source of truth."
+  - "Handle the form's onSubmit (not the button's onClick) and call e.preventDefault() so the page doesn't reload."
+  - "Validate from state: disable the button or show an error when a field is empty or invalid."
+tasks:
+  - id: signup
+    title: A newsletter form
+    prompt: "Make the email input controlled with state email. On submit, prevent the reload and show <p className=\"thanks\">Thanks, EMAIL!</p> with the typed address. Disable the button while the email doesn't contain an @."
+    focus: js
+    react: true
+    html: |
+      <div id="root"></div>
+    js: |
+      import { useState } from 'react';
+      import { createRoot } from 'react-dom/client';
+
+      function Newsletter() {
+        return (
+          <form>
+            <input type="email" placeholder="you@example.com" />
+            <button>Subscribe</button>
+          </form>
+        );
+      }
+
+      createRoot(document.getElementById('root')).render(<Newsletter />);
+    solution:
+      js: |
+        import { useState } from 'react';
+        import { createRoot } from 'react-dom/client';
+
+        function Newsletter() {
+          const [email, setEmail] = useState('');
+          const [sent, setSent] = useState(false);
+
+          function handleSubmit(e) {
+            e.preventDefault();
+            setSent(true);
+          }
+
+          if (sent) return <p className="thanks">Thanks, {email}!</p>;
+
+          return (
+            <form onSubmit={handleSubmit}>
+              <input type="email" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+              <button disabled={!email.includes('@')}>Subscribe</button>
+            </form>
+          );
+        }
+
+        createRoot(document.getElementById('root')).render(<Newsletter />);
+    tests:
+      - name: The button is disabled until the email has an @
+        code: "type('input', 'ada'); await tick(); if (!$('button').disabled) return false; type('input', 'ada@example.com'); await tick(); return !$('button').disabled"
+      - name: The input is controlled by state
+        code: "return /value=\\{/.test($('#rm-src').textContent) && /onChange=/.test($('#rm-src').textContent)"
+      - name: Submitting shows the thank-you message
+        code: "if (!/onSubmit=/.test($('#rm-src').textContent)) return false; type('input', 'ada@example.com'); await tick(); $('button').click(); await tick(60); return !!$('.thanks') && $('.thanks').textContent.trim() === 'Thanks, ada@example.com!'"
+quiz:
+  - q: What makes an input "controlled"?
+    options: ["It has a name attribute", "Its value comes from state and onChange updates that state", "It's inside a form", "It has a CSS class"]
+    answer: 1
+  - q: Why call e.preventDefault() in onSubmit?
+    options: ["To validate the email", "To stop the browser from reloading the page", "To clear the form", "It's required by React"]
+    answer: 1
+  - q: Where should you handle submitting?
+    options: ["The button's onClick", "The form's onSubmit — it also works with the Enter key", "The input's onChange", "useEffect"]
+    answer: 1
 cards:
-  - q: What is a controlled component?
-    a: An input whose value comes from React state.
+  - q: How do you write a controlled input?
+    a: "<input value={text} onChange={(e) => setText(e.target.value)} />"
+  - q: Controlled checkbox?
+    a: "<input type=\"checkbox\" checked={agree} onChange={(e) => setAgree(e.target.checked)} />"
+  - q: How do you keep a whole form in one state object?
+    a: "const [form, setForm] = useState({ name: '', email: '' }); onChange={(e) => setForm({ ...form, [e.target.name]: e.target.value })}"
 ---
-<Draft />
 
-## What you'll learn
+Forms are how users talk to your app: sign-ups, orders, searches, comments. In React the usual pattern is the **controlled input**: React state holds the value, and the input simply displays it.
 
-- Controlled inputs: value + onChange
-- submit with preventDefault
+<Analogy title="a waiter writing your order">
+
+You speak, the waiter writes it on the pad, and the pad is the official order — not what you remember saying. A controlled input works the same: every keystroke goes into state (the pad), and the input just shows what's on the pad. When it's time to submit, you read the pad.
+
+</Analogy>
+
+## Controlled inputs
+
+```jsx
+function Newsletter() {
+  const [email, setEmail] = useState('');
+
+  return (
+    <input
+      type="email"
+      value={email}
+      onChange={(e) => setEmail(e.target.value)}
+    />
+  );
+}
+```
+
+`value={email}` makes the input show the state; `onChange` updates the state on every keystroke. Now `email` is always current — you can validate it, show it elsewhere, or clear it with `setEmail('')`.
+
+Other inputs follow the same idea:
+
+```jsx
+<textarea value={note} onChange={(e) => setNote(e.target.value)} />
+<select value={size} onChange={(e) => setSize(e.target.value)}>
+  <option value="S">Small</option>
+  <option value="M">Medium</option>
+</select>
+<input type="checkbox" checked={oatMilk} onChange={(e) => setOatMilk(e.target.checked)} />
+```
+
+## Submitting
+
+```jsx
+function handleSubmit(e) {
+  e.preventDefault();               // no page reload
+  if (!email.includes('@')) return setError('Please enter a valid email.');
+  subscribe(email);                 // send it somewhere
+  setEmail('');
+}
+
+<form onSubmit={handleSubmit}>
+  …
+  <button disabled={!email}>Subscribe</button>
+</form>
+```
+
+Handle the **form's** `onSubmit`, not the button's `onClick`: it also fires when someone presses Enter.
+
+## Many fields, one object
+
+```jsx
+const [form, setForm] = useState({ name: '', email: '' });
+
+function update(e) {
+  setForm({ ...form, [e.target.name]: e.target.value });
+}
+
+<input name="name" value={form.name} onChange={update} />
+<input name="email" value={form.email} onChange={update} />
+```
+
+<Note>Big forms with lots of validation are easier with a library like **React Hook Form** plus **zod** for the rules. Learn the controlled pattern first — the libraries build on it.</Note>

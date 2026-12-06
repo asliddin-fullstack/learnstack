@@ -43,6 +43,8 @@ export function buildSrcdoc(files: Files, runId: string, tests?: TestSpec[], opt
     };
   });
   window.addEventListener('error',function(e){post({type:'log',line:{level:'error',text:String(e.message)}});});
+  // A submit nobody prevented would reload the preview and lose the checks: stop it here (after the page's own handlers) and say why.
+  window.addEventListener('submit',function(e){if(!e.defaultPrevented){e.preventDefault();console.warn('The form tried to reload the page. Call event.preventDefault() in your submit handler.');}});
   // shortcut: the sandbox has no origin, so localStorage throws; an in-memory stand-in lets storage lessons run (it resets on every run).
   try{window.localStorage;}catch(e){var m={};Object.defineProperty(window,'localStorage',{configurable:true,value:{
     getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(m,k)?m[k]:null;},
@@ -67,11 +69,13 @@ function run(){
   // tick(): let React re-render; type(el, text): set an input's value the way React notices.
   var tick=function(ms){return new Promise(function(r){setTimeout(r,ms||40);});};
   var type=function(s,v){var el=typeof s==='string'?$(s):s;var proto=el instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:el instanceof HTMLSelectElement?HTMLSelectElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));};
-  Promise.all(tests.map(function(t){
+  // One test at a time: tests may click and wait, and must not interleave on the shared page.
+  var results=[];
+  tests.reduce(function(chain,t){return chain.then(function(){
     return Promise.resolve().then(function(){
       return new Function('$','$$','css','logs','has','tick','type','return (async function(){'+t.code+'\\n})()')($,$$,css,window.__rmLogs,has,tick,type);
     }).then(function(ok){return {name:t.name,pass:!!ok};},function(err){return {name:t.name,pass:false,error:String(err&&err.message||err)};});
-  })).then(function(results){window.__rmPost({type:'results',results:results});});
+  }).then(function(r){results.push(r);});},Promise.resolve()).then(function(){window.__rmPost({type:'results',results:results});});
 }`
     : '';
 

@@ -1,17 +1,140 @@
 ---
 title: useState
-summary: 'const [v,setV]=useState(init)'
-stub: true
-minutes: 6
-xp: 20
+summary: "State is a component's memory. useState gives you the current value and a setter; calling the setter re-renders the component with the new value."
+minutes: 14
+xp: 50
+takeaways:
+  - "const [count, setCount] = useState(0) — the current value and a function to change it. The argument is the starting value."
+  - "Never change state directly (count++). Call the setter; React re-renders the component with the new value."
+  - "When the new value depends on the old one, use the updater form: setCount((c) => c + 1)."
+tasks:
+  - id: cups
+    title: Count the cups
+    prompt: "Use useState to count cups: the <output> starts at 0, + adds one, − removes one (but never goes below 0), and Reset sets it back to 0."
+    focus: js
+    react: true
+    html: |
+      <div id="root"></div>
+    js: |
+      import { useState } from 'react';
+      import { createRoot } from 'react-dom/client';
+
+      function Cups() {
+        return (
+          <div>
+            <button className="minus">−</button>
+            <output>0</output>
+            <button className="plus">+</button>
+            <button className="reset">Reset</button>
+          </div>
+        );
+      }
+
+      createRoot(document.getElementById('root')).render(<Cups />);
+    solution:
+      js: |
+        import { useState } from 'react';
+        import { createRoot } from 'react-dom/client';
+
+        function Cups() {
+          const [cups, setCups] = useState(0);
+          return (
+            <div>
+              <button className="minus" onClick={() => setCups((c) => Math.max(0, c - 1))}>−</button>
+              <output>{cups}</output>
+              <button className="plus" onClick={() => setCups((c) => c + 1)}>+</button>
+              <button className="reset" onClick={() => setCups(0)}>Reset</button>
+            </div>
+          );
+        }
+
+        createRoot(document.getElementById('root')).render(<Cups />);
+    tests:
+      - name: + adds one each click
+        code: "$('.plus').click(); await tick(); $('.plus').click(); await tick(); $('.plus').click(); await tick(); return $('output').textContent.trim() === '3'"
+      - name: − removes one but never goes below 0
+        code: "$('.reset').click(); await tick(); $('.plus').click(); await tick(); $('.minus').click(); await tick(); $('.minus').click(); await tick(); return $('output').textContent.trim() === '0'"
+      - name: Reset goes back to 0
+        code: "$('.plus').click(); await tick(); $('.plus').click(); await tick(); $('.reset').click(); await tick(); return $('output').textContent.trim() === '0' && /useState/.test($('#rm-src').textContent)"
+quiz:
+  - q: "What does const [n, setN] = useState(5) give you?"
+    options: ["Two numbers", "The current value (starting at 5) and a function to update it", "An array of 5 items", "A constant you can't change"]
+    answer: 1
+  - q: Why doesn't count = count + 1 update the screen?
+    options: ["It's a syntax error", "React only re-renders when you call the setter — changing the variable doesn't tell React anything", "It only works for strings", "It does update the screen"]
+    answer: 1
+  - q: When should you use setCount((c) => c + 1)?
+    options: ["Never", "When the new value depends on the previous one", "Only for strings", "Only in classes"]
+    answer: 1
 cards:
-  - q: When use setV(p=>p+1)?
-    a: When the new value depends on the old one.
+  - q: How do you declare state?
+    a: "const [value, setValue] = useState(initialValue);"
+  - q: What happens when you call a state setter?
+    a: "React stores the new value and re-renders the component with it."
+  - q: What is the functional update form?
+    a: "setCount((prev) => prev + 1) — the safe way to update from the previous value."
 ---
-<Draft />
 
-## What you'll learn
+Props come from outside. But some data belongs to the component itself and changes over time: how many cups are in the order, whether a menu is open, what's typed in a field. That's **state**, and `useState` is how a component remembers it between renders.
 
-- const [v,setV]=useState(init)
-- updates re-render
-- functional update setV(p=>p+1)
+<Analogy title="a scoreboard">
+
+A scoreboard shows the current score. Nobody repaints the board by hand: someone presses "+1", the board's memory changes and the display updates. `useState` is the memory; the setter is the "+1" button; React redraws the display.
+
+</Analogy>
+
+## Declaring state
+
+```jsx
+import { useState } from 'react';
+
+function Cups() {
+  const [cups, setCups] = useState(0);
+
+  return (
+    <div>
+      <output>{cups}</output>
+      <button onClick={() => setCups(cups + 1)}>+</button>
+    </div>
+  );
+}
+```
+
+- `useState(0)` — the starting value.
+- `cups` — the current value for this render.
+- `setCups` — call it with a new value; React re-renders `Cups` and `cups` holds the new value.
+
+Hooks (functions starting with `use`) must be called at the top of the component — not inside `if`s, loops or handlers.
+
+## Don't change state directly
+
+```jsx
+cups = cups + 1;       // ❌ the variable changes, React doesn't know — nothing re-renders
+setCups(cups + 1);     // ✅
+```
+
+The same applies to objects and arrays: create a **new** one instead of editing the old one.
+
+```jsx
+const [order, setOrder] = useState({ drink: 'Latte', size: 'M' });
+
+setOrder({ ...order, size: 'L' });          // ✅ new object
+const [items, setItems] = useState([]);
+setItems([...items, 'Croissant']);          // ✅ new array
+items.push('Croissant');                    // ❌ mutates, no re-render
+```
+
+## The updater form
+
+State updates are applied after your handler finishes. When the new value depends on the old one, pass a function:
+
+```jsx
+function addTwo() {
+  setCups((c) => c + 1);
+  setCups((c) => c + 1);   // both apply → +2
+}
+```
+
+With `setCups(cups + 1)` twice, both calls would see the same old `cups` and you'd get +1.
+
+<Note>Each component instance has its own state. Render `<Cups />` twice and each counter counts on its own.</Note>
