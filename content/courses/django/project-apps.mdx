@@ -1,17 +1,160 @@
 ---
 title: "Django projects & apps"
-summary: "django-admin startproject, startapp"
-stub: true
-minutes: 8
-xp: 20
+summary: "Start a Django project the modern way: create it with uv, understand the project package (settings, urls, wsgi/asgi) and manage.py, split features into apps, register apps in INSTALLED_APPS, run the dev server, and organise settings so secrets come from the environment. See how Django's batteries-included approach compares with FastAPI."
+minutes: 14
+xp: 45
+takeaways:
+  - "django-admin startproject config . creates the project package (settings.py, urls.py, asgi.py, wsgi.py) and manage.py — the command-line entry point for runserver, migrate, createsuperuser, shell and tests."
+  - "A project is the whole site; apps are self-contained feature parts (menu, orders, accounts) created with python manage.py startapp and listed in INSTALLED_APPS. Each app owns its models, views, urls, templates, admin and tests."
+  - "Django is batteries-included — ORM, migrations, admin, auth, forms, templates and security middleware out of the box. Read secrets and DEBUG from environment variables from day one, and keep one settings module with env-driven values."
+quiz:
+  - q: "Project vs app?"
+    options: ["They're the same thing", "A project is the whole site; apps are its reusable feature parts", "An app is the whole site; a project is one feature", "Apps are only for third-party packages"]
+    answer: 1
+  - q: "You created an app with startapp but its models are ignored by migrations. What's missing?"
+    options: ["A restart of your computer", "Adding the app to INSTALLED_APPS in settings.py", "A urls.py in the project root", "Installing Django again"]
+    answer: 1
+  - q: "Compared with FastAPI, what does Django give you out of the box?"
+    options: ["Nothing — you add every piece", "ORM, migrations, admin, auth, forms, templates and security middleware", "Only an HTTP router", "Only async support"]
+    answer: 1
 cards:
   - q: "Project vs app?"
     a: "A project is the whole site; apps are its reusable feature parts."
+  - q: "What is manage.py?"
+    a: "The project's command-line tool: runserver, makemigrations, migrate, createsuperuser, shell, test and any custom commands."
 ---
-<Draft />
 
-## What you'll learn
+FastAPI gave you a fast, minimal core and let you choose every other piece. Django takes the opposite approach: one framework with an ORM, migrations, an admin site, authentication, forms and templates already working together. For content-heavy sites, internal tools and classic web apps, that's a huge head start.
 
-- django-admin startproject, startapp
-- settings, urls, manage.py
-- the request → view → response flow
+<Analogy title="a franchise kit">
+
+FastAPI is renting an empty shop and buying each machine yourself. Django is a café franchise kit: the counter, till, espresso machine, staff rota and back office arrive installed and wired together. You still choose the menu and the decor (your apps and templates), but you don't reinvent the till.
+
+</Analogy>
+
+## Create a project
+
+```bash
+uv init cafe-site && cd cafe-site
+uv add django
+uv run django-admin startproject config .
+uv run python manage.py runserver          # http://127.0.0.1:8000
+```
+
+```
+cafe-site/
+├── manage.py
+├── pyproject.toml
+└── config/
+    ├── __init__.py
+    ├── settings.py     # installed apps, database, middleware, templates…
+    ├── urls.py         # the root URL map
+    ├── asgi.py         # entry point for async servers
+    └── wsgi.py         # entry point for classic servers (gunicorn)
+```
+
+Naming the project package `config` keeps it from clashing with app names.
+
+## Apps
+
+```bash
+uv run python manage.py startapp menu
+uv run python manage.py startapp orders
+```
+
+```
+menu/
+├── __init__.py
+├── admin.py        # admin registrations
+├── apps.py         # app config
+├── migrations/     # generated schema changes
+├── models.py       # database tables
+├── tests.py
+└── views.py        # request handlers
+```
+
+Register them:
+
+```python
+# config/settings.py
+INSTALLED_APPS = [
+    "django.contrib.admin",
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+    # ours
+    "menu",
+    "orders",
+]
+```
+
+A good app does one thing and could, in principle, be reused in another project: `menu` knows drinks and prices, `orders` knows orders and statuses, `accounts` knows users.
+
+## A first view
+
+```python
+# menu/views.py
+from django.http import HttpResponse
+
+def home(request):
+    return HttpResponse("Welcome to Route Café ☕")
+```
+
+```python
+# config/urls.py
+from django.contrib import admin
+from django.urls import path
+from menu import views
+
+urlpatterns = [
+    path("admin/", admin.site.urls),
+    path("", views.home, name="home"),
+]
+```
+
+## Settings from the environment
+
+```python
+# config/settings.py
+import os
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
+DEBUG = os.getenv("DJANGO_DEBUG", "false").lower() == "true"
+ALLOWED_HOSTS = os.getenv("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
+```
+
+```bash
+# .env (git-ignored) — load it with python-dotenv or django-environ
+DJANGO_SECRET_KEY=dev-only-change-me
+DJANGO_DEBUG=true
+```
+
+The generated `settings.py` hard-codes a `SECRET_KEY` and `DEBUG = True` — fine for a first run, dangerous if committed and deployed.
+
+## Everyday commands
+
+| Command | Does |
+|---|---|
+| `runserver` | dev server with auto-reload |
+| `startapp name` | new app skeleton |
+| `makemigrations` / `migrate` | create / apply schema changes |
+| `createsuperuser` | admin login |
+| `shell` | Python shell with Django loaded |
+| `test` | run the test suite |
+| `check --deploy` | production settings audit |
+
+## Django or FastAPI?
+
+| Django | FastAPI |
+|---|---|
+| server-rendered sites, admin, content, internal tools | JSON APIs, microservices, async-heavy work |
+| everything included, strong conventions | pick your own ORM, auth, admin |
+| DRF adds a mature REST layer | Pydantic and OpenAPI built in |
+
+Both are excellent; many teams use Django for the main product and admin, and FastAPI for a small, fast service beside it.
+
+<Note>Run `python manage.py migrate` once right after creating the project — the built-in apps (auth, sessions, admin) need their tables, and the dev server warns about "unapplied migrations" until you do.</Note>

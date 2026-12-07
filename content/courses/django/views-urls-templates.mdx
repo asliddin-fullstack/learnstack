@@ -1,17 +1,173 @@
 ---
 title: "Views, URLs & templates"
-summary: "function and class-based views"
-stub: true
-minutes: 8
-xp: 20
+summary: "Build the public café pages: map URLs to views with path() and converters, namespace app URLs with include(), write function views and class-based views (ListView, DetailView), render templates with context, use template inheritance with extends and block, the url tag, filters, static files and get_object_or_404."
+minutes: 16
+xp: 55
+takeaways:
+  - "urls.py maps paths to views: path('drinks/<slug:slug>/', views.drink_detail, name='drink-detail'). include('menu.urls') with app_name namespaces each app, and the url template tag or reverse() builds links from names instead of hard-coded paths."
+  - "A view takes a request and returns a response: render(request, 'menu/list.html', context) for HTML, get_object_or_404 for lookups. Class-based generic views (ListView, DetailView, TemplateView) cover common pages with a few lines."
+  - "Templates use variables in double braces, tags in brace-percent, and filters with a pipe; {% extends 'base.html' %} plus {% block content %} reuses one layout. Django auto-escapes HTML in variables — only mark trusted content as safe."
+quiz:
+  - q: "What does {% extends %} do?"
+    options: ["Imports a Python module", "Reuses a base template and fills its blocks", "Adds a CSS file", "Creates a new URL"]
+    answer: 1
+  - q: "Why name URLs and link with {% url 'menu:drink-detail' drink.slug %}?"
+    options: ["It's faster", "Links keep working when the path changes, because they're built from the name", "Required by the admin", "It hides the URL from users"]
+    answer: 1
+  - q: "A drink slug doesn't exist. What should the detail view return?"
+    options: ["A 500 error", "A 404, e.g. via get_object_or_404(Drink, slug=slug)", "An empty page with 200", "A redirect to the admin"]
+    answer: 1
 cards:
   - q: "What does {% extends %} do?"
     a: "Reuses a base template and fills its blocks."
+  - q: "Function view or class-based view?"
+    a: "Function views are explicit and simple; generic class-based views (ListView, DetailView, CreateView) remove boilerplate for standard pages. Both are fine — be consistent."
 ---
-<Draft />
 
-## What you'll learn
+Django renders HTML on the server: a URL picks a view, the view gathers data, and a template turns it into a page. No JavaScript framework required — though you can add one later.
 
-- function and class-based views
-- URL patterns
-- templates and inheritance
+<Analogy title="the café's signposts and menu boards">
+
+URLs are the signposts ("Menu → upstairs, Orders → counter 2"). Views are staff who answer each request by fetching what's needed. Templates are the chalkboard frames: the same frame (base layout) every day, with today's specials written into marked boxes (blocks).
+
+</Analogy>
+
+## URLs
+
+```python
+# menu/urls.py
+from django.urls import path
+from . import views
+
+app_name = "menu"
+urlpatterns = [
+    path("", views.drink_list, name="drink-list"),
+    path("<slug:slug>/", views.drink_detail, name="drink-detail"),
+]
+```
+
+```python
+# config/urls.py
+from django.urls import include, path
+
+urlpatterns = [
+    path("backoffice-7f3a/", admin.site.urls),
+    path("menu/", include("menu.urls")),
+    path("", views.home, name="home"),
+]
+```
+
+Converters: `<int:pk>`, `<slug:slug>`, `<str:name>`, `<uuid:id>`, `<path:rest>`.
+
+## Function views
+
+```python
+# menu/views.py
+from django.shortcuts import get_object_or_404, render
+from .models import Drink
+
+def drink_list(request):
+    drinks = Drink.objects.filter(active=True).select_related("category")
+    max_price = request.GET.get("max_price")
+    if max_price:
+        drinks = drinks.filter(price__lte=max_price)
+    return render(request, "menu/drink_list.html", {"drinks": drinks})
+
+def drink_detail(request, slug):
+    drink = get_object_or_404(Drink, slug=slug, active=True)
+    return render(request, "menu/drink_detail.html", {"drink": drink})
+```
+
+## Class-based views
+
+```python
+from django.views.generic import DetailView, ListView
+
+class DrinkListView(ListView):
+    queryset = Drink.objects.filter(active=True).select_related("category")
+    template_name = "menu/drink_list.html"
+    context_object_name = "drinks"
+    paginate_by = 20
+
+class DrinkDetailView(DetailView):
+    model = Drink                                  # looks up by pk or slug from the URL
+    template_name = "menu/drink_detail.html"
+
+# urls: path("", DrinkListView.as_view(), name="drink-list")
+```
+
+## Templates
+
+```python
+# settings.py
+TEMPLATES = [{
+    "BACKEND": "django.template.backends.django.DjangoTemplates",
+    "DIRS": [BASE_DIR / "templates"],              # project-wide templates
+    "APP_DIRS": True,                              # plus each app's templates/ folder
+    "OPTIONS": {"context_processors": [...]},
+}]
+```
+
+```django
+{# templates/base.html #}
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+  <title>{% block title %}Route Café{% endblock %}</title>
+  <link rel="stylesheet" href="{% static 'css/site.css' %}">
+</head>
+<body>
+  <nav><a href="{% url 'home' %}">Home</a> · <a href="{% url 'menu:drink-list' %}">Menu</a></nav>
+  <main>{% block content %}{% endblock %}</main>
+</body>
+</html>
+```
+
+```django
+{# menu/templates/menu/drink_list.html #}
+{% extends "base.html" %}
+{% block title %}Menu · Route Café{% endblock %}
+{% block content %}
+  <h1>Menu</h1>
+  {% for drink in drinks %}
+    <article>
+      <h2><a href="{% url 'menu:drink-detail' drink.slug %}">{{ drink.name }}</a></h2>
+      <p>{{ drink.category }} · ${{ drink.price|floatformat:2 }}</p>
+      <p>{{ drink.description|truncatewords:20|default:"A café favourite." }}</p>
+    </article>
+  {% empty %}
+    <p>The menu is being updated — check back soon.</p>
+  {% endfor %}
+{% endblock %}
+```
+
+Put app templates in `menu/templates/menu/…` — the extra folder level prevents name clashes between apps.
+
+| Syntax | Use |
+|---|---|
+| double braces around a variable | print a value (auto-escaped) |
+| brace-percent tags | `if`, `for`, `url`, `static`, `block`, `include` |
+| pipe filters | `date:"j M"`, `floatformat:2`, `default`, `truncatewords`, `pluralize` |
+
+## Static files
+
+Put CSS, JS and images in `static/` folders; reference them with the `static` tag. In production, `collectstatic` gathers them into one folder for WhiteNoise or a CDN (deploy lesson).
+
+## Responses beyond HTML
+
+```python
+from django.http import JsonResponse
+from django.shortcuts import redirect
+
+def drink_json(request, slug):
+    drink = get_object_or_404(Drink, slug=slug)
+    return JsonResponse({"name": drink.name, "price": str(drink.price)})
+
+def old_menu(request):
+    return redirect("menu:drink-list", permanent=True)
+```
+
+For full APIs, Django REST Framework (later lessons) is the better tool.
+
+<Warning>Templates escape variables automatically, which blocks most XSS. The `safe` filter and `mark_safe()` switch that off — use them only for HTML you generated yourself, never for anything a user typed.</Warning>

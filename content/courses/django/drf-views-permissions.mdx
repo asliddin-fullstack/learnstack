@@ -1,17 +1,167 @@
 ---
 title: "DRF views, routers & permissions"
-summary: "APIView, generics, ViewSets and routers"
-stub: true
-minutes: 8
-xp: 20
+summary: "Expose the serializers as endpoints: APIView and generic views, ViewSets and ModelViewSet, routers that generate URLs, custom actions, filtering, search and ordering, pagination, authentication with tokens or JWT, permission classes including object-level ownership checks, and throttling."
+minutes: 16
+xp: 55
+takeaways:
+  - "ModelViewSet bundles list, retrieve, create, update and destroy for one model; a router (DefaultRouter) generates the URL patterns. Override get_queryset() to scope data to the user and perform_create() to set server-side fields like the owner."
+  - "permission_classes decide who may call each endpoint (IsAuthenticated, IsAdminUser, DjangoModelPermissions or your own BasePermission). has_object_permission adds per-object checks such as 'only the customer who placed the order'."
+  - "Add django-filter for filtering, SearchFilter and OrderingFilter for search and sort, pagination for large lists, @action for extra endpoints like /orders/5/cancel/, and throttling to limit abuse."
+quiz:
+  - q: "What does a router do with a ViewSet?"
+    options: ["Validates its data", "Generates the URL patterns for it", "Renders its templates", "Runs its migrations"]
+    answer: 1
+  - q: "Customers must see only their own orders through /api/orders/. Where is that enforced most reliably?"
+    options: ["In the frontend filter", "In get_queryset(): return Order.objects.filter(customer=self.request.user)", "In the serializer's Meta", "In the URL pattern"]
+    answer: 1
+  - q: "How do you add POST /api/orders/5/cancel/ to an OrderViewSet?"
+    options: ["A second router", "@action(detail=True, methods=['post']) def cancel(self, request, pk=None)", "A new model", "A template"]
+    answer: 1
 cards:
   - q: "What does a router do with a ViewSet?"
     a: "Generates the URL patterns for it."
+  - q: "has_permission vs has_object_permission?"
+    a: "has_permission runs for every request (e.g. must be logged in); has_object_permission runs when a single object is fetched (e.g. must own this order)."
 ---
-<Draft />
 
-## What you'll learn
+Serializers describe the data; views decide who can do what with it, and routers wire everything to URLs. DRF gives you layers from very explicit to very compact.
 
-- APIView, generics, ViewSets and routers
-- token / JWT auth
-- permissions and pagination
+<Analogy title="counter windows">
+
+APIView is an empty counter window where you write every rule yourself. Generic views are windows with standard procedures ("list", "take an order"). A ViewSet is a whole service desk for one thing — the orders desk handles list, view, create, change and cancel — and the router puts the signs above each window.
+
+</Analogy>
+
+## From APIView to ViewSet
+
+```python
+from rest_framework import generics, permissions
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+class HealthView(APIView):
+    permission_classes = [permissions.AllowAny]
+    def get(self, request):
+        return Response({"status": "ok"})
+
+class DrinkList(generics.ListAPIView):
+    queryset = Drink.objects.filter(active=True).select_related("category")
+    serializer_class = DrinkSerializer
+```
+
+```python
+# menu/api.py
+from rest_framework import viewsets
+
+class DrinkViewSet(viewsets.ModelViewSet):
+    queryset = Drink.objects.select_related("category")
+    serializer_class = DrinkSerializer
+    permission_classes = [permissions.DjangoModelPermissionsOrAnonReadOnly]
+    lookup_field = "slug"
+```
+
+## Routers
+
+```python
+# config/api_urls.py
+from rest_framework.routers import DefaultRouter
+from menu.api import DrinkViewSet
+from orders.api import OrderViewSet
+
+router = DefaultRouter()
+router.register("drinks", DrinkViewSet)
+router.register("orders", OrderViewSet, basename="order")
+
+# config/urls.py
+urlpatterns += [path("api/", include("config.api_urls"))]
+```
+
+| Request | ViewSet method |
+|---|---|
+| `GET /api/drinks/` | `list` |
+| `POST /api/drinks/` | `create` |
+| `GET /api/drinks/latte/` | `retrieve` |
+| `PATCH /api/drinks/latte/` | `partial_update` |
+| `DELETE /api/drinks/latte/` | `destroy` |
+
+## Scoping and ownership
+
+```python
+# orders/api.py
+from rest_framework import mixins, permissions, status, viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
+from rest_framework.response import Response
+
+class IsOwnerOrStaff(permissions.BasePermission):
+    def has_object_permission(self, request, view, obj):
+        return request.user.is_staff or obj.customer_id == request.user.id
+
+class OrderViewSet(mixins.CreateModelMixin, mixins.ListModelMixin,
+                   mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    serializer_class = OrderSerializer
+    permission_classes = [permissions.IsAuthenticated, IsOwnerOrStaff]
+
+    def get_queryset(self):
+        qs = Order.objects.prefetch_related("items__drink").order_by("-created_at")
+        return qs if self.request.user.is_staff else qs.filter(customer=self.request.user)
+
+    def perform_create(self, serializer):
+        serializer.save(customer=self.request.user)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        order = self.get_object()                       # runs has_object_permission
+        if order.status != Order.Status.NEW:
+            raise ValidationError("Only new orders can be cancelled.")
+        order.status = Order.Status.CANCELLED
+        order.save(update_fields=["status"])
+        return Response(self.get_serializer(order).data, status=status.HTTP_200_OK)
+```
+
+There's no update or destroy mixin, so customers can't edit or delete orders at all — only cancel through the action.
+
+## Filtering, search, ordering
+
+```bash
+uv add django-filter
+```
+
+```python
+from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework import filters
+
+class DrinkViewSet(viewsets.ModelViewSet):
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filterset_fields = ["category", "active"]
+    search_fields = ["name", "description"]
+    ordering_fields = ["price", "name"]
+    # GET /api/drinks/?category=1&search=latte&ordering=-price
+```
+
+## Authentication for API clients
+
+- **Session auth** — same-site browser frontends; needs CSRF tokens on writes.
+- **Token auth** (`rest_framework.authtoken`) — simple tokens for scripts and mobile apps.
+- **JWT** (`djangorestframework-simplejwt`) — short-lived access plus refresh tokens, like the FastAPI lesson.
+
+```python
+# simplejwt
+urlpatterns += [
+    path("api/token/", TokenObtainPairView.as_view()),
+    path("api/token/refresh/", TokenRefreshView.as_view()),
+]
+```
+
+## Throttling
+
+```python
+REST_FRAMEWORK = {
+    # ...
+    "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.AnonRateThrottle",
+                                 "rest_framework.throttling.UserRateThrottle"],
+    "DEFAULT_THROTTLE_RATES": {"anon": "60/min", "user": "300/min"},
+}
+```
+
+<Warning>Permission classes alone don't filter lists: `has_object_permission` runs on `retrieve`, not on `list`. Always scope `get_queryset()` to what the user may see — otherwise `GET /api/orders/` returns everyone's orders even though `GET /api/orders/5/` is protected.</Warning>

@@ -1,17 +1,179 @@
 ---
 title: "Forms"
-summary: "Form and ModelForm"
-stub: true
-minutes: 8
-xp: 20
+summary: "Collect and validate user input the Django way: Form and ModelForm classes, rendering forms in templates, the GET/POST pattern with redirect-after-post, field and clean() validation, error messages, CSRF protection, file uploads, the messages framework and generic CreateView/UpdateView."
+minutes: 15
+xp: 50
+takeaways:
+  - "A Form class declares fields and their validation; a ModelForm builds fields from a model and can save() an instance. In the view: bind with form = OrderForm(request.POST), check form.is_valid(), use form.cleaned_data, then redirect."
+  - "Validation lives in the form: clean_<field>() for one field, clean() for rules across fields, raising ValidationError with a helpful message. Errors render next to the fields automatically."
+  - "Every POST form needs the csrf_token tag; file uploads need enctype='multipart/form-data' and request.FILES. After a successful POST always redirect (Post/Redirect/Get) so a refresh doesn't resubmit."
+quiz:
+  - q: "Why does every POST form need {% csrf_token %}?"
+    options: ["For styling", "It stops other sites from submitting forms as your user", "To speed up the form", "It's only needed for file uploads"]
+    answer: 1
+  - q: "After a successful order form POST, what should the view return?"
+    options: ["render() the same template with a success message", "A redirect, so refreshing the page doesn't submit the order again", "JSON", "Nothing"]
+    answer: 1
+  - q: "Pickup time must be at least 10 minutes from now. Where does that rule go?"
+    options: ["In the template", "In the form's clean_pickup_at() method, raising ValidationError", "In JavaScript only", "In urls.py"]
+    answer: 1
 cards:
   - q: "Why does every POST form need {% csrf_token %}?"
     a: "It stops other sites from submitting forms as your user."
+  - q: "Form vs ModelForm?"
+    a: "Form declares fields by hand (contact, search); ModelForm generates fields from a model and can save() it (create/edit a Drink or Order)."
 ---
-<Draft />
 
-## What you'll learn
+Forms are where users talk back: sign-ups, orders, reviews, contact messages. Django forms validate input, render HTML, show errors and protect against cross-site attacks in one place.
 
-- Form and ModelForm
-- validation and errors
-- CSRF protection
+<Analogy title="the order slip">
+
+A Django form is the café's order slip: printed boxes (fields), rules beside them ("max 20 cups"), and a barista who checks it before anything is brewed (is_valid). If something's wrong, the slip comes back with the problem circled in red (errors) — and the stamp on the back (CSRF token) proves it came from your own counter.
+
+</Analogy>
+
+## A form class
+
+```python
+# orders/forms.py
+from datetime import timedelta
+from django import forms
+from django.utils import timezone
+from menu.models import Drink
+
+class QuickOrderForm(forms.Form):
+    drink = forms.ModelChoiceField(queryset=Drink.objects.filter(active=True))
+    qty = forms.IntegerField(min_value=1, max_value=20, initial=1)
+    pickup_at = forms.DateTimeField(widget=forms.DateTimeInput(attrs={"type": "datetime-local"}))
+    note = forms.CharField(max_length=200, required=False, widget=forms.Textarea(attrs={"rows": 2}))
+
+    def clean_pickup_at(self):
+        when = self.cleaned_data["pickup_at"]
+        if when < timezone.now() + timedelta(minutes=10):
+            raise forms.ValidationError("Please allow at least 10 minutes to prepare your order.")
+        return when
+
+    def clean(self):
+        data = super().clean()
+        drink, qty = data.get("drink"), data.get("qty")
+        if drink and qty and qty > drink.stock:
+            self.add_error("qty", f"Only {drink.stock} {drink.name} left today.")
+        return data
+```
+
+## The view pattern
+
+```python
+# orders/views.py
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.shortcuts import redirect, render
+from .forms import QuickOrderForm
+from .services import place_order
+
+@login_required
+def quick_order(request):
+    if request.method == "POST":
+        form = QuickOrderForm(request.POST)
+        if form.is_valid():
+            order = place_order(request.user, **form.cleaned_data)
+            messages.success(request, f"Order #{order.pk} placed — see you soon!")
+            return redirect("orders:detail", pk=order.pk)      # Post/Redirect/Get
+    else:
+        form = QuickOrderForm()
+    return render(request, "orders/quick_order.html", {"form": form})
+```
+
+On GET the form is empty; on an invalid POST it's re-rendered with the user's input and the errors.
+
+## Rendering
+
+```django
+<form method="post" novalidate>
+  {% csrf_token %}
+  {{ form.non_field_errors }}
+  {% for field in form %}
+    <div class="field">
+      {{ field.label_tag }} {{ field }}
+      {% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}
+      {{ field.errors }}
+    </div>
+  {% endfor %}
+  <button type="submit">Place order</button>
+</form>
+```
+
+`form.as_div` renders everything in one go; looping gives you control over markup and CSS classes. django-crispy-forms or django-widget-tweaks help with styling.
+
+## ModelForms
+
+```python
+from django import forms
+from menu.models import Drink
+
+class DrinkForm(forms.ModelForm):
+    class Meta:
+        model = Drink
+        fields = ["name", "slug", "category", "price", "description", "active"]
+        widgets = {"description": forms.Textarea(attrs={"rows": 4})}
+
+# create
+form = DrinkForm(request.POST)
+if form.is_valid():
+    drink = form.save()
+
+# edit
+form = DrinkForm(request.POST, instance=drink)
+```
+
+Always list `fields` explicitly — never `"__all__"` on forms users can submit, or a new model field (like `is_staff`) becomes editable by accident.
+
+## Generic editing views
+
+```python
+from django.contrib.auth.mixins import PermissionRequiredMixin
+from django.urls import reverse_lazy
+from django.views.generic import CreateView, UpdateView
+
+class DrinkCreateView(PermissionRequiredMixin, CreateView):
+    permission_required = "menu.add_drink"
+    model = Drink
+    form_class = DrinkForm
+    success_url = reverse_lazy("menu:drink-list")
+
+class DrinkUpdateView(PermissionRequiredMixin, UpdateView):
+    permission_required = "menu.change_drink"
+    model = Drink
+    form_class = DrinkForm
+```
+
+## File uploads
+
+```python
+class DrinkPhotoForm(forms.ModelForm):
+    class Meta:
+        model = Drink
+        fields = ["photo"]                     # photo = models.ImageField(upload_to="drinks/")
+
+form = DrinkPhotoForm(request.POST, request.FILES, instance=drink)
+```
+
+```django
+<form method="post" enctype="multipart/form-data">{% csrf_token %}{{ form }}<button>Upload</button></form>
+```
+
+Set `MEDIA_ROOT`/`MEDIA_URL` and, in production, store uploads on S3-compatible storage with django-storages.
+
+## Messages
+
+```django
+{% if messages %}
+  <ul class="messages">
+    {% for message in messages %}<li class="{{ message.tags }}">{{ message }}</li>{% endfor %}
+  </ul>
+{% endif %}
+```
+
+Put this in `base.html` so success and error notices appear after any redirect.
+
+<Warning>Validate on the server even if the browser validates too — `required`, `min` and `max` attributes are a convenience, not security. Anyone can send a POST with curl that skips your HTML entirely.</Warning>

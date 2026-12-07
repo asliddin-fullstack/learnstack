@@ -1,17 +1,164 @@
 ---
 title: "Models, ORM & migrations"
-summary: "models and fields"
-stub: true
-minutes: 8
-xp: 20
+summary: "Describe the café's data as Django models: field types, options like null, blank, default and choices, relations with ForeignKey and ManyToManyField, Meta ordering and constraints. Create and apply migrations, and query with the ORM — filter, exclude, Q objects, annotate and aggregate, select_related and prefetch_related to avoid N+1, F expressions and transactions."
+minutes: 18
+xp: 60
+takeaways:
+  - "A model is a class in models.py: each field is a column (CharField, DecimalField, BooleanField, DateTimeField…), ForeignKey links tables with on_delete, and Meta holds ordering, indexes and constraints. Django adds an id primary key automatically."
+  - "makemigrations writes migration files from model changes; migrate applies them. Commit migration files with the code and review them like code — they are the history of your schema."
+  - "The ORM builds SQL lazily: Order.objects.filter(status='new').select_related('customer').order_by('-created_at')[:20]. Use select_related for foreign keys and prefetch_related for reverse/many-to-many relations to avoid N+1, F() for updates in the database, and transaction.atomic for all-or-nothing writes."
+quiz:
+  - q: "What does makemigrations do?"
+    options: ["Applies changes to the database", "Writes migration files from model changes", "Deletes old tables", "Backs up the database"]
+    answer: 1
+  - q: "A template loops over 50 orders and shows order.customer.name — 51 queries. What fixes it?"
+    options: ["Caching the template", "Order.objects.select_related('customer')", "Adding an index on name", "Using raw SQL only"]
+    answer: 1
+  - q: "Which updates stock safely when two baristas sell at once?"
+    options: ["drink.stock = drink.stock - 1; drink.save()", "Drink.objects.filter(pk=drink.pk).update(stock=F('stock') - 1)", "Reading stock in JavaScript", "Deleting and re-creating the row"]
+    answer: 1
 cards:
   - q: "What does makemigrations do?"
     a: "Writes migration files from model changes."
+  - q: "null=True vs blank=True?"
+    a: "null is about the database (the column may be NULL); blank is about validation (forms and admin may leave it empty)."
 ---
-<Draft />
 
-## What you'll learn
+Django's ORM is the heart of the framework: models define tables, migrations evolve them, and querysets read and write them — the admin, forms and DRF all build on the same models.
 
-- models and fields
-- makemigrations / migrate
-- QuerySets: filter, get, order_by
+<Analogy title="the stock book">
+
+Models are the printed pages of the café's stock book — one page layout for drinks, one for orders. Migrations are the dated notes "added a column for oat milk" that let every branch update its book the same way. The ORM is the assistant you ask "show me today's new orders, newest first" instead of flipping pages yourself.
+
+</Analogy>
+
+## Models
+
+```python
+# menu/models.py
+from django.db import models
+
+class Category(models.Model):
+    name = models.CharField(max_length=50, unique=True)
+
+    def __str__(self):
+        return self.name
+
+class Drink(models.Model):
+    class Size(models.TextChoices):
+        SMALL = "S", "Small"
+        MEDIUM = "M", "Medium"
+        LARGE = "L", "Large"
+
+    name = models.CharField(max_length=80)
+    slug = models.SlugField(unique=True)
+    category = models.ForeignKey(Category, on_delete=models.PROTECT, related_name="drinks")
+    price = models.DecimalField(max_digits=6, decimal_places=2)
+    default_size = models.CharField(max_length=1, choices=Size.choices, default=Size.MEDIUM)
+    stock = models.PositiveIntegerField(default=0)
+    active = models.BooleanField(default=True)
+    description = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+        constraints = [models.CheckConstraint(condition=models.Q(price__gt=0), name="price_positive")]
+
+    def __str__(self):
+        return self.name
+```
+
+```python
+# orders/models.py
+from django.conf import settings
+from django.db import models
+
+class Order(models.Model):
+    class Status(models.TextChoices):
+        NEW = "new"; BREWING = "brewing"; READY = "ready"; DONE = "done"; CANCELLED = "cancelled"
+
+    customer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="orders")
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.NEW, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+class OrderItem(models.Model):
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="items")
+    drink = models.ForeignKey("menu.Drink", on_delete=models.PROTECT)
+    qty = models.PositiveSmallIntegerField()
+    price = models.DecimalField(max_digits=6, decimal_places=2)   # price at the time of the order
+```
+
+| Option | Meaning |
+|---|---|
+| `null=True` | column may be NULL (avoid on text fields — use `""`) |
+| `blank=True` | forms/admin may leave it empty |
+| `default=` | value when none is given |
+| `choices=` | allowed values, shown as a select |
+| `unique=True`, `db_index=True` | unique constraint / index |
+| `on_delete=CASCADE / PROTECT / SET_NULL` | what happens when the parent row is deleted |
+
+## Migrations
+
+```bash
+uv run python manage.py makemigrations     # writes menu/migrations/0001_initial.py
+uv run python manage.py sqlmigrate menu 0001   # show the SQL
+uv run python manage.py migrate            # apply
+uv run python manage.py showmigrations     # what's applied
+```
+
+Commit migration files. When two branches both add migrations to the same app, `makemigrations --merge` creates a merge migration.
+
+## Querying
+
+```python
+from django.db.models import Count, Sum, F, Q
+from menu.models import Drink
+from orders.models import Order
+
+Drink.objects.all()
+Drink.objects.filter(active=True, price__lte=4).order_by("price")
+Drink.objects.exclude(category__name="Tea")
+Drink.objects.get(slug="latte")                     # exactly one, or DoesNotExist / MultipleObjectsReturned
+Drink.objects.filter(Q(name__icontains="latte") | Q(description__icontains="latte"))
+
+latte = Drink.objects.create(name="Latte", slug="latte", category=coffee, price="3.50")
+Drink.objects.filter(active=False).update(stock=0)
+
+Order.objects.filter(created_at__date=today).count()
+Order.objects.values("status").annotate(n=Count("id"))          # GROUP BY status
+Order.objects.aggregate(revenue=Sum(F("items__price") * F("items__qty")))
+```
+
+Querysets are lazy — nothing hits the database until you iterate, slice with a step, call `list()`, `len()`, `count()` or similar.
+
+## Avoiding N+1
+
+```python
+orders = (
+    Order.objects.filter(status="new")
+    .select_related("customer")                     # JOIN for foreign keys
+    .prefetch_related("items__drink")               # one extra query per relation
+    .order_by("-created_at")[:20]
+)
+```
+
+Install django-debug-toolbar in development to see the query count on every page.
+
+## Safe updates and transactions
+
+```python
+from django.db import transaction
+
+with transaction.atomic():
+    order = Order.objects.create(customer=user)
+    for line in cart:
+        drink = Drink.objects.select_for_update().get(pk=line.drink_id)
+        if drink.stock < line.qty:
+            raise ValueError(f"{drink.name} is out of stock")
+        OrderItem.objects.create(order=order, drink=drink, qty=line.qty, price=drink.price)
+        Drink.objects.filter(pk=drink.pk).update(stock=F("stock") - line.qty)
+```
+
+If anything inside `atomic()` raises, everything is rolled back. `F("stock") - 1` is computed by the database, so two simultaneous sales can't overwrite each other.
+
+<Warning>Never edit a migration that has already run on production or on a teammate's database — write a new one. And think before `on_delete=CASCADE` on important data: deleting a customer that cascades away years of orders is rarely what accounting wants.</Warning>

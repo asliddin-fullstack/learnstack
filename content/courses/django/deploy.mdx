@@ -1,17 +1,138 @@
 ---
 title: "Deploying Django"
-summary: "settings for production, DEBUG=False"
-stub: true
-minutes: 8
-xp: 20
+summary: "Ship the Django café: production settings (DEBUG off, ALLOWED_HOSTS, secrets from the environment), check --deploy, PostgreSQL via DATABASE_URL, static files with collectstatic and WhiteNoise, media on object storage, Gunicorn (or Uvicorn for ASGI) in a container, migrations on release, HTTPS and security headers, logging and error tracking."
+minutes: 16
+xp: 55
+takeaways:
+  - "Production settings come from environment variables: DEBUG=False, a real SECRET_KEY, ALLOWED_HOSTS and CSRF_TRUSTED_ORIGINS for your domain, and DATABASE_URL parsed with dj-database-url. python manage.py check --deploy lists what's still unsafe."
+  - "Run collectstatic at build time and serve static files with WhiteNoise (or a CDN); store user uploads on S3-compatible storage. Serve the app with gunicorn config.wsgi (or uvicorn config.asgi) and run migrate as a release step."
+  - "Turn on HTTPS-only settings (SECURE_SSL_REDIRECT, HSTS, secure cookies, SECURE_PROXY_SSL_HEADER behind a proxy), log to stdout, send errors to Sentry, and back up the database."
+quiz:
+  - q: "Why must DEBUG be False in production?"
+    options: ["It makes pages load faster", "Debug pages leak code and settings", "Django refuses to start otherwise", "It enables the admin"]
+    answer: 1
+  - q: "In production, CSS files return 404 after deploying with DEBUG=False. What's the usual fix?"
+    options: ["Turn DEBUG back on", "Run collectstatic and serve static files with WhiteNoise or a CDN", "Move CSS into the templates", "Rename the static folder"]
+    answer: 1
+  - q: "Which command audits your settings for common production mistakes?"
+    options: ["python manage.py runserver --prod", "python manage.py check --deploy", "python manage.py migrate --check", "pip audit"]
+    answer: 1
 cards:
   - q: "Why must DEBUG be False in production?"
     a: "Debug pages leak code and settings."
+  - q: "What does WhiteNoise do?"
+    a: "Lets the Django app serve its own collected static files efficiently (compressed, cache-busted filenames, long cache headers) without a separate web server."
 ---
-<Draft />
 
-## What you'll learn
+Deploying Django follows the same playbook as FastAPI and NestJS — container, environment, migrations, health checks — with two Django specifics: static files and the security settings checklist.
 
-- settings for production, DEBUG=False
-- gunicorn and static files (WhiteNoise)
-- Postgres and deploying to Render
+<Analogy title="moving from the test kitchen to the real café">
+
+In the test kitchen, the door's open, recipes are pinned to the wall and every mistake is explained out loud (DEBUG). The real café locks the back door, keeps recipes in the safe (secrets in the environment), puts the menu boards up front where customers can see them quickly (static files) and has a fire inspection before opening (check --deploy).
+
+</Analogy>
+
+## Production settings
+
+```python
+# config/settings.py
+import os
+import dj_database_url          # uv add dj-database-url "psycopg[binary]"
+
+SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
+DEBUG = os.getenv("DJANGO_DEBUG", "false") == "true"
+ALLOWED_HOSTS = os.environ["DJANGO_ALLOWED_HOSTS"].split(",")              # cafe.example,api.cafe.example
+CSRF_TRUSTED_ORIGINS = [f"https://{h}" for h in ALLOWED_HOSTS]
+
+DATABASES = {"default": dj_database_url.config(conn_max_age=600, conn_health_checks=True)}
+
+if not DEBUG:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")   # behind the platform's proxy
+    SECURE_SSL_REDIRECT = True
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = 60 * 60 * 24 * 30
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+```
+
+```bash
+DJANGO_DEBUG=false uv run python manage.py check --deploy
+```
+
+## Static and media files
+
+```python
+# uv add whitenoise
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",       # right after SecurityMiddleware
+    # ...
+]
+STATIC_URL = "static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
+STORAGES = {
+    "default": {"BACKEND": "storages.backends.s3.S3Storage"},          # uploads → S3/R2/Supabase Storage
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+}
+```
+
+Static files are your CSS/JS/images, collected at build time. Media files are user uploads; containers lose local files on every deploy, so they belong on object storage.
+
+## Dockerfile
+
+```dockerfile
+FROM python:3.13-slim AS build
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+COPY . .
+RUN uv sync --frozen --no-dev
+RUN DJANGO_SECRET_KEY=build DJANGO_ALLOWED_HOSTS=localhost .venv/bin/python manage.py collectstatic --noinput
+
+FROM python:3.13-slim
+WORKDIR /app
+RUN useradd --create-home app
+COPY --from=build --chown=app /app /app
+ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
+USER app
+CMD ["sh", "-c", "gunicorn config.wsgi --bind 0.0.0.0:${PORT:-8000} --workers 3 --timeout 30"]
+```
+
+For async views or Channels, serve `config.asgi` with Uvicorn workers instead.
+
+## Release steps
+
+| Step | Command |
+|---|---|
+| build | install deps, `collectstatic` |
+| pre-deploy / release | `python manage.py migrate --noinput` |
+| start | `gunicorn config.wsgi` |
+| health check | a tiny view at `/healthz` that runs `select 1` |
+
+On Render: a Web Service with the Dockerfile, environment variables (`DJANGO_SECRET_KEY`, `DATABASE_URL`, `DJANGO_ALLOWED_HOSTS`, storage keys), Pre-Deploy Command `python manage.py migrate --noinput`, and a managed Postgres or Supabase database.
+
+## Logging and errors
+
+```python
+LOGGING = {
+    "version": 1,
+    "handlers": {"console": {"class": "logging.StreamHandler"}},
+    "root": {"handlers": ["console"], "level": "INFO"},
+}
+# uv add sentry-sdk ; sentry_sdk.init(dsn=os.environ["SENTRY_DSN"], traces_sample_rate=0.1)
+```
+
+With DEBUG off, users see your `404.html` and `500.html` templates; the details go to logs and Sentry instead.
+
+## Go-live checklist
+
+- [ ] `check --deploy` is clean; DEBUG off; SECRET_KEY unique and secret.
+- [ ] Migrations run before traffic switches; database backups on.
+- [ ] Static via WhiteNoise/CDN, uploads on object storage.
+- [ ] Admin on a non-default path, strong passwords or 2FA for staff.
+- [ ] Emails configured (password reset), error tracking and uptime monitoring.
+- [ ] CI runs tests and `makemigrations --check` before deploying `main`.
+
+<Warning>Never deploy with `DEBUG = True`. A single error page then shows your settings, environment, SQL queries and source code to anyone who triggers it — including database hosts and API keys.</Warning>

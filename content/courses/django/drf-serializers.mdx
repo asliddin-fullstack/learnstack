@@ -1,17 +1,177 @@
 ---
 title: "Django REST Framework: serializers"
-summary: "why DRF"
-stub: true
-minutes: 8
-xp: 20
+summary: "Turn the café into a JSON API with Django REST Framework: install and configure it, write ModelSerializers, control fields with read_only and write_only, nest and link related objects, validate fields and whole objects, create and update with nested items, use SerializerMethodField for computed values, and browse it all in the browsable API."
+minutes: 16
+xp: 55
+takeaways:
+  - "A serializer converts model instances to JSON-ready data (serializer.data) and validates incoming data (serializer.is_valid(), serializer.validated_data) — DRF's version of a Django form or a Pydantic model."
+  - "ModelSerializer builds fields from a model; list fields explicitly, mark server-controlled fields read_only_fields, secrets write_only, and use nested serializers or SerializerMethodField for related and computed data."
+  - "Validate with validate_<field>() and validate(); write create()/update() when input is nested (an order with items) and wrap them in transaction.atomic. Take prices and owners from the server, never from the request body."
+quiz:
+  - q: "What does a serializer do?"
+    options: ["Stores data in the database", "Converts models to JSON and validates incoming data", "Routes URLs", "Renders HTML templates"]
+    answer: 1
+  - q: "The client sends {'customer': 7, 'items': […]} when creating an order. How should the customer be set?"
+    options: ["Trust the customer field from the body", "Make customer read-only and set it from request.user in the view (serializer.save(customer=request.user))", "Ask the client to send a password too", "Pick a random customer"]
+    answer: 1
+  - q: "Which shows a computed 'total' in the output without a database column?"
+    options: ["A CharField with default", "total = serializers.SerializerMethodField() with a get_total method", "A new migration", "A template filter"]
+    answer: 1
 cards:
   - q: "What does a serializer do?"
     a: "Converts models to JSON and validates incoming data."
+  - q: "read_only vs write_only?"
+    a: "read_only fields appear in responses but are ignored on input (id, created_at, total); write_only fields are accepted on input but never returned (password)."
 ---
-<Draft />
 
-## What you'll learn
+Django renders HTML well, but mobile apps, React frontends and partners want JSON. Django REST Framework (DRF) is the standard way to build APIs on Django, reusing your models, auth and permissions.
 
-- why DRF
-- serializers and ModelSerializer
-- validation
+<Analogy title="the translator at the counter">
+
+Your models speak "database"; clients speak JSON. A serializer is the translator at the counter: it turns a Drink into a neat JSON card for the customer, and when a customer hands over a JSON order, it checks every line before anything reaches the kitchen — and refuses lines it doesn't understand.
+
+</Analogy>
+
+## Install
+
+```bash
+uv add djangorestframework
+```
+
+```python
+# settings.py
+INSTALLED_APPS += ["rest_framework"]
+
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "rest_framework.authentication.SessionAuthentication",
+        "rest_framework.authentication.TokenAuthentication",
+    ],
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticatedOrReadOnly"],
+    "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
+    "PAGE_SIZE": 20,
+}
+```
+
+## A ModelSerializer
+
+```python
+# menu/serializers.py
+from rest_framework import serializers
+from .models import Category, Drink
+
+class CategorySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Category
+        fields = ["id", "name"]
+
+class DrinkSerializer(serializers.ModelSerializer):
+    category = CategorySerializer(read_only=True)                       # nested on output
+    category_id = serializers.PrimaryKeyRelatedField(
+        queryset=Category.objects.all(), source="category", write_only=True)   # id on input
+
+    class Meta:
+        model = Drink
+        fields = ["id", "name", "slug", "price", "category", "category_id", "active", "created_at"]
+        read_only_fields = ["created_at"]
+
+    def validate_price(self, value):
+        if value > 20:
+            raise serializers.ValidationError("That's a very expensive coffee — check the price.")
+        return value
+```
+
+```python
+>>> DrinkSerializer(Drink.objects.get(slug="latte")).data
+{'id': 1, 'name': 'Latte', 'slug': 'latte', 'price': '3.50',
+ 'category': {'id': 1, 'name': 'Coffee'}, 'active': True, 'created_at': '2026-12-07T09:30:00Z'}
+
+>>> s = DrinkSerializer(data={"name": "Mocha", "slug": "mocha", "price": "4.20", "category_id": 1})
+>>> s.is_valid(), s.errors
+(True, {})
+>>> s.save()
+<Drink: Mocha>
+```
+
+Decimals come out as strings by default so no precision is lost.
+
+## Nested writes: an order with items
+
+```python
+# orders/serializers.py
+from django.db import transaction
+from rest_framework import serializers
+from menu.models import Drink
+from .models import Order, OrderItem
+
+class OrderItemSerializer(serializers.ModelSerializer):
+    drink = serializers.SlugRelatedField(slug_field="slug", queryset=Drink.objects.filter(active=True))
+
+    class Meta:
+        model = OrderItem
+        fields = ["drink", "qty", "price"]
+        read_only_fields = ["price"]
+        extra_kwargs = {"qty": {"min_value": 1, "max_value": 20}}
+
+class OrderSerializer(serializers.ModelSerializer):
+    items = OrderItemSerializer(many=True)
+    total = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Order
+        fields = ["id", "status", "created_at", "items", "total"]
+        read_only_fields = ["status", "created_at"]
+
+    def get_total(self, order):
+        return str(sum(i.price * i.qty for i in order.items.all()))
+
+    def validate_items(self, items):
+        if not items:
+            raise serializers.ValidationError("An order needs at least one drink.")
+        if len({i["drink"].pk for i in items}) != len(items):
+            raise serializers.ValidationError("List each drink once and set qty instead.")
+        return items
+
+    @transaction.atomic
+    def create(self, validated_data):
+        items = validated_data.pop("items")
+        order = Order.objects.create(**validated_data)            # customer comes from save(customer=…)
+        OrderItem.objects.bulk_create(
+            OrderItem(order=order, drink=i["drink"], qty=i["qty"], price=i["drink"].price) for i in items
+        )
+        return order
+```
+
+```json
+{ "items": [{ "drink": "latte", "qty": 2 }, { "drink": "croissant", "qty": 1 }] }
+```
+
+## Object-level validation
+
+```python
+def validate(self, attrs):
+    if attrs.get("pickup_at") and attrs["pickup_at"].hour < 7:
+        raise serializers.ValidationError({"pickup_at": "We open at 7:00."})
+    return attrs
+```
+
+Errors come back as a 400 with a dict of field → messages, very much like a FastAPI 422.
+
+## Context
+
+Views pass `request` in the serializer's context, so serializers can build absolute URLs or check the user:
+
+```python
+class DrinkSerializer(serializers.ModelSerializer):
+    is_favourite = serializers.SerializerMethodField()
+
+    def get_is_favourite(self, drink):
+        user = self.context["request"].user
+        return user.is_authenticated and user.favourite_drink_id == drink.pk
+```
+
+## The browsable API
+
+Open any DRF endpoint in a browser and you get an HTML page with the JSON, forms for POST/PUT and a login link — great for development. Add drf-spectacular to generate an OpenAPI schema and Swagger UI like FastAPI's `/docs`.
+
+<Warning>Never use `fields = "__all__"` on serializers that accept input, and never accept price, owner, status or role from the request body. Mark them read-only and set them on the server, or a client will happily order a free latte on someone else's account.</Warning>

@@ -1,17 +1,140 @@
 ---
 title: "The admin site"
-summary: "createsuperuser"
-stub: true
-minutes: 8
-xp: 20
+summary: "Get a full back office for free: create a superuser, register models, and customise the admin with list_display, list_filter, search_fields, editable lists, inlines for order items, read-only fields, custom actions, autocomplete and permissions per staff group — plus where the admin stops being the right tool."
+minutes: 13
+xp: 40
+takeaways:
+  - "Register a model in admin.py (admin.site.register or @admin.register) and staff can list, search, add, edit and delete rows at /admin — after python manage.py createsuperuser and a login."
+  - "A ModelAdmin class shapes the pages: list_display columns, list_filter sidebar, search_fields, list_editable, readonly_fields, autocomplete_fields, inlines for child rows and actions for bulk operations."
+  - "The admin respects Django permissions: put baristas and managers in groups with only the permissions they need, keep is_superuser for very few people, and serve the admin on a non-obvious path with strong passwords or SSO. It's a staff tool, not a customer-facing UI."
+quiz:
+  - q: "How do you show a model in the admin?"
+    options: ["Add it to urls.py", "Register it in admin.py", "Create a template for it", "Run makemigrations"]
+    answer: 1
+  - q: "Managers want to mark many orders as 'done' at once. What's the admin feature?"
+    options: ["list_filter", "A custom admin action", "readonly_fields", "search_fields"]
+    answer: 1
+  - q: "Baristas should edit order statuses but never delete drinks. How?"
+    options: ["Make them superusers and ask them nicely", "A 'Baristas' group with only the order change permissions", "Hide the delete button with CSS", "A separate database"]
+    answer: 1
 cards:
   - q: "How do you show a model in the admin?"
     a: "Register it in admin.py."
+  - q: "What is an inline in the admin?"
+    a: "Editing related child rows (e.g. OrderItem) on the parent's page (Order) — TabularInline or StackedInline."
 ---
-<Draft />
 
-## What you'll learn
+The admin is Django's most famous battery: a secure, permission-aware back office generated from your models. For many projects it replaces weeks of building internal CRUD screens.
 
-- createsuperuser
-- registering models
-- list_display, search, filters
+<Analogy title="the back office">
+
+Customers see the café floor; staff go through the "staff only" door to a back office with ledgers, stock lists and the rota. The Django admin is that back office, built automatically from your models — you just decide which ledgers are on the shelf and who holds which keys.
+
+</Analogy>
+
+## Log in
+
+```bash
+uv run python manage.py createsuperuser
+uv run python manage.py runserver        # then open /admin
+```
+
+## Register models
+
+```python
+# menu/admin.py
+from django.contrib import admin
+from .models import Category, Drink
+
+admin.site.register(Category)
+
+@admin.register(Drink)
+class DrinkAdmin(admin.ModelAdmin):
+    list_display = ["name", "category", "price", "stock", "active"]
+    list_filter = ["active", "category"]
+    search_fields = ["name", "description"]
+    list_editable = ["price", "active"]
+    prepopulated_fields = {"slug": ["name"]}
+    ordering = ["category", "name"]
+```
+
+`__str__` on the model decides how rows appear in dropdowns and headings — always define it.
+
+## Inlines, read-only fields and autocomplete
+
+```python
+# orders/admin.py
+from django.contrib import admin
+from .models import Order, OrderItem
+
+class OrderItemInline(admin.TabularInline):
+    model = OrderItem
+    extra = 0
+    autocomplete_fields = ["drink"]          # needs search_fields on DrinkAdmin
+    readonly_fields = ["price"]
+
+@admin.register(Order)
+class OrderAdmin(admin.ModelAdmin):
+    list_display = ["id", "customer", "status", "created_at", "item_count"]
+    list_filter = ["status", "created_at"]
+    search_fields = ["customer__email", "id"]
+    date_hierarchy = "created_at"
+    readonly_fields = ["created_at"]
+    inlines = [OrderItemInline]
+    list_select_related = ["customer"]
+
+    @admin.display(description="Items")
+    def item_count(self, obj):
+        return obj.items.count()
+```
+
+## Actions
+
+```python
+@admin.action(description="Mark selected orders as done")
+def mark_done(modeladmin, request, queryset):
+    updated = queryset.update(status=Order.Status.DONE)
+    modeladmin.message_user(request, f"{updated} orders marked as done.")
+
+class OrderAdmin(admin.ModelAdmin):
+    actions = [mark_done]
+```
+
+## Permissions and groups
+
+Every model automatically gets `add`, `change`, `delete` and `view` permissions. In the admin, create groups:
+
+| Group | Permissions |
+|---|---|
+| Baristas | view drinks; view and change orders |
+| Managers | everything on menu and orders; view users |
+| Superuser | only the owner and a developer |
+
+Staff users need `is_staff=True` to enter the admin, and then see only what their groups allow.
+
+```python
+class OrderAdmin(admin.ModelAdmin):
+    def has_delete_permission(self, request, obj=None):
+        return request.user.is_superuser          # nobody else deletes orders
+```
+
+## Making it yours
+
+```python
+# config/urls.py
+admin.site.site_header = "Route Café back office"
+admin.site.site_title = "Route Café"
+
+urlpatterns = [
+    path("backoffice-7f3a/", admin.site.urls),     # not /admin/
+    ...
+]
+```
+
+## When not to use the admin
+
+- Customer-facing pages — build normal views and templates (next lesson).
+- Complex workflows with many steps — a custom staff view is clearer.
+- Huge tables — add `list_per_page`, `show_full_result_count = False` and indexes, or build a dedicated screen.
+
+<Warning>The admin is powerful: anyone with superuser rights can read and change everything. Require strong passwords (or SSO), consider django-otp for two-factor login, and never create shared "admin/admin" accounts — even on staging.</Warning>
