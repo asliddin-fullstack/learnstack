@@ -1,0 +1,136 @@
+---
+title: "Row Level Security"
+summary: "Brauzer ochiq anon kalit bilan bazangizga bevosita murojaat qilgani uchun maʼlumotlaringizni aslida Row Level Security himoya qiladi. RLS qanday ishlashini oʻrganing, auth.uid() va rollar yordamida select, insert, update va delete uchun siyosatlar yozing, admin tekshiruvlarini yordamchi funksiyalarda saqlang, keng tarqalgan teshiklardan saqlaning, siyosatlar tezligi uchun indeks qoʻshing va siyosatlar ishlashini bilish uchun ularni test qiling."
+takeaways:
+  - "RLS yoqilgan va siyosat yoʻq boʻlsa, jadval anon/authenticated foydalanuvchilarga hech narsa qaytarmaydi. Har bir siyosat kirish qoʻshadi: select/insert/update/delete uchun, qaysi rollarga, using (qaysi mavjud satrlar) va with check (qaysi yangi/oʻzgargan satrlarga ruxsat)."
+  - "Klassik egasi siyosati: oʻz satrlaringizni oʻqish va oʻzgartirish uchun using (user_id = (select auth.uid())) va hech kim boshqa birov nomidan satr yarata olmasligi uchun with check (user_id = (select auth.uid())). Ochiq oʻqish: faqat select da using (true)."
+  - "Rol mantiqini is_staff() kabi security definer funksiyada saqlang, ruxsatlar uchun foydalanuvchi tahrirlay oladigan ustunlarga yoki user_metadata ga hech qachon ishonmang, siyosatlar filtrlaydigan ustunlarni indekslang va anon, xaridor hamda xodim sifatida test qiling."
+quiz:
+  - q: "Jadvalda RLS yoqilgan, lekin siyosat yoʻq. anon kalit select dan nima oladi?"
+    options: ["Barcha satrlar", "Hech qanday satr (va insertlar yiqiladi)", "Faqat ochiq ustunlar", "RLS notoʻgʻri sozlangani haqida xato"]
+  - q: "using va with check ning farqi nima?"
+    options: ["Farqi yoʻq", "using foydalanuvchi qaysi mavjud satrlarni koʻra/taʼsir qila olishini filtrlaydi; with check qoʻshilayotgan yoki yangilanayotgan yangi qiymatlarni tekshiradi", "using adminlar uchun, with check foydalanuvchilar uchun", "with check faqat SQL muharririda ishlaydi"]
+  - q: "Admin siyosatingiz rolni auth.jwt() -> 'user_metadata' dan oʻqiydi. Nega bu teshik?"
+    options: ["Sekin", "Foydalanuvchilar oʻz user_metadata sini tahrirlay oladi, shuning uchun har kim oʻzini admin qilishi mumkin", "JWTʼda metamaʼlumot yoʻq", "Bu faqat dushanba kunlari ishlaydi"]
+cards:
+  - q: "Nega siyosatlarda auth.uid() emas, (select auth.uid()) yoziladi?"
+    a: "Uni subsoʻrovga oʻrash Postgresʼga qiymatni har bir satr uchun emas, soʻrovga bir marta hisoblash imkonini beradi — katta jadvallarda katta tezlashuv."
+  - q: "service_role kaliti RLSʼga rioya qiladimi?"
+    a: "Yoʻq — u RLSʼni butunlay chetlab oʻtadi, shuning uchun serverda qolishi kerak."
+---
+
+Klassik APIʼda serveringiz foydalanuvchilar va baza oʻrtasida turadi va kim nimani koʻrishini hal qiladi. Supabase bilan brauzer bazaga oʻzi soʻrov yuboradi. Row Level Security qoʻriqchini baza ichiga koʻchiradi.
+
+<Analogy title="bank seyf yacheykalari">
+
+Bank hammani omborga kiritadi (anon kalit jadvallaringizgacha yetadi). Bu faqat har bir yacheykaning egasi kaliti bilan ochiladigan oʻz qulfi borligi uchun xavfsiz (auth.uid() bilan siyosatlar). Xodimlarda ular boshqaradigan yacheykalarni ochadigan maxsus beyj bor (is_staff() tekshiruvi). Bitta yacheykaga qulf qoʻyishni unutsangiz — RLSsiz jadval — ombordan oʻtgan har kim uni ocha oladi.
+
+</Analogy>
+
+## Yoqish
+
+```sql
+alter table orders enable row level security;
+```
+
+Endi `anon` va `authenticated` rollar uchun har bir soʻrov siyosatlaringiz bilan jimgina filtrlanadi. Siyosat yoʻq — kirish yoʻq.
+
+## Siyosat tuzilishi
+
+```sql
+create policy "customers read own orders"
+on orders
+for select                       -- select | insert | update | delete | all
+to authenticated                 -- which database roles
+using ( user_id = (select auth.uid()) );   -- which existing rows are visible / affected
+```
+
+| Buyruq | `using` | `with check` |
+|---|---|---|
+| select | oʻqish mumkin boʻlgan satrlar | — |
+| insert | — | yaratish mumkin boʻlgan satrlar |
+| update | oʻzgartirish mumkin boʻlgan satrlar | ular nimaga aylanishi mumkin |
+| delete | olib tashlash mumkin boʻlgan satrlar | — |
+
+## Kafe uchun siyosatlar
+
+```sql
+-- drinks: everyone can read active drinks; only staff manage them
+create policy "menu is public" on drinks for select to anon, authenticated using ( active );
+create policy "staff manage drinks" on drinks for all to authenticated
+  using ( (select public.is_staff()) ) with check ( (select public.is_staff()) );
+
+-- orders: customers see and create their own; staff see all and change status
+create policy "read own orders" on orders for select to authenticated
+  using ( user_id = (select auth.uid()) or (select public.is_staff()) );
+
+create policy "create own orders" on orders for insert to authenticated
+  with check ( user_id = (select auth.uid()) );
+
+create policy "customers cancel new orders" on orders for update to authenticated
+  using ( user_id = (select auth.uid()) and status = 'new' )
+  with check ( user_id = (select auth.uid()) and status = 'cancelled' );
+
+create policy "staff update orders" on orders for update to authenticated
+  using ( (select public.is_staff()) ) with check ( (select public.is_staff()) );
+
+-- order_items: visible if the parent order is visible
+create policy "items of visible orders" on order_items for select to authenticated
+  using ( exists (select 1 from orders o where o.id = order_id) );   -- the orders policy applies inside
+
+-- profiles: read and edit only yourself, but never your role
+create policy "own profile" on profiles for select to authenticated using ( id = (select auth.uid()) );
+create policy "edit own profile" on profiles for update to authenticated
+  using ( id = (select auth.uid()) )
+  with check ( id = (select auth.uid()) and role = (select p.role from profiles p where p.id = auth.uid()) );
+```
+
+## Rol tekshiruvlari bir joyda
+
+```sql
+create function public.is_staff() returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (
+    select 1 from public.profiles
+    where id = auth.uid() and role in ('barista', 'admin')
+  );
+$$;
+```
+
+`security definer` RLS boshqalarning satrlarini yashirsa ham funksiyaga `profiles` ni oʻqish imkonini beradi; `set search_path = ''` oʻxshash jadvallar bilan hiylalarning oldini oladi. Muqobil: custom access token hook bilan rolni JWTʼga qoʻyib, `auth.jwt() ->> 'user_role'` ni oʻqish.
+
+## Keng tarqalgan teshiklar
+
+- **`public` sxemasida RLSsiz jadval** — paneldagi Security Advisor ularni belgilaydi. Har bir jadvalda, hatto “zararsiz”ida ham RLSʼni yoqing.
+- **`user_metadata` dan ruxsatlar** — foydalanuvchilar uni `auth.updateUser` bilan tahrirlay oladi. `app_metadata` (uni faqat server oʻrnatadi) yoki oʻz jadvalingizdan foydalaning.
+- **`with check` siz `insert`** — foydalanuvchilar boshqalarga tegishli satrlar yaratishi mumkin.
+- **Viewʼlar** — standart holatda yaratuvchi huquqlari bilan ishlaydi; `with (security_invoker = true)` dan foydalaning.
+- **Hamma chaqira oladigan `security definer` funksiyalar** — `anon` dan execute ni olib tashlang yoki ichida `auth.uid()` ni tekshiring.
+
+## Unumdorlik
+
+Siyosatlar soʻrov tegadigan har bir satr uchun ishlaydi:
+
+```sql
+create index on orders (user_id);                     -- the column the policy filters on
+```
+
+- Funksiya chaqiruvlarini oʻrang: `(select auth.uid())`, `(select public.is_staff())`.
+- Postgres indeksdan foydalana olishi uchun soʻrovga ham xuddi shu filtrni qoʻshing (`.eq('user_id', user.id)`).
+- Siyosatlar `anon` uchun bekorga ishlamasligi uchun rollarni `to authenticated` bilan koʻrsating.
+
+## Siyosatlarni testlash
+
+```sql
+-- in the SQL editor, impersonate a user inside a transaction
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-000000000001","role":"authenticated"}';
+select count(*) from orders;                  -- only this user's orders?
+insert into orders (user_id) values ('00000000-0000-0000-0000-000000000002');   -- must fail
+rollback;
+```
+
+Ilovadan ikkita haqiqiy akkaunt bilan ham test qiling va buni avtomatlashtiring: `supabase/tests` dagi pgTAP testlari CIʼda `npx supabase test db` bilan ishlaydi.
+
+<Warning>SQL muharriri va `service_role` kaliti RLSʼni chetlab oʻtadi, shuning uchun “panelda ishlayapti” xavfsizlik haqida hech narsani isbotlamaydi. Chiqarishdan oldin siyosatlarni doim `anon` va oddiy kirgan foydalanuvchi sifatida test qiling.</Warning>

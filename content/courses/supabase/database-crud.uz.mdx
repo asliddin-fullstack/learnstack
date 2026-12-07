@@ -1,0 +1,173 @@
+---
+title: "Maʼlumotlar bazasi va CRUD"
+summary: "Jadvallarni panelda yoki SQL migratsiyalari bilan yarating, keyin ularni ilovangizdan supabase-js bilan oʻqing va yozing: filtrlar, saralash va sahifalash bilan select, insert, update, upsert va delete, tashqi kalitlar boʻylab ichma-ich tanlovlar, sanash va rpc bilan Postgres funksiyalarini chaqirish. { data, error } ni toʻgʻri qayta ishlashni va soʻrovlarni tiplangan saqlashni oʻrganing."
+takeaways:
+  - "Jadvallar — oddiy Postgres: oʻrganayotganda ularni Table Editorʼda yarating, lekin haqiqiy sxemani barcha muhitlar mos kelishi uchun SQL migratsiyalarida (supabase/migrations) saqlang. Yangi jadvallarda doim Row Level Securityʼni yoqing."
+  - "supabase.from('orders').select('id, status, items:order_items(qty, drink:drinks(name))') tashqi kalitlar boʻylab JOIN kabi yuradi; filtrlar (.eq, .in, .gte, .ilike), .order, .range va .limit natijani shakllantiradi. Har bir chaqiruv { data, error } qaytaradi — error ni tekshiring."
+  - "insert/update/upsert/delete satrlarni faqat .select() bilan qaytaradi. update va delete da doim filtr boʻlishi kerak. Koʻp bosqichli mantiqni (buyurtmani pozitsiyalari bilan atomar yaratish) Postgres funksiyasiga qoʻying va supabase.rpc() bilan chaqiring."
+quiz:
+  - q: "Buyurtmalarni har bir pozitsiyadagi ichimlik nomi bilan birga bitta soʻrovda qanday yuklaysiz?"
+    options: ["JavaScriptʼda birlashtirilgan uchta alohida soʻrov", "select('id, status, order_items(qty, drinks(name))') — tashqi kalitlar boʻylab ichma-ich tanlov", "GraphQL server", "supabase-js bilan buning iloji yoʻq"]
+  - q: "supabase.from('drinks').insert({ … }) muvaffaqiyatli, lekin data null. Nega?"
+    options: ["Qoʻshish jimgina muvaffaqiyatsiz boʻldi", "Yozuvlar .select() qoʻshilmaguncha satr qaytarmaydi", "RLS jadvalni yashirdi", "insert doim null qaytaradi"]
+  - q: "Buyurtma berish buyurtma va uning pozitsiyalarini birga qoʻshishi yoki umuman qoʻshmasligi kerak. Bu mantiq qayerda boʻlishi kerak?"
+    options: ["Brauzerdan ikkita insert va umid", "supabase.rpc('place_order', …) bilan chaqiriladigan Postgres funksiyasi (tranzaksiya)", "localStorage", "Cron vazifasi"]
+cards:
+  - q: "supabase-js bilan qanday sahifalaysiz?"
+    a: "Offset sahifalar uchun .range(from, to) (0–19, 20–39…) yoki kalit boʻyicha: .lt('created_at', lastSeen).order('created_at', { ascending: false }).limit(20)."
+  - q: "Umumiy sonni qanday olasiz?"
+    a: "select('*', { count: 'exact', head: true }) faqat sonni qaytaradi; head siz — satrlar va sonni."
+---
+
+Supabase bazasi — shunchaki Postgres, shuning uchun SQL kursidagi hamma narsa amal qiladi. supabase-js uning ustiga qulay, tiplangan soʻrov quruvchini qoʻshadi.
+
+<Analogy title="SQL tilida gapiradigan ofitsiant">
+
+Oshxonaga kirib, oʻzingiz pishirishingiz mumkin (toza SQL). Yoki ofitsiantga “ikkita suli sutli latte va pishiriqlar menyusini ham olib keling” deyishingiz mumkin (filtrlar va ichma-ich bogʻlanishlar bilan `select`) — ofitsiant buni oshxona uchun aniq buyurtmalarga aylantiradi va likopchalar yoki nima notoʻgʻri ketganini tushuntiruvchi yozuv bilan qaytadi (`error`).
+
+</Analogy>
+
+## Migratsiya sifatida sxema
+
+```sql
+-- supabase/migrations/20261207090000_cafe.sql
+create table drinks (
+  id      text primary key,                 -- 'latte'
+  name    text not null,
+  price   numeric(6,2) not null check (price > 0),
+  active  boolean not null default true
+);
+
+create table orders (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null references auth.users (id) on delete cascade,
+  status      text not null default 'new' check (status in ('new','brewing','ready','done','cancelled')),
+  created_at  timestamptz not null default now()
+);
+
+create table order_items (
+  order_id  uuid references orders (id) on delete cascade,
+  drink_id  text references drinks (id),
+  qty       int not null check (qty between 1 and 20),
+  price     numeric(6,2) not null,
+  primary key (order_id, drink_id)
+);
+
+create index on orders (user_id, created_at desc);
+
+alter table drinks enable row level security;
+alter table orders enable row level security;
+alter table order_items enable row level security;
+-- policies come in the Row Level Security lesson
+```
+
+Keyin tiplarni qayta yarating: `npx supabase gen types typescript --local > lib/database.types.ts`.
+
+## Oʻqish
+
+```ts
+// a filtered, sorted, paginated list
+const { data: drinks, error } = await supabase
+  .from('drinks')
+  .select('id, name, price')
+  .eq('active', true)
+  .lte('price', 4)
+  .ilike('name', '%latte%')
+  .order('price', { ascending: true })
+  .range(0, 19);                                   // first 20 rows
+
+if (error) throw error;
+
+// one row
+const { data: latte } = await supabase.from('drinks').select('*').eq('id', 'latte').single();
+
+// nested select through foreign keys
+const { data: orders } = await supabase
+  .from('orders')
+  .select('id, status, created_at, items:order_items(qty, price, drink:drinks(name))')
+  .order('created_at', { ascending: false })
+  .limit(10);
+
+// count only
+const { count } = await supabase.from('orders').select('*', { count: 'exact', head: true }).eq('status', 'new');
+```
+
+| Filtr | SQL |
+|---|---|
+| `.eq('status', 'new')` / `.neq` | `=` / `<>` |
+| `.gt`, `.gte`, `.lt`, `.lte` | `>`, `>=`, `<`, `<=` |
+| `.in('status', ['new', 'brewing'])` | `IN (…)` |
+| `.ilike('name', '%oat%')` | `ILIKE` |
+| `.is('deleted_at', null)` | `IS NULL` |
+| `.or('price.lt.3,active.eq.false')` | `… OR …` |
+
+## Yozish
+
+```ts
+// insert and return the new row
+const { data: drink, error } = await supabase
+  .from('drinks')
+  .insert({ id: 'flat-white', name: 'Flat white', price: 3.6 })
+  .select()
+  .single();
+if (error?.code === '23505') console.log('A drink with this id already exists');   // unique violation
+
+// update with a filter
+await supabase.from('orders').update({ status: 'ready' }).eq('id', orderId).eq('status', 'brewing');
+
+// upsert by primary key
+await supabase.from('drinks').upsert([{ id: 'latte', name: 'Latte', price: 3.5 }]);
+
+// delete with a filter
+await supabase.from('orders').delete().eq('id', orderId).eq('status', 'new');
+```
+
+Yozuvlar faqat `.select()` qoʻshsangiz satr qaytaradi. Filtrsiz `update` yoki `delete` standart holatda rad etiladi — shundayligicha qoldiring.
+
+## rpc bilan tranzaksiyalar
+
+supabase-js har bir chaqiruvni alohida soʻrov sifatida yuboradi, shuning uchun brauzerdan “buyurtma va uning pozitsiyalarini qoʻshish” yarmigacha bajarilishi mumkin. Buni bitta Postgres funksiyasida qiling:
+
+```sql
+create function place_order(items jsonb)
+returns uuid
+language plpgsql
+security invoker                       -- runs with the caller's permissions, so RLS still applies
+as $$
+declare
+  new_id uuid;
+begin
+  insert into orders (user_id) values (auth.uid()) returning id into new_id;
+
+  insert into order_items (order_id, drink_id, qty, price)
+  select new_id, d.id, (i->>'qty')::int, d.price
+  from jsonb_array_elements(items) as i
+  join drinks d on d.id = i->>'drinkId' and d.active;
+
+  if not found then raise exception 'No valid items'; end if;
+  return new_id;
+end;
+$$;
+```
+
+```ts
+const { data: orderId, error } = await supabase.rpc('place_order', {
+  items: [{ drinkId: 'latte', qty: 2 }],
+});
+```
+
+Narx mijozdan emas, bazadan olinadi — mijoz qancha toʻlashini oʻzgartira olmaydi.
+
+## Xatolar
+
+`error` da `message`, `code` (Postgres xato kodi), `details` va `hint` bor. Keng tarqalganlari:
+
+| Kod | Maʼnosi |
+|---|---|
+| `23505` | noyoblik buzilishi |
+| `23503` | tashqi kalit buzilishi |
+| `23514` | check cheklovi oʻtmadi |
+| `42501` | ruxsat yoʻq — odatda RLS siyosati yetishmaydi |
+| `PGRST116` | `.single()` nol yoki bir nechta satr oldi |
+
+<Note>Xatosiz boʻsh natija odatda jadval boʻshligini emas, RLS barcha satrlarni filtrlab tashlaganini bildiradi. Soʻrov SQL muharririda (u admin sifatida ishlaydi) ishlasa-yu, ilovadan hech narsa qaytarmasa, avval siyosatlarni tekshiring.</Note>

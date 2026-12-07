@@ -1,0 +1,154 @@
+---
+title: "Autentifikatsiya"
+summary: "Supabase Auth roʻyxatdan oʻtish, kirish, sessiyalar va OAuthʼni siz uchun bajaradi va foydalanuvchilarni auth.users da saqlaydi. Email/parol, magic link va Google orqali kirishni, brauzerda sessiyalar (qisqa muddatli JWT va refresh token) qanday ishlashini, @supabase/ssr sessiyani Next.js server komponentlari, route handlerʼlar va proxy uchun cookieʼlarda qanday saqlashini hamda profiles jadvalini foydalanuvchilar bilan qanday mos saqlashni oʻrganing."
+takeaways:
+  - "supabase.auth.signUp / signInWithPassword / signInWithOtp (magic link) / signInWithOAuth({ provider: 'google' }) / signOut. Provayderlar va ruxsat etilgan yoʻnaltirish URLʼlarini panelda sozlang."
+  - "Sessiya — access token (JWT, ~1 soat) va refresh token; supabase-js ularni avtomatik yangilaydi. Next.jsʼda sessiya cookieʼlarda yashashi va server kodi uni oʻqiy olishi uchun @supabase/ssr dan foydalaning; uni proxy.ts da yangilang va sahifalarni serverda himoyalang."
+  - "Serverda tokenni tekshiradigan supabase.auth.getUser() (yoki getClaims()) ga ishoning, cookieʼni shunchaki oʻqiydigan getSession() ga emas. Foydalanuvchilar haqidagi ilova maʼlumotlarini auth.users.id kalitli, trigger bilan yaratiladigan public.profiles jadvalida saqlang."
+quiz:
+  - q: "Server komponenti tashrif buyuruvchi tizimga kirganmi-yoʻqligini hal qilish uchun qaysi chaqiruvdan foydalanishi kerak?"
+    options: ["getSession() — u cookieʼni oʻqiydi", "getUser() (yoki getClaims()) — u tokenni tekshiradi", "localStorage.getItem('user')", "Email cookieʼsi borligini tekshirish"]
+  - q: "Google orqali kirgandan keyin foydalanuvchi notoʻgʻri yoʻnaltirish haqidagi xato sahifasiga tushadi. Nima notoʻgʻri?"
+    options: ["Google ishlamayapti", "Yoʻnaltirish URLʼi (masalan, https://cafe.example/auth/callback) Supabase Auth sozlamalari / Google konsolidagi ruxsat etilganlar roʻyxatida yoʻq", "anon kalit notoʻgʻri", "RLS yoqilgan"]
+  - q: "Foydalanuvchining koʻrsatiladigan ismi va avatarini qayerda saqlaysiz?"
+    options: ["auth.users ni bevosita tahrirlash", "Roʻyxatdan oʻtishda trigger yaratadigan, id si auth.users ga havola qiluvchi public.profiles jadvalida", "JWT ichida", "localStorage da"]
+cards:
+  - q: "Magic link nima?"
+    a: "Parolsiz kirish: foydalanuvchi email kiritadi, bir martalik havola (yoki kod) oladi va uni bosish tizimga kiritadi."
+  - q: "SQLʼda auth.uid() nima qaytaradi?"
+    a: "Soʻrov yuborayotgan foydalanuvchining JWTʼdan olingan id si — Row Level Security siyosatlarining asosi."
+---
+
+Auth kursida parollarni xeshlash, JWT imzolash va refresh tokenlarni almashtirishni oʻzingiz qilgansiz. Supabase bu ishni bajaradi — sizning vazifangiz uni ilovaga toʻgʻri ulash.
+
+<Analogy title="mehmonxona qabulxonasi">
+
+Supabase Auth — qabulxona: hujjatingizni tekshiradi (parol, emaildagi havola, Google), har soatda muddati tugaydigan kalit-karta (access token) va navbatsiz yangi karta olish uchun vaucher (refresh token) beradi. Binodagi har bir eshik (RLS siyosatlari) kartani oʻqib, ochilish-ochilmaslikni hal qiladi. Ilovangizning vazifasi — kartani toʻgʻri olib yurish va bosh kalitni hech qachon tarqatmaslik.
+
+</Analogy>
+
+## Brauzerda roʻyxatdan oʻtish va kirish
+
+```ts
+// email + password
+const { data, error } = await supabase.auth.signUp({
+  email, password,
+  options: { emailRedirectTo: `${location.origin}/auth/callback`, data: { full_name: name } },
+});
+
+await supabase.auth.signInWithPassword({ email, password });
+
+// magic link / one-time code
+await supabase.auth.signInWithOtp({ email, options: { emailRedirectTo: `${location.origin}/auth/callback` } });
+
+// Google
+await supabase.auth.signInWithOAuth({
+  provider: 'google',
+  options: { redirectTo: `${location.origin}/auth/callback` },
+});
+
+await supabase.auth.signOut();
+
+// react to changes (login in another tab, token refreshed, signed out)
+supabase.auth.onAuthStateChange((event, session) => console.log(event, session?.user.email));
+```
+
+Paneldagi nazorat roʻyxati: **Authentication → Providers** (Email va client id/secret bilan Googleʼni yoqish), **URL Configuration** (sayt URLʼi va localhost, preview va production uchun ruxsat etilgan yoʻnaltirish URLʼlari), email shablonlari va chastota cheklovlari.
+
+## @supabase/ssr bilan Next.js
+
+```bash
+npm i @supabase/supabase-js @supabase/ssr
+```
+
+```ts
+// lib/supabase/server.ts
+import { createServerClient } from '@supabase/ssr';
+import { cookies } from 'next/headers';
+
+export async function createClient() {
+  const cookieStore = await cookies();
+  return createServerClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
+    cookies: {
+      getAll: () => cookieStore.getAll(),
+      setAll: (list) => {
+        try { list.forEach(({ name, value, options }) => cookieStore.set(name, value, options)); }
+        catch { /* called from a server component: proxy refreshes cookies instead */ }
+      },
+    },
+  });
+}
+
+// lib/supabase/client.ts
+import { createBrowserClient } from '@supabase/ssr';
+export const createClient = () =>
+  createBrowserClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!);
+```
+
+OAuth / magic link callback kodni sessiya cookieʼsiga almashtiradi:
+
+```ts
+// app/auth/callback/route.ts
+import { NextResponse } from 'next/server';
+import { createClient } from '@/lib/supabase/server';
+
+export async function GET(request: Request) {
+  const url = new URL(request.url);
+  const code = url.searchParams.get('code');
+  if (code) {
+    const supabase = await createClient();
+    await supabase.auth.exchangeCodeForSession(code);
+  }
+  return NextResponse.redirect(new URL('/orders', url.origin));
+}
+```
+
+`proxy.ts` (Next.js 16 dagi middleware) har bir soʻrovda `createServerClient` va `supabase.auth.getUser()` bilan sessiyani yangilaydi va yangilangan cookieʼlarni javobga koʻchiradi — aniq parcha Supabase hujjatlarida bor.
+
+## Sahifa va amallarni himoyalash
+
+```tsx
+// app/orders/page.tsx
+import { redirect } from 'next/navigation';
+import { createClient } from '@/lib/supabase/server';
+
+export default async function OrdersPage() {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();      // verified with Supabase Auth
+  if (!user) redirect('/login');
+
+  const { data: orders } = await supabase.from('orders').select('id, status, created_at');  // RLS: only theirs
+  return <OrderList orders={orders ?? []} />;
+}
+```
+
+Server Actionʼlar va route handlerʼlar yozishdan oldin xuddi shu tekshiruvni qiladi. Proxy tekshiruvi qulaylik uchun (erta yoʻnaltirish); haqiqiy himoya — bazadagi RLS.
+
+## profiles jadvali
+
+```sql
+create table public.profiles (
+  id          uuid primary key references auth.users (id) on delete cascade,
+  full_name   text,
+  avatar_url  text,
+  role        text not null default 'customer'
+);
+alter table public.profiles enable row level security;
+
+create function public.handle_new_user() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  insert into public.profiles (id, full_name)
+  values (new.id, new.raw_user_meta_data ->> 'full_name');
+  return new;
+end;
+$$;
+
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+```
+
+Foydalanuvchilarga `role` ni oʻzlari oʻzgartirishga yoʻl qoʻymang — bu ustunni faqat adminlar yoki server kodi oʻzgartiradi (keyingi darsda RLS bilan taʼminlanadi).
+
+<Warning>Serverdagi `getSession()` cookieʼdagi narsaga ishonadi va uni qayta tekshirmaydi. Qarorlar uchun `getUser()`/`getClaims()` dan foydalaning, `service_role` kalitini brauzerdan uzoq tuting va esda tuting: tugmani yashirish — xavfsizlik emas, xavfsizlik — bu RLS.</Warning>

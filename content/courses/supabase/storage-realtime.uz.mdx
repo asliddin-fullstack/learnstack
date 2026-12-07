@@ -1,0 +1,143 @@
+---
+title: "Ombor va real-time"
+summary: "Fayllarni Supabase Storage bucketlarida saqlang — menyu rasmlari uchun ochiq, cheklar va avatarlar uchun yopiq — yuklash siyosatlari, hajm va tur cheklovlari, vaqtinchalik kirish uchun imzolangan URLʼlar va rasmlarni oʻzgartirish bilan. Keyin ilovani Supabase Realtime bilan jonlantiring: jadvaldagi Postgres oʻzgarishlariga obuna boʻling, vaqtinchalik xabarlarni broadcast qiling va mavjudlikni kuzating — hammasi RLS bilan filtrlangan."
+takeaways:
+  - "Bucketlar fayllarni saqlaydi; kirishni storage.objects dagi RLS siyosatlari boshqaradi (koʻpincha papka boʻyicha: user-id/filename). Ochiq bucketlar getPublicUrl orqali doimiy URL beradi; yopiq bucketlarga muddatli createSignedUrl kerak."
+  - "supabase.storage.from('avatars').upload(path, file, { upsert, contentType }) bilan yuklang, bucketga ruxsat etilgan MIME turlari va hajm chegarasini qoʻying va jadvalda faqat yoʻlni saqlang. Rasm oʻzgartirishlari soʻrov boʻyicha oʻlchamni oʻzgartiradi."
+  - "Realtime: supabase.channel('orders').on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'orders', filter: 'id=eq.…' }, cb).subscribe(). Jadvalni supabase_realtime publikatsiyasiga qoʻshing; kim qaysi satrlarni olishini RLS hal qiladi. Chatga oʻxshash vaqtinchalik hodisalar uchun broadcast va presence dan foydalaning."
+quiz:
+  - q: "Xaridorlar faqat oʻzlari va xodimlar koʻra oladigan cheklarni yuklaydi. Qaysi sozlama mos?"
+    options: ["Ochiq bucket", "storage.objects da RLS va muddati tugaydigan imzolangan URLʼlar bilan yopiq bucket", "Fayllarni matn ustunida saqlash", "Ularni Next.js ilovasining /public papkasiga qoʻyish"]
+  - q: "orders ga real-time obunangiz hech qachon ishlamaydi. Ehtimoliy sabab?"
+    options: ["Realtimeʼga 25-portda WebSocket kerak", "Jadval supabase_realtime publikatsiyasiga qoʻshilmagan (yoki RLS foydalanuvchiga bu satrlarni oʻqishga ruxsat bermaydi)", "Avval polling qilish kerak", "Storage oʻchirilgan"]
+  - q: "Yuklangan chek uchun orders jadvali nimani saqlashi kerak?"
+    options: ["Fayl baytlarini", "Ombordagi yoʻlni, masalan user-id/order-id.pdf — URLʼlarni kerak boʻlganda yarating", "Bir soatda muddati tugaydigan imzolangan URLʼni", "service_role kalitini"]
+cards:
+  - q: "Postgres changes yoki broadcast?"
+    a: "Postgres changes bazadan tasdiqlangan qoʻshish, yangilash va oʻchirishlarni oqim bilan yuboradi (RLSʼga rioya qilib); broadcast bazaga tegmasdan kanal orqali mijozlar oʻrtasida vaqtinchalik xabarlar yuboradi."
+  - q: "Imzolangan URL nima qiladi?"
+    a: "Havolaga ega har kimga yopiq faylga vaqt bilan cheklangan kirish beradi — yuklab olish va oldindan koʻrish uchun qulay."
+---
+
+Xizmat koʻrsatiladigan ofisning oxirgi ikki qismi: fayllar uchun pochta xonasi va jonli yangilanishlar uchun interkom.
+
+<Analogy title="shkafchalar va karnay">
+
+Storage — shkafchalar devori: baʼzilari hamma qaray oladigan shisha eshikli (ochiq bucketlar — menyu rasmlari), baʼzilari shaxsiy kalitingiz bilan qulflangan (yopiq bucketlar — cheklar), va doʻstingizga shkafchangizni bir soatga ochishi uchun beradigan vaqtinchalik chipta (imzolangan URL). Realtime — kafe karnayi: daftarda buyurtmangiz statusi oʻzgarganda, eʼlon faqat uni eshitishga ruxsat berilgan xonalarda yangraydi.
+
+</Analogy>
+
+## Bucketlar
+
+Ularni panelda (**Storage → New bucket**) yoki migratsiyada yarating:
+
+```sql
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values
+  ('menu', 'menu', true, 5242880, array['image/jpeg','image/png','image/webp']),
+  ('avatars', 'avatars', false, 2097152, array['image/jpeg','image/png','image/webp']);
+```
+
+## Ombor siyosatlari
+
+Fayllar — `storage.objects` dagi satrlar, shuning uchun kirish yana RLS. Kelishuv: har bir foydalanuvchining fayllari uning id si nomidagi papkada.
+
+```sql
+create policy "users upload own avatar" on storage.objects for insert to authenticated
+  with check ( bucket_id = 'avatars' and (storage.foldername(name))[1] = (select auth.uid())::text );
+
+create policy "users read own avatar" on storage.objects for select to authenticated
+  using ( bucket_id = 'avatars' and (storage.foldername(name))[1] = (select auth.uid())::text );
+
+create policy "staff manage menu photos" on storage.objects for all to authenticated
+  using ( bucket_id = 'menu' and (select public.is_staff()) )
+  with check ( bucket_id = 'menu' and (select public.is_staff()) );
+```
+
+## Yuklash va berish
+
+```ts
+async function uploadAvatar(file: File, userId: string) {
+  if (file.size > 2 * 1024 * 1024) throw new Error('Max 2 MB');
+  const path = `${userId}/avatar.${file.name.split('.').pop()}`;
+
+  const { error } = await supabase.storage
+    .from('avatars')
+    .upload(path, file, { upsert: true, contentType: file.type, cacheControl: '3600' });
+  if (error) throw error;
+
+  await supabase.from('profiles').update({ avatar_url: path }).eq('id', userId);   // store the path
+}
+
+// public bucket: a permanent URL, with an optional image transform
+const { data } = supabase.storage.from('menu').getPublicUrl('latte.webp', {
+  transform: { width: 400, height: 400, resize: 'cover' },
+});
+
+// private bucket: a URL that works for 10 minutes
+const { data: signed } = await supabase.storage.from('avatars').createSignedUrl(path, 600);
+```
+
+Katta fayllar uchun serverda `createSignedUploadUrl` dan foydalaning va brauzer toʻgʻridan-toʻgʻri unga yuklasin, yoki davom ettiriladigan (TUS) yuklashlardan.
+
+## Realtime: baza oʻzgarishlari
+
+Har bir jadval uchun yoqing:
+
+```sql
+alter publication supabase_realtime add table orders;
+```
+
+```ts
+// customer: watch one order
+const channel = supabase
+  .channel(`order-${orderId}`)
+  .on(
+    'postgres_changes',
+    { event: 'UPDATE', schema: 'public', table: 'orders', filter: `id=eq.${orderId}` },
+    (payload) => setStatus(payload.new.status),
+  )
+  .subscribe();
+
+// later (component unmount)
+supabase.removeChannel(channel);
+```
+
+```ts
+// barista screen: every new order
+supabase
+  .channel('barista-queue')
+  .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'orders' }, (p) => addToQueue(p.new))
+  .subscribe();
+```
+
+RLS amal qiladi: xaridor faqat select siyosati ruxsat bergan satrlar boʻyicha hodisalarni oladi. Sahifa yuklanganda avval joriy holatni oling, keyin oʻzgarishlarga obuna boʻling.
+
+## Broadcast va presence
+
+Saqlash kerak boʻlmagan narsalar uchun — yozish indikatorlari, “barista ichimligingizni tayyorlamoqda”, kursorlar:
+
+```ts
+const room = supabase.channel(`order-chat-${orderId}`, { config: { presence: { key: user.id } } });
+
+room
+  .on('broadcast', { event: 'typing' }, ({ payload }) => showTyping(payload.userId))
+  .on('presence', { event: 'sync' }, () => setOnline(Object.keys(room.presenceState())))
+  .subscribe(async (status) => {
+    if (status === 'SUBSCRIBED') await room.track({ name: profile.full_name });
+  });
+
+room.send({ type: 'broadcast', event: 'typing', payload: { userId: user.id } });
+```
+
+Broadcast faqat aʼzolarga cheklanishi kerak boʻlganda `realtime.messages` dagi siyosatlar bilan yopiq kanallardan (`config: { private: true }`) foydalaning.
+
+## Supabase Realtime yoki oʻz soketlaringiz?
+
+| Supabase Realtime | Oʻz Socket.IO serveringiz |
+|---|---|
+| ishga tushiradigan server yoʻq, siz uchun masshtablanadi | hodisalar va mantiq ustidan toʻliq nazorat |
+| oʻzgarishlar toʻgʻridan-toʻgʻri bazadan, RLS bilan filtrlangan holda keladi | koʻp manbalarni birlashtirish, oʻz autentifikatsiyasi |
+| status yangilanishlari, lentalar, oddiy chat uchun ajoyib | murakkab oʻyinlar, ogʻir tarqatish mantiqi, maxsus protokollar |
+
+<Note>Realtimeʼda loyiha boʻyicha ulanishlar va soniyadagi xabarlar soniga cheklovlar bor. Butun jadvallarga emas, tor filtrlarga (bitta buyurtma, bitta xona) obuna boʻling va komponentlar olib tashlanganda obunani bekor qiling.</Note>

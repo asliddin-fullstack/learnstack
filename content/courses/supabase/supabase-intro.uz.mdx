@@ -1,0 +1,105 @@
+---
+title: "Supabase: servis sifatida Postgres"
+summary: "Supabase sizga joylashtirilgan Postgres bazasini va koʻp ilovalarga uning atrofida kerak boʻladigan qismlarni beradi: autentifikatsiya, fayl ombori, real-time obunalar, edge funksiyalar va avtomatik yaratilgan API — hammasi bitta paneldan boshqariladi. Toʻplamda nima borligini, loyihalar va API kalitlari qanday ishlashini (publishable/anon va secret/service role) hamda supabase-js mijozini brauzerda, serverda va Supabase CLI bilan lokal sozlashni oʻrganing."
+takeaways:
+  - "Supabase = haqiqiy Postgres + Auth + Storage + Realtime + Edge Functions + tezkor REST API (PostgREST). U ochiq manbali, shuning uchun CLI bilan lokal ishga tushirish mumkin va har doim oddiy SQL, Prisma yoki psql bilan ulanish mumkin."
+  - "Ikki xil kalit: publishable (anon) kalit brauzerlar uchun moʻljallangan va faqat Row Level Security uning imkoniyatlarini cheklagani uchun xavfsiz; secret (service_role) kalit RLSʼni chetlab oʻtadi va faqat serverlarda yashashi kerak — hech qachon frontend kodida yoki ochiq repozitoriyda emas."
+  - "createClient(url, publishableKey) sizga supabase.from('drinks').select(), supabase.auth, supabase.storage va supabase.channel() ni beradi. Soʻrovlar tiplangan boʻlishi uchun sxemangizdan TypeScript tiplarini yarating."
+quiz:
+  - q: "Next.js mijoz komponentlaringizda qaysi kalit paydo boʻlishi mumkin?"
+    options: ["service_role (secret) kaliti", "anon/publishable kaliti — har bir jadvalda Row Level Security yoqilgan holda", "Baza paroli", "Ikkala kalit ham"]
+  - q: "Supabase ichida qaysi maʼlumotlar bazasi ishlaydi?"
+    options: ["Xususiy NoSQL ombori", "PostgreSQL", "MongoDB", "SQLite"]
+  - q: "Production loyihaga tegmasdan Supabase bilan qanday ishlab chiqasiz?"
+    options: ["Iloji yoʻq", "supabase start (Docker) bilan lokal stekni ishga tushirish va oʻzgarishlarni productionʼga migratsiyalar bilan oʻtkazish", "Hamma uchun bitta loyiha", "Productionʼni bevosita, ehtiyotkorlik bilan tahrirlash"]
+cards:
+  - q: "PostgREST nima?"
+    a: "Postgres sxemasini avtomatik REST APIʼga aylantiradigan server; supabase-js oʻz soʻrovlarini uning ustida quradi."
+  - q: "Supabase yoki oʻz Express/Nest APIʼngiz?"
+    a: "Supabase CRUD, autentifikatsiya va omborni deyarli backend kodisiz qoplaydi; oʻz APIʼngiz biznes mantiqini toʻliq nazorat qilishni beradi. Koʻp ilovalar ikkalasini birlashtiradi: maʼlumot va kirish uchun Supabase, murakkab jarayonlar uchun funksiyalar yoki server."
+---
+
+Siz Express va Nest bilan API qurgansiz, Postgresʼni Prisma bilan ulagansiz, autentifikatsiya va yuklashlarni qoʻlda yozgansiz. Supabase bularning hammasini servis sifatida beradi — kichik jamoa asosan frontend kodi bilan toʻliq mahsulot chiqara oladi.
+
+<Analogy title="xizmat koʻrsatiladigan ofis">
+
+Oʻz backendingizni qurish — ofis qurishga oʻxshaydi: kabel tortasiz, qoʻriqchi yollaysiz, pochta xonasini jihozlaysiz. Supabase — xizmat koʻrsatiladigan ofis: bino (Postgres), resepshn va kirish kartalari (Auth), pochta xonasi (Storage) va interkom (Realtime) allaqachon bor. Kimni qaysi xonaga kiritishni baribir siz hal qilasiz — bu Row Level Security qoidalari.
+
+</Analogy>
+
+## Toʻplamda nima bor
+
+| Imkoniyat | Nima | Nimaning oʻrnini bosadi |
+|---|---|---|
+| Baza | toʻliq Postgres, SQL muharriri, jadval muharriri, zaxira nusxalar | oʻz Postgres serveringiz |
+| Avto-API | jadvallardan yaratilgan REST (PostgREST) va GraphQL | qoʻlda yozilgan CRUD marshrutlari |
+| Auth | email/parol, magic link, OAuth (Google, GitHub…), telefon | roʻyxatdan oʻtish/kirish/JWT kodingiz |
+| Storage | kirish qoidalari va rasm oʻzgartirishlari bilan fayllar uchun bucketlar | S3 + yuklash marshrutlari |
+| Realtime | jadval oʻzgarishlariga obuna, broadcast, presence | oʻz WebSocket serveringiz |
+| Edge Functions | foydalanuvchilarga yaqin ishlaydigan TypeScript (Deno) funksiyalari | kichik serverless endpointlar |
+
+## Loyiha yaratish
+
+1. supabase.com ga kiring → **New project** → foydalanuvchilarga yaqin regionni tanlang, kuchli baza parolini oʻrnating (parol menejerida saqlang).
+2. **Project Settings → API** loyiha URLʼi va kalitlarni koʻrsatadi.
+
+| Kalit | Qayerda yashashi mumkin | Kuchi |
+|---|---|---|
+| publishable / `anon` | brauzer, mobil ilova, ochiq repozitoriy | RLS siyosatlaringiz ruxsat bergan narsa |
+| secret / `service_role` | faqat server va CI sirlari | hammasi — RLSʼni chetlab oʻtadi |
+
+```bash
+# .env.local (Next.js)
+NEXT_PUBLIC_SUPABASE_URL=https://xyzcompany.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJhbGciOi...        # publishable: fine in the browser
+SUPABASE_SERVICE_ROLE_KEY=eyJhbGciOi...            # secret: server only, never NEXT_PUBLIC_
+```
+
+## Mijoz
+
+```bash
+npm i @supabase/supabase-js
+```
+
+```ts
+// lib/supabase.ts
+import { createClient } from '@supabase/supabase-js';
+import type { Database } from './database.types';
+
+export const supabase = createClient<Database>(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+);
+
+const { data: drinks, error } = await supabase
+  .from('drinks')
+  .select('id, name, price')
+  .eq('active', true)
+  .order('price');
+```
+
+Har bir chaqiruv istisno tashlamaydi, balki `{ data, error }` qaytaradi — doim `error` ni tekshiring.
+
+## CLI bilan lokal ishlab chiqish
+
+```bash
+npm i -D supabase
+npx supabase init                     # creates supabase/ with config and migrations
+npx supabase start                    # local Postgres, Auth, Storage, Studio in Docker
+npx supabase migration new drinks     # write SQL in supabase/migrations/…_drinks.sql
+npx supabase db reset                 # local only: rebuild from migrations + seed.sql
+npx supabase gen types typescript --local > lib/database.types.ts
+npx supabase link --project-ref <ref> && npx supabase db push   # apply migrations to the cloud project
+```
+
+`supabase start` lokal URL va kalitlarni chiqaradi; ishlab chiqishda ilova ulardan, productionʼda esa bulutdagilardan foydalanadi.
+
+## Supabase qachon mos keladi
+
+| Mos | Oʻylab koʻring |
+|---|---|
+| CRUD ilovalar, dashboardlar, SaaS MVP, mobil backendlar | bir joyda ogʻir maxsus biznes jarayonlari |
+| frontendda kuchli jamoalar | regionlar mos kelmaydigan qatʼiy on-premise yoki maʼlumot joylashuvi talablari |
+| xususiy baza emas, Postgres kerak | Postgresʼdan boshqa baza kerak |
+
+<Warning>`service_role` kaliti — bosh kalit. Agar u mijoz kodiga, `NEXT_PUBLIC_` oʻzgaruvchisiga, skrinshotga yoki ochiq repozitoriyga tushsa, darhol paneldan almashtiring. U bilan qilinadigan har qanday nozik ish server marshruti, Server Action yoki Edge Function ichida boʻlishi kerak.</Warning>
