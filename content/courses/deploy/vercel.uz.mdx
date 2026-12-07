@@ -1,0 +1,100 @@
+---
+title: "Vercel"
+summary: "Next.js (yoki istalgan frontend) ilovasini Vercelʼga deploy qiling: GitHub repozitoriyasini import qiling, qurishlarni, har bir branch va pull request uchun preview deploylarni, mainʼdan production deploylarni, muhitlar boʻyicha muhit oʻzgaruvchilarini, maxsus domenlarni, serverless va edge funksiyalarni, loglarni, orqaga qaytarishni va bepul tarif cheklovlarini tushuning."
+takeaways:
+  - "GitHub repozitoriyasini import qiling — Vercel freymvorkni aniqlaydi, har bir pushʼda qurishni ishga tushiradi va natijani global CDNʼdan beradi. Production branchʼga (main) push production URLʼni yangilaydi; boshqa har bir branch va pull request oʻz preview URLʼini oladi."
+  - "Muhit oʻzgaruvchilari muhitlar boʻyicha (Production, Preview, Development) panelda yoki vercel env bilan belgilanadi; brauzerga faqat NEXT_PUBLIC_ oʻzgaruvchilari yetadi. Ularni vercel env pull bilan lokal oling."
+  - "Next.jsʼdagi server kodi (route handlers, server actions, server components) Vercel Functions sifatida ishlaydi; middleware — edgeʼda. Loyiha sozlamalarida domenlar qoʻshing, har bir deploy loglarini koʻring va avvalgi deployni promote qilib bir zumda orqaga qayting."
+quiz:
+  - q: "Preview deploy nima?"
+    options: ["Sayt skrinshoti", "Har bir branch yoki pull request uchun qurilgan alohida URL", "Qorongʻi mavzudagi production sayt", "Lokal dev server"]
+  - q: "Next.js sahifasiga brauzerda API URLʼi kerak. Qaysi oʻzgaruvchi nomi ishlaydi?"
+    options: ["API_URL", "NEXT_PUBLIC_API_URL", "SECRET_API_URL", "process.env.url"]
+  - q: "Yomon deploy productionga tushdi. Vercelʼda eng tez tuzatish?"
+    options: ["Loyihani oʻchirish", "Avvalgi ishlaydigan deployni promote qilish (bir zumda orqaga qaytish)", "Keyingi qurishni kutish", "DNSʼni oʻzgartirish"]
+cards:
+  - q: "Preview deploy nima?"
+    a: "Har bir branch yoki pull request uchun qurilgan alohida URL."
+  - q: "Nega sirlarda hech qachon NEXT_PUBLIC_ prefiksi boʻlmasligi kerak?"
+    a: "NEXT_PUBLIC_ oʻzgaruvchilari brauzerlarga yuboriladigan JavaScriptʼga joylanadi, shuning uchun ularni istalgan kishi oʻqiy oladi."
+---
+
+Vercelʼni Next.js jamoasi yaratgan va u yerda frontendni deploy qilish asosan “repozitoriyani ulab, push qilish”dan iborat. Qiziq qismlari — previewʼlar, muhitlar va nima qayerda ishlashini bilish.
+
+<Analogy title="sinov nusxalari bilan bosmaxona">
+
+Har safar oʻzgarishlarni yuborganingizda, bosmaxona shu versiyaning sinov nusxasini chop etadi va uni oʻz manzili bilan alohida taxtaga ilib qoʻyadi (preview deploy), jamoa tekshirishi uchun. Asosiy versiyani tasdiqlaganingizda u vitrinaga qoʻyiladi (production) — yangi plakatda xato boʻlsa, kechagisini qaytarib qoʻyishadi (orqaga qaytarish).
+
+</Analogy>
+
+## Birinchi deploy
+
+1. Loyihani GitHubʼga push qiling.
+2. Vercelʼda: **Add New → Project → Import** repozitoriya.
+3. Vercel Next.jsʼni (yoki Vite, Astro, SvelteKit…) aniqlaydi, qurish buyrugʻi va natija papkasini toʻldiradi.
+4. Muhit oʻzgaruvchilarini qoʻshing va **Deploy** ni bosing.
+
+Yoki terminaldan:
+
+```bash
+npm i -g vercel
+vercel            # link the folder and create a preview deployment
+vercel --prod     # deploy to production
+```
+
+Monorepo uchun loyihaning **Root Directory** sini belgilang (masalan, `web/`).
+
+## Previewʼlar va production
+
+| Qayerga push | Natija |
+|---|---|
+| `main` (production branch) | domeningizda yangi production deploy |
+| boshqa istalgan branch | preview deploy `project-git-branch-team.vercel.app` |
+| pull request | PRʼga izoh sifatida preview URL |
+
+Previewʼlar **Preview** muhit oʻzgaruvchilaridan foydalanadi, shuning uchun ularni staging API va bazaga yoʻnaltiring, hech qachon production maʼlumotlariga emas.
+
+## Muhit oʻzgaruvchilari
+
+```bash
+vercel env add DATABASE_URL production      # prompts for the value
+vercel env ls
+vercel env pull .env.local                  # development values for local work
+```
+
+```ts
+// server-only (route handlers, server components, server actions)
+const db = process.env.DATABASE_URL;
+
+// browser-visible, inlined at build time
+const api = process.env.NEXT_PUBLIC_API_URL;
+```
+
+Oʻzgaruvchini oʻzgartirish mavjud deploylarni oʻzgartirmaydi — uni qabul qilish uchun qayta deploy qiling.
+
+## Nima qayerda ishlaydi
+
+| Kod | Qanday ishlaydi |
+|---|---|
+| statik sahifalar, rasmlar, JS bandllar | CDNʼdagi fayllar |
+| server components, route handlers, server actions | Vercel Functions (Node.js) |
+| `middleware.ts` | edge, soʻrov sahifalaringizga yetib borishidan oldin |
+| `export const revalidate = 60` | fonda yangilanadigan keshlangan sahifa |
+
+Funksiyalarning vaqt va xotira cheklovlari bor va ular WebSocket ulanishlarini ushlab turmaydi — uzoq ulanishlarni serverga qoʻying (keyingi dars).
+
+## Domenlar
+
+**Project → Settings → Domains → Add** `cafe.example`. Vercel qaysi DNS yozuvlarini yaratishni koʻrsatadi (apex uchun A yozuvi, `www` uchun CNAME) va HTTPS sertifikatlarini avtomatik beradi. Batafsil — DNS darsida.
+
+## Loglar va orqaga qaytish
+
+- **Deployments** har bir qurishni uning commitʼi bilan koʻrsatadi; qurish loglarini koʻrish uchun birini oching.
+- **Logs** funksiyalar chiqishi va xatolarni real vaqtda koʻrsatadi.
+- **Bir zumda orqaga qaytish**: avvalgi production deployni tanlang → **Promote**. Qayta qurish kerak emas.
+
+## Bepul tarif cheklovlari
+
+Hobby tarifi shaxsiy, notijorat loyihalar uchun, funksiyalar bajarilishi, trafik va qurishlarga cheklovlar bilan. Jamoa loyihalari va biznesga Pro kerak. Ishga tushirishdan oldin foydalanish sahifasini tekshiring.
+
+<Warning>Preview URLʼlar standart holatda ommaviy. Agar previewʼlar haqiqiy maʼlumotlar yoki chiqarilmagan funksiyalarga ulangan boʻlsa, Deployment Protection ni yoqing va production sirlarini Preview muhitida saqlamang.</Warning>

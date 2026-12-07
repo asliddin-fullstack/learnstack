@@ -1,0 +1,112 @@
+---
+title: "Render"
+summary: "API, workerlar va cron vazifalarini Renderʼda ishga tushiring: repozitoriya yoki Dockerfileʼdan veb-servislar, qurish va ishga tushirish buyruqlari, muhit guruhlari, health checklar va uzilishsiz deploylar, migratsiyalar uchun pre-deploy buyruqlari, fon workerlari, cron vazifalari, boshqariladigan Postgres va Key Value, render.yaml blueprintlar, loglar, shell va bepul tarifdagi uxlash."
+takeaways:
+  - "Veb-servis jarayoningizni Git repozitoriyadan doimiy ishga tushiradi (qurish/ishga tushirish buyruqlari bilan tabiiy muhit yoki Dockerfile). U PORT oʻzgaruvchisini tinglashi kerak; Render HTTPS trafikni unga yoʻnaltiradi, health yoʻlini tekshiradi va versiyalarni uzilishsiz almashtiradi."
+  - "Fon workerlari ommaviy URLʼsiz kod bajaradi (navbat isteʼmolchilari, botlar); cron vazifalari buyruqni jadval boʻyicha ishga tushiradi; boshqariladigan Postgres va Key Value (Redis bilan mos) bir hududda yashaydi. render.yaml blueprint bularning hammasini repozitoriyada tasvirlaydi."
+  - "Migratsiyalar uchun pre-deploy buyrugʻidan, umumiy sozlamalar uchun muhit guruhlaridan, nosozliklarni tuzatish uchun paneldagi loglar, metrikalar va shelldan foydalaning. Bepul veb-servislar faolsizlikdan keyin uxlab qoladi, shuning uchun birinchi soʻrov sekin — pullik nusxalar issiq turadi."
+quiz:
+  - q: "Nega bepul Render servisiga birinchi soʻrov sekin?"
+    options: ["Render yangi foydalanuvchilarni sekinlashtiradi", "Bepul servislar boʻsh turganda uxlaydi va uygʻonishi kerak", "DNS sekin", "Baza boshqa davlatda"]
+  - q: "Kafe boti Redis navbatini oʻqiydi va ommaviy URL kerak emas. Qaysi servis turi?"
+    options: ["Static site", "Background worker", "Cron job", "Marshrutsiz web service"]
+  - q: "Renderʼda 'alembic upgrade head' yoki 'prisma migrate deploy' qayerda ishlashi kerak?"
+    options: ["Ishga tushirish buyrugʻida, har safar ishga tushganda", "Pre-deploy buyrugʻi sifatida, yangi versiya trafik olishidan oldin", "Noutbukdan qoʻlda", "Production kirish maʼlumotlari joylangan qurish buyrugʻida"]
+cards:
+  - q: "Nega bepul Render servisiga birinchi soʻrov sekin?"
+    a: "Bepul servislar boʻsh turganda uxlaydi va uygʻonishi kerak."
+  - q: "render.yaml blueprint nima?"
+    a: "Servislar, bazalar, muhit oʻzgaruvchilari va cron vazifalarini tasvirlaydigan repozitoriyadagi fayl — butun stek kod sifatida yaratiladi va yangilanadi."
+---
+
+Vercel frontendlarda porlaydi; Render esa doimiy ishlashi kerak boʻlgan hamma narsa — APIʼlar, WebSocket serverlari, botlar, workerlar va jadvaldagi vazifalar — hamda ularning bazasi uchun qulay uy.
+
+<Analogy title="oshxona stansiyalarini ijaraga olish">
+
+Render sizga oshxona stansiyalarini ijaraga beradi: mijozlarga xizmat koʻrsatadigan old peshtaxta (veb-servis), kimdir mijozlar koʻrmaydigan buyurtmalar ustida ishlaydigan orqa xona (worker), har kecha vazifani boshlaydigan budilnik (cron vazifa) va bino boshqaradigan sovutgich xonasi (Postgres). Bepul stansiyalar hech kim boʻlmaganda yopiladi va qayta ochilishiga bir daqiqa ketadi.
+
+</Analogy>
+
+## Veb-servis
+
+1. **New → Web Service** → GitHub repozitoriyasini ulang.
+2. Muhitni tanlang: **Docker** (Dockerfileʼingizdan foydalanadi) yoki tabiiy (Node, Python…).
+3. Tabiiy muhitlarga buyruqlar kerak:
+
+| | Node (NestJS) | Python (FastAPI) |
+|---|---|---|
+| Qurish | `npm ci && npm run build` | `uv sync --frozen` |
+| Ishga tushirish | `node dist/main.js` | `uvicorn app.main:app --host 0.0.0.0 --port $PORT` |
+
+4. Muhit oʻzgaruvchilarini qoʻshing, **Health Check Path** ni `/health` ga sozlang va deploy qiling.
+
+Ulangan branchʼga har bir push deployni ishga tushiradi. Render yangi nusxani ishga tushiradi, health checkni kutadi, keyin trafikni oʻtkazadi — uzilishsiz.
+
+## Migratsiyalar va sozlamalar
+
+- **Pre-Deploy Command**: `npx prisma migrate deploy`, `alembic upgrade head` yoki `python manage.py migrate` — trafik oʻtishidan oldin har bir deployda bir marta bajariladi.
+- **Environment Groups**: `DATABASE_URL`, `REDIS_URL` va API kalitlarini API, worker va cron vazifa orasida boʻlishing.
+- **Secret files**: oʻzgaruvchi oʻrniga butun faylni (servis akkaunti JSONʼi) ulang.
+
+## Workerlar, cron vazifalari va maʼlumotlar
+
+| Turi | Nima uchun |
+|---|---|
+| Background Worker | navbat isteʼmolchilari, long polling bilan Telegram botlar, Celery/BullMQ workerlari |
+| Cron Job | tungi hisobotlar, tozalashlar — `0 2 * * *` 02:00 UTC da ishlaydi |
+| Postgres | zaxira nusxali boshqariladigan baza; bir hududdagi servislardan ichki URLʼdan foydalaning |
+| Key Value | Redis bilan mos kesh, sessiyalar va navbatlar |
+| Static Site | server kodisiz frontendlar |
+
+Bir hududdagi servislar ichki xost nomlari orqali xususiy tarmoqda gaplashadi — tezroq va internetga ochiq emas.
+
+## render.yaml blueprint
+
+```yaml
+services:
+  - type: web
+    name: cafe-api
+    runtime: docker
+    plan: starter
+    healthCheckPath: /health
+    preDeployCommand: alembic upgrade head
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase: { name: cafe-db, property: connectionString }
+      - key: REDIS_URL
+        fromService: { type: keyvalue, name: cafe-cache, property: connectionString }
+      - fromGroup: cafe-secrets
+  - type: worker
+    name: cafe-worker
+    runtime: docker
+    dockerCommand: python -m app.worker
+    envVars:
+      - fromGroup: cafe-secrets
+  - type: cron
+    name: nightly-report
+    runtime: docker
+    schedule: "0 2 * * *"
+    dockerCommand: python -m app.reports
+  - type: keyvalue
+    name: cafe-cache
+    ipAllowList: []
+
+databases:
+  - name: cafe-db
+    plan: basic-256mb
+```
+
+**New → Blueprint** hammasini yaratadi; keyingi push faylni yangilaydi.
+
+## Nosozliklarni tuzatish
+
+- **Logs**: har bir servis uchun jonli va qidiriladigan.
+- **Metrics**: CPU, xotira, javob vaqtlari.
+- **Shell**: bir martalik buyruqlar uchun ishlayotgan nusxa ichidagi terminal (pullik tariflarda).
+- Bogʻliqliklar gʻalati ishlasa — **Manual Deploy → Clear build cache**.
+
+## Bepul tarif
+
+Bepul veb-servislar trafiksiz taxminan 15 daqiqadan keyin toʻxtaydi; keyingi soʻrov ishga tushishni kutadi (koʻpincha 30+ soniya). Bepul Postgres bazalarining muddati cheklangan vaqtdan keyin tugaydi. Demolar uchun yaxshi — odamlar tayanadigan har qanday narsa uchun pullik nusxa va pullik bazadan foydalaning.
+
+<Warning>`localhost:3000` emas, `0.0.0.0` va `PORT` oʻzgaruvchisini tinglang. Konteyner ichida faqat localhostʼni tinglayotgan serverga yetib boʻlmaydi va deploy “no open ports detected” bilan health checkdan oʻta olmaydi.</Warning>

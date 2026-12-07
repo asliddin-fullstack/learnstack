@@ -1,0 +1,114 @@
+---
+title: "Productionda bazalar"
+summary: "Postgresʼni haqiqiy foydalanuvchilar uchun xavfsiz ishga tushiring: boshqariladigan Postgresʼni tanlash (Supabase, Neon, Render), ulanish satrlari va SSL, nega serverless va koʻp nusxalarga ulanishlar pooleri kerak, deployda migratsiyalar, zaxira nusxalar va vaqt nuqtasiga tiklash, har bir muhit uchun alohida bazalar, xavfsiz sxema oʻzgarishlari va asosiy monitoring."
+takeaways:
+  - "Boshqariladigan Postgresʼdan (Supabase, Neon, Render, RDS) foydalaning — shunda zaxira nusxalar, yangilanishlar va zaxiraga oʻtish boshqa birovning ishi boʻladi. Muhit oʻzgaruvchilaridagi DATABASE_URL orqali, SSL bilan, ilovangiz bilan bir hududdan ulaning."
+  - "Postgres cheklangan sondagi ulanishlarga ruxsat beradi; koʻp ilova nusxalari yoki serverless funksiyalar ularni tugatadi. Pooler (Supavisor, PgBouncer, Neonʼning pooled endpointi) bir nechta haqiqiy ulanishni boʻlishadi — ilova uchun pooled URL, migratsiyalar uchun toʻgʻridan-toʻgʻri URL."
+  - "Migratsiyalar har bir deployda bir marta bajariladi (pre-deploy qadami), kod kabi koʻrib chiqiladi va sxemani orqaga mos qadamlar bilan oʻzgartiradi (kengaytirish, maʼlumotlarni koʻchirish, qisqartirish). Dev, preview/staging va production uchun alohida bazalar saqlang va zaxira nusxadan tiklashni kerak boʻlishidan oldin sinab koʻring."
+quiz:
+  - q: "Nega ulanishlar pooleri kerak?"
+    options: ["Maʼlumotlarni shifrlash uchun", "Bazalar kam ulanishga ruxsat beradi; pooler ularni koʻp ilova nusxalari orasida boʻlishadi", "Soʻrovlar koʻproq satr qaytarishi uchun", "Zaxira nusxalarni almashtirish uchun"]
+  - q: "phone ustunini phone_number ga uzilishsiz qayta nomlash kerak. Xavfsiz yondashuv qaysi?"
+    options: ["Eski kod ishlayotganda bitta migratsiyada qayta nomlash", "Yangi ustun qoʻshish, ikkalasiga yozish, maʼlumotlarni koʻchirish, oʻqishni almashtirish, eski ustunni keyinroq oʻchirish", "Jadvalni oʻchirib, qayta yaratish", "Productionda maʼlumotlarni qoʻlda tahrirlash"]
+  - q: "Pull requestlar uchun preview deploylar qaysi bazadan foydalanishi kerak?"
+    options: ["Production bazasidan — unda haqiqiy maʼlumotlar bor", "Alohida preview/staging bazasidan (yoki baza branchidan)", "Hech qanday bazadan", "Hamkasbning noutbukidan"]
+cards:
+  - q: "Nega ulanishlar pooleri kerak?"
+    a: "Bazalar kam ulanishga ruxsat beradi; pooler ularni koʻp ilova nusxalari orasida boʻlishadi."
+  - q: "Vaqt nuqtasiga tiklash (PITR) nima?"
+    a: "Bazani faqat oxirgi tungi zaxira nusxaga emas, uzluksiz WAL arxivlari yordamida istalgan daqiqaga (masalan, yomon oʻchirishdan oldingi 10:42 ga) tiklash."
+---
+
+Kodingizni bir daqiqada qayta deploy qilish mumkin; maʼlumotlaringizni esa umuman qayta yaratib boʻlmaydi. Production bazalari siz joylashtiradigan boshqa narsalardan biroz koʻproq eʼtibor talab qiladi.
+
+<Analogy title="bank xazinasi">
+
+Kafe tushumini tortmada saqlamaysiz — qoʻriqchilari, har kecha daftar nusxalari (zaxira nusxalar) va har bir operatsiya yozuvi (vaqt nuqtasiga tiklash) bor bankka (boshqariladigan Postgres) olib borasiz. Bankda kassa darchalari cheklangan (ulanishlar), shuning uchun navbat boshqaruvchisi (pooler) olomonning eshikni toʻsib qoʻyishiga yoʻl qoʻymay, mijozlarni boʻsh darchalarga yuboradi.
+
+</Analogy>
+
+## Boshqariladigan Postgresʼni tanlash
+
+| Provayder | Izohlar |
+|---|---|
+| Supabase | Postgres + autentifikatsiya, ombor, realtime; Supavisor pooler; kunlik zaxira nusxalar, pullik tariflarda PITR |
+| Neon | serverless Postgres, nolgacha masshtablanadi, har bir preview uchun bir zumda branchlar |
+| Render Postgres | xususiy tarmoqda Render servislari yonida turadi |
+| AWS RDS / Cloud SQL | toʻliq nazorat, koʻproq sozlash |
+
+APIʼngiz yonidagi hududni tanlang — okean ortidagi baza har bir soʻrovga 100+ ms qoʻshadi.
+
+## Ulanish satrlari va SSL
+
+```bash
+# pooled — for the running app
+DATABASE_URL=postgresql://app:***@db.example.com:6543/cafe?sslmode=require
+# direct — for migrations and admin tools
+DIRECT_URL=postgresql://app:***@db.example.com:5432/cafe?sslmode=require
+```
+
+Ularni xostingning muhit oʻzgaruvchilarida saqlang. Ilova uchun faqat kerakli huquqlarga ega alohida baza foydalanuvchisidan foydalaning — superfoydalanuvchidan emas.
+
+## Ulanishlarni pooling qilish
+
+Har bir Postgres ulanishi xotira talab qiladi, shuning uchun tariflar bir necha oʻndan bir necha yuzgacha ulanishga ruxsat beradi. Oʻnta API nusxasi × har birida 10 lik pool va har bir soʻrovga bittadan ulanish ochadigan serverless funksiyalar ularni tez tugatadi:
+
+```
+FATAL: sorry, too many clients already
+```
+
+Pooler oldinda turadi va multiplekslaydi:
+
+```
+app instances ──► pooler (6543) ──► a few real connections ──► Postgres
+```
+
+- Supabase: Supavisor (6543 portida transaction mode).
+- Neon: `-pooler` xost nomi.
+- Oʻzingiz boshqaradigan: PgBouncer.
+
+Tranzaksiya rejimidagi pooling tranzaksiyalar orasidagi tayyorlangan ifodalar kabi sessiya imkoniyatlarini qoʻllab-quvvatlamaydi — Prismaʼga `?pgbouncer=true` kerak, migratsiyalar esa toʻgʻridan-toʻgʻri URLʼdan foydalanishi kerak.
+
+## Deployda migratsiyalar
+
+```
+build → pre-deploy: migrate (direct URL) → start new version → health check → switch traffic
+```
+
+- Migratsiyalarni har bir nusxa ishga tushganda emas, har bir deployda aynan bir marta bajaring.
+- Migratsiya fayllarini commit qiling; ularni pull requestlarda koʻrib chiqing.
+- Ishlab chiqish buyruqlarini (`prisma migrate dev`, `makemigrations`) hech qachon productionga qarshi ishga tushirmang.
+
+## Orqaga mos sxema oʻzgarishlari
+
+Deploy paytida eski va yangi kod bir vaqtda ishlaydi. Sxemani ikkalasi ham yashay oladigan qadamlar bilan oʻzgartiring:
+
+1. **Kengaytirish**: yangi ustun (nullable) yoki jadval qoʻshish.
+2. **Koʻchirish**: ikkalasiga yozish, eski satrlarni partiyalar bilan toʻldirish.
+3. **Almashtirish**: yangi ustundan oʻqish.
+4. **Qisqartirish**: keyingi deployda eski ustunni oʻchirish.
+
+Katta jadvalga indeks qoʻshyapsizmi? Yozishlarni bloklamaslik uchun `CREATE INDEX CONCURRENTLY` dan foydalaning.
+
+## Muhitlar
+
+| Muhit | Baza |
+|---|---|
+| lokal | Dockerʼdagi Postgres yoki dev loyiha |
+| preview / staging | alohida baza yoki har bir branch uchun nusxa (Neon branchlari, Supabase branching) |
+| production | oʻziniki, cheklangan kirish bilan |
+
+Production boʻlmagan bazalarni soxta maʼlumotlar bilan toʻldiring — haqiqiy mijozlarning shaxsiy maʼlumotlarini test muhitlariga hech qachon nusxalamang.
+
+## Zaxira nusxalar va tiklash
+
+- Avtomatik kunlik zaxira nusxalar yoqilganini va ular qancha saqlanishini tekshiring.
+- Pullik tariflarda “oxirgi bir soatni bekor qilish” uchun vaqt nuqtasiga tiklashni yoqing.
+- Qoʻshimcha xavfsizlik uchun alohida omborga jadval boʻyicha `pg_dump` ni ishga tushiring.
+- Vaqtinchalik bazaga **tiklashni mashq qiling**. Hech qachon tiklanmagan zaxira nusxa — reja emas, umid.
+
+## Monitoring
+
+Ulanishlar, CPU, ombor oʻsishi va sekin soʻrovlarni (`pg_stat_statements`, provayderning soʻrovlar tahlili) kuzating. Disk toʻlishidan oldin ogohlantiring — toʻla disk barcha yozishlarni toʻxtatadi.
+
+<Warning>Lokal ishlab chiqish, testlar yoki preview deploylarni “shunchaki biror narsani tekshirish uchun” hech qachon production bazasiga yoʻnaltirmang. Bitta notoʻgʻri `DELETE` yoki test toʻldirish skripti haqiqiy buyurtmalarni oʻchirib yuborishi mumkin. Productionga kirish kamdan-kam, ongli va standart holatda faqat oʻqish uchun boʻlishi kerak.</Warning>

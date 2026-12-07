@@ -1,0 +1,99 @@
+---
+title: "Domenlar, DNS va HTTPS"
+summary: "Kafega haqiqiy manzil bering: domen sotib oling, DNS nomlarni qanday hal qilishini tushuning, kerak boʻladigan yozuvlar (A, AAAA, CNAME, TXT, MX), apex va wwwʼni Vercelʼga, apiʼni Renderʼga yoʻnaltirish, tarqalish va TTL, tasdiqlash yozuvlari, Letʼs Encrypt bilan HTTPS sertifikatlari, yoʻnaltirishlar va email yetkazib berish asoslari."
+takeaways:
+  - "Domen registratordan yillik ijaraga olinadi; uning nameserverlari DNS yozuvlari qayerda yashashini belgilaydi. Yozuvlar nomlarni manzillarga bogʻlaydi: A/AAAA — IP manzillarga, CNAME — boshqa xost nomiga, TXT — tasdiqlash va pochta siyosatlari uchun, MX — pochta serverlariga."
+  - "Apexʼni (cafe.example) A yozuvi yoki ALIAS/flattening bilan, subdomenlarni (www, api) esa xostingning manziliga CNAME bilan yoʻnaltiring. Oʻzgarishlar TTL boʻyicha tarqaladi — koʻchishdan oldin uni kamaytiring."
+  - "Vercel va Render kabi xostinglar DNS ularga yoʻnaltirilishi bilan bepul HTTPS sertifikatlarini (Letʼs Encrypt) avtomatik beradi. HTTPʼni HTTPSʼga va wwwʼni apexʼga (yoki aksincha) yoʻnaltiring va domendan email yuborishdan oldin SPF, DKIM va DMARC yozuvlarini qoʻshing."
+quiz:
+  - q: "Qaysi DNS yozuvi subdomenni boshqa xost nomiga yoʻnaltiradi?"
+    options: ["A", "CNAME", "MX", "TXT"]
+  - q: "Yozuvni oʻzgartirdingiz, lekin baʼzi foydalanuvchilar bir soat davomida eski serverga tushyapti. Nega?"
+    options: ["Registrator buzilgan", "Resolverlar yozuvlarni TTL davomida keshlaydi va u tugaganda yangilaydi", "HTTPS oʻzgarishni toʻsadi", "Brauzerlar DNSʼni eʼtiborsiz qoldiradi"]
+  - q: "Qaysi yozuvlar kafe xatlarining spamga tushmasligiga yordam beradi?"
+    options: ["A va AAAA", "SPF, DKIM va DMARC (TXT yozuvlari)", "Faqat CNAME", "Hech biri — pochta DNSʼdan foydalanmaydi"]
+cards:
+  - q: "Qaysi DNS yozuvi subdomenni boshqa xost nomiga yoʻnaltiradi?"
+    a: "CNAME"
+  - q: "DNS yozuvidagi TTL nimani anglatadi?"
+    a: "Time to live — resolverlar javobni qayta soʻrashdan oldin necha soniya keshlashi mumkinligi."
+---
+
+`cafe-api-x7k2.onrender.com` ishlaydi, lekin mijozlar `cafe.example` ni eslab qoladi. Buning uchun domen, bir nechta DNS yozuvi va avtomatik sertifikat kifoya.
+
+<Analogy title="shahar manzillar kitobi">
+
+Domen — kafeingizning shahar manzillar kitobidagi nomi. DNS yozuvlari — undagi qatorlar: “Route Café — Bosh koʻcha, 12” (A yozuvi), “Route Café yetkazib berish — Route Café oshxonasiga qarang” (CNAME). Boshqalar kitobning nusxalarini bir muddat saqlab turadi (TTL), shuning uchun manzil oʻzgarishi hammaga darhol yetib bormaydi. HTTPS — eshigingizdagi siz haqiqatan Route Café ekaningizni isbotlaydigan rasmiy muhr.
+
+</Analogy>
+
+## Domen sotib olish
+
+- Registratorlar: Cloudflare Registrar, Namecheap, Porkbun, Squarespace Domains yoki xostingingiz.
+- Domen yillik ijaraga olinadi; avtomatik uzaytirish va WHOIS maxfiyligini yoqing.
+- Milliy domenlarning (masalan `.uz`) oʻz registratorlari va qoidalari boʻlishi mumkin.
+
+## Qidiruv qanday ishlaydi
+
+```
+browser: "where is api.cafe.example?"
+  → resolver (ISP, 1.1.1.1, 8.8.8.8) checks its cache
+  → asks the root → the .example servers → cafe.example's nameservers
+  → gets CNAME cafe-api.onrender.com → A 216.24.57.1
+  → caches the answer for the TTL
+```
+
+```bash
+dig api.cafe.example +short
+nslookup cafe.example
+```
+
+## Kerak boʻladigan yozuvlar
+
+| Yozuv | Bogʻlaydi | Misol |
+|---|---|---|
+| A | nom → IPv4 | `cafe.example → 76.76.21.21` |
+| AAAA | nom → IPv6 | `cafe.example → 2606:…` |
+| CNAME | nom → boshqa nom | `www → cname.vercel-dns.com` |
+| TXT | nom → matn | domenni tasdiqlash, SPF, DMARC |
+| MX | domen → pochta serverlari | `mx1.mailprovider.com` (ustuvorlik 10) |
+| CAA | qaysi CAʼlar sertifikat bera oladi | `0 issue "letsencrypt.org"` |
+
+Klassik DNSʼda apex (`cafe.example` ning oʻzi) CNAME boʻla olmaydi; xostingning A yozuvidan yoki DNS provayderingizdagi ALIAS/ANAME/CNAME flattening funksiyasidan foydalaning.
+
+## Kafeni ulash
+
+| Nom | Turi | Qiymat | Qayerga olib boradi |
+|---|---|---|---|
+| `cafe.example` | A | Vercel IPʼsi | Next.js sayti |
+| `www` | CNAME | `cname.vercel-dns.com` | sayt (apexʼga yoʻnaltiriladi) |
+| `api` | CNAME | `cafe-api.onrender.com` | Renderʼdagi API |
+| `_vercel` / `_render` | TXT | tasdiqlash tokeni | domen sizniki ekanini isbotlaydi |
+
+Avval domenni har bir xosting panelida qoʻshing — u aniq qiymatlarni aytadi.
+
+## Tarqalish va TTL
+
+Har bir yozuvning TTL i bor (koʻpincha 300–3600 soniya). Resolverlar u tugaguncha eski javoblarni saqlaydi. Saytni koʻchirishdan bir kun oldin TTL ni 300 ga tushiring, oʻzgarishni qiling, keyin yana koʻtaring.
+
+## HTTPS
+
+DNS Vercel yoki Renderʼga yoʻnaltirilgach, ular Letʼs Encryptʼdan sertifikat soʻraydi (domen ustidan nazoratni isbotlab), uni oʻrnatadi va har bir necha oyda avtomatik yangilaydi.
+
+- HTTP → HTTPS ga yoʻnaltiring (xostinglar buni oʻzi qiladi).
+- Bitta kanonik xostni tanlang — `cafe.example` yoki `www.cafe.example` — va ikkinchisini yoʻnaltiring.
+- HSTS brauzerlarga doim HTTPSʼdan foydalanishni aytadi; hammasi HTTPSʼda ishlagach yoqing.
+
+## Domeningizdagi pochta
+
+Provayder (Resend, Postmark, SES) orqali `orders@cafe.example` dan cheklar yuborish uchun kerak:
+
+| Yozuv | Maqsad |
+|---|---|
+| SPF (TXT) | domen nomidan yuborishga ruxsat etilgan serverlarni sanaydi |
+| DKIM (TXT/CNAME) | har bir xatdagi imzoni tekshiradigan ochiq kalit |
+| DMARC (`_dmarc` dagi TXT) | muvaffaqiyatsizliklar uchun siyosat va hisobotlar qayerga yuborilishi |
+
+Ularsiz cheklar spamga tushadi — yoki rad etiladi.
+
+<Warning>Domen muddatini oʻtkazib yubormang. U tugaganda sayt, API va pochta birdaniga ishlamay qoladi va nomni boshqa birov roʻyxatdan oʻtkazishi mumkin. Amaldagi karta bilan avtomatik uzaytirishni yoqing va registratorga kirishni ikki bosqichli autentifikatsiya bilan himoyalang.</Warning>
