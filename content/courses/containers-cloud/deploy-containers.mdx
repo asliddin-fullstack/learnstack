@@ -1,17 +1,215 @@
 ---
 title: "Deploying containers"
-summary: "container registries"
-stub: true
-minutes: 8
-xp: 20
+summary: "Practice: ship the café API as a container from your laptop to production. Build a production image, push it to a registry (GitHub Container Registry, ECR) from CI with commit-SHA tags, then run it on a container platform — Google Cloud Run, AWS ECS Fargate or Fly.io — with environment variables, health checks, rolling deploys, migrations, scaling and rollbacks."
+minutes: 40
+xp: 100
+takeaways:
+  - "A registry stores images so any platform can pull the exact build you tested. Tag images with the git commit SHA (plus a version for releases), push from CI, and deploy that tag — never rebuild on the server."
+  - "Cloud Run, ECS Fargate and Fly.io all run your image without you managing servers. You give them the image, port, environment/secrets, CPU and memory, a health check and scaling limits; they handle HTTPS, load balancing and restarts."
+  - "Rolling deploys start new containers, wait for health checks, then drain the old ones, so users see no downtime. Run migrations as a separate one-off step before rollout, keep changes backwards compatible, and roll back by redeploying the previous image tag."
+quiz:
+  - q: "Why push an image to a registry?"
+    options: ["To make the image smaller", "So the hosting platform can pull and run the exact same build", "Registries compile the code", "It's needed to run Docker locally"]
+    answer: 1
+  - q: "Which tag should production deploys use?"
+    options: ["latest", "The git commit SHA (or an immutable version) of the build that passed CI", "dev", "Whatever was built last on a laptop"]
+    answer: 1
+  - q: "A new version fails its health check during a rolling deploy. What happens?"
+    options: ["All traffic moves to it anyway", "The platform stops the rollout and old containers keep serving", "The database is deleted", "DNS switches to a backup site"]
+    answer: 1
 cards:
   - q: "Why push an image to a registry?"
     a: "So the hosting platform can pull and run the exact same build."
+  - q: "Readiness vs liveness check?"
+    a: "Readiness: can this container receive traffic yet? Liveness: is it still healthy, or should it be restarted?"
 ---
-<Draft />
 
-## What you'll learn
+You have a Dockerfile and a compose setup. Now take the café API all the way: build once in CI, push to a registry, and run it on a real container platform with zero-downtime deploys.
 
-- container registries
-- Cloud Run, ECS and Fly.io
-- health checks and rolling deploys
+<Analogy title="central kitchen and branches">
+
+The central kitchen prepares sealed trays (images) and labels each with the batch number (commit SHA). They go into the cold store (registry). Every branch café (Cloud Run, ECS, Fly) collects the exact tray by its number — no one recooks it locally. When a new batch arrives, branches swap trays one shelf at a time, and if a tray tastes wrong, they put the previous batch back.
+
+</Analogy>
+
+## The goal
+
+```
+git push → CI: test → docker build → push ghcr.io/route-cafe/cafe-api:<sha>
+        → migrate → deploy <sha> to the platform → health check → traffic
+```
+
+Pick **one** platform below and get the API running at an HTTPS URL with Postgres connected.
+
+## Step 1 — a production image
+
+Use the multi-stage Dockerfile from the Docker lesson, then check it locally:
+
+```bash
+docker build -t cafe-api:local .
+docker run --rm -p 8000:8000 -e PORT=8000 --env-file .env.prod.local cafe-api:local
+curl -f localhost:8000/health
+```
+
+Requirements:
+
+- listens on `0.0.0.0:$PORT`;
+- `/health` returns 200 quickly and checks nothing slow (a separate `/ready` may check the database);
+- logs to stdout;
+- runs as a non-root user;
+- handles SIGTERM — finishes in-flight requests, then exits.
+
+## Step 2 — push to a registry from CI
+
+```yaml
+# .github/workflows/deploy.yml
+name: deploy
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write        # for keyless cloud login (OIDC)
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          push: true
+          tags: ghcr.io/route-cafe/cafe-api:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+```
+
+| Registry | Notes |
+|---|---|
+| GitHub Container Registry (ghcr.io) | free for public images, works with any platform |
+| AWS ECR | private, close to ECS; scan on push |
+| Google Artifact Registry | close to Cloud Run |
+| Docker Hub | public images; rate limits for pulls |
+
+## Step 3, option A — Google Cloud Run
+
+```bash
+gcloud run deploy cafe-api \
+  --image europe-west1-docker.pkg.dev/route-cafe/app/cafe-api:$SHA \
+  --region europe-west1 \
+  --port 8000 \
+  --cpu 1 --memory 512Mi \
+  --min-instances 0 --max-instances 10 \
+  --set-env-vars LOG_LEVEL=info \
+  --set-secrets DATABASE_URL=cafe-db-url:latest \
+  --allow-unauthenticated
+```
+
+Scales to zero, bills per request time, gives an HTTPS URL. Each deploy creates a revision; shift traffic between revisions for canaries or rollbacks.
+
+## Step 3, option B — AWS ECS on Fargate
+
+```json
+{
+  "family": "cafe-api",
+  "requiresCompatibilities": ["FARGATE"],
+  "networkMode": "awsvpc",
+  "cpu": "512",
+  "memory": "1024",
+  "executionRoleArn": "arn:aws:iam::123456789012:role/cafe-ecs-execution",
+  "taskRoleArn": "arn:aws:iam::123456789012:role/cafe-api-task",
+  "containerDefinitions": [
+    {
+      "name": "api",
+      "image": "123456789012.dkr.ecr.eu-central-1.amazonaws.com/cafe-api:SHA",
+      "portMappings": [{ "containerPort": 8000 }],
+      "secrets": [{ "name": "DATABASE_URL", "valueFrom": "arn:aws:secretsmanager:eu-central-1:123456789012:secret:cafe-db-url" }],
+      "healthCheck": { "command": ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"] },
+      "logConfiguration": { "logDriver": "awslogs", "options": { "awslogs-group": "/cafe/api", "awslogs-region": "eu-central-1", "awslogs-stream-prefix": "api" } }
+    }
+  ]
+}
+```
+
+A **service** keeps N tasks running across two availability zones behind an ALB. Deploy by registering a new task definition revision with the new image and updating the service.
+
+## Step 3, option C — Fly.io
+
+```toml
+# fly.toml
+app = "cafe-api"
+primary_region = "ams"
+
+[build]
+  image = "ghcr.io/route-cafe/cafe-api:latest"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "stop"
+  min_machines_running = 1
+
+[[http_service.checks]]
+  path = "/health"
+  interval = "10s"
+  timeout = "2s"
+
+[deploy]
+  release_command = "alembic upgrade head"
+  strategy = "rolling"
+```
+
+```bash
+fly secrets set DATABASE_URL=...
+fly deploy --image ghcr.io/route-cafe/cafe-api:$SHA
+```
+
+## Step 4 — health checks and rolling deploys
+
+| Check | Question | On failure |
+|---|---|---|
+| startup | has it finished booting? | wait longer before other checks |
+| readiness | can it take traffic now? | remove from the load balancer |
+| liveness | is it stuck? | restart the container |
+
+Rolling deploy: start a new container → passes readiness → receives traffic → an old one drains and stops → repeat. If new containers fail checks, the rollout stops and old ones keep serving.
+
+## Step 5 — migrations
+
+Run migrations once, before rollout, with the new image:
+
+- Cloud Run: a Cloud Run **job** (`gcloud run jobs execute migrate`).
+- ECS: a one-off task with command override.
+- Fly: `release_command`.
+
+Keep them backwards compatible (expand → migrate → contract) because old and new containers overlap.
+
+## Step 6 — scaling and rollback
+
+- Set min/max instances and a concurrency or CPU target.
+- Rollback = deploy the previous SHA tag (or shift traffic to the previous revision). Practise it once now.
+
+## Checklist
+
+- [ ] Image built in CI, tagged with the commit SHA, pushed to a registry
+- [ ] Service running at an HTTPS URL; `/health` returns 200
+- [ ] Secrets come from the platform's secret store, not the image
+- [ ] Migrations run as a separate step before rollout
+- [ ] A deliberate rollback to the previous version worked
+- [ ] Logs visible in the platform's log viewer
+
+## Stretch goals
+
+- Authenticate CI to the cloud with OIDC instead of long-lived keys.
+- Add a staging service deployed from pull requests, promoted to production by tag.
+- Add a canary: send 10% of traffic to the new revision before the rest.
+- Scan the image with Trivy in CI and fail on critical vulnerabilities.
+
+<Note>The core idea is the same on every platform: build once, deploy the identical artifact everywhere. If staging and production run the same image tag, "it worked in staging" actually means something.</Note>

@@ -1,17 +1,164 @@
 ---
 title: "Infrastructure as code"
-summary: "why click-ops does not scale"
-stub: true
-minutes: 8
-xp: 20
+summary: "Stop building servers by clicking: describe cloud resources in code with Terraform (or OpenTofu), understand providers, resources, variables and outputs, state and remote backends with locking, the init → plan → apply workflow, modules for reuse, separate environments, importing existing resources, drift, and running plans in CI with review."
+minutes: 15
+xp: 50
+takeaways:
+  - "Click-ops can't be reviewed, repeated or rolled back. Infrastructure as code keeps resources in version-controlled files, so staging and production are built the same way, changes go through pull requests, and you can rebuild everything from the repo."
+  - "Terraform uses providers (AWS, Google, Cloudflare, Vercel…) to manage resources declared in .tf files. It records what it created in state — keep state in a remote backend with locking and never edit it by hand or commit it."
+  - "Always run terraform plan and read it before apply: it shows exactly what will be created, changed or destroyed. Reuse patterns with modules, separate environments by directory or workspace, and run plan in CI on every pull request."
+quiz:
+  - q: "What does terraform plan show?"
+    options: ["The cloud bill", "The changes it would make, before making them", "A diagram of your app", "Only syntax errors"]
+    answer: 1
+  - q: "Why keep Terraform state in a remote backend with locking?"
+    options: ["It makes apply faster", "So the team shares one source of truth and two applies can't run at the same time", "State must be public", "Providers require it"]
+    answer: 1
+  - q: "The plan says 'must be replaced' for the production database. What should you do?"
+    options: ["Apply quickly before anyone notices", "Stop, find which change forces replacement, and change approach (or migrate data deliberately)", "Delete the state file", "Ignore it — replacement keeps the data"]
+    answer: 1
 cards:
   - q: "What does terraform plan show?"
     a: "The changes it would make, before making them."
+  - q: "What is drift?"
+    a: "Differences between the real infrastructure and the code, usually from manual console changes; plan reveals them."
 ---
-<Draft />
 
-## What you'll learn
+Setting up a bucket, a database and a container service by clicking through the console works once. Then someone asks for an identical staging environment, or what changed last Tuesday — and nobody knows. Infrastructure as code (IaC) fixes that.
 
-- why click-ops does not scale
-- Terraform basics: providers, resources, state
-- plan before apply
+<Analogy title="a written fit-out plan">
+
+Instead of telling builders "put an oven somewhere over there", you hand them a floor plan. Anyone can build an identical café from it, changes are marked up and approved before work starts, and the plan shows exactly what's in each room. Before every renovation the foreman walks you through what will be added, moved or torn out (plan) — and only then picks up a hammer (apply).
+
+</Analogy>
+
+## Why not click-ops
+
+| Clicking in the console | Code in git |
+|---|---|
+| no history of who changed what | every change is a commit |
+| staging and prod drift apart | both built from the same modules |
+| no review | pull requests, plan output in CI |
+| hard to rebuild after a disaster | `terraform apply` recreates it |
+
+Tools: **Terraform** / **OpenTofu** (open-source fork, same language), **Pulumi** and **AWS CDK** (real programming languages), **CloudFormation** (AWS only).
+
+## A first configuration
+
+```hcl
+# main.tf
+terraform {
+  required_version = ">= 1.9"
+  required_providers {
+    aws = { source = "hashicorp/aws", version = "~> 5.0" }
+  }
+  backend "s3" {
+    bucket       = "route-cafe-tfstate"
+    key          = "prod/terraform.tfstate"
+    region       = "eu-central-1"
+    use_lockfile = true
+  }
+}
+
+provider "aws" {
+  region = var.region
+  default_tags { tags = { project = "cafe", env = var.env } }
+}
+
+resource "aws_s3_bucket" "uploads" {
+  bucket = "route-cafe-uploads-${var.env}"
+}
+
+resource "aws_s3_bucket_public_access_block" "uploads" {
+  bucket                  = aws_s3_bucket.uploads.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+```
+
+```hcl
+# variables.tf
+variable "env"    { type = string }
+variable "region" {
+  type    = string
+  default = "eu-central-1"
+}
+
+# outputs.tf
+output "uploads_bucket" { value = aws_s3_bucket.uploads.bucket }
+```
+
+References like `aws_s3_bucket.uploads.id` create dependencies, so Terraform knows the order.
+
+## The workflow
+
+```bash
+terraform init                      # download providers, connect the backend
+terraform fmt && terraform validate
+terraform plan -var env=prod -out plan.tfplan
+terraform apply plan.tfplan         # applies exactly what you reviewed
+terraform output
+```
+
+Plan symbols: `+` create, `~` update in place, `-` destroy, `-/+` replace (destroy then create). Read every `-` and `-/+` carefully.
+
+## State
+
+Terraform keeps a state file mapping your code to real resource IDs.
+
+- Store it remotely (S3, GCS, Terraform Cloud) with locking.
+- It can contain secrets — restrict access, encrypt it, never commit it.
+- Don't edit it by hand; use `terraform state mv`, `import` blocks or `removed` blocks.
+
+## Modules and environments
+
+```hcl
+module "api" {
+  source        = "../../modules/container-service"
+  name          = "cafe-api"
+  image         = var.api_image
+  cpu           = 512
+  memory        = 1024
+  desired_count = 3
+}
+```
+
+```
+infra/
+  modules/
+    container-service/
+    postgres/
+  envs/
+    staging/   main.tf  terraform.tfvars
+    prod/      main.tf  terraform.tfvars
+```
+
+Each environment has its own state and variables but uses the same modules.
+
+## Importing and drift
+
+```hcl
+import {
+  to = aws_s3_bucket.legacy
+  id = "route-cafe-old-uploads"
+}
+```
+
+Bring click-built resources under management, then stop clicking. If someone changes a resource in the console, the next `plan` shows the drift — fix the code or revert the change.
+
+## Secrets
+
+Don't put passwords in `.tfvars` in git. Generate them (`random_password`) and store them in Secrets Manager, or read existing secrets with data sources; mark variables `sensitive = true`.
+
+## IaC in CI
+
+```
+pull request → terraform fmt -check, validate, plan → plan posted as a PR comment → review
+merge to main → apply the reviewed plan (with approval for prod)
+```
+
+Authenticate CI with OIDC roles, not stored keys. Tools like Atlantis or Terraform Cloud automate this.
+
+<Warning>`terraform destroy` and replacements are real. Protect critical resources with `lifecycle { prevent_destroy = true }`, enable deletion protection on databases, and never apply a plan you haven't read — one renamed resource can mean "delete the production database and create an empty one".</Warning>

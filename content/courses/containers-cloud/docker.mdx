@@ -1,17 +1,156 @@
 ---
-title: Docker
-summary: Image vs container
-stub: true
-minutes: 6
-xp: 20
+title: "Docker"
+summary: "Package the café API so it runs the same everywhere: images vs containers, writing a Dockerfile layer by layer, build caching, multi-stage builds for small images, .dockerignore, running containers with ports, environment variables and volumes, inspecting logs and shells, tagging, and the security basics of non-root users and slim base images."
+minutes: 15
+xp: 50
+takeaways:
+  - "An image is a read-only template built from a Dockerfile (base OS, runtime, dependencies, your code, the start command); a container is a running instance of it with its own filesystem, network and process. One image, many containers."
+  - "Order Dockerfile steps from least to most frequently changed — copy the lockfile and install dependencies before copying source — so rebuilds reuse cached layers. Multi-stage builds keep compilers and dev tools out of the final image."
+  - "docker run -p 8000:8000 --env-file .env image starts a container; -v mounts data that must outlive it. Use docker logs, docker exec -it … sh and docker ps to debug. Run as a non-root user, pin base image versions and never bake secrets into images."
+quiz:
+  - q: "Image vs container?"
+    options: ["Two names for the same thing", "The image is the template; a container is a running instance", "A container is a template; an image is running", "Images only exist on Docker Hub"]
+    answer: 1
+  - q: "Every code change reinstalls all dependencies during docker build. What's the usual fix?"
+    options: ["Use a bigger machine", "Copy the lockfile and install dependencies before COPY . . so that layer stays cached", "Delete the Dockerfile cache folder", "Install dependencies at container start"]
+    answer: 1
+  - q: "Where should DATABASE_URL come from for a container in production?"
+    options: ["An ENV line in the Dockerfile", "Environment variables provided at run time by the platform", "A .env file copied into the image", "A comment in the code"]
+    answer: 1
 cards:
-  - q: Image vs container?
-    a: The image is the template; a container is a running instance.
+  - q: "Image vs container?"
+    a: "The image is the template; a container is a running instance."
+  - q: "What does EXPOSE do in a Dockerfile?"
+    a: "Documents which port the app listens on; it doesn't publish it — docker run -p (or the platform) does."
 ---
-<Draft />
 
-## What you'll learn
+"It works on my machine" usually means different versions of Node, Python, system libraries or settings. Docker packages the app together with exactly what it needs, so your laptop, CI and the server run the same thing.
 
-- Image vs container
-- Dockerfile
-- docker compose for app + db
+<Analogy title="a meal kit">
+
+A Dockerfile is the recipe card; the image is the sealed meal kit made from it — every ingredient measured and packed. A container is a kit being cooked in some kitchen. Any kitchen with a stove (Docker) gets the same dish, and you can cook ten kits from the same recipe at once.
+
+</Analogy>
+
+## Images and containers
+
+```bash
+docker pull postgres:17                 # download an image
+docker images                           # list local images
+docker run -d --name db -e POSTGRES_PASSWORD=dev -p 5432:5432 postgres:17
+docker ps                               # running containers
+docker logs -f db                       # follow logs
+docker exec -it db psql -U postgres     # run a command inside
+docker stop db && docker rm db          # stop and remove
+```
+
+Containers are disposable: anything written inside disappears when the container is removed, unless it's on a volume.
+
+## A Dockerfile for the café API
+
+```dockerfile
+# syntax=docker/dockerfile:1
+FROM python:3.13-slim
+
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
+
+# 1. dependencies first — this layer is cached until requirements change
+COPY requirements.txt .
+RUN pip install -r requirements.txt
+
+# 2. then the source code — changes often
+COPY . .
+
+RUN useradd --create-home app
+USER app
+
+EXPOSE 8000
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+```
+
+```bash
+docker build -t cafe-api:dev .
+docker run --rm -p 8000:8000 --env-file .env cafe-api:dev
+```
+
+| Instruction | Does |
+|---|---|
+| `FROM` | base image to start from |
+| `WORKDIR` | working directory for later steps |
+| `COPY` | files from the build context into the image |
+| `RUN` | a command at build time (creates a layer) |
+| `ENV` | default environment variables |
+| `USER` | which user runs the app |
+| `EXPOSE` | documents the port |
+| `CMD` | the default command when a container starts |
+
+## Layers and caching
+
+Each instruction creates a layer. Docker reuses a layer if its instruction and inputs haven't changed — and rebuilds every layer after the first one that did. That's why dependencies go before `COPY . .`.
+
+```gitignore
+# .dockerignore — keep the build context small and secret-free
+.git
+.venv
+node_modules
+__pycache__
+.env
+*.log
+tests/fixtures/big/
+```
+
+## Multi-stage builds
+
+A Node API needs TypeScript and dev dependencies to build, but not to run:
+
+```dockerfile
+FROM node:22-alpine AS build
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY . .
+RUN npm run build && npm prune --omit=dev
+
+FROM node:22-alpine
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+USER node
+EXPOSE 3000
+CMD ["node", "dist/main.js"]
+```
+
+The final image contains only the runtime, production dependencies and compiled code — often a few times smaller.
+
+## Ports, env vars and volumes
+
+```bash
+docker run -d \
+  -p 8080:8000 \                       # host port 8080 → container port 8000
+  -e LOG_LEVEL=info \
+  --env-file .env \
+  -v cafe-uploads:/app/uploads \       # named volume survives container removal
+  --name cafe-api cafe-api:dev
+```
+
+Inside a container, `localhost` means the container itself — to reach a database in another container, use its name on a shared network (next lesson).
+
+## Tags
+
+```bash
+docker build -t cafe-api:1.4.0 -t cafe-api:latest .
+docker tag cafe-api:1.4.0 ghcr.io/route-cafe/cafe-api:1.4.0
+```
+
+Deploy specific tags (a version or the git commit SHA), not `latest` — you want to know exactly what's running and be able to roll back.
+
+## Security basics
+
+- Use slim or alpine base images and pin versions (`python:3.13-slim`, not `python`).
+- Run as a non-root user.
+- Never `COPY .env` or put secrets in `ENV`/`ARG` — anyone with the image can read its layers.
+- Rebuild regularly to pick up security patches; scan with `docker scout cves` or Trivy.
+
+<Warning>Deleting a secret in a later layer doesn't remove it — `RUN rm .env` leaves the file in the earlier layer, readable with `docker history` and image tools. Keep secrets out of the build context entirely with `.dockerignore`, and pass them at run time.</Warning>

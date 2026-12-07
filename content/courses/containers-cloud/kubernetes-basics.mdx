@@ -1,18 +1,183 @@
 ---
 title: "Kubernetes basics"
-summary: "What Kubernetes does and the few objects you need to deploy and scale a containerised app"
-stub: true
-minutes: 12
-xp: 20
+summary: "What Kubernetes does and the few objects you need to deploy and scale a containerised app: the control loop and desired state, Pods, Deployments and ReplicaSets, Services and Ingress, ConfigMaps and Secrets, resource requests and limits, health probes, rolling updates, horizontal autoscaling, kubectl essentials and managed clusters (EKS, GKE, AKS) — plus when you don't need it."
+minutes: 16
+xp: 50
+takeaways:
+  - "Kubernetes runs containers across a cluster of machines and constantly reconciles actual state with the desired state you declare in YAML. A Pod runs one or more containers; a Deployment keeps the desired number of identical Pods running and rolls out new versions."
+  - "A Service gives Pods a stable name and load-balances between them; an Ingress (or Gateway) routes external HTTP(S) by host and path. ConfigMaps hold settings, Secrets hold credentials, and both reach containers as environment variables or files."
+  - "Set resource requests/limits and readiness/liveness probes so scheduling, rolling updates and restarts work; a HorizontalPodAutoscaler adds Pods under load. Use a managed cluster (EKS, GKE, AKS) — and only adopt Kubernetes when simpler platforms really stop fitting."
+quiz:
+  - q: "Deployment vs Pod?"
+    options: ["They're the same object", "A Pod runs containers; a Deployment keeps the desired number of Pods running and rolls out updates", "A Deployment is a single container", "Pods manage Deployments"]
+    answer: 1
+  - q: "Pods get new IP addresses whenever they're recreated. How do other services reach the café API reliably?"
+    options: ["Hard-code Pod IPs", "Through a Service, which gives a stable DNS name and load-balances to matching Pods", "Through a ConfigMap", "By restarting all Pods"]
+    answer: 1
+  - q: "A Pod is running but still loading its cache and can't serve requests yet. Which probe keeps traffic away from it?"
+    options: ["Liveness probe", "Readiness probe", "A Secret", "The Ingress"]
+    answer: 1
 cards:
   - q: "Deployment vs Pod?"
     a: "A Pod runs containers; a Deployment keeps the desired number of Pods running and rolls out updates."
+  - q: "What does kubectl apply -f do?"
+    a: "Sends your YAML's desired state to the cluster; Kubernetes creates or updates objects to match it."
 ---
-<Draft />
 
-## What you'll learn
+Docker runs containers on one machine. Kubernetes (K8s) runs them across many machines: it decides where each container goes, restarts the ones that die, connects them, and rolls out new versions — all from YAML that describes what you want.
 
-- pods, deployments, services, ingress
-- ConfigMaps and Secrets
-- scaling, rolling updates and health probes
-- kubectl basics; managed clusters (EKS, GKE)
+<Analogy title="the head chef with a seating plan">
+
+You give the head chef a plan: "three cooks on the grill station at all times, using today's recipe." The chef keeps checking reality against the plan. A cook goes home sick — another is brought in. You publish a new recipe — cooks are swapped one by one. You never tell the chef *how* to do it, only *what* the kitchen should look like (desired state).
+
+</Analogy>
+
+## The core objects
+
+| Object | Purpose |
+|---|---|
+| Pod | one or more containers sharing a network address; the smallest unit |
+| Deployment | keeps N replicas of a Pod template running; rolling updates |
+| Service | stable name and load balancing to Pods with matching labels |
+| Ingress / Gateway | external HTTP(S) routing by host and path |
+| ConfigMap / Secret | configuration and credentials |
+| Namespace | a folder for objects (`cafe-staging`, `cafe-prod`) |
+| Job / CronJob | run-to-completion and scheduled tasks |
+
+## A Deployment
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cafe-api
+  labels: { app: cafe-api }
+spec:
+  replicas: 3
+  selector:
+    matchLabels: { app: cafe-api }
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  template:
+    metadata:
+      labels: { app: cafe-api }
+    spec:
+      containers:
+        - name: api
+          image: ghcr.io/route-cafe/cafe-api:3f9c2ab
+          ports: [{ containerPort: 8000 }]
+          envFrom:
+            - configMapRef: { name: cafe-config }
+            - secretRef: { name: cafe-secrets }
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { memory: 512Mi }
+          readinessProbe:
+            httpGet: { path: /ready, port: 8000 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: 8000 }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+```
+
+- **requests**: what the scheduler reserves on a node; **limits**: the ceiling (exceeding memory kills the container).
+- `250m` CPU means a quarter of a core.
+
+## Service and Ingress
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: cafe-api
+spec:
+  selector: { app: cafe-api }
+  ports: [{ port: 80, targetPort: 8000 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: cafe
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  tls: [{ hosts: [api.cafe.example], secretName: cafe-tls }]
+  rules:
+    - host: api.cafe.example
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: cafe-api, port: { number: 80 } } }
+```
+
+Inside the cluster, other Pods call `http://cafe-api` (or `cafe-api.cafe-prod.svc.cluster.local`).
+
+## Config and secrets
+
+```bash
+kubectl create configmap cafe-config --from-literal=LOG_LEVEL=info
+kubectl create secret generic cafe-secrets --from-literal=DATABASE_URL='postgresql://…'
+```
+
+Secrets are only base64-encoded by default — restrict who can read them and consider External Secrets or Sealed Secrets to sync from a real secret manager.
+
+## kubectl essentials
+
+```bash
+kubectl apply -f k8s/                     # create/update everything in the folder
+kubectl get pods -n cafe-prod             # list
+kubectl describe pod cafe-api-7d9f-x2k   # events: why it won't start
+kubectl logs -f deploy/cafe-api           # logs
+kubectl exec -it deploy/cafe-api -- sh    # shell
+kubectl rollout status deploy/cafe-api    # watch a rollout
+kubectl rollout undo deploy/cafe-api      # roll back
+kubectl scale deploy/cafe-api --replicas=5
+kubectl port-forward svc/cafe-api 8000:80 # reach a service from your laptop
+```
+
+Common Pod states: `Pending` (no node has room — check requests), `CrashLoopBackOff` (the app keeps exiting — check logs), `ImagePullBackOff` (wrong image name or registry access).
+
+## Autoscaling
+
+```yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: cafe-api }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: cafe-api }
+  minReplicas: 3
+  maxReplicas: 20
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+```
+
+The cluster autoscaler (or GKE Autopilot, EKS Auto Mode, Karpenter) adds nodes when Pods don't fit.
+
+## Packaging and GitOps
+
+- **Helm** charts and **Kustomize** overlays template YAML for staging and production.
+- **Argo CD** or **Flux** watch a git repo and apply it to the cluster — git is the source of truth.
+
+## Managed clusters
+
+| Provider | Service |
+|---|---|
+| AWS | EKS |
+| Google Cloud | GKE (Autopilot manages nodes for you) |
+| Azure | AKS |
+| Local | kind, minikube, k3d, Docker Desktop |
+
+Don't run your own control plane in production.
+
+## Do you need it?
+
+| Kubernetes makes sense | Simpler is better |
+|---|---|
+| many services and teams | one API, a worker and a database |
+| platform team to own it | a small team shipping product |
+| custom networking, multi-cloud, on-prem | Cloud Run, ECS, Render or Fly cover it |
+
+<Warning>Kubernetes adds real operational work: upgrades every few months, networking, RBAC, monitoring, cost tuning. Many products never need it. Start on a managed container platform and move only when you have concrete problems it solves — and people to run it.</Warning>

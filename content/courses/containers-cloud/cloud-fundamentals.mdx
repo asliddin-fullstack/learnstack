@@ -1,17 +1,109 @@
 ---
 title: "Cloud fundamentals"
-summary: "compute, storage and networking"
-stub: true
-minutes: 8
-xp: 20
+summary: "Learn the building blocks every cloud provider shares: compute (VMs, containers, functions), storage (object, block, file), networking (VPCs, subnets, security groups, load balancers), managed services, regions and availability zones, the shared responsibility model, and identity and access management with users, roles and least privilege."
+minutes: 14
+xp: 45
+takeaways:
+  - "Every cloud offers the same three building blocks under different names: compute (virtual machines, containers, functions), storage (object storage for files, block disks for VMs, managed databases) and networking (private networks, firewalls, load balancers, DNS). Managed services trade control for less work."
+  - "A region is a geographic location; it contains several availability zones — separate data centres with their own power and network. Run important services across two or more zones so one failing doesn't take you down, and keep data in a region that fits latency and legal needs."
+  - "IAM decides who can do what: people get individual accounts with MFA, services get roles with temporary credentials, and every policy grants only the permissions needed (least privilege). The provider secures the hardware; you secure your configuration, data and access."
+quiz:
+  - q: "What is least privilege?"
+    options: ["Give everyone admin so nothing breaks", "Give each user or service only the permissions it needs", "Use the cheapest instance type", "Disable logging"]
+    answer: 1
+  - q: "Why spread the café API across two availability zones?"
+    options: ["It's required by law", "If one data centre fails, the other keeps serving", "It halves the price", "To make DNS faster"]
+    answer: 1
+  - q: "Under the shared responsibility model, who must fix a storage bucket left publicly readable?"
+    options: ["The cloud provider", "You — configuration and access are the customer's responsibility", "Nobody, buckets are always private", "The domain registrar"]
+    answer: 1
 cards:
   - q: "What is least privilege?"
     a: "Give each user or service only the permissions it needs."
+  - q: "Region vs availability zone?"
+    a: "A region is a geographic area (eu-central-1); availability zones are isolated data centres inside it (eu-central-1a, 1b, 1c)."
 ---
-<Draft />
 
-## What you'll learn
+Platforms like Vercel and Render hide the cloud underneath. When you outgrow them — or join a company on AWS, Google Cloud or Azure — you meet the raw pieces. They're the same few ideas everywhere.
 
-- compute, storage and networking
-- regions and availability zones
-- IAM: users, roles, least privilege
+<Analogy title="renting in a business park">
+
+The cloud is a business park. You can rent an empty unit and fit it out yourself (a virtual machine), take a fully equipped kitchen by the hour (managed services), or use the shared storage warehouse (object storage). The park has several sites across the city (availability zones) in case one floods. And security at the gate checks each person's badge — the cleaner's badge opens the cupboard, not the safe (least privilege).
+
+</Analogy>
+
+## Compute
+
+| Option | You manage | Examples |
+|---|---|---|
+| Virtual machines | OS, patches, runtime, app | AWS EC2, Google Compute Engine, Azure VMs |
+| Managed containers | the image | AWS ECS/Fargate, Google Cloud Run, Azure Container Apps |
+| Kubernetes | cluster config, workloads | EKS, GKE, AKS |
+| Functions | just code | AWS Lambda, Cloud Functions, Azure Functions |
+
+Moving down the table, you manage less and give up some control.
+
+## Storage
+
+| Type | What it is | Use for |
+|---|---|---|
+| Object storage | files in buckets via HTTP | uploads, images, backups, static sites (S3, GCS, Blob) |
+| Block storage | a virtual disk attached to one VM | the VM's filesystem, self-managed databases (EBS) |
+| File storage | a shared network drive | several servers reading the same files (EFS) |
+| Managed databases | database as a service | Postgres, MySQL, Redis (RDS, Cloud SQL) |
+
+Containers and serverless functions have temporary disks — anything users upload goes to object storage.
+
+## Networking
+
+```
+internet
+   │
+load balancer (public subnet)
+   │
+app servers (private subnet) ──► database (private subnet, no public IP)
+   │
+NAT gateway → outbound internet for updates and APIs
+```
+
+- **VPC**: your private network in the cloud.
+- **Subnets**: public ones reach the internet; private ones don't.
+- **Security groups / firewall rules**: allow only the ports you need (443 to the load balancer, 5432 from the app to the database).
+- **Load balancer**: spreads traffic over healthy instances and terminates HTTPS.
+
+## Regions and availability zones
+
+- **Region**: `eu-central-1` (Frankfurt), `us-east-1` (Virginia) — choose near your users and where data is allowed to live.
+- **Availability zone**: isolated data centres within a region, connected by fast links.
+- Run at least two instances in different zones behind a load balancer; managed databases offer multi-AZ standby.
+
+## Shared responsibility
+
+| Provider secures | You secure |
+|---|---|
+| buildings, hardware, hypervisor | OS patches on your VMs |
+| the managed service itself | who can access it (IAM, network rules) |
+| physical network | your data, encryption settings, backups |
+
+Most cloud breaches are configuration mistakes: public buckets, leaked keys, open database ports.
+
+## IAM: identity and access
+
+- **Users** for people — individual accounts, MFA required, no shared logins.
+- **Roles** for services — the API server assumes a role and gets short-lived credentials automatically, so no keys in code.
+- **Policies** list allowed actions on resources:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": ["s3:GetObject", "s3:PutObject"],
+  "Resource": "arn:aws:s3:::cafe-uploads/*"
+}
+```
+
+The café API can read and write uploads — and nothing else. Not `s3:*`, not `*`.
+
+- Protect the root account: MFA, no access keys, use it almost never.
+- Prefer SSO/identity center for teams.
+
+<Warning>Never commit cloud access keys. Bots scan GitHub for them within minutes and start expensive crypto-mining instances on your bill. Use roles for services, short-lived credentials for people, and rotate any key that might have leaked immediately.</Warning>

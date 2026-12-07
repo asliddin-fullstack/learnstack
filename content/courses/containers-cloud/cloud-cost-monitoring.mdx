@@ -1,17 +1,130 @@
 ---
-title: "Cloud cost & monitoring"
-summary: "billing alerts and budgets"
-stub: true
-minutes: 8
-xp: 20
+title: "Cloud costs & monitoring"
+summary: "Keep the cloud affordable and observable: billing alerts and budgets from day one, reading the bill and cost explorer, tagging for cost allocation, the usual surprise costs (NAT gateways, data transfer, idle resources, logs), right-sizing, autoscaling and scheduling, commitments and spot capacity, plus metrics, logs, dashboards and alarms with CloudWatch-style tools."
+minutes: 14
+xp: 45
+takeaways:
+  - "Set a budget with alerts (at 50%, 80% and 100%, plus forecasted overspend) before creating anything else. Tag every resource with project, environment and owner so the bill shows who spends what."
+  - "Surprise costs are usually idle or forgotten resources, NAT gateways, data transfer out, oversized instances and log ingestion. Right-size from real metrics, scale down at night, delete what nobody owns, and use savings plans or spot capacity for steady or interruptible work."
+  - "Monitor the four golden signals — latency, traffic, errors, saturation — with metrics, structured logs and dashboards. Alarm on symptoms users feel (error rate, slow responses, queue backlog), route alerts to someone, and set log retention so storage doesn't grow forever."
+quiz:
+  - q: "First thing to set up on a new cloud account?"
+    options: ["A Kubernetes cluster", "A billing alert/budget", "A custom domain", "A data warehouse"]
+    answer: 1
+  - q: "The café's bill doubled but traffic didn't. Where do you look first?"
+    options: ["Ignore it, it'll go down", "Cost explorer grouped by service and tag, to find which resource grew", "Rewrite the app in another language", "Change the domain"]
+    answer: 1
+  - q: "Which alert is most useful at 3 a.m.?"
+    options: ["CPU at 61% on one instance", "5xx error rate above 2% for 5 minutes on the order API", "A new log line was written", "Disk usage changed"]
+    answer: 1
 cards:
   - q: "First thing to set up on a new cloud account?"
     a: "A billing alert/budget."
+  - q: "What are the four golden signals?"
+    a: "Latency, traffic, errors and saturation — the core health metrics for any service."
 ---
-<Draft />
 
-## What you'll learn
+The cloud bills by the second for everything you leave running, and it fails in ways you only see if you're watching. Cost control and monitoring are two sides of the same habit: know what's running and how it's doing.
 
-- billing alerts and budgets
-- metrics, logs and alarms
-- right-sizing and shutting idle resources
+<Analogy title="the café's utility meters">
+
+A café owner who never reads the electricity meter finds out about the broken fridge running all night when the bill arrives. Smart owners set a limit with the supplier that texts them at 80% (budget alert), label each appliance's socket (tags), switch off the ovens after closing (scheduling) — and keep a thermometer on the fridge that beeps when it gets warm (alarms).
+
+</Analogy>
+
+## Budgets and alerts first
+
+```bash
+aws budgets create-budget --account-id 123456789012 \
+  --budget '{"BudgetName":"cafe-monthly","BudgetLimit":{"Amount":"100","Unit":"USD"},"TimeUnit":"MONTHLY","BudgetType":"COST"}' \
+  --notifications-with-subscribers file://budget-alerts.json
+```
+
+- Alerts at 50%, 80%, 100% of actual spend and when the **forecast** exceeds the budget.
+- Enable cost anomaly detection — it flags unusual daily spikes.
+- Google Cloud and Azure have the same: budgets with email/Pub/Sub alerts.
+
+## Reading the bill
+
+Use the cost explorer grouped by **service**, then by **tag** or **resource**. Tag everything:
+
+| Tag | Example |
+|---|---|
+| `project` | `cafe` |
+| `env` | `prod`, `staging` |
+| `owner` | `team-orders` |
+
+Activate tags as cost-allocation tags so they appear in billing reports. Untagged resources are the first suspects.
+
+## The usual surprises
+
+| Surprise | Why | Fix |
+|---|---|---|
+| NAT gateway | hourly charge plus per-GB processing | VPC endpoints for S3/ECR, fewer NATs in dev |
+| Data transfer out | traffic leaving the cloud or crossing regions | CDN caching, keep services in one region |
+| Idle resources | forgotten instances, unattached disks, old snapshots, idle load balancers | ownership tags, regular clean-ups |
+| Oversized instances | chosen "to be safe" | right-size from metrics |
+| Logs | ingestion and retention per GB | log levels, sampling, retention limits |
+| Elastic IPs, public IPv4 | charged per hour | release what you don't use |
+
+## Spending less
+
+- **Right-size**: if CPU averages 8% and memory 30%, step down a size.
+- **Autoscale**: run 2 instances at night and 10 at lunch, not 10 all day.
+- **Schedule non-production**: stop staging outside working hours.
+- **Serverless/scale-to-zero** for spiky or low traffic.
+- **Commitments**: savings plans or reserved instances for steady baseline usage (often 30–60% cheaper).
+- **Spot/preemptible** capacity for interruptible work (batch jobs, CI runners) at large discounts.
+- **Storage classes and lifecycle rules** for old objects and backups.
+
+## Monitoring: what to watch
+
+The four golden signals for every service:
+
+| Signal | Example metric |
+|---|---|
+| Latency | p50/p95/p99 response time |
+| Traffic | requests per second |
+| Errors | 5xx rate, failed jobs |
+| Saturation | CPU, memory, connections, queue depth |
+
+## Metrics, logs and dashboards
+
+- **Metrics**: numbers over time — cheap to store and graph.
+- **Logs**: structured JSON events with request IDs, searchable in CloudWatch Logs Insights, Cloud Logging, Datadog or Grafana Loki.
+- **Dashboards**: one page per service with the golden signals, deploy markers and database health.
+
+```
+fields @timestamp, status, path, duration_ms
+| filter status >= 500
+| stats count() by path
+| sort count() desc
+```
+
+## Alarms that help
+
+```hcl
+resource "aws_cloudwatch_metric_alarm" "api_5xx" {
+  alarm_name          = "cafe-api-5xx"
+  namespace           = "AWS/ApplicationELB"
+  metric_name         = "HTTPCode_Target_5XX_Count"
+  statistic           = "Sum"
+  period              = 60
+  evaluation_periods  = 5
+  threshold           = 20
+  comparison_operator = "GreaterThanThreshold"
+  dimensions          = { LoadBalancer = aws_lb.api.arn_suffix }
+  alarm_actions       = [aws_sns_topic.oncall.arn]
+}
+```
+
+- Alarm on **symptoms** users feel (errors, latency, backlog), not every CPU wobble.
+- Require a few consecutive periods to avoid flapping.
+- Every alarm goes to a person or channel and links to a runbook: what to check, how to roll back.
+- Add uptime checks from outside (a synthetic probe hitting `/health`).
+
+## Log retention
+
+Default "never expire" means paying for logs forever. Set retention per log group (for example 14 days for debug logs, longer for audit logs) and export anything you must keep to cheaper storage.
+
+<Note>Review costs and alerts on a schedule — a 15-minute look every month at the bill grouped by service and tag catches most waste long before it becomes painful.</Note>

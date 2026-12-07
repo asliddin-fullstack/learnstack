@@ -1,17 +1,150 @@
 ---
 title: "Docker Compose"
-summary: "several containers in one file"
-stub: true
-minutes: 8
-xp: 20
+summary: "Run the whole café stack locally with one command: a compose.yaml with the API, Postgres, Redis and a worker, service names as hostnames on a shared network, named volumes for data, env files, health checks and depends_on, bind mounts for live reload, profiles for optional services, and everyday compose commands."
+minutes: 14
+xp: 45
+takeaways:
+  - "compose.yaml declares services (containers), networks and volumes; docker compose up -d starts them all, wired together. Each service is reachable by its name — the API connects to postgres://…@db:5432, not localhost."
+  - "Named volumes keep database data between restarts; bind mounts map your source folder into the container for live reload in development. env_file and environment set configuration; healthcheck plus depends_on with condition: service_healthy starts things in the right order."
+  - "Use docker compose logs -f, exec, ps, down and down -v (which also deletes volumes) day to day. Compose is ideal for local development, tests and small single-server deployments; larger production setups use managed platforms or Kubernetes."
+quiz:
+  - q: "What does docker compose up start?"
+    options: ["Only the first service", "Every service defined in compose.yaml, wired together", "A Kubernetes cluster", "Only databases"]
+    answer: 1
+  - q: "Inside the api container, which host reaches the Postgres service named db?"
+    options: ["localhost", "db", "127.0.0.1", "postgres.local"]
+    answer: 1
+  - q: "You ran docker compose down -v. What happened to the database data in the named volume?"
+    options: ["Nothing", "It was deleted along with the volume", "It moved to the cloud", "It was backed up automatically"]
+    answer: 1
 cards:
   - q: "What does docker compose up start?"
     a: "Every service defined in compose.yaml, wired together."
+  - q: "Named volume vs bind mount?"
+    a: "A named volume is storage managed by Docker (database data); a bind mount maps a host folder into the container (your source code for live reload)."
 ---
-<Draft />
 
-## What you'll learn
+The café API needs Postgres, Redis and a background worker. Starting each with long `docker run` commands gets old fast. Compose describes the whole stack in one file.
 
-- several containers in one file
-- app + database + cache locally
-- volumes, networks and env files
+<Analogy title="opening the café in the morning">
+
+One person turning on the coffee machine, the fridge, the till and the music separately, in the right order, every morning — that's a list of `docker run` commands. Compose is the master switch by the door that powers everything up in order, with the fridge checked before the kitchen opens.
+
+</Analogy>
+
+## compose.yaml
+
+```yaml
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://cafe:cafe@db:5432/cafe
+      REDIS_URL: redis://cache:6379/0
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_started
+    volumes:
+      - ./app:/app/app            # bind mount for live reload in development
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  worker:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://cafe:cafe@db:5432/cafe
+      REDIS_URL: redis://cache:6379/0
+    depends_on: [db, cache]
+    command: python -m app.worker
+
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: cafe
+      POSTGRES_PASSWORD: cafe
+      POSTGRES_DB: cafe
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"               # optional: connect from tools on your laptop
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cafe"]
+      interval: 5s
+      retries: 10
+
+  cache:
+    image: redis:7-alpine
+
+  mailpit:
+    image: axllent/mailpit
+    ports: ["8025:8025"]          # catch outgoing email in a web UI
+    profiles: ["mail"]
+
+volumes:
+  db-data:
+```
+
+## Networking
+
+Compose creates a network for the project; each service gets a DNS name equal to its service name. From `api`, the database is `db:5432` and Redis is `cache:6379`. `localhost` inside `api` is `api` itself.
+
+`ports` only matters for reaching a service from your host machine — services talk to each other without it.
+
+## Everyday commands
+
+```bash
+docker compose up -d                 # build if needed, start everything in the background
+docker compose up -d --build api     # rebuild and restart one service
+docker compose ps                    # status
+docker compose logs -f api worker    # follow logs
+docker compose exec db psql -U cafe  # shell into a service
+docker compose run --rm api alembic upgrade head   # one-off command
+docker compose --profile mail up -d  # include optional services
+docker compose down                  # stop and remove containers (keeps volumes)
+docker compose down -v               # …and delete volumes (database data!)
+```
+
+## Configuration
+
+- `env_file: .env` loads variables from a git-ignored file; commit a `.env.example` with placeholders.
+- `environment:` sets or overrides variables per service.
+- Compose also reads a `.env` next to `compose.yaml` to fill `${VARIABLES}` in the file itself.
+
+## Overrides per environment
+
+```yaml
+# compose.override.yaml — applied automatically in development
+services:
+  api:
+    volumes: ["./app:/app/app"]
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+```
+
+```bash
+docker compose -f compose.yaml -f compose.prod.yaml up -d   # explicit production set
+```
+
+Keep the base file production-like and put dev conveniences (bind mounts, reload, exposed DB port) in the override.
+
+## Tests and CI
+
+```bash
+docker compose -f compose.yaml -f compose.test.yaml run --rm api pytest
+```
+
+Many CI systems run the same compose file, so tests use the same Postgres version as production.
+
+## Where Compose fits
+
+| Good fit | Use something else |
+|---|---|
+| local development and onboarding ("clone, compose up") | multi-server high availability |
+| integration tests | autoscaling, rolling deploys across machines |
+| a small app on one VPS | managed platforms (Render, Cloud Run) or Kubernetes |
+
+<Warning>`docker compose down -v` deletes named volumes — your local database included. That's handy for a clean slate, but never run it on a server that holds real data, and never rely on a container's volume as your only copy of production data.</Warning>

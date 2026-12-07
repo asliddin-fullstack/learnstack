@@ -1,18 +1,138 @@
 ---
 title: "AWS core services"
-summary: "EC2 virtual machines"
-stub: true
-minutes: 8
-xp: 20
+summary: "Tour the handful of AWS services most apps use: EC2 virtual machines and instance types, S3 buckets for files with presigned URLs, RDS managed databases, Lambda functions and API Gateway, plus the supporting cast — IAM, VPC, CloudFront, Route 53, SQS, Secrets Manager and CloudWatch — and how they fit together for the café."
+minutes: 15
+xp: 50
+takeaways:
+  - "EC2 rents virtual machines by instance type (vCPU and memory), billed per second; you manage the OS. S3 stores objects in buckets — virtually unlimited, durable and cheap — and serves private files through short-lived presigned URLs."
+  - "RDS runs Postgres or MySQL with automated backups, patching and Multi-AZ failover; keep it in private subnets. Lambda runs functions on events (HTTP via API Gateway or function URLs, S3 uploads, SQS messages, schedules) with per-request billing and time limits."
+  - "Around them: IAM roles grant permissions, VPC isolates the network, CloudFront caches at the edge, Route 53 handles DNS, SQS queues work, Secrets Manager stores credentials and CloudWatch collects logs, metrics and alarms. Use the console to explore, the CLI and infrastructure as code to build."
+quiz:
+  - q: "Where do you store user-uploaded files on AWS?"
+    options: ["On the EC2 instance's disk", "S3 (object storage)", "In RDS as huge text columns", "In Lambda environment variables"]
+    answer: 1
+  - q: "A browser must upload a 20 MB photo directly to a private S3 bucket. What does the API give it?"
+    options: ["The AWS root access keys", "A presigned URL valid for a few minutes", "Public write access to the bucket", "The database password"]
+    answer: 1
+  - q: "Which service fits a resize-image job that runs every time a file lands in S3?"
+    options: ["A permanently running EC2 instance", "A Lambda function triggered by the S3 event", "Route 53", "CloudFront"]
+    answer: 1
 cards:
   - q: "Where do you store user-uploaded files on AWS?"
     a: "S3 (object storage)."
+  - q: "What is a presigned URL?"
+    a: "A time-limited URL signed with your credentials that lets someone GET or PUT one specific S3 object without AWS access of their own."
 ---
-<Draft />
 
-## What you'll learn
+AWS has over two hundred services, but a typical web app touches about ten. Learn these and the rest are variations.
 
-- EC2 virtual machines
-- S3 object storage
-- RDS managed databases
-- Lambda functions
+<Analogy title="a café supply catalogue">
+
+AWS is a giant supplier's catalogue. You don't read all of it. You order ovens (EC2), a cold store (RDS), shelving for boxes (S3), a temp worker who appears when a delivery arrives (Lambda), a doorman with a guest list (IAM) and a noticeboard of what's happening (CloudWatch). The other pages are speciality equipment you'll look up when you need it.
+
+</Analogy>
+
+## EC2: virtual machines
+
+```bash
+aws ec2 run-instances \
+  --image-id ami-0abcdef1234567890 \     # an Ubuntu or Amazon Linux image
+  --instance-type t4g.small \            # 2 vCPU, 2 GiB, ARM (Graviton)
+  --key-name cafe-admin \
+  --security-group-ids sg-0123 \
+  --subnet-id subnet-0456
+```
+
+| Family | For |
+|---|---|
+| `t4g`, `t3` | burstable — small web apps, dev |
+| `m7g`, `m7i` | general purpose |
+| `c7g` | CPU-heavy (encoding, compute) |
+| `r7g` | memory-heavy (caches, in-memory data) |
+
+You patch the OS, install Docker, set up logs. Auto Scaling Groups replace failed instances and add more under load. Today many teams skip raw EC2 for containers (ECS/Fargate) or managed platforms.
+
+## S3: object storage
+
+```bash
+aws s3 mb s3://route-cafe-uploads
+aws s3 cp menu.pdf s3://route-cafe-uploads/menus/menu.pdf
+aws s3 ls s3://route-cafe-uploads/menus/
+```
+
+```python
+import boto3
+s3 = boto3.client("s3")
+
+# let the browser upload directly, without passing the file through the API
+url = s3.generate_presigned_url(
+    "put_object",
+    Params={"Bucket": "route-cafe-uploads", "Key": f"photos/{photo_id}.jpg", "ContentType": "image/jpeg"},
+    ExpiresIn=300,
+)
+```
+
+- Keep **Block Public Access** on; serve public assets through CloudFront.
+- Turn on versioning for important buckets and lifecycle rules to move old files to cheaper storage classes.
+
+## RDS: managed databases
+
+- Engines: PostgreSQL, MySQL, MariaDB; Aurora is AWS's compatible high-performance variant.
+- Automated backups with point-in-time recovery, minor version patching, read replicas.
+- **Multi-AZ**: a standby in another zone takes over automatically.
+- Put it in private subnets; allow port 5432 only from the app's security group. Use RDS Proxy for many connections (Lambda).
+
+## Lambda: functions
+
+```python
+# handler.py
+import json
+
+def handler(event, context):
+    order = json.loads(event["body"])
+    # … save the order …
+    return {"statusCode": 201, "body": json.dumps({"id": "o-42"})}
+```
+
+| Trigger | Example |
+|---|---|
+| API Gateway / function URL | HTTP API |
+| S3 event | create thumbnails when a photo is uploaded |
+| SQS | process queued orders |
+| EventBridge schedule | nightly report at 02:00 |
+
+Billed per request and per millisecond; up to 15 minutes per run; cold starts on first calls.
+
+## The supporting cast
+
+| Service | Role |
+|---|---|
+| IAM | users, roles and policies |
+| VPC | private network, subnets, security groups |
+| ALB | application load balancer for HTTP(S) |
+| CloudFront | CDN in front of S3 or your API |
+| Route 53 | DNS and domain registration |
+| ACM | free TLS certificates for ALB and CloudFront |
+| SQS / SNS | queues / pub-sub notifications |
+| Secrets Manager / SSM Parameter Store | secrets and configuration |
+| CloudWatch | logs, metrics, alarms, dashboards |
+| ECR | private container registry |
+
+## The café on AWS
+
+```
+Route 53 → CloudFront ─► S3 (Next.js static export, menu images)
+                     └─► ALB → ECS Fargate tasks (API, 2 AZs) → RDS Postgres (Multi-AZ)
+                                     │
+                                     └─► SQS → Lambda (receipts, thumbnails)
+Secrets Manager for credentials · CloudWatch for logs and alarms
+```
+
+## Working with AWS
+
+- **Console** to explore and read; avoid building production by clicking.
+- **CLI** (`aws configure sso`) for scripts and quick checks.
+- **Infrastructure as code** (Terraform, CDK) for anything you keep — covered later.
+- Tag every resource (`project=cafe`, `env=prod`) so costs and ownership are traceable.
+
+<Warning>Turn on billing alerts before you launch anything (cost lesson). A forgotten large instance, NAT gateway or unbounded Lambda loop can cost hundreds of dollars before you notice, and free-tier limits are easy to exceed.</Warning>
