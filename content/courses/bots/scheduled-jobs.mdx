@@ -1,17 +1,129 @@
 ---
 title: "Scheduled jobs"
-summary: "cron syntax"
-stub: true
-minutes: 8
-xp: 20
+summary: "Bots and backends do work on a timer: morning reminders, daily reports, clearing stale carts, retrying failed payments. Read and write cron expressions, run jobs with node-cron, BullMQ repeatable jobs or a platform cron, handle time zones, stop overlapping runs, and broadcast to many users without hitting Telegram's rate limits."
+minutes: 14
+xp: 45
+takeaways:
+  - "Cron has five fields — minute, hour, day of month, month, day of week. '0 9 * * 1-5' is 09:00 on weekdays, '*/15 * * * *' every 15 minutes. Always say which time zone a schedule uses; servers usually run in UTC."
+  - "In-process timers (node-cron) are simple but run once per instance and die with the process. For reliability use a queue's repeatable jobs (BullMQ) or a platform cron (Render Cron Job, GitHub Actions, pg_cron) that runs exactly one job per tick."
+  - "Jobs must be idempotent and guarded against overlap. Broadcasts go through a queue at about 25 messages a second, retry on 429 after retry_after, and mark users who blocked the bot (403) as inactive."
+quiz:
+  - q: "What does the cron expression '30 8 * * 1' mean?"
+    options: ["Every 30 minutes on day 8", "08:30 every Monday", "08:30 on the 1st of every month", "Every Monday at 30 past every hour"]
+    answer: 1
+  - q: "You scale the bot to three instances, each with node-cron sending the 9:00 reminder. What happens?"
+    options: ["Each user gets the reminder three times", "Instances coordinate automatically", "Only the first instance runs it", "Cron refuses to start"]
+    answer: 0
+  - q: "Sending a promo to 50,000 users in a tight loop fails halfway with 429 errors. The fix?"
+    options: ["Retry the whole loop immediately", "Queue messages and send at ~25/s, honoring retry_after on 429", "Use more bot tokens", "Send one huge message to a group"]
+    answer: 1
 cards:
-  - q: "What does the cron \"0 9 * * *\" mean?"
-    a: "Every day at 09:00."
+  - q: "Cron field order?"
+    a: "minute hour day-of-month month day-of-week — e.g. '0 18 * * 5' = Fridays at 18:00."
+  - q: "How do you stop a job from overlapping with its previous run?"
+    a: "Take a lock (Redis SET key NX EX, or a Postgres advisory lock) at the start and skip the run if the lock is held."
 ---
-<Draft />
 
-## What you'll learn
+Not everything happens because a user typed something. "Your usual latte?" at 8:30, a sales summary for the owner at 21:00, carts cleared after a day — these run on a schedule.
 
-- cron syntax
-- reminders and daily digests
-- cron jobs on Render
+<Analogy title="the café's opening checklist">
+
+Every morning at 7:00 someone unlocks the door, switches on the machine and writes the specials on the board. It doesn't matter who's on shift — but it must happen once, at the right local time, and if the 7:00 person is late the 7:30 person shouldn't do it all again on top. Scheduled jobs need the same three things: a clear time, exactly-once, and no overlap.
+
+</Analogy>
+
+## Cron syntax
+
+```
+┌──────── minute (0–59)
+│ ┌────── hour (0–23)
+│ │ ┌──── day of month (1–31)
+│ │ │ ┌── month (1–12)
+│ │ │ │ ┌ day of week (0–6, Sunday = 0)
+* * * * *
+```
+
+| Expression | Meaning |
+|---|---|
+| `0 9 * * *` | every day at 09:00 |
+| `30 8 * * 1-5` | 08:30, Monday–Friday |
+| `*/15 * * * *` | every 15 minutes |
+| `0 21 * * 0` | Sundays at 21:00 |
+| `0 0 1 * *` | midnight on the 1st of each month |
+
+Test expressions on crontab.guru before shipping.
+
+## In-process: node-cron
+
+```ts
+import cron from 'node-cron';
+
+cron.schedule(
+  '30 8 * * 1-5',
+  () => sendMorningNudges().catch((e) => console.error('nudge job failed', e)),
+  { timezone: 'Asia/Tashkent' },
+);
+```
+
+Fine for a single-instance bot. Drawbacks: it runs on **every** instance, stops when the process restarts, and a missed tick is simply lost.
+
+## Reliable: queues and platform cron
+
+```ts
+// BullMQ: one repeatable job no matter how many workers run
+import { Queue, Worker } from 'bullmq';
+
+const jobs = new Queue('jobs', { connection });
+await jobs.upsertJobScheduler('daily-report', { pattern: '0 21 * * *', tz: 'Asia/Tashkent' }, { name: 'daily-report' });
+
+new Worker('jobs', async (job) => {
+  if (job.name === 'daily-report') await sendDailyReport();
+}, { connection });
+```
+
+Other options:
+
+- **Render Cron Job** — runs a command (`node dist/jobs/daily-report.js`) on a schedule in its own container.
+- **GitHub Actions** `on: schedule` — free for light jobs, but can start a few minutes late.
+- **pg_cron / Supabase Cron** — schedules SQL (cleanup, aggregates) inside Postgres.
+
+## Make jobs safe
+
+```ts
+async function withLock(name: string, ttlSec: number, fn: () => Promise<void>) {
+  const got = await redis.set(`lock:${name}`, process.pid.toString(), 'EX', ttlSec, 'NX');
+  if (!got) return console.log(`${name} already running, skipping`);
+  try { await fn(); } finally { await redis.del(`lock:${name}`); }
+}
+
+await withLock('daily-report', 600, sendDailyReport);
+```
+
+- **Idempotent**: record "report for 2026-12-07 sent" so a rerun doesn't send it twice.
+- **Time zones**: store user time zones and schedule per zone, or run every 15 minutes and pick users whose local time matches.
+- **Observability**: log start, end, count and duration; alert when a job hasn't succeeded for a day.
+
+## Broadcasting without getting throttled
+
+```ts
+import { autoRetry } from '@grammyjs/auto-retry';
+bot.api.config.use(autoRetry());   // waits retry_after and retries on 429
+
+async function broadcast(text: string) {
+  const users = await db.user.findMany({ where: { active: true, promoOptIn: true }, select: { telegramId: true } });
+  for (const u of users) {
+    try {
+      await bot.api.sendMessage(u.telegramId, text);
+    } catch (e) {
+      if (e instanceof GrammyError && e.error_code === 403) {
+        await db.user.update({ where: { telegramId: u.telegramId }, data: { active: false } });   // blocked the bot
+      }
+    }
+    await sleep(40);   // ≈25 messages per second, under the global limit
+  }
+}
+```
+
+For big lists, put each send in a queue with a rate limiter so a crash halfway resumes where it stopped.
+
+<Note>Only message people who opted in, and make opting out one tap (/stop). Bots that spam get reported, and Telegram limits or bans them — no schedule is worth losing the bot.</Note>

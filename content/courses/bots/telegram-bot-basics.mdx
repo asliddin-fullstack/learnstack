@@ -1,17 +1,129 @@
 ---
 title: "Your first Telegram bot"
-summary: "BotFather and the bot token"
-stub: true
-minutes: 8
-xp: 20
+summary: "Create a bot with BotFather, keep its token secret, and write your first handlers with grammY in TypeScript. Learn how Telegram delivers updates (long polling vs webhooks), what an update and a context are, how to reply with text, formatting and photos, and the limits every bot lives with."
+minutes: 12
+xp: 40
+takeaways:
+  - "Talk to @BotFather, run /newbot, pick a name and a username ending in bot, and you get a token. The token is the bot's password: keep it in .env, never in code or screenshots, and /revoke it if it leaks."
+  - "Telegram sends your bot updates (a new message, a button press, a user joining). With grammY, bot.on('message:text', ctx => ctx.reply(…)) handles them; ctx wraps the update plus shortcuts like ctx.from, ctx.chat and ctx.reply."
+  - "bot.start() uses long polling — perfect for development. Bots only see messages sent to them (or commands in groups, with privacy mode on), can't message a user first, and must respect rate limits of roughly 30 messages a second overall and 1 a second per chat."
+quiz:
+  - q: "Where should the bot token live?"
+    options: ["Hard-coded in bot.ts", "In an environment variable loaded from .env, which is git-ignored", "In the bot's description", "In a public gist"]
+    answer: 1
+  - q: "Your bot needs to send a user a reminder, but the user has never opened the bot. What happens?"
+    options: ["It works fine", "Telegram refuses — a user must start the bot first", "The message is queued until they do", "It's sent as SMS"]
+    answer: 1
+  - q: "Which handler answers only text messages?"
+    options: ["bot.on('message:text', …)", "bot.on('callback_query', …)", "bot.command('text', …)", "bot.on('edited_message', …)"]
+    answer: 0
 cards:
-  - q: "Where do you get a Telegram bot token?"
-    a: "From @BotFather."
+  - q: "What is an update?"
+    a: "A JSON object Telegram sends for every event your bot can see — a message, an edited message, a button press — with a growing update_id."
+  - q: "Long polling vs webhook in one line?"
+    a: "Polling: your bot keeps asking Telegram for new updates. Webhook: Telegram POSTs each update to your HTTPS URL."
 ---
-<Draft />
 
-## What you'll learn
+Bots are the quickest way to give people a real interface without building an app: Telegram already handles the UI, notifications, accounts and payments. This course builds a café bot that takes orders, remembers customers and sends reminders.
 
-- BotFather and the bot token
-- grammY (Node) basics
-- replying to messages
+<Analogy title="a pager service">
+
+Telegram is a pager company. BotFather hands you a pager number and a secret code (the token). Every time someone sends a message to your number, the company drops a slip in your tray (an update). You can walk over and check the tray constantly (long polling) or give them your address so they deliver each slip (webhook). Whoever holds the code can read your slips and reply as you — so you guard it.
+
+</Analogy>
+
+## Creating the bot
+
+1. Open Telegram, find **@BotFather**, send `/newbot`.
+2. Choose a display name ("Route Café") and a username ending in `bot` (`route_cafe_bot`).
+3. Copy the token: `123456789:AA…`.
+4. Optional: `/setdescription`, `/setuserpic`, `/setcommands` (next lesson).
+
+```bash
+mkdir cafe-bot && cd cafe-bot
+npm init -y
+npm i grammy dotenv
+npm i -D typescript tsx @types/node
+echo "BOT_TOKEN=123456789:AA..." > .env
+echo ".env" >> .gitignore
+```
+
+## Hello, bot
+
+```ts
+// src/bot.ts
+import 'dotenv/config';
+import { Bot } from 'grammy';
+
+const bot = new Bot(process.env.BOT_TOKEN!);
+
+bot.command('start', (ctx) =>
+  ctx.reply(`Hi ${ctx.from?.first_name}! I'm the Route Café bot. Send /menu to see drinks.`),
+);
+
+bot.on('message:text', async (ctx) => {
+  await ctx.reply(`You said: ${ctx.message.text}`);
+});
+
+bot.on('message:photo', (ctx) => ctx.reply('Nice photo! I only understand text for now.'));
+
+bot.catch((err) => console.error('Handler failed', err.error));   // one bad update won't crash the bot
+
+bot.start();   // long polling
+console.log('Bot is running');
+```
+
+```bash
+npx tsx watch src/bot.ts
+```
+
+Open your bot in Telegram, press **Start**, type something — it echoes back.
+
+## Updates and context
+
+Under the hood, Telegram sent this (shortened):
+
+```json
+{
+  "update_id": 731940512,
+  "message": {
+    "message_id": 42,
+    "from": { "id": 5550001, "first_name": "Aziz", "language_code": "uz" },
+    "chat": { "id": 5550001, "type": "private" },
+    "date": 1765098000,
+    "text": "hello"
+  }
+}
+```
+
+| On `ctx` | What it is |
+|---|---|
+| `ctx.update` | the raw update |
+| `ctx.message`, `ctx.callbackQuery` | the part that's present |
+| `ctx.from` | the user who caused it (id, name, language) |
+| `ctx.chat` | where it happened — private, group, supergroup, channel |
+| `ctx.reply(text, options)` | send a message to the same chat |
+| `ctx.api` | the full Bot API (`sendPhoto`, `getChat`, …) |
+
+Filter queries like `'message:text'`, `'message:photo'`, `'edited_message'` and `'callback_query:data'` keep handlers precise and typed.
+
+## Replying with style
+
+```ts
+await ctx.reply('<b>Latte</b> — <i>3.50</i>\nOat milk available.', { parse_mode: 'HTML' });
+
+await ctx.replyWithPhoto('https://cafe.example/img/latte.webp', { caption: 'Our latte' });
+
+await ctx.replyWithChatAction('typing');   // shows "typing…" while you work
+```
+
+With `parse_mode: 'HTML'`, escape `<`, `>` and `&` in any user-supplied text, or Telegram rejects the message.
+
+## The rules of the platform
+
+- A bot **can't start a conversation** — the user must press Start (or add it to a group) first.
+- In groups, **privacy mode** (on by default) means the bot only sees commands and replies to itself.
+- **Rate limits**: about 1 message per second per chat, 20 per minute per group, roughly 30 per second overall. Exceed them and you get `429 Too Many Requests` with `retry_after`.
+- Only **one** process may poll a bot at a time — a second one gets `409 Conflict`.
+
+<Warning>Anyone with the token fully controls the bot: reads its messages, messages its users, changes its profile. If it ever lands in git or a chat, send `/revoke` to BotFather immediately and update your environment variables.</Warning>

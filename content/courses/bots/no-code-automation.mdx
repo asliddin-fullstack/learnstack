@@ -1,17 +1,111 @@
 ---
 title: "Automation with n8n"
-summary: "triggers and actions"
-stub: true
-minutes: 8
-xp: 20
+summary: "Practice: build the café's back-office automations without writing a service for each one. Run n8n, connect credentials, and build workflows from triggers and nodes: a Telegram order bot that writes to Postgres and Google Sheets, a webhook from your API that alerts staff, and a scheduled daily summary — with error workflows, and a clear sense of when to move logic back into code."
+minutes: 30
+xp: 80
+takeaways:
+  - "A workflow is a trigger (Telegram message, webhook, schedule, new row) followed by nodes that transform data and call services (HTTP, Postgres, Sheets, Slack, AI). Items flow between nodes as JSON; expressions like the current item's json.text reach into them."
+  - "Self-host with Docker (persisted volume, N8N_ENCRYPTION_KEY, basic auth or SSO, HTTPS) or use n8n Cloud. Credentials are stored encrypted and referenced by nodes — never paste secrets into node fields."
+  - "Add an Error Trigger workflow that alerts you, keep workflows small and named, export them to git. Move logic into code when it needs tests, complex branching, high volume or tight latency."
+quiz:
+  - q: "Which node starts a workflow when your API calls a URL?"
+    options: ["Set", "Webhook trigger", "IF", "Merge"]
+    answer: 1
+  - q: "A workflow fails at 3 a.m. and nobody notices for a week. What was missing?"
+    options: ["More nodes", "An error workflow (Error Trigger → alert) set on the workflow", "A faster server", "A second Telegram bot"]
+    answer: 1
+  - q: "When is it time to replace an n8n workflow with code?"
+    options: ["Never", "When it needs real tests, complex logic, high throughput or versioned reviews like the rest of the product", "As soon as it has three nodes", "When it uses Google Sheets"]
+    answer: 1
 cards:
-  - q: "When is a no-code automation enough?"
-    a: "When it only glues existing services together with simple logic."
+  - q: "What is an item in n8n?"
+    a: "One JSON record flowing through the workflow; most nodes run once per item, so 10 incoming rows means 10 HTTP calls unless you aggregate."
+  - q: "Why set N8N_ENCRYPTION_KEY explicitly?"
+    a: "It encrypts stored credentials; if it changes or is lost (new container without the volume), saved credentials can no longer be decrypted."
 ---
-<Draft />
 
-## What you'll learn
+Not every automation deserves a service, a repo and a deploy pipeline. "When an order comes in, add a row to the owner's spreadsheet and ping the barista group" is glue between services — exactly what n8n is for.
 
-- triggers and actions
-- connecting APIs without code
-- when to write code instead
+<Analogy title="a model railway">
+
+n8n is a model railway layout. A trigger is the station where a train appears (a new Telegram message, a webhook call, 21:00). Nodes are the stations along the track: one loads cargo (fetch from Postgres), one repaints the wagons (transform), one splits the line (IF). The items are the wagons, each carrying a JSON parcel. You build the layout by dragging track, not by writing a timetable engine.
+
+</Analogy>
+
+## Run n8n
+
+```yaml
+# docker-compose.yml
+services:
+  n8n:
+    image: n8nio/n8n
+    ports: ["5678:5678"]
+    environment:
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY}      # keep this safe — it unlocks saved credentials
+      - N8N_HOST=automations.cafe.example
+      - N8N_PROTOCOL=https
+      - WEBHOOK_URL=https://automations.cafe.example/
+      - GENERIC_TIMEZONE=Asia/Tashkent
+    volumes:
+      - n8n_data:/home/node/.n8n
+volumes:
+  n8n_data:
+```
+
+```bash
+docker compose up -d     # then open http://localhost:5678 and create the owner account
+```
+
+Put it behind HTTPS (a reverse proxy or a host that provides TLS) — Telegram and most webhooks require it.
+
+## Workflow 1: order bot → Postgres + Sheets
+
+Use a **separate** bot token from your main bot — one token can only have one webhook.
+
+1. **Telegram Trigger** (updates: message) with a Telegram credential.
+2. **IF** — the message text starts with `/order`.
+3. **Code** or **Set** — parse "/order latte 2" into drink and qty fields.
+4. **Postgres** — insert into `orders` (use the credential, not a pasted connection string) and return the id.
+5. **Google Sheets** — append a row: date, customer, drink, qty, order id.
+6. **Telegram** — send "Order #… received ☕" to the chat id from the trigger.
+7. **Telegram** — post a summary to the barista group.
+
+Test with **Execute workflow** and inspect each node's input and output; pinned data lets you rerun a node without sending real messages.
+
+## Workflow 2: webhook from your API
+
+```ts
+// in the Nest/Express API, after an order is marked ready
+await fetch(process.env.N8N_ORDER_READY_URL!, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json', 'x-n8n-key': process.env.N8N_SHARED_KEY! },
+  body: JSON.stringify({ orderId, customerTelegramId, drink }),
+});
+```
+
+In n8n: **Webhook** (POST, header auth checking `x-n8n-key`) → **Telegram** "Your latte is ready at the counter" → **Respond to Webhook** with 200. Your API stays simple; the notification logic can change without a redeploy.
+
+## Workflow 3: daily summary
+
+**Schedule Trigger** (every day 21:00) → **Postgres** query (today's orders grouped by drink) → **Code** (format a message) → **Telegram** to the owner, plus an **AI** node if you want a one-paragraph summary of trends.
+
+## Make it production-worthy
+
+- **Error workflow**: create one starting with **Error Trigger** that sends the failing workflow name, node and message to you; select it in each workflow's settings.
+- **Retries**: enable "Retry on fail" for flaky HTTP nodes, with a wait between tries.
+- **Version control**: export workflows as JSON into a git repo (or use n8n's source control feature) and back up the data volume.
+- **Names and notes**: name every node after what it does ("Insert order", not "Postgres1") and add sticky notes.
+- **Volume**: each item is processed separately — batch or aggregate before calling APIs with rate limits.
+
+## n8n or code?
+
+| Keep it in n8n | Move it to code |
+|---|---|
+| glue between SaaS tools | core product logic customers depend on |
+| changes often, owned by ops | needs unit tests and code review |
+| low to moderate volume | thousands of events a minute, tight latency |
+| simple branching | complex state, transactions, money |
+
+Zapier and Make cover the same ground as hosted services; n8n's advantages are self-hosting, code nodes and a fair-code licence that lets you run it on your own server.
+
+<Warning>Workflows run with whatever credentials you give them. Use a database user with only the permissions the workflow needs, protect every Webhook node with auth, and restrict who can log in to the editor — an n8n instance with an admin Postgres credential is as powerful as your production database.</Warning>

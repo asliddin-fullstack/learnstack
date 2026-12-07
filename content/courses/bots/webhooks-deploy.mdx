@@ -1,17 +1,131 @@
 ---
 title: "Webhooks & deploy"
-summary: "long polling vs webhooks"
-stub: true
-minutes: 8
-xp: 20
+summary: "Move the bot from your laptop to a server. Compare long polling and webhooks, wire grammY's webhookCallback into Express, secure the endpoint with a secret token, answer Telegram fast and do slow work in the background, make handlers safe to run twice, and deploy to Render with health checks, logs and graceful shutdown."
+minutes: 15
+xp: 50
+takeaways:
+  - "Long polling needs no public URL and suits a single always-on worker; webhooks need HTTPS but scale with web servers and serverless. Pick one — Telegram won't deliver updates by polling while a webhook is set."
+  - "app.post('/telegram', webhookCallback(bot, 'express', { secretToken })) plus bot.api.setWebhook(url, { secret_token }) — Telegram sends the secret in the X-Telegram-Bot-Api-Secret-Token header so strangers can't post fake updates."
+  - "Respond within a few seconds or Telegram retries the update. Queue slow work, deduplicate by update_id, catch errors with bot.catch, and keep the token and secret in the host's environment variables."
+quiz:
+  - q: "Why set secret_token when registering a webhook?"
+    options: ["It makes Telegram faster", "Your endpoint can reject requests that don't carry the secret header, so nobody can forge updates", "It's required for polling", "It encrypts messages end to end"]
+    answer: 1
+  - q: "Your webhook handler calls a slow AI API and takes 40 seconds. What happens?"
+    options: ["Nothing bad", "Telegram times out and retries, so the user may get duplicate replies — acknowledge fast and do the work in the background", "Telegram blocks the bot", "The update is lost forever"]
+    answer: 1
+  - q: "You run two instances of a polling bot for redundancy. What happens?"
+    options: ["They share the load", "One gets 409 Conflict — only one process can poll; use webhooks behind a load balancer to scale", "Messages are delivered twice", "Telegram merges them"]
+    answer: 1
 cards:
-  - q: "Polling or webhook in production?"
-    a: "Webhook: Telegram pushes updates to your server."
+  - q: "How do you check what Telegram thinks your webhook is?"
+    a: "Call getWebhookInfo: it shows the URL, pending update count and the last error message and date."
+  - q: "What does drop_pending_updates do?"
+    a: "When setting a webhook (or starting polling), it discards updates that piled up while the bot was down — useful after long outages."
 ---
-<Draft />
 
-## What you'll learn
+`bot.start()` on your laptop dies when the lid closes. Production bots run on a server, and most use webhooks.
 
-- long polling vs webhooks
-- deploying a bot to Render
-- keeping the token secret
+<Analogy title="checking the mailbox vs a doorbell">
+
+Long polling is walking to the mailbox every few seconds to see if there's post — simple, works anywhere, but only one person can hold the key. A webhook is a doorbell: the postman rings when a letter arrives, and anyone at the door can answer. You need a proper front door (a public HTTPS address), and you must open quickly — if nobody answers, the postman rings again.
+
+</Analogy>
+
+## Polling or webhook?
+
+| | Long polling | Webhook |
+|---|---|---|
+| Needs a public HTTPS URL | no | yes |
+| Runs on | an always-on worker | a web service, serverless function |
+| Scaling | one process only | many instances behind a load balancer |
+| Local development | perfect | needs a tunnel (ngrok, cloudflared) |
+
+Both are fine for small bots. Webhooks fit when the bot lives inside an existing API or a serverless platform.
+
+## Webhook with Express
+
+```ts
+// src/server.ts
+import express from 'express';
+import { webhookCallback } from 'grammy';
+import { bot } from './bot';
+
+const app = express();
+app.use(express.json());
+
+app.get('/health', (_req, res) => res.send('ok'));
+
+app.post(
+  '/telegram',
+  webhookCallback(bot, 'express', {
+    secretToken: process.env.WEBHOOK_SECRET,     // rejects requests without the matching header
+    onTimeout: 'return',                          // answer Telegram even if a handler is slow
+    timeoutMilliseconds: 8_000,
+  }),
+);
+
+const server = app.listen(process.env.PORT ?? 3000, () => console.log('listening'));
+
+process.on('SIGTERM', () => server.close(() => process.exit(0)));   // finish in-flight requests on redeploy
+```
+
+Register the URL once (a small script or at startup):
+
+```ts
+await bot.api.setWebhook('https://cafe-bot.onrender.com/telegram', {
+  secret_token: process.env.WEBHOOK_SECRET,
+  allowed_updates: ['message', 'callback_query'],
+  drop_pending_updates: true,
+});
+console.log(await bot.api.getWebhookInfo());
+```
+
+To go back to polling locally, `bot.start()` clears the webhook for you — just remember to set it again before production traffic.
+
+## Answer fast, work later
+
+Telegram waits only so long for a `200 OK`; after that it retries the same update.
+
+```ts
+bot.command('report', async (ctx) => {
+  await ctx.reply('Preparing your report — I will send it in a minute.');
+  await reportQueue.add('report', { chatId: ctx.chat.id, userId: ctx.from!.id });   // BullMQ job
+});
+```
+
+Make handlers **idempotent** — safe if the same update arrives twice:
+
+```ts
+bot.use(async (ctx, next) => {
+  const fresh = await redis.set(`upd:${ctx.update.update_id}`, '1', 'EX', 3600, 'NX');
+  if (!fresh) return;          // seen this update already
+  await next();
+});
+```
+
+## Errors
+
+```ts
+import { GrammyError, HttpError } from 'grammy';
+
+bot.catch(({ ctx, error }) => {
+  if (error instanceof GrammyError) console.error('Telegram said no:', error.description);
+  else if (error instanceof HttpError) console.error('Network problem:', error);
+  else console.error(`Update ${ctx.update.update_id} failed`, error);
+});
+```
+
+`403 Forbidden: bot was blocked by the user` is normal — mark that user inactive and carry on.
+
+## Deploy to Render
+
+1. Push the repo to GitHub.
+2. Render → **New Web Service** → build `npm ci && npm run build`, start `node dist/server.js`, health check path `/health`.
+3. Environment: `BOT_TOKEN`, `WEBHOOK_SECRET` (a long random string), `DATABASE_URL`, `REDIS_URL`.
+4. After the first deploy, run the `setWebhook` script with the service URL.
+5. Check `getWebhookInfo` — `pending_update_count` near 0 and no `last_error_message`.
+
+For a polling bot, use a **Background Worker** instead of a web service and run exactly one instance.
+
+<Warning>Free hosting tiers that sleep when idle make a polling bot go silent and a webhook bot slow to wake. For anything customers rely on, use an always-on instance — and never log full updates in production: they contain names, phone numbers and messages.</Warning>

@@ -1,17 +1,129 @@
 ---
 title: "Commands & keyboards"
-summary: "/commands"
-stub: true
-minutes: 8
-xp: 20
+summary: "Give your bot a clear interface: register commands so they appear in Telegram's menu, read arguments and deep-link payloads, show reply keyboards for quick answers and inline keyboards under messages, handle button presses with callback queries, and update messages in place instead of spamming the chat."
+minutes: 14
+xp: 45
+takeaways:
+  - "bot.command('menu', …) handles /menu; bot.api.setMyCommands([...]) puts commands in the menu button. ctx.match holds the text after the command, and /start payloads power deep links like t.me/route_cafe_bot?start=table12."
+  - "Reply keyboards (Keyboard) replace the phone keyboard with buttons that send their text — good for simple choices and sharing contact or location. Inline keyboards (InlineKeyboard) sit under a message and send hidden callback data (max 64 bytes) to your bot."
+  - "Every callback query must be answered with ctx.answerCallbackQuery() (optionally with a toast). Use editMessageText / editMessageReplyMarkup to update the same message — a cart that changes in place feels like an app."
+quiz:
+  - q: "A user taps an inline button and the button keeps showing a loading spinner. What did you forget?"
+    options: ["parse_mode", "ctx.answerCallbackQuery()", "setMyCommands", "bot.start()"]
+    answer: 1
+  - q: "You want a QR code on table 12 to open the bot already knowing the table. How?"
+    options: ["Ask the user to type the table number", "A deep link t.me/route_cafe_bot?start=table12 and read ctx.match in the /start handler", "A webhook per table", "It's impossible"]
+    answer: 1
+  - q: "What's wrong with callback data like JSON.stringify(fullOrderObject)?"
+    options: ["Nothing", "Callback data is limited to 64 bytes — store the order server-side and send a short id like 'add:latte'", "Callback data must be a number", "JSON isn't allowed in Telegram"]
+    answer: 1
 cards:
-  - q: "Inline vs reply keyboard?"
-    a: "Inline buttons sit under a message and send callbacks; reply keyboards replace the phone keyboard."
+  - q: "How do you hide a reply keyboard?"
+    a: "Send a message with reply_markup: { remove_keyboard: true }, or make it one-time with .oneTime()."
+  - q: "What can a reply keyboard button request?"
+    a: "Plain text, the user's phone contact (requestContact), location (requestLocation), or a poll — useful for delivery addresses and sign-up."
 ---
-<Draft />
 
-## What you'll learn
+Typing free text is slow and error-prone. Commands and buttons turn your bot into something people can use with one thumb.
 
-- /commands
-- reply and inline keyboards
-- callback queries
+<Analogy title="a café counter">
+
+Commands are the signs on the wall — "Menu", "My orders", "Help" — always there if you know to look (the menu button). A reply keyboard is the waiter holding out a card with three options: you point, they hear your choice. An inline keyboard is the tablet on the counter: buttons attached to a specific screen, and pressing one changes that screen rather than starting a new conversation.
+
+</Analogy>
+
+## Commands
+
+```ts
+bot.command('menu', showMenu);
+bot.command('orders', showOrders);
+bot.command('help', (ctx) => ctx.reply('Use /menu to order, /orders to see your orders.'));
+
+// shown in Telegram's menu button; run once at startup
+await bot.api.setMyCommands([
+  { command: 'menu', description: 'See drinks and order' },
+  { command: 'orders', description: 'Your recent orders' },
+  { command: 'help', description: 'How this bot works' },
+]);
+
+// arguments: "/price latte" -> ctx.match === 'latte'
+bot.command('price', (ctx) => ctx.reply(priceOf(ctx.match) ?? 'Try /price latte'));
+```
+
+### Deep links
+
+```ts
+// https://t.me/route_cafe_bot?start=table12
+bot.command('start', async (ctx) => {
+  const payload = ctx.match;            // 'table12' or ''
+  if (payload.startsWith('table')) {
+    await saveTable(ctx.from!.id, Number(payload.slice(5)));
+    return ctx.reply('Welcome to table 12! Tap /menu to order.');
+  }
+  return ctx.reply('Hi! Tap /menu to order.');
+});
+```
+
+Payloads are up to 64 characters of `A-Z a-z 0-9 _ -` — use them for referral codes, tables or campaign tags.
+
+## Reply keyboards
+
+```ts
+import { Keyboard } from 'grammy';
+
+const sizes = new Keyboard().text('Small').text('Medium').text('Large').resized().oneTime();
+await ctx.reply('Which size?', { reply_markup: sizes });
+
+bot.hears(['Small', 'Medium', 'Large'], (ctx) => ctx.reply(`${ctx.message!.text} it is.`));
+
+// ask for a phone number in one tap
+const share = new Keyboard().requestContact('Share my phone').resized().oneTime();
+```
+
+## Inline keyboards and callbacks
+
+```ts
+import { InlineKeyboard } from 'grammy';
+
+async function showMenu(ctx: Context) {
+  const drinks = await getActiveDrinks();
+  const kb = new InlineKeyboard();
+  drinks.forEach((d, i) => {
+    kb.text(`${d.name} · ${d.price}`, `add:${d.id}`);
+    if (i % 2 === 1) kb.row();
+  });
+  kb.row().text('🛒 View cart', 'cart');
+  await ctx.reply('Our menu:', { reply_markup: kb });
+}
+
+bot.callbackQuery(/^add:(.+)$/, async (ctx) => {
+  const drinkId = ctx.match[1];
+  await addToCart(ctx.from.id, drinkId);
+  await ctx.answerCallbackQuery({ text: 'Added to cart ✓' });   // small toast, stops the spinner
+});
+
+bot.callbackQuery('cart', async (ctx) => {
+  const cart = await getCart(ctx.from.id);
+  await ctx.editMessageText(renderCart(cart), {
+    parse_mode: 'HTML',
+    reply_markup: new InlineKeyboard().text('✅ Place order', 'checkout').text('← Menu', 'menu'),
+  });
+  await ctx.answerCallbackQuery();
+});
+```
+
+| | Reply keyboard | Inline keyboard |
+|---|---|---|
+| Where | replaces the phone keyboard | under one message |
+| Sends | the button's text as a message | hidden callback data (≤ 64 bytes) |
+| Good for | simple answers, contact, location | menus, carts, pagination, confirmations |
+
+Inline buttons can also open a URL (`.url()`), switch to inline mode, or launch a Mini App (`.webApp()`).
+
+## Callback data that scales
+
+- Use short prefixes: `add:latte`, `qty:o81:+1`, `page:3`.
+- Keep real state (the cart, the order) in your database; the button only carries an id.
+- Always check the data: a modified client could send any string.
+
+<Note>Old messages keep their buttons forever. If a user taps "Place order" on a week-old menu, your handler must cope — check that the cart still exists and prices are current before confirming.</Note>

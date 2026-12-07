@@ -1,17 +1,141 @@
 ---
 title: "Conversations & state"
-summary: "multi-step dialogs"
-stub: true
-minutes: 8
-xp: 20
+summary: "Multi-step dialogs need memory: what's in the cart, which question we just asked, which address the user picked. Learn grammY sessions with durable storage (Redis or Postgres), write dialogs as straight-line code with the conversations plugin, validate each answer, let users cancel, and know when a simple state field is enough."
+minutes: 15
+xp: 50
+takeaways:
+  - "Telegram is stateless: each update arrives on its own. A session middleware loads per-chat (or per-user) data before your handler and saves it afterwards — use a real storage adapter (Redis, Postgres, Supabase) in production, not memory."
+  - "For simple flows, a step field in the session (awaiting: 'address') plus a handler that checks it is enough. For longer dialogs, the conversations plugin lets you write await conversation.waitFor('message:text') as if the bot paused and waited."
+  - "Validate every answer and re-ask on bad input, always offer /cancel, set timeouts for abandoned dialogs, and keep business data (orders, addresses) in your database — the session is only a scratchpad."
+quiz:
+  - q: "Your bot forgets every cart after a deploy. Why?"
+    options: ["Telegram clears carts", "Sessions were stored in memory; use a persistent storage adapter like Redis or Postgres", "The token changed", "Carts expire after 24 hours by design"]
+    answer: 1
+  - q: "In a group chat, the default session key is per chat. What goes wrong for a personal cart?"
+    options: ["Nothing", "Everyone in the group shares one cart — key the session by user id (or chat + user) instead", "Groups can't have sessions", "The session becomes read-only"]
+    answer: 1
+  - q: "The user is asked for a delivery address and replies with a sticker. What should the dialog do?"
+    options: ["Crash", "Save the sticker as the address", "Explain what's expected and ask again, with a way to /cancel", "Silently end the conversation"]
+    answer: 2
 cards:
-  - q: "How does a bot remember where a user is in a dialog?"
-    a: "It stores per-user session state."
+  - q: "What does a session middleware do?"
+    a: "Reads the state for this chat/user from storage into ctx.session before handlers run, and writes it back when they finish."
+  - q: "Session vs database?"
+    a: "Session: short-lived dialog state (current step, draft cart). Database: things that must survive and be queried — users, orders, addresses."
 ---
-<Draft />
 
-## What you'll learn
+Ordering a drink is a little dialog: which drink, what size, which milk, pickup or delivery, confirm. Each answer arrives as a separate update, so the bot needs to remember where each user is.
 
-- multi-step dialogs
-- sessions and storing state
-- saving data to a database
+<Analogy title="a barista's notepad">
+
+A busy barista can't remember every customer's half-finished order in their head. They keep a notepad with one line per customer: "Aziz — latte, waiting for milk choice". When Aziz comes back and says "oat", the barista checks the notepad and knows exactly what the answer means. The session is that notepad; the conversations plugin is a barista who can follow a script line by line.
+
+</Analogy>
+
+## Sessions
+
+```bash
+npm i @grammyjs/storage-redis ioredis
+```
+
+```ts
+import { Bot, Context, session, SessionFlavor } from 'grammy';
+import { RedisAdapter } from '@grammyjs/storage-redis';
+import IORedis from 'ioredis';
+
+interface SessionData {
+  cart: { drinkId: string; qty: number }[];
+  awaiting?: 'address' | 'note';
+}
+type MyContext = Context & SessionFlavor<SessionData>;
+
+const bot = new Bot<MyContext>(process.env.BOT_TOKEN!);
+
+bot.use(
+  session({
+    initial: (): SessionData => ({ cart: [] }),
+    getSessionKey: (ctx) => ctx.from?.id.toString(),          // per user, even in groups
+    storage: new RedisAdapter({ instance: new IORedis(process.env.REDIS_URL!), ttl: 60 * 60 * 24 }),
+  }),
+);
+
+bot.callbackQuery(/^add:(.+)$/, async (ctx) => {
+  const id = ctx.match[1];
+  const line = ctx.session.cart.find((l) => l.drinkId === id);
+  line ? line.qty++ : ctx.session.cart.push({ drinkId: id, qty: 1 });   // saved automatically
+  await ctx.answerCallbackQuery({ text: 'Added ✓' });
+});
+```
+
+## A simple state field
+
+```ts
+bot.callbackQuery('delivery', async (ctx) => {
+  ctx.session.awaiting = 'address';
+  await ctx.answerCallbackQuery();
+  await ctx.reply('Send the delivery address, or /cancel.');
+});
+
+bot.command('cancel', (ctx) => {
+  ctx.session.awaiting = undefined;
+  return ctx.reply('Cancelled. /menu to start again.');
+});
+
+bot.on('message:text', async (ctx, next) => {
+  if (ctx.session.awaiting !== 'address') return next();
+  const address = ctx.message.text.trim();
+  if (address.length < 8) return ctx.reply('That looks too short — street and house number, please.');
+  ctx.session.awaiting = undefined;
+  await saveAddress(ctx.from.id, address);
+  await ctx.reply('Got it! Confirm your order with /checkout.');
+});
+```
+
+Register `/cancel` **before** the catch-all text handler so it always works.
+
+## The conversations plugin
+
+For longer flows, a state machine of `awaiting` values gets messy. The conversations plugin lets you write the dialog top to bottom:
+
+```bash
+npm i @grammyjs/conversations
+```
+
+```ts
+import { conversations, createConversation, type Conversation } from '@grammyjs/conversations';
+
+async function orderDrink(conversation: Conversation, ctx: Context) {
+  await ctx.reply('Which drink?', { reply_markup: drinksKeyboard() });
+  const { callbackQuery } = await conversation.waitFor('callback_query:data');
+  const drinkId = callbackQuery.data;
+
+  await ctx.reply('How many? (1–10)');
+  let qty = 0;
+  while (!(qty >= 1 && qty <= 10)) {
+    const reply = await conversation.waitFor('message:text', {
+      otherwise: (c) => c.reply('Please send a number.'),
+    });
+    qty = Number(reply.message.text);
+    if (!(qty >= 1 && qty <= 10)) await ctx.reply('Between 1 and 10, please.');
+  }
+
+  const id = await conversation.external(() => createOrder(ctx.from!.id, drinkId, qty));   // side effects go in external()
+  await ctx.reply(`Order #${id} placed ☕`);
+}
+
+bot.use(conversations());
+bot.use(createConversation(orderDrink));
+bot.command('order', (ctx) => ctx.conversation.enter('orderDrink'));
+```
+
+The plugin replays the function from the start on every update, so anything with side effects — database writes, API calls, random numbers, dates — goes inside `conversation.external()` to run only once.
+
+## Good dialog manners
+
+- **Always escapable**: `/cancel` works at every step (`ctx.conversation.exitAll()`).
+- **Re-ask, don't fail**: explain what's expected on bad input.
+- **Buttons over typing** whenever the answers are a known set.
+- **Time out** abandoned dialogs (session TTL) so users don't get stuck in an old flow.
+- **Show progress**: "Step 2 of 3 — size".
+
+<Warning>Never trust the session alone for money: before charging or confirming, reload prices and availability from the database. The session is a draft the user can steer; the database is the source of truth.</Warning>
