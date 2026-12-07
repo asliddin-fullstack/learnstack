@@ -1,17 +1,159 @@
 ---
 title: "Dependency injection"
-summary: "Share database sessions, settings and the current user with Depends"
-stub: true
-minutes: 12
-xp: 20
+summary: "FastAPI's Depends declares what a path operation needs — settings, a database session, the current user, pagination — and FastAPI builds it for each request. Learn function and class dependencies, sub-dependencies, yield dependencies for cleanup, Annotated aliases, router- and app-level dependencies, caching per request, and overriding dependencies in tests."
+minutes: 14
+xp: 45
+takeaways:
+  - "def get_settings() -> Settings and def route(settings: Annotated[Settings, Depends(get_settings)]) — FastAPI calls the dependency, passes the result in and shows its parameters in the docs. Dependencies can depend on other dependencies."
+  - "A dependency that yields (yield session, then close) runs setup before the request and cleanup after the response — the standard way to provide a database session or transaction per request."
+  - "Create aliases like SessionDep = Annotated[Session, Depends(get_session)] to keep signatures short; add dependencies=[Depends(require_staff)] on a router to protect every route in it; replace any dependency in tests with app.dependency_overrides."
+quiz:
+  - q: "What is Depends for?"
+    options: ["Installing packages", "Declaring things a route needs (db session, user, settings) so FastAPI provides them", "Importing modules", "Running background jobs"]
+    answer: 1
+  - q: "A dependency uses yield. When does the code after yield run?"
+    options: ["Never", "After the response is produced — perfect for closing sessions or committing", "Before the route function", "Only on errors"]
+    answer: 1
+  - q: "How do you protect every route in the admin router?"
+    options: ["Copy the check into each function", "APIRouter(prefix='/admin', dependencies=[Depends(require_admin)])", "Rename the routes", "Use a global variable"]
+    answer: 1
 cards:
   - q: "What is Depends for?"
     a: "Declaring things a route needs (db session, user, settings) so FastAPI provides them."
+  - q: "Is a dependency called once or many times per request?"
+    a: "Once — if several dependencies need get_session, FastAPI caches the result for that request (use_cache=True by default)."
 ---
-<Draft />
 
-## What you'll learn
+In NestJS you met providers and constructor injection. FastAPI does the same job with plain functions: a route lists what it needs, and FastAPI assembles it per request.
 
-- Depends and sub-dependencies
-- settings with pydantic-settings
-- dependencies with yield for cleanup
+<Analogy title="mise en place">
+
+Before service, a cook doesn't fetch milk, cups and beans while the customer waits — the station is set up so each order arrives with what it needs. `Depends` is that mise en place: the route says "I need a database session and the current user", and they're on the counter when the request arrives — then cleared away afterwards.
+
+</Analogy>
+
+## A first dependency
+
+```python
+from functools import lru_cache
+from typing import Annotated
+from fastapi import Depends, FastAPI
+from pydantic_settings import BaseSettings
+
+class Settings(BaseSettings):
+    database_url: str
+    jwt_secret: str
+    open_hour: int = 7
+
+@lru_cache                                 # read env vars once
+def get_settings() -> Settings:
+    return Settings()
+
+SettingsDep = Annotated[Settings, Depends(get_settings)]
+
+app = FastAPI()
+
+@app.get("/info")
+async def info(settings: SettingsDep):
+    return {"opens_at": settings.open_hour}
+```
+
+## Dependencies with parameters
+
+```python
+from fastapi import Query
+
+class Page:
+    def __init__(self, limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0)):
+        self.limit = limit
+        self.offset = offset
+
+PageDep = Annotated[Page, Depends()]       # class used as a dependency
+
+@app.get("/orders")
+async def list_orders(page: PageDep):
+    return await repo.list(limit=page.limit, offset=page.offset)
+```
+
+`limit` and `offset` show up as query parameters in `/docs` — reused by every list endpoint.
+
+## yield: setup and cleanup
+
+```python
+from sqlalchemy.orm import Session
+
+def get_session():
+    session = SessionLocal()
+    try:
+        yield session                      # the route runs here
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+SessionDep = Annotated[Session, Depends(get_session)]
+```
+
+Every request gets its own session, committed on success and rolled back on error.
+
+## Sub-dependencies: the current user
+
+```python
+from fastapi import Header, HTTPException
+
+def get_current_user(session: SessionDep, authorization: str = Header()) -> User:
+    user = users_from_token(session, authorization)      # details in the JWT lesson
+    if user is None:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return user
+
+CurrentUser = Annotated[User, Depends(get_current_user)]
+
+def require_staff(user: CurrentUser) -> User:
+    if user.role not in ("barista", "admin"):
+        raise HTTPException(status_code=403, detail="Staff only")
+    return user
+
+@app.get("/me/orders")
+async def my_orders(user: CurrentUser, session: SessionDep):   # same session as get_current_user
+    return orders_for(session, user.id)
+```
+
+## Router- and app-level dependencies
+
+```python
+from fastapi import APIRouter
+
+staff = APIRouter(prefix="/staff", tags=["staff"], dependencies=[Depends(require_staff)])
+
+@staff.post("/orders/{order_id}/ready")
+async def mark_ready(order_id: str, session: SessionDep): ...
+
+app.include_router(staff)
+# app = FastAPI(dependencies=[Depends(verify_api_version)])  # for every route
+```
+
+## Overriding in tests
+
+```python
+from fastapi.testclient import TestClient
+
+def fake_user():
+    return User(id="u1", role="barista")
+
+app.dependency_overrides[get_current_user] = fake_user
+client = TestClient(app)
+assert client.post("/staff/orders/o81/ready").status_code == 200
+app.dependency_overrides.clear()
+```
+
+| NestJS | FastAPI |
+|---|---|
+| `@Injectable()` provider | a function or class |
+| constructor injection | `Annotated[T, Depends(fn)]` parameters |
+| guards | dependencies that raise 401/403 |
+| `overrideProvider` in tests | `app.dependency_overrides` |
+
+<Note>Keep dependencies small and focused — settings, session, user, permissions, pagination. Business logic belongs in service functions that receive these values, so it stays testable without HTTP.</Note>

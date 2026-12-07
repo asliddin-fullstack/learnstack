@@ -1,17 +1,156 @@
 ---
 title: "Background tasks & WebSockets"
-summary: "Run work after the response and push live updates"
-stub: true
-minutes: 12
-xp: 20
+summary: "Do work after the response and push updates live. Use FastAPI's BackgroundTasks for small fire-and-forget jobs, know when to move to a real queue (Celery, arq, RQ), stream progress with Server-Sent Events, and build WebSocket endpoints with authentication, a connection manager, rooms per order and Redis pub/sub when you run several instances."
+minutes: 15
+xp: 50
+takeaways:
+  - "background_tasks.add_task(send_receipt, order.id) runs after the response is sent, in the same process — fine for quick emails or logs. Anything slow, important or retried needs a queue with separate workers that survive restarts."
+  - "@app.websocket('/ws/orders/{order_id}') with await websocket.accept(), receive_text/json and send_json gives a live channel. Authenticate during the handshake (token in a query parameter or cookie), handle WebSocketDisconnect and keep connections in a manager."
+  - "One process can only reach its own sockets: with several instances, publish events to Redis pub/sub and let each instance forward them to its connected clients. For one-way updates, SSE (StreamingResponse with text/event-stream) is simpler."
+quiz:
+  - q: "BackgroundTasks vs a queue?"
+    options: ["They're identical", "BackgroundTasks run in the same process after the response; a queue survives restarts and scales workers", "A queue is always faster", "BackgroundTasks run on another server"]
+    answer: 1
+  - q: "You run three API instances. A barista marks an order ready on instance A, but the customer's socket is on instance C. How does the message get there?"
+    options: ["It can't", "Publish the event to Redis pub/sub; every instance subscribes and forwards to its own sockets", "Make the customer reconnect to A", "Store it in a global variable"]
+    answer: 1
+  - q: "Where should a WebSocket endpoint check who the user is?"
+    options: ["After the first chat message", "During the handshake, before accept() — reject with a close code if the token is invalid", "It doesn't need auth", "Only in the frontend"]
+    answer: 1
 cards:
   - q: "BackgroundTasks vs a queue?"
     a: "BackgroundTasks run in the same process after the response; a queue survives restarts and scales workers."
+  - q: "SSE or WebSocket?"
+    a: "SSE for server → client updates over plain HTTP (auto-reconnect, simple); WebSocket when the client also sends messages in real time."
 ---
-<Draft />
 
-## What you'll learn
+The Real-time course covered polling, SSE and WebSockets in Node. FastAPI supports the same patterns natively, plus a tiny built-in tool for "do this after replying".
 
-- BackgroundTasks
-- when to use a real queue (Celery, ARQ)
-- WebSocket endpoints
+<Analogy title="the order screen above the counter">
+
+A background task is the barista saying "I'll email your receipt in a moment" after handing over the cup — quick, done by the same person. A queue is a separate back-office team with its own to-do list, so receipts still go out if the barista goes home. WebSockets are the order screen above the counter: it changes the moment the status changes, for everyone watching that order.
+
+</Analogy>
+
+## BackgroundTasks
+
+```python
+from fastapi import BackgroundTasks
+
+def send_receipt(order_id: str, email: str) -> None:
+    ...   # render and send — runs after the response
+
+@app.post("/orders", status_code=201, response_model=OrderOut)
+def create_order(body: OrderIn, user: CurrentUser, session: SessionDep, tasks: BackgroundTasks):
+    order = place_order(session, user, body)
+    tasks.add_task(send_receipt, order.id, user.email)
+    return order
+```
+
+The client gets its 201 immediately. But if the process restarts, pending tasks are lost, and there are no retries.
+
+## When to use a queue
+
+| BackgroundTasks | Queue (Celery, arq, RQ, Dramatiq) |
+|---|---|
+| a few ms to a second | seconds to hours |
+| losing one is acceptable | must happen, with retries |
+| same process | separate workers, scale independently |
+| no schedule | scheduled / periodic jobs |
+
+```python
+# arq (asyncio + Redis) — enqueue from the API
+await redis_pool.enqueue_job("generate_invoice", order.id)
+```
+
+## Server-Sent Events
+
+```python
+import asyncio, json
+from fastapi.responses import StreamingResponse
+
+@app.get("/orders/{order_id}/events")
+async def order_events(order_id: str, user: CurrentUser):
+    async def stream():
+        last = None
+        while True:
+            status = await get_status(order_id, user.id)
+            if status != last:
+                yield f"event: status\ndata: {json.dumps({'status': status})}\n\n"
+                last = status
+            if status in ("done", "cancelled"):
+                break
+            await asyncio.sleep(2)
+    return StreamingResponse(stream(), media_type="text/event-stream")
+```
+
+The browser's `EventSource` reconnects automatically.
+
+## WebSockets
+
+```python
+from fastapi import WebSocket, WebSocketDisconnect, status
+from collections import defaultdict
+
+class ConnectionManager:
+    def __init__(self):
+        self.rooms: dict[str, set[WebSocket]] = defaultdict(set)
+
+    async def join(self, room: str, ws: WebSocket):
+        await ws.accept()
+        self.rooms[room].add(ws)
+
+    def leave(self, room: str, ws: WebSocket):
+        self.rooms[room].discard(ws)
+
+    async def broadcast(self, room: str, message: dict):
+        for ws in list(self.rooms[room]):
+            try:
+                await ws.send_json(message)
+            except Exception:
+                self.leave(room, ws)
+
+manager = ConnectionManager()
+
+@app.websocket("/ws/orders/{order_id}")
+async def order_socket(ws: WebSocket, order_id: str, token: str):
+    user = user_from_token(token)                         # handshake auth
+    if user is None or not can_see_order(user, order_id):
+        await ws.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+    room = f"order:{order_id}"
+    await manager.join(room, ws)
+    try:
+        while True:
+            msg = await ws.receive_json()                  # e.g. {"type": "typing"}
+            await manager.broadcast(room, {"type": msg.get("type"), "from": user.id})
+    except WebSocketDisconnect:
+        manager.leave(room, ws)
+```
+
+When a barista marks the order ready (a normal HTTP route), call `await manager.broadcast(f"order:{order_id}", {"type": "status", "status": "ready"})`.
+
+Browsers can't set headers on WebSocket requests, so pass a short-lived token in the query string or rely on the session cookie — and check the `Origin` header.
+
+## Several instances: Redis pub/sub
+
+```python
+import redis.asyncio as redis
+
+r = redis.from_url(settings.redis_url)
+
+async def publish_status(order_id: str, status: str):
+    await r.publish("order-events", json.dumps({"order_id": order_id, "status": status}))
+
+async def relay():                                   # start in the app's lifespan
+    pubsub = r.pubsub()
+    await pubsub.subscribe("order-events")
+    async for msg in pubsub.listen():
+        if msg["type"] == "message":
+            event = json.loads(msg["data"])
+            await manager.broadcast(f"order:{event['order_id']}", {"type": "status", **event})
+```
+
+Every instance relays every event to the sockets it holds, so it doesn't matter which instance a customer is connected to.
+
+<Note>Run long-lived tasks like `relay()` from FastAPI's `lifespan` context manager — start them on startup and cancel them cleanly on shutdown, so deploys don't leave orphaned connections.</Note>

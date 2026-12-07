@@ -1,17 +1,140 @@
 ---
 title: "FastAPI: first API"
-summary: "A typed Python API with automatic docs in a few lines"
-stub: true
-minutes: 12
-xp: 20
+summary: "Build your first Python API with FastAPI: install it, write path operations with decorators, read path and query parameters with type hints, return JSON, run it with the fastapi dev server, and explore the automatic interactive docs at /docs. See how it compares with Express and NestJS and why type hints are the whole trick."
+minutes: 14
+xp: 45
+takeaways:
+  - "app = FastAPI(); @app.get('/drinks/{drink_id}') async def get_drink(drink_id: str): … — the decorator registers the route, the function's type hints define path and query parameters, and the return value becomes JSON."
+  - "FastAPI validates and converts inputs from the type hints: qty: int = 1 in the signature becomes ?qty=2 parsed to an int, and bad input gets a 422 with details — no manual parsing."
+  - "fastapi dev main.py runs a reloading dev server; /docs (Swagger UI) and /redoc are generated from your code and stay in sync automatically. Raise HTTPException(status_code=404, detail=…) for errors."
+quiz:
+  - q: "Where are FastAPI docs?"
+    options: ["You write them in README.md", "Generated automatically at /docs (Swagger UI) and /redoc", "Only in a paid plan", "In a separate OpenAPI file you maintain"]
+    answer: 1
+  - q: "def list_drinks(max_price: float | None = None) — how is max_price provided?"
+    options: ["As a path parameter", "As an optional query parameter: /drinks?max_price=3.5", "In the JSON body", "As a header"]
+    answer: 1
+  - q: "How do you return a 404 from a path operation?"
+    options: ["return 404", "raise HTTPException(status_code=404, detail='Drink not found')", "res.status(404)", "print('404')"]
+    answer: 1
 cards:
   - q: "Where are FastAPI docs?"
     a: "Generated automatically at /docs (Swagger) and /redoc."
+  - q: "Path vs query parameter in FastAPI?"
+    a: "A parameter named in the path ('/drinks/{drink_id}') is a path parameter; any other simple-typed parameter is a query parameter."
 ---
-<Draft />
 
-## What you'll learn
+You've built APIs with Express and NestJS. FastAPI is Python's answer: as quick to start as Express, as structured as Nest, and it uses the type hints you learned in the Python course to validate input and generate documentation for free.
 
-- install, uvicorn, first route
-- path and query parameters
-- automatic OpenAPI docs at /docs
+<Analogy title="a menu that is also the order form">
+
+In most cafés the menu describes the drinks and a separate slip records your order — and they drift apart. In FastAPI the function signature is both: it describes what the endpoint accepts (for the docs) and checks every incoming order against it (validation). Change the signature and the docs and checks change with it.
+
+</Analogy>
+
+## Install and run
+
+```bash
+uv init cafe-api && cd cafe-api
+uv add "fastapi[standard]"        # FastAPI + Uvicorn + useful extras
+```
+
+```python
+# main.py
+from fastapi import FastAPI
+
+app = FastAPI(title="Route Café API", version="1.0.0")
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+```
+
+```bash
+uv run fastapi dev main.py        # http://127.0.0.1:8000, auto-reload
+```
+
+Open `http://127.0.0.1:8000/docs` — an interactive page where you can call every endpoint.
+
+## Path and query parameters
+
+```python
+from fastapi import FastAPI, HTTPException
+
+app = FastAPI()
+
+DRINKS = {
+    "latte": {"id": "latte", "name": "Latte", "price": 3.5},
+    "tea": {"id": "tea", "name": "Tea", "price": 2.0},
+}
+
+@app.get("/drinks")
+async def list_drinks(max_price: float | None = None, limit: int = 20):
+    drinks = list(DRINKS.values())
+    if max_price is not None:
+        drinks = [d for d in drinks if d["price"] <= max_price]
+    return drinks[:limit]
+
+@app.get("/drinks/{drink_id}")
+async def get_drink(drink_id: str):
+    drink = DRINKS.get(drink_id)
+    if drink is None:
+        raise HTTPException(status_code=404, detail="Drink not found")
+    return drink
+```
+
+| Request | Result |
+|---|---|
+| `GET /drinks?max_price=3` | `[{"id": "tea", …}]` |
+| `GET /drinks?limit=abc` | `422` — "Input should be a valid integer" |
+| `GET /drinks/mocha` | `404` — `{"detail": "Drink not found"}` |
+
+## Express, Nest, FastAPI
+
+| | Express | NestJS | FastAPI |
+|---|---|---|---|
+| Route | `app.get('/x', handler)` | `@Get()` in a controller | `@app.get("/x")` on a function |
+| Params | `req.params`, `req.query` (strings) | `@Param()`, `@Query()` + pipes | typed function parameters |
+| Validation | add zod | class-validator DTOs | Pydantic, built in |
+| Docs | add swagger-jsdoc | `@nestjs/swagger` | automatic |
+| DI | none | modules and providers | `Depends` |
+
+## Status codes and responses
+
+```python
+from fastapi import status
+
+@app.post("/orders", status_code=status.HTTP_201_CREATED)
+async def create_order(drink_id: str, qty: int = 1):
+    return {"id": "o81", "drink_id": drink_id, "qty": qty}
+```
+
+Return dicts, lists, Pydantic models or dataclasses and FastAPI serialises them to JSON. Next lesson moves the order into a proper JSON body.
+
+## Organising routes
+
+```python
+# app/routers/drinks.py
+from fastapi import APIRouter
+router = APIRouter(prefix="/drinks", tags=["drinks"])
+
+@router.get("")
+async def list_drinks(): ...
+
+# app/main.py
+from fastapi import FastAPI
+from app.routers import drinks, orders
+
+app = FastAPI()
+app.include_router(drinks.router)
+app.include_router(orders.router)
+```
+
+Routers are FastAPI's version of Express routers and Nest controllers; `tags` group endpoints in the docs.
+
+## async def or def?
+
+- `async def` when the function awaits async libraries (httpx.AsyncClient, async database drivers).
+- Plain `def` when it calls blocking libraries — FastAPI runs it in a thread pool so the event loop isn't blocked.
+
+<Note>The docs at `/docs` are generated from the OpenAPI schema at `/openapi.json`. Frontend teams can generate a typed TypeScript client from that same file, so your Python types flow all the way to React.</Note>

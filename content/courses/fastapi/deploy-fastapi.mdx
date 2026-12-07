@@ -1,18 +1,146 @@
 ---
 title: "Deploying FastAPI"
-summary: "Ship it: Docker, environment config and a production server"
-stub: true
-minutes: 12
-xp: 20
+summary: "Ship the café API: production settings with pydantic-settings, a lean Dockerfile using uv, running Uvicorn with workers, database migrations on release, health checks, CORS, structured logging, deploying to Render (or any container host) behind HTTPS, and the checklist for going live."
+minutes: 15
+xp: 50
+takeaways:
+  - "Production runs fastapi run / uvicorn app.main:app --host 0.0.0.0 --port $PORT (several workers, or one per container and scale containers) inside a small Docker image — never the dev server with --reload."
+  - "Configuration comes only from environment variables validated by a Settings class; migrations (alembic upgrade head) run as a release step before new code takes traffic; /health checks the app and database for the platform's health check."
+  - "Turn off what production doesn't need (debug, open CORS, public /docs if internal), log JSON to stdout, set timeouts and limits, and keep the platform's HTTPS, autoscaling and log tools doing the heavy lifting."
+quiz:
+  - q: "How do you run FastAPI in production?"
+    options: ["fastapi dev main.py with --reload", "Uvicorn workers (often under gunicorn) inside a container, behind HTTPS", "python main.py on your laptop", "Inside Jupyter"]
+    answer: 1
+  - q: "When should alembic upgrade head run?"
+    options: ["Manually whenever someone remembers", "As a release / pre-deploy step before the new version receives traffic", "On every request", "Never in production"]
+    answer: 1
+  - q: "Which CORS setting fits a production API used by https://cafe.example?"
+    options: ["allow_origins=['*'] with credentials", "allow_origins=['https://cafe.example'] (plus preview URLs if needed)", "No CORS middleware at all for any client", "allow_origins=['http://localhost:3000'] only"]
+    answer: 1
 cards:
   - q: "How do you run FastAPI in production?"
     a: "Uvicorn workers (often under gunicorn) inside a container, behind HTTPS."
+  - q: "Why a multi-stage Dockerfile?"
+    a: "Build tools and caches stay in the build stage; the final image holds only the virtual environment and app code — smaller, faster and with less to attack."
 ---
-<Draft />
 
-## What you'll learn
+The API works on your laptop. Deploying it follows the same playbook as the NestJS course: container, environment variables, migrations, health checks — with Python specifics.
 
-- Dockerfile for FastAPI
-- uvicorn/gunicorn workers
-- deploy to Render or a container platform
-- health checks and logging
+<Analogy title="opening a second café">
+
+You can't move the café by carrying the kitchen across town each morning. You write down the exact setup (Dockerfile), stock it from a checklist (environment variables), renovate the layout before opening day (migrations), and have a manager check the lights and the machine every few minutes (health checks). Then any branch can open identically.
+
+</Analogy>
+
+## Production settings
+
+```python
+# app/settings.py
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    env: str = "development"
+    database_url: str
+    jwt_secret: str
+    redis_url: str | None = None
+    cors_origins: list[str] = ["http://localhost:3000"]
+    docs_enabled: bool = True
+```
+
+A missing `DATABASE_URL` or `JWT_SECRET` stops the app at startup with a clear error — much better than a 500 at the first request.
+
+```python
+# app/main.py
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+settings = get_settings()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # startup: warm connections, start background relays
+    yield
+    # shutdown: close pools, cancel tasks
+
+app = FastAPI(lifespan=lifespan, docs_url="/docs" if settings.docs_enabled else None, redoc_url=None)
+app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins,
+                   allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+
+@app.get("/health")
+def health(session: SessionDep):
+    session.execute(text("select 1"))
+    return {"status": "ok"}
+```
+
+## Dockerfile with uv
+
+```dockerfile
+FROM python:3.13-slim AS build
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+COPY . .
+RUN uv sync --frozen --no-dev
+
+FROM python:3.13-slim
+WORKDIR /app
+RUN useradd --create-home app
+COPY --from=build --chown=app /app /app
+ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
+USER app
+EXPOSE 8000
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 2 --proxy-headers"]
+```
+
+Add a `.dockerignore` with `.venv`, `.env`, `__pycache__`, `.git` and tests data.
+
+```bash
+docker build -t cafe-api .
+docker run --env-file .env -p 8000:8000 cafe-api
+```
+
+## Workers
+
+- Each Uvicorn worker is a separate process with its own event loop; a rule of thumb is `2 × CPU cores` for sync-heavy apps, fewer for async ones.
+- On platforms that scale containers (Render, Fly, Cloud Run, Kubernetes), run 1–2 workers per container and add instances instead.
+- `--proxy-headers` makes `request.url` and client IPs correct behind the platform's load balancer.
+
+## Deploy to Render
+
+1. Push to GitHub. Render → **New Web Service** → Docker runtime (or Python runtime with build `uv sync --frozen` and start `uvicorn …`).
+2. Environment: `DATABASE_URL` (Render Postgres or Supabase), `JWT_SECRET`, `REDIS_URL`, `CORS_ORIGINS='["https://cafe.example"]'`, `ENV=production`.
+3. **Pre-Deploy Command**: `alembic upgrade head` — runs before traffic switches to the new version.
+4. **Health Check Path**: `/health`.
+5. Point the frontend at the service URL and add that URL's origin to CORS.
+
+## Logging
+
+```python
+import logging, sys, json
+
+class JsonFormatter(logging.Formatter):
+    def format(self, record):
+        return json.dumps({"level": record.levelname, "msg": record.getMessage(),
+                           "logger": record.name, "time": self.formatTime(record)})
+
+handler = logging.StreamHandler(sys.stdout)
+handler.setFormatter(JsonFormatter())
+logging.basicConfig(level=logging.INFO, handlers=[handler])
+```
+
+Log to stdout; the platform collects it. Add request ids and send errors to Sentry for alerts.
+
+## Go-live checklist
+
+- [ ] Secrets only in environment variables; `.env` not in the image or repo.
+- [ ] Migrations run automatically before deploy; backups enabled on the database.
+- [ ] CORS limited to real origins; `/docs` disabled or protected if the API is internal.
+- [ ] Health check, timeouts, request size limits, rate limiting on auth routes.
+- [ ] CI runs ruff, mypy and pytest before deploy; deploys are automatic from `main`.
+- [ ] Error tracking and uptime monitoring set up.
+
+<Warning>Never ship `fastapi dev` or `uvicorn --reload` to production — the reloader watches files, uses more memory and is not built for real traffic. And never bake `.env` into the image: anyone who can pull the image can read every secret in it.</Warning>

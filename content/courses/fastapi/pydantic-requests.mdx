@@ -1,17 +1,159 @@
 ---
 title: "Pydantic models & validation"
-summary: "Validate request bodies and shape responses with Pydantic"
-stub: true
-minutes: 12
-xp: 20
+summary: "Define request and response bodies with Pydantic models: required and optional fields, constraints with Field, nested models and lists, custom validators, separate input and output schemas so you never leak internal fields, response_model for filtering, and the 422 error format clients receive."
+minutes: 15
+xp: 50
+takeaways:
+  - "A parameter typed as a BaseModel subclass is read from the JSON body: async def create_order(order: OrderIn). Field(ge=1, le=20), min_length, pattern and Literal express rules; nested models and list[Item] validate whole trees."
+  - "Use separate schemas: OrderIn for what clients send, OrderOut for what you return. response_model=OrderOut (or the return annotation) filters the output, so internal fields like cost price or password hashes never leak."
+  - "Invalid input gets 422 Unprocessable Entity with a list of errors — location, message and type per field. Add @field_validator / @model_validator for rules that span fields, and model_config for settings like from_attributes."
+quiz:
+  - q: "What status does FastAPI return for invalid input?"
+    options: ["400 Bad Request with a plain message", "422 Unprocessable Entity, with details of each invalid field", "500 Internal Server Error", "200 with an error flag"]
+    answer: 1
+  - q: "Why have both UserIn and UserOut schemas?"
+    options: ["FastAPI requires two models per route", "So inputs can include things like a password while the output never exposes it (or internal fields)", "For speed", "To support XML"]
+    answer: 1
+  - q: "Which declares 'qty must be between 1 and 20'?"
+    options: ["qty: int  # 1-20", "qty: int = Field(ge=1, le=20)", "qty: range(1, 20)", "@validate(qty=1..20)"]
+    answer: 1
 cards:
   - q: "What status does FastAPI return for invalid input?"
     a: "422 Unprocessable Entity, with details of each invalid field."
+  - q: "What does from_attributes=True do?"
+    a: "Lets a Pydantic model be built from an object's attributes (e.g. a SQLAlchemy row) — OrderOut.model_validate(order_row)."
 ---
-<Draft />
 
-## What you'll learn
+Query parameters are fine for filters, but orders, sign-ups and updates arrive as JSON bodies. Pydantic models describe those bodies once and FastAPI does the rest.
 
-- request and response models
-- validation errors (422)
-- nested models and field constraints
+<Analogy title="a customs form">
+
+A Pydantic model is the customs form for incoming data: every box has a type and a rule ("weight: number, under 20 kg"). Officers (FastAPI) check each parcel against it and send back a precise list of problems ("box 3: must be under 20"). Outgoing parcels get their own form, so nothing private is shipped by mistake.
+
+</Analogy>
+
+## Request bodies
+
+```python
+from typing import Literal
+from pydantic import BaseModel, Field
+
+class OrderItemIn(BaseModel):
+    drink_id: str = Field(min_length=2, max_length=40)
+    qty: int = Field(ge=1, le=20)
+    size: Literal["S", "M", "L"] = "M"
+    milk: Literal["whole", "oat", "soy"] | None = None
+
+class OrderIn(BaseModel):
+    items: list[OrderItemIn] = Field(min_length=1, max_length=10)
+    pickup: bool = True
+    note: str | None = Field(default=None, max_length=200)
+
+@app.post("/orders", status_code=201)
+async def create_order(order: OrderIn):
+    return {"items": len(order.items), "pickup": order.pickup}
+```
+
+```json
+{ "items": [{ "drink_id": "latte", "qty": 2, "milk": "oat" }], "note": "extra hot" }
+```
+
+## The 422 response
+
+```json
+{
+  "detail": [
+    {
+      "type": "less_than_equal",
+      "loc": ["body", "items", 0, "qty"],
+      "msg": "Input should be less than or equal to 20",
+      "input": 50,
+      "ctx": { "le": 20 }
+    }
+  ]
+}
+```
+
+`loc` points exactly at the bad field — frontends can highlight it in the form.
+
+## Input vs output schemas
+
+```python
+from datetime import datetime
+from decimal import Decimal
+
+class OrderOut(BaseModel):
+    id: str
+    status: Literal["new", "brewing", "ready", "done", "cancelled"]
+    total: Decimal
+    created_at: datetime
+    items: list[OrderItemIn]
+
+class OrderRecord(OrderOut):
+    user_id: str
+    cost_price: Decimal                     # internal — never returned
+
+@app.get("/orders/{order_id}", response_model=OrderOut)
+async def get_order(order_id: str):
+    record: OrderRecord = await load_order(order_id)
+    return record                            # filtered down to OrderOut's fields
+```
+
+A return annotation (`-> OrderOut`) works the same way. Response models also appear in `/docs`, so clients see exactly what they'll receive.
+
+## Validators
+
+```python
+from pydantic import field_validator, model_validator
+
+class SignUp(BaseModel):
+    email: str
+    password: str = Field(min_length=10)
+    password_again: str
+    phone: str | None = None
+
+    @field_validator("email")
+    @classmethod
+    def normalise_email(cls, v: str) -> str:
+        v = v.strip().lower()
+        if "@" not in v:
+            raise ValueError("not a valid email")
+        return v
+
+    @model_validator(mode="after")
+    def passwords_match(self):
+        if self.password != self.password_again:
+            raise ValueError("passwords do not match")
+        return self
+```
+
+For real emails, `pydantic[email]` gives an `EmailStr` type.
+
+## Partial updates
+
+```python
+class OrderPatch(BaseModel):
+    status: Literal["brewing", "ready", "done", "cancelled"] | None = None
+    note: str | None = None
+
+@app.patch("/orders/{order_id}", response_model=OrderOut)
+async def patch_order(order_id: str, patch: OrderPatch):
+    changes = patch.model_dump(exclude_unset=True)     # only fields the client sent
+    return await update_order(order_id, changes)
+```
+
+## Models from ORM objects
+
+```python
+from pydantic import ConfigDict
+
+class DrinkOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    name: str
+    price: Decimal
+
+DrinkOut.model_validate(drink_row)       # works with SQLAlchemy objects (next lessons)
+```
+
+<Warning>Never return database objects or "everything" dicts straight from an endpoint. Always declare a response model — it is the one line that stops password hashes, internal notes and cost prices from leaking into API responses.</Warning>
