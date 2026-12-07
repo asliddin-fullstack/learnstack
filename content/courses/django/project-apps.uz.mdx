@@ -1,0 +1,155 @@
+---
+title: "Django loyihalari va ilovalari"
+summary: "Django loyihasini zamonaviy usulda boshlang: uni uv bilan yarating, loyiha paketini (settings, urls, wsgi/asgi) va manage.py ni tushuning, funksionallikni ilovalarga ajrating, ularni INSTALLED_APPS da roʻyxatdan oʻtkazing, dev serverni ishga tushiring va sozlamalarni sirlar muhitdan olinadigan qilib tashkil qiling. Djangoʼning “hammasi ichida” yondashuvi FastAPI bilan qanday solishtirilishini koʻring."
+takeaways:
+  - "django-admin startproject config . loyiha paketini (settings.py, urls.py, asgi.py, wsgi.py) va manage.py ni yaratadi — runserver, migrate, createsuperuser, shell va testlar uchun buyruq qatori kirish nuqtasi."
+  - "Loyiha — butun sayt; ilovalar — python manage.py startapp bilan yaratilgan va INSTALLED_APPS da sanab oʻtilgan mustaqil funksional qismlar (menu, orders, accounts). Har bir ilova oʻz modellari, viewʼlari, urls, shablonlari, admin va testlariga ega."
+  - "Django — “hammasi ichida”: ORM, migratsiyalar, admin, autentifikatsiya, formalar, shablonlar va xavfsizlik middlewareʼlari tayyor holda keladi. Birinchi kundanoq sirlar va DEBUG ni muhit oʻzgaruvchilaridan oʻqing va qiymatlari muhitdan olinadigan bitta sozlamalar modulini saqlang."
+quiz:
+  - q: "Loyiha va ilova?"
+    options: ["Ular bir xil narsa", "Loyiha — butun sayt; ilovalar — uning qayta ishlatiladigan funksional qismlari", "Ilova — butun sayt; loyiha — bitta funksiya", "Ilovalar faqat uchinchi tomon paketlarida boʻladi"]
+  - q: "startapp bilan ilova yaratdingiz, lekin migratsiyalar uning modellarini eʼtiborsiz qoldiryapti. Nima yetishmayapti?"
+    options: ["Kompyuterni qayta ishga tushirish", "Ilovani settings.py dagi INSTALLED_APPS ga qoʻshish", "Loyiha ildizidagi urls.py", "Djangoʼni qayta oʻrnatish"]
+  - q: "FastAPIʼdan farqli oʻlaroq, Django tayyor holda nima beradi?"
+    options: ["Hech narsa — har bir qismni oʻzingiz qoʻshasiz", "ORM, migratsiyalar, admin, autentifikatsiya, formalar, shablonlar va xavfsizlik middlewareʼlari", "Faqat HTTP router", "Faqat async qoʻllab-quvvatlash"]
+cards:
+  - q: "Loyiha va ilova?"
+    a: "Loyiha — butun sayt; ilovalar — uning qayta ishlatiladigan funksional qismlari."
+  - q: "manage.py nima?"
+    a: "Loyihaning buyruq qatori vositasi: runserver, makemigrations, migrate, createsuperuser, shell, test va har qanday maxsus buyruqlar."
+---
+
+FastAPI sizga tez, minimal yadro berdi va qolgan barcha qismlarni tanlashni sizga qoldirdi. Django teskari yoʻldan boradi: ORM, migratsiyalar, admin sayti, autentifikatsiya, formalar va shablonlar allaqachon birga ishlaydigan bitta freymvork. Kontentga boy saytlar, ichki vositalar va klassik veb-ilovalar uchun bu katta ustunlik.
+
+<Analogy title="franshiza toʻplami">
+
+FastAPI — boʻsh joyni ijaraga olib, har bir mashinani oʻzingiz sotib olish. Django — kafe franshizasi toʻplami: peshtaxta, kassa, espresso mashinasi, smenalar jadvali va bek-ofis oʻrnatilgan va bir-biriga ulangan holda keladi. Menyu va bezakni (ilovalaringiz va shablonlaringizni) baribir oʻzingiz tanlaysiz, lekin kassani qaytadan ixtiro qilmaysiz.
+
+</Analogy>
+
+## Loyiha yaratish
+
+```bash
+uv init cafe-site && cd cafe-site
+uv add django
+uv run django-admin startproject config .
+uv run python manage.py runserver          # http://127.0.0.1:8000
+```
+
+```
+cafe-site/
+├── manage.py
+├── pyproject.toml
+└── config/
+    ├── __init__.py
+    ├── settings.py     # installed apps, database, middleware, templates…
+    ├── urls.py         # the root URL map
+    ├── asgi.py         # entry point for async servers
+    └── wsgi.py         # entry point for classic servers (gunicorn)
+```
+
+Loyiha paketini `config` deb nomlash uning ilova nomlari bilan toʻqnashuvining oldini oladi.
+
+## Ilovalar
+
+```bash
+uv run python manage.py startapp menu
+uv run python manage.py startapp orders
+```
+
+```
+menu/
+├── __init__.py
+├── admin.py        # admin registrations
+├── apps.py         # app config
+├── migrations/     # generated schema changes
+├── models.py       # database tables
+├── tests.py
+└── views.py        # request handlers
+```
+
+Ularni roʻyxatdan oʻtkazing:
+
+```python
+# config/settings.py
+INSTALLED_APPS = [
+    "django.contrib.admin",
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+    # ours
+    "menu",
+    "orders",
+]
+```
+
+Yaxshi ilova bitta ishni qiladi va prinsipda boshqa loyihada qayta ishlatilishi mumkin: `menu` ichimliklar va narxlarni, `orders` buyurtmalar va statuslarni, `accounts` foydalanuvchilarni biladi.
+
+## Birinchi view
+
+```python
+# menu/views.py
+from django.http import HttpResponse
+
+def home(request):
+    return HttpResponse("Welcome to Route Café ☕")
+```
+
+```python
+# config/urls.py
+from django.contrib import admin
+from django.urls import path
+from menu import views
+
+urlpatterns = [
+    path("admin/", admin.site.urls),
+    path("", views.home, name="home"),
+]
+```
+
+## Muhitdan sozlamalar
+
+```python
+# config/settings.py
+import os
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
+DEBUG = os.getenv("DJANGO_DEBUG", "false").lower() == "true"
+ALLOWED_HOSTS = os.getenv("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
+```
+
+```bash
+# .env (git-ignored) — load it with python-dotenv or django-environ
+DJANGO_SECRET_KEY=dev-only-change-me
+DJANGO_DEBUG=true
+```
+
+Yaratilgan `settings.py` `SECRET_KEY` va `DEBUG = True` ni qattiq yozib qoʻyadi — birinchi ishga tushirish uchun yaxshi, lekin commit qilinib deploy qilinsa xavfli.
+
+## Kundalik buyruqlar
+
+| Buyruq | Nima qiladi |
+|---|---|
+| `runserver` | avtomatik qayta yuklanadigan dev server |
+| `startapp name` | yangi ilova skeleti |
+| `makemigrations` / `migrate` | sxema oʻzgarishlarini yaratish / qoʻllash |
+| `createsuperuser` | adminga kirish |
+| `shell` | Django yuklangan Python shell |
+| `test` | testlarni ishga tushirish |
+| `check --deploy` | production sozlamalari auditi |
+
+## Django yoki FastAPI?
+
+| Django | FastAPI |
+|---|---|
+| serverda render qilinadigan saytlar, admin, kontent, ichki vositalar | JSON APIʼlar, mikroservislar, asinxron ishlar koʻp boʻlgan joylar |
+| hammasi ichida, kuchli kelishuvlar | ORM, autentifikatsiya va adminni oʻzingiz tanlaysiz |
+| DRF yetuk REST qatlamini qoʻshadi | Pydantic va OpenAPI ichida |
+
+Ikkalasi ham ajoyib; koʻp jamoalar asosiy mahsulot va admin uchun Djangoʼni, yonidagi kichik tez servis uchun esa FastAPIʼni ishlatadi.
+
+<Note>Loyihani yaratgan zahoti `python manage.py migrate` ni bir marta ishga tushiring — oʻrnatilgan ilovalarga (auth, sessions, admin) jadvallar kerak va siz buni qilmaguningizcha dev server “unapplied migrations” haqida ogohlantiradi.</Note>

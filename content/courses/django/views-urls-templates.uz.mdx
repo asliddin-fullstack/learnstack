@@ -1,0 +1,168 @@
+---
+title: "Viewʼlar, URLʼlar va shablonlar"
+summary: "Kafening ommaviy sahifalarini quring: URLʼlarni path() va konvertorlar bilan viewʼlarga bogʻlang, ilova URLʼlariga include() bilan nomlar fazosini bering, funksiya va klass viewʼlarini (ListView, DetailView) yozing, shablonlarni kontekst bilan render qiling, extends va block bilan shablon merosxoʻrligidan, url tegi, filtrlar, statik fayllar va get_object_or_404 dan foydalaning."
+takeaways:
+  - "urls.py yoʻllarni viewʼlarga bogʻlaydi: path('drinks/<slug:slug>/', views.drink_detail, name='drink-detail'). app_name bilan include('menu.urls') har bir ilovaga nomlar fazosini beradi, url shablon tegi yoki reverse() esa havolalarni qattiq yozilgan yoʻllar oʻrniga nomlar boʻyicha quradi."
+  - "View soʻrovni oladi va javob qaytaradi: HTML uchun render(request, 'menu/list.html', context), qidirish uchun get_object_or_404. Umumiy klass viewʼlari (ListView, DetailView, TemplateView) odatiy sahifalarni bir necha qatorda qoplaydi."
+  - "Shablonlarda oʻzgaruvchilar qoʻsh figurali qavslarda, teglar foizli qavslarda, filtrlar vertikal chiziq bilan yoziladi; {% extends 'base.html' %} va {% block content %} bitta maketni qayta ishlatadi. Django oʻzgaruvchilardagi HTMLʼni avtomatik ekranlaydi — faqat ishonchli kontentni xavfsiz deb belgilang."
+quiz:
+  - q: "{% extends %} nima qiladi?"
+    options: ["Python modulini import qiladi", "Bazaviy shablonni qayta ishlatadi va uning bloklarini toʻldiradi", "CSS fayl qoʻshadi", "Yangi URL yaratadi"]
+  - q: "Nega URLʼlarga nom berib, {% url 'menu:drink-detail' drink.slug %} bilan havola qilish kerak?"
+    options: ["Tezroq", "Havolalar nom boʻyicha qurilgani uchun yoʻl oʻzgarganda ham ishlayveradi", "Admin buni talab qiladi", "URLʼni foydalanuvchilardan yashiradi"]
+  - q: "Ichimlik slugʼi mavjud emas. Batafsil view nima qaytarishi kerak?"
+    options: ["500 xato", "404, masalan get_object_or_404(Drink, slug=slug) orqali", "200 bilan boʻsh sahifa", "Adminga yoʻnaltirish"]
+cards:
+  - q: "{% extends %} nima qiladi?"
+    a: "Bazaviy shablonni qayta ishlatadi va uning bloklarini toʻldiradi."
+  - q: "Funksiya view yoki klass view?"
+    a: "Funksiya viewʼlari aniq va oddiy; umumiy klass viewʼlari (ListView, DetailView, CreateView) odatiy sahifalar uchun takroriy kodni olib tashlaydi. Ikkalasi ham yaxshi — izchil boʻling."
+---
+
+Django HTMLʼni serverda render qiladi: URL viewʼni tanlaydi, view maʼlumotlarni yigʻadi, shablon esa ularni sahifaga aylantiradi. JavaScript freymvorki shart emas — garchi keyinroq qoʻshish mumkin boʻlsa ham.
+
+<Analogy title="kafe koʻrsatkichlari va menyu taxtalari">
+
+URLʼlar — koʻrsatkichlar (“Menyu → yuqorida, Buyurtmalar → 2-peshtaxta”). Viewʼlar — har bir soʻrovga javob berib, kerakli narsani olib keladigan xodimlar. Shablonlar — boʻr taxtalarining ramkalari: har kuni bir xil ramka (bazaviy maket), bugungi takliflar esa belgilangan kataklarga (bloklarga) yoziladi.
+
+</Analogy>
+
+## URLʼlar
+
+```python
+# menu/urls.py
+from django.urls import path
+from . import views
+
+app_name = "menu"
+urlpatterns = [
+    path("", views.drink_list, name="drink-list"),
+    path("<slug:slug>/", views.drink_detail, name="drink-detail"),
+]
+```
+
+```python
+# config/urls.py
+from django.urls import include, path
+
+urlpatterns = [
+    path("backoffice-7f3a/", admin.site.urls),
+    path("menu/", include("menu.urls")),
+    path("", views.home, name="home"),
+]
+```
+
+Konvertorlar: `<int:pk>`, `<slug:slug>`, `<str:name>`, `<uuid:id>`, `<path:rest>`.
+
+## Funksiya viewʼlari
+
+```python
+# menu/views.py
+from django.shortcuts import get_object_or_404, render
+from .models import Drink
+
+def drink_list(request):
+    drinks = Drink.objects.filter(active=True).select_related("category")
+    max_price = request.GET.get("max_price")
+    if max_price:
+        drinks = drinks.filter(price__lte=max_price)
+    return render(request, "menu/drink_list.html", {"drinks": drinks})
+
+def drink_detail(request, slug):
+    drink = get_object_or_404(Drink, slug=slug, active=True)
+    return render(request, "menu/drink_detail.html", {"drink": drink})
+```
+
+## Klass viewʼlari
+
+```python
+from django.views.generic import DetailView, ListView
+
+class DrinkListView(ListView):
+    queryset = Drink.objects.filter(active=True).select_related("category")
+    template_name = "menu/drink_list.html"
+    context_object_name = "drinks"
+    paginate_by = 20
+
+class DrinkDetailView(DetailView):
+    model = Drink                                  # looks up by pk or slug from the URL
+    template_name = "menu/drink_detail.html"
+
+# urls: path("", DrinkListView.as_view(), name="drink-list")
+```
+
+## Shablonlar
+
+```python
+# settings.py
+TEMPLATES = [{
+    "BACKEND": "django.template.backends.django.DjangoTemplates",
+    "DIRS": [BASE_DIR / "templates"],              # project-wide templates
+    "APP_DIRS": True,                              # plus each app's templates/ folder
+    "OPTIONS": {"context_processors": [...]},
+}]
+```
+
+```django
+{# templates/base.html #}
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+  <title>{% block title %}Route Café{% endblock %}</title>
+  <link rel="stylesheet" href="{% static 'css/site.css' %}">
+</head>
+<body>
+  <nav><a href="{% url 'home' %}">Home</a> · <a href="{% url 'menu:drink-list' %}">Menu</a></nav>
+  <main>{% block content %}{% endblock %}</main>
+</body>
+</html>
+```
+
+```django
+{# menu/templates/menu/drink_list.html #}
+{% extends "base.html" %}
+{% block title %}Menu · Route Café{% endblock %}
+{% block content %}
+  <h1>Menu</h1>
+  {% for drink in drinks %}
+    <article>
+      <h2><a href="{% url 'menu:drink-detail' drink.slug %}">{{ drink.name }}</a></h2>
+      <p>{{ drink.category }} · ${{ drink.price|floatformat:2 }}</p>
+      <p>{{ drink.description|truncatewords:20|default:"A café favourite." }}</p>
+    </article>
+  {% empty %}
+    <p>The menu is being updated — check back soon.</p>
+  {% endfor %}
+{% endblock %}
+```
+
+Ilova shablonlarini `menu/templates/menu/…` ga joylang — qoʻshimcha papka darajasi ilovalar orasidagi nom toʻqnashuvlarining oldini oladi.
+
+| Sintaksis | Nima uchun |
+|---|---|
+| qoʻsh figurali qavsdagi oʻzgaruvchi | qiymatni chiqarish (ekranlangan holda) |
+| foizli qavsdagi teglar | `if`, `for`, `url`, `static`, `block`, `include` |
+| chiziq bilan filtrlar | `date:"j M"`, `floatformat:2`, `default`, `truncatewords`, `pluralize` |
+
+## Statik fayllar
+
+CSS, JS va rasmlarni `static/` papkalariga joylang va ularga `static` tegi bilan murojaat qiling. Productionda `collectstatic` ularni WhiteNoise yoki CDN uchun bitta papkaga yigʻadi (deploy darsi).
+
+## HTMLʼdan tashqari javoblar
+
+```python
+from django.http import JsonResponse
+from django.shortcuts import redirect
+
+def drink_json(request, slug):
+    drink = get_object_or_404(Drink, slug=slug)
+    return JsonResponse({"name": drink.name, "price": str(drink.price)})
+
+def old_menu(request):
+    return redirect("menu:drink-list", permanent=True)
+```
+
+Toʻliq APIʼlar uchun Django REST Framework (keyingi darslar) yaxshiroq vosita.
+
+<Warning>Shablonlar oʻzgaruvchilarni avtomatik ekranlaydi va bu XSSʼning koʻp qismini toʻsadi. `safe` filtri va `mark_safe()` buni oʻchiradi — ulardan faqat oʻzingiz yaratgan HTML uchun foydalaning, foydalanuvchi yozgan narsa uchun hech qachon.</Warning>

@@ -1,0 +1,162 @@
+---
+title: "DRF viewʼlari, routerlar va ruxsatlar"
+summary: "Serializerlarni endpointlar sifatida oching: APIView va umumiy viewʼlar, ViewSet va ModelViewSet, URLʼlarni yaratadigan routerlar, maxsus amallar, filtrlash, qidiruv va saralash, sahifalash, tokenlar yoki JWT bilan autentifikatsiya, obyekt darajasidagi egalik tekshiruvlarini oʻz ichiga olgan ruxsat klasslari va soʻrovlar chastotasini cheklash."
+takeaways:
+  - "ModelViewSet bitta model uchun list, retrieve, create, update va destroy ni birlashtiradi; router (DefaultRouter) URL namunalarini yaratadi. Maʼlumotlarni foydalanuvchi bilan cheklash uchun get_queryset() ni, ega kabi server maydonlarini belgilash uchun perform_create() ni qayta yozing."
+  - "permission_classes har bir endpointni kim chaqira olishini hal qiladi (IsAuthenticated, IsAdminUser, DjangoModelPermissions yoki oʻzingizning BasePermission). has_object_permission “faqat buyurtma bergan mijoz” kabi obyekt boʻyicha tekshiruvlarni qoʻshadi."
+  - "Filtrlash uchun django-filter, qidiruv va saralash uchun SearchFilter va OrderingFilter, katta roʻyxatlar uchun sahifalash, /orders/5/cancel/ kabi qoʻshimcha endpointlar uchun @action va suiisteʼmolni cheklash uchun throttlingʼni qoʻshing."
+quiz:
+  - q: "Router ViewSet bilan nima qiladi?"
+    options: ["Uning maʼlumotlarini tekshiradi", "U uchun URL namunalarini yaratadi", "Uning shablonlarini render qiladi", "Uning migratsiyalarini bajaradi"]
+  - q: "Mijozlar /api/orders/ orqali faqat oʻz buyurtmalarini koʻrishi kerak. Bu qayerda eng ishonchli taʼminlanadi?"
+    options: ["Frontenddagi filtrda", "get_queryset() da: return Order.objects.filter(customer=self.request.user)", "Serializerning Meta sida", "URL namunasida"]
+  - q: "OrderViewSet ga POST /api/orders/5/cancel/ ni qanday qoʻshasiz?"
+    options: ["Ikkinchi router", "@action(detail=True, methods=['post']) def cancel(self, request, pk=None)", "Yangi model", "Shablon"]
+cards:
+  - q: "Router ViewSet bilan nima qiladi?"
+    a: "U uchun URL namunalarini yaratadi."
+  - q: "has_permission yoki has_object_permission?"
+    a: "has_permission har bir soʻrovda ishlaydi (masalan, tizimga kirgan boʻlish kerak); has_object_permission bitta obyekt yuklanganda ishlaydi (masalan, shu buyurtma egasi boʻlish kerak)."
+---
+
+Serializerlar maʼlumotlarni tasvirlaydi; viewʼlar u bilan kim nima qila olishini hal qiladi, routerlar esa hammasini URLʼlarga ulaydi. DRF juda aniqdan juda ixchamgacha boʻlgan qatlamlarni beradi.
+
+<Analogy title="peshtaxta darchalari">
+
+APIView — barcha qoidalarni oʻzingiz yozadigan boʻsh darcha. Umumiy viewʼlar — standart tartibli darchalar (“roʻyxat”, “buyurtma qabul qilish”). ViewSet — bitta narsa uchun butun xizmat koʻrsatish peshtaxtasi: buyurtmalar peshtaxtasi roʻyxat, koʻrish, yaratish, oʻzgartirish va bekor qilishni bajaradi — router esa har bir darcha ustiga yozuv osadi.
+
+</Analogy>
+
+## APIViewʼdan ViewSetʼgacha
+
+```python
+from rest_framework import generics, permissions
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+class HealthView(APIView):
+    permission_classes = [permissions.AllowAny]
+    def get(self, request):
+        return Response({"status": "ok"})
+
+class DrinkList(generics.ListAPIView):
+    queryset = Drink.objects.filter(active=True).select_related("category")
+    serializer_class = DrinkSerializer
+```
+
+```python
+# menu/api.py
+from rest_framework import viewsets
+
+class DrinkViewSet(viewsets.ModelViewSet):
+    queryset = Drink.objects.select_related("category")
+    serializer_class = DrinkSerializer
+    permission_classes = [permissions.DjangoModelPermissionsOrAnonReadOnly]
+    lookup_field = "slug"
+```
+
+## Routerlar
+
+```python
+# config/api_urls.py
+from rest_framework.routers import DefaultRouter
+from menu.api import DrinkViewSet
+from orders.api import OrderViewSet
+
+router = DefaultRouter()
+router.register("drinks", DrinkViewSet)
+router.register("orders", OrderViewSet, basename="order")
+
+# config/urls.py
+urlpatterns += [path("api/", include("config.api_urls"))]
+```
+
+| Soʻrov | ViewSet metodi |
+|---|---|
+| `GET /api/drinks/` | `list` |
+| `POST /api/drinks/` | `create` |
+| `GET /api/drinks/latte/` | `retrieve` |
+| `PATCH /api/drinks/latte/` | `partial_update` |
+| `DELETE /api/drinks/latte/` | `destroy` |
+
+## Cheklash va egalik
+
+```python
+# orders/api.py
+from rest_framework import mixins, permissions, status, viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
+from rest_framework.response import Response
+
+class IsOwnerOrStaff(permissions.BasePermission):
+    def has_object_permission(self, request, view, obj):
+        return request.user.is_staff or obj.customer_id == request.user.id
+
+class OrderViewSet(mixins.CreateModelMixin, mixins.ListModelMixin,
+                   mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    serializer_class = OrderSerializer
+    permission_classes = [permissions.IsAuthenticated, IsOwnerOrStaff]
+
+    def get_queryset(self):
+        qs = Order.objects.prefetch_related("items__drink").order_by("-created_at")
+        return qs if self.request.user.is_staff else qs.filter(customer=self.request.user)
+
+    def perform_create(self, serializer):
+        serializer.save(customer=self.request.user)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        order = self.get_object()                       # runs has_object_permission
+        if order.status != Order.Status.NEW:
+            raise ValidationError("Only new orders can be cancelled.")
+        order.status = Order.Status.CANCELLED
+        order.save(update_fields=["status"])
+        return Response(self.get_serializer(order).data, status=status.HTTP_200_OK)
+```
+
+update va destroy mixinlari yoʻq, shuning uchun mijozlar buyurtmalarni umuman tahrirlay yoki oʻchira olmaydi — faqat amal orqali bekor qila oladi.
+
+## Filtrlash, qidiruv, saralash
+
+```bash
+uv add django-filter
+```
+
+```python
+from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework import filters
+
+class DrinkViewSet(viewsets.ModelViewSet):
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filterset_fields = ["category", "active"]
+    search_fields = ["name", "description"]
+    ordering_fields = ["price", "name"]
+    # GET /api/drinks/?category=1&search=latte&ordering=-price
+```
+
+## API mijozlari uchun autentifikatsiya
+
+- **Sessiyalar** — bir saytdagi brauzer frontendlari; yozishda CSRF tokenlari kerak.
+- **Tokenlar** (`rest_framework.authtoken`) — skriptlar va mobil ilovalar uchun oddiy tokenlar.
+- **JWT** (`djangorestframework-simplejwt`) — FastAPI darsidagidek qisqa muddatli access va refresh tokenlar.
+
+```python
+# simplejwt
+urlpatterns += [
+    path("api/token/", TokenObtainPairView.as_view()),
+    path("api/token/refresh/", TokenRefreshView.as_view()),
+]
+```
+
+## Chastotani cheklash
+
+```python
+REST_FRAMEWORK = {
+    # ...
+    "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.AnonRateThrottle",
+                                 "rest_framework.throttling.UserRateThrottle"],
+    "DEFAULT_THROTTLE_RATES": {"anon": "60/min", "user": "300/min"},
+}
+```
+
+<Warning>Ruxsat klasslarining oʻzi roʻyxatlarni filtrlamaydi: `has_object_permission` `list` da emas, `retrieve` da ishlaydi. `get_queryset()` ni doim foydalanuvchi koʻrishi mumkin boʻlgan narsa bilan cheklang — aks holda `GET /api/orders/5/` himoyalangan boʻlsa ham `GET /api/orders/` hammaning buyurtmalarini qaytaradi.</Warning>

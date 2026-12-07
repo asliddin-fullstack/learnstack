@@ -1,0 +1,159 @@
+---
+title: "Modellar, ORM va migratsiyalar"
+summary: "Kafe maʼlumotlarini Django modellari sifatida tasvirlang: maydon tiplari, null, blank, default va choices opsiyalari, ForeignKey va ManyToManyField bilan bogʻlanishlar, Meta dagi saralash va cheklovlar. Migratsiyalarni yarating va qoʻllang hamda ORM bilan soʻrov qiling — filter, exclude, Q obyektlari, annotate va aggregate, N+1 dan qochish uchun select_related va prefetch_related, F ifodalari va tranzaksiyalar."
+takeaways:
+  - "Model — models.py dagi klass: har bir maydon — ustun (CharField, DecimalField, BooleanField, DateTimeField…), ForeignKey jadvallarni on_delete bilan bogʻlaydi, Meta esa saralash, indekslar va cheklovlarni saqlaydi. id birlamchi kalitini Django oʻzi qoʻshadi."
+  - "makemigrations model oʻzgarishlaridan migratsiya fayllarini yozadi; migrate ularni qoʻllaydi. Migratsiya fayllarini kod bilan birga commit qiling va ularni kod kabi koʻrib chiqing — ular sxemangiz tarixi."
+  - "ORM SQLʼni dangasa quradi: Order.objects.filter(status='new').select_related('customer').order_by('-created_at')[:20]. N+1 ga qarshi tashqi kalitlar uchun select_related, teskari va many-to-many bogʻlanishlar uchun prefetch_related, bazadagi yangilanishlar uchun F() va “hammasi yoki hech narsa” yozuvlari uchun transaction.atomic dan foydalaning."
+quiz:
+  - q: "makemigrations nima qiladi?"
+    options: ["Oʻzgarishlarni bazaga qoʻllaydi", "Model oʻzgarishlaridan migratsiya fayllarini yozadi", "Eski jadvallarni oʻchiradi", "Bazaning zaxira nusxasini oladi"]
+  - q: "Shablon 50 ta buyurtmani aylanib, order.customer.name ni koʻrsatadi — 51 ta soʻrov. Nima tuzatadi?"
+    options: ["Shablonni keshlash", "Order.objects.select_related('customer')", "name ga indeks qoʻshish", "Faqat xom SQL"]
+  - q: "Ikki barista bir vaqtda sotganda qoldiqni qaysi biri xavfsiz kamaytiradi?"
+    options: ["drink.stock = drink.stock - 1; drink.save()", "Drink.objects.filter(pk=drink.pk).update(stock=F('stock') - 1)", "Qoldiqni JavaScriptʼda oʻqish", "Satrni oʻchirib, qayta yaratish"]
+cards:
+  - q: "makemigrations nima qiladi?"
+    a: "Model oʻzgarishlaridan migratsiya fayllarini yozadi."
+  - q: "null=True yoki blank=True?"
+    a: "null — baza haqida (ustun NULL boʻlishi mumkin); blank — validatsiya haqida (formalar va admin uni boʻsh qoldirishi mumkin)."
+---
+
+Django ORM — freymvorkning yuragi: modellar jadvallarni belgilaydi, migratsiyalar ularni rivojlantiradi, querysetʼlar esa ularni oʻqiydi va yozadi — admin, formalar va DRF ham xuddi shu modellar ustiga quriladi.
+
+<Analogy title="ombor daftari">
+
+Modellar — kafe ombor daftarining bosilgan sahifalari: ichimliklar uchun bitta sahifa tuzilishi, buyurtmalar uchun boshqasi. Migratsiyalar — “suli suti uchun ustun qoʻshildi” degan sanali yozuvlar, ular boʻyicha har bir filial oʻz daftarini bir xilda yangilaydi. ORM — sahifalarni oʻzingiz varaqlash oʻrniga “bugungi yangi buyurtmalarni, eng yangisidan boshlab koʻrsat” deb soʻraydigan yordamchingiz.
+
+</Analogy>
+
+## Modellar
+
+```python
+# menu/models.py
+from django.db import models
+
+class Category(models.Model):
+    name = models.CharField(max_length=50, unique=True)
+
+    def __str__(self):
+        return self.name
+
+class Drink(models.Model):
+    class Size(models.TextChoices):
+        SMALL = "S", "Small"
+        MEDIUM = "M", "Medium"
+        LARGE = "L", "Large"
+
+    name = models.CharField(max_length=80)
+    slug = models.SlugField(unique=True)
+    category = models.ForeignKey(Category, on_delete=models.PROTECT, related_name="drinks")
+    price = models.DecimalField(max_digits=6, decimal_places=2)
+    default_size = models.CharField(max_length=1, choices=Size.choices, default=Size.MEDIUM)
+    stock = models.PositiveIntegerField(default=0)
+    active = models.BooleanField(default=True)
+    description = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+        constraints = [models.CheckConstraint(condition=models.Q(price__gt=0), name="price_positive")]
+
+    def __str__(self):
+        return self.name
+```
+
+```python
+# orders/models.py
+from django.conf import settings
+from django.db import models
+
+class Order(models.Model):
+    class Status(models.TextChoices):
+        NEW = "new"; BREWING = "brewing"; READY = "ready"; DONE = "done"; CANCELLED = "cancelled"
+
+    customer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="orders")
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.NEW, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+class OrderItem(models.Model):
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="items")
+    drink = models.ForeignKey("menu.Drink", on_delete=models.PROTECT)
+    qty = models.PositiveSmallIntegerField()
+    price = models.DecimalField(max_digits=6, decimal_places=2)   # price at the time of the order
+```
+
+| Opsiya | Maʼnosi |
+|---|---|
+| `null=True` | ustun NULL boʻlishi mumkin (matn maydonlarida qochish kerak — `""` ishlating) |
+| `blank=True` | formalar va admin uni boʻsh qoldirishi mumkin |
+| `default=` | qiymat berilmaganda ishlatiladigan qiymat |
+| `choices=` | ruxsat etilgan qiymatlar, roʻyxat sifatida koʻrsatiladi |
+| `unique=True`, `db_index=True` | noyoblik cheklovi / indeks |
+| `on_delete=CASCADE / PROTECT / SET_NULL` | ota satr oʻchirilganda nima boʻladi |
+
+## Migratsiyalar
+
+```bash
+uv run python manage.py makemigrations     # writes menu/migrations/0001_initial.py
+uv run python manage.py sqlmigrate menu 0001   # show the SQL
+uv run python manage.py migrate            # apply
+uv run python manage.py showmigrations     # what's applied
+```
+
+Migratsiya fayllarini commit qiling. Ikki branch bitta ilovaga migratsiya qoʻshsa, `makemigrations --merge` birlashtiruvchi migratsiya yaratadi.
+
+## Soʻrovlar
+
+```python
+from django.db.models import Count, Sum, F, Q
+from menu.models import Drink
+from orders.models import Order
+
+Drink.objects.all()
+Drink.objects.filter(active=True, price__lte=4).order_by("price")
+Drink.objects.exclude(category__name="Tea")
+Drink.objects.get(slug="latte")                     # exactly one, or DoesNotExist / MultipleObjectsReturned
+Drink.objects.filter(Q(name__icontains="latte") | Q(description__icontains="latte"))
+
+latte = Drink.objects.create(name="Latte", slug="latte", category=coffee, price="3.50")
+Drink.objects.filter(active=False).update(stock=0)
+
+Order.objects.filter(created_at__date=today).count()
+Order.objects.values("status").annotate(n=Count("id"))          # GROUP BY status
+Order.objects.aggregate(revenue=Sum(F("items__price") * F("items__qty")))
+```
+
+Querysetʼlar dangasa — siz aylanib chiqmaguningizcha, qadam bilan kesmaguningizcha, `list()`, `len()`, `count()` va shunga oʻxshashlarni chaqirmaguningizcha bazaga hech narsa yuborilmaydi.
+
+## N+1 dan qochish
+
+```python
+orders = (
+    Order.objects.filter(status="new")
+    .select_related("customer")                     # JOIN for foreign keys
+    .prefetch_related("items__drink")               # one extra query per relation
+    .order_by("-created_at")[:20]
+)
+```
+
+Har bir sahifadagi soʻrovlar sonini koʻrish uchun ishlab chiqishda django-debug-toolbarʼni oʻrnating.
+
+## Xavfsiz yangilanishlar va tranzaksiyalar
+
+```python
+from django.db import transaction
+
+with transaction.atomic():
+    order = Order.objects.create(customer=user)
+    for line in cart:
+        drink = Drink.objects.select_for_update().get(pk=line.drink_id)
+        if drink.stock < line.qty:
+            raise ValueError(f"{drink.name} is out of stock")
+        OrderItem.objects.create(order=order, drink=drink, qty=line.qty, price=drink.price)
+        Drink.objects.filter(pk=drink.pk).update(stock=F("stock") - line.qty)
+```
+
+`atomic()` ichida biror narsa xato chiqarsa, hammasi orqaga qaytariladi. `F("stock") - 1` ni baza hisoblaydi, shuning uchun ikki bir vaqtdagi sotuv bir-birini ustidan yozib yubormaydi.
+
+<Warning>Productionda yoki hamkasbingiz bazasida allaqachon bajarilgan migratsiyani hech qachon tahrirlamang — yangisini yozing. Muhim maʼlumotlarda `on_delete=CASCADE` dan oldin oʻylab koʻring: mijozni oʻchirish yillab yigʻilgan buyurtmalarni ham oʻchirib yuborishi buxgalteriya istagan narsa emas.</Warning>

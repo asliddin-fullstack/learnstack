@@ -1,0 +1,174 @@
+---
+title: "Formalar"
+summary: "Foydalanuvchi kiritishini Django usulida yigʻing va tekshiring: Form va ModelForm klasslari, formalarni shablonlarda chiqarish, POSTʼdan keyin yoʻnaltirish bilan GET/POST namunasi, maydon va clean() validatsiyasi, xato xabarlari, CSRF himoyasi, fayl yuklash, xabarlar freymvorki va umumiy CreateView/UpdateView."
+takeaways:
+  - "Form klassi maydonlar va ularning validatsiyasini eʼlon qiladi; ModelForm maydonlarni modeldan quradi va nusxani save() qila oladi. Viewʼda: form = OrderForm(request.POST) bilan bogʻlang, form.is_valid() ni tekshiring, form.cleaned_data dan foydalaning, keyin yoʻnaltiring."
+  - "Validatsiya formada turadi: bitta maydon uchun clean_<maydon>(), bir nechta maydonga oid qoidalar uchun clean() — tushunarli xabarli ValidationError bilan. Xatolar maydonlar yonida avtomatik chiqadi."
+  - "Har bir POST formaga csrf_token tegi kerak; fayl yuklashga enctype='multipart/form-data' va request.FILES kerak. Muvaffaqiyatli POSTʼdan keyin doim yoʻnaltiring (Post/Redirect/Get), shunda sahifani yangilash formani qayta yubormaydi."
+quiz:
+  - q: "Nega har bir POST formaga {% csrf_token %} kerak?"
+    options: ["Bezak uchun", "U boshqa saytlarga sizning foydalanuvchingiz nomidan formalar yuborishga yoʻl qoʻymaydi", "Formani tezlashtirish uchun", "U faqat fayl yuklash uchun kerak"]
+  - q: "Buyurtma formasi muvaffaqiyatli POST qilingandan keyin view nima qaytarishi kerak?"
+    options: ["Muvaffaqiyat xabari bilan oʻsha shablonni render() qilish", "Yoʻnaltirish — shunda sahifani yangilash buyurtmani qayta yubormaydi", "JSON", "Hech narsa"]
+  - q: "Olib ketish vaqti hozirdan kamida 10 daqiqa keyin boʻlishi kerak. Bu qoida qayerda turadi?"
+    options: ["Shablonda", "Formaning clean_pickup_at() metodida, ValidationError bilan", "Faqat JavaScriptʼda", "urls.py da"]
+cards:
+  - q: "Nega har bir POST formaga {% csrf_token %} kerak?"
+    a: "U boshqa saytlarga sizning foydalanuvchingiz nomidan formalar yuborishga yoʻl qoʻymaydi."
+  - q: "Form yoki ModelForm?"
+    a: "Form maydonlarni qoʻlda eʼlon qiladi (aloqa, qidiruv); ModelForm maydonlarni modeldan yaratadi va uni save() qila oladi (Drink yoki Order yaratish/tahrirlash)."
+---
+
+Formalar — foydalanuvchilar javob beradigan joy: roʻyxatdan oʻtish, buyurtmalar, sharhlar, xabarlar. Django formalari kiritishni tekshiradi, HTML chiqaradi, xatolarni koʻrsatadi va saytlararo hujumlardan bir joyda himoya qiladi.
+
+<Analogy title="buyurtma blankasi">
+
+Django formasi — kafe buyurtma blankasi: bosilgan kataklar (maydonlar), yonida qoidalar (“20 stakandan koʻp emas”) va biror narsa tayyorlanishidan oldin blankani tekshiradigan barista (is_valid). Biror narsa notoʻgʻri boʻlsa, blanka muammosi qizil bilan aylantirilgan holda qaytadi (xatolar) — orqasidagi muhr (CSRF token) esa u aynan sizning peshtaxtangizdan kelganini isbotlaydi.
+
+</Analogy>
+
+## Forma klassi
+
+```python
+# orders/forms.py
+from datetime import timedelta
+from django import forms
+from django.utils import timezone
+from menu.models import Drink
+
+class QuickOrderForm(forms.Form):
+    drink = forms.ModelChoiceField(queryset=Drink.objects.filter(active=True))
+    qty = forms.IntegerField(min_value=1, max_value=20, initial=1)
+    pickup_at = forms.DateTimeField(widget=forms.DateTimeInput(attrs={"type": "datetime-local"}))
+    note = forms.CharField(max_length=200, required=False, widget=forms.Textarea(attrs={"rows": 2}))
+
+    def clean_pickup_at(self):
+        when = self.cleaned_data["pickup_at"]
+        if when < timezone.now() + timedelta(minutes=10):
+            raise forms.ValidationError("Please allow at least 10 minutes to prepare your order.")
+        return when
+
+    def clean(self):
+        data = super().clean()
+        drink, qty = data.get("drink"), data.get("qty")
+        if drink and qty and qty > drink.stock:
+            self.add_error("qty", f"Only {drink.stock} {drink.name} left today.")
+        return data
+```
+
+## View namunasi
+
+```python
+# orders/views.py
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.shortcuts import redirect, render
+from .forms import QuickOrderForm
+from .services import place_order
+
+@login_required
+def quick_order(request):
+    if request.method == "POST":
+        form = QuickOrderForm(request.POST)
+        if form.is_valid():
+            order = place_order(request.user, **form.cleaned_data)
+            messages.success(request, f"Order #{order.pk} placed — see you soon!")
+            return redirect("orders:detail", pk=order.pk)      # Post/Redirect/Get
+    else:
+        form = QuickOrderForm()
+    return render(request, "orders/quick_order.html", {"form": form})
+```
+
+GETʼda forma boʻsh; notoʻgʻri POSTʼda u foydalanuvchi kiritgan maʼlumotlar va xatolar bilan qayta chiqariladi.
+
+## Chiqarish
+
+```django
+<form method="post" novalidate>
+  {% csrf_token %}
+  {{ form.non_field_errors }}
+  {% for field in form %}
+    <div class="field">
+      {{ field.label_tag }} {{ field }}
+      {% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}
+      {{ field.errors }}
+    </div>
+  {% endfor %}
+  <button type="submit">Place order</button>
+</form>
+```
+
+`form.as_div` hammasini birdaniga chiqaradi; sikl esa belgilash va CSS klasslari ustidan nazorat beradi. Bezashda django-crispy-forms yoki django-widget-tweaks yordam beradi.
+
+## ModelFormʼlar
+
+```python
+from django import forms
+from menu.models import Drink
+
+class DrinkForm(forms.ModelForm):
+    class Meta:
+        model = Drink
+        fields = ["name", "slug", "category", "price", "description", "active"]
+        widgets = {"description": forms.Textarea(attrs={"rows": 4})}
+
+# create
+form = DrinkForm(request.POST)
+if form.is_valid():
+    drink = form.save()
+
+# edit
+form = DrinkForm(request.POST, instance=drink)
+```
+
+`fields` ni doim aniq sanab oʻting — foydalanuvchilar yuboradigan formalarda hech qachon `"__all__"` emas, aks holda yangi model maydoni (masalan `is_staff`) tasodifan tahrirlanadigan boʻlib qoladi.
+
+## Umumiy tahrirlash viewʼlari
+
+```python
+from django.contrib.auth.mixins import PermissionRequiredMixin
+from django.urls import reverse_lazy
+from django.views.generic import CreateView, UpdateView
+
+class DrinkCreateView(PermissionRequiredMixin, CreateView):
+    permission_required = "menu.add_drink"
+    model = Drink
+    form_class = DrinkForm
+    success_url = reverse_lazy("menu:drink-list")
+
+class DrinkUpdateView(PermissionRequiredMixin, UpdateView):
+    permission_required = "menu.change_drink"
+    model = Drink
+    form_class = DrinkForm
+```
+
+## Fayl yuklash
+
+```python
+class DrinkPhotoForm(forms.ModelForm):
+    class Meta:
+        model = Drink
+        fields = ["photo"]                     # photo = models.ImageField(upload_to="drinks/")
+
+form = DrinkPhotoForm(request.POST, request.FILES, instance=drink)
+```
+
+```django
+<form method="post" enctype="multipart/form-data">{% csrf_token %}{{ form }}<button>Upload</button></form>
+```
+
+`MEDIA_ROOT`/`MEDIA_URL` ni sozlang, productionda esa yuklanmalarni django-storages bilan S3-mos omborda saqlang.
+
+## Xabarlar
+
+```django
+{% if messages %}
+  <ul class="messages">
+    {% for message in messages %}<li class="{{ message.tags }}">{{ message }}</li>{% endfor %}
+  </ul>
+{% endif %}
+```
+
+Har qanday yoʻnaltirishdan keyin muvaffaqiyat va xato bildirishnomalari chiqishi uchun buni `base.html` ga qoʻying.
+
+<Warning>Brauzer tekshirsa ham serverda tekshiring — `required`, `min` va `max` atributlari qulaylik, xavfsizlik emas. Istalgan kishi curl bilan HTMLʼingizni chetlab oʻtib POST yubora oladi.</Warning>

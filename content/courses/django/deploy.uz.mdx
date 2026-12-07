@@ -1,0 +1,133 @@
+---
+title: "Djangoʼni deploy qilish"
+summary: "Django kafesini ishga tushiring: production sozlamalari (DEBUG oʻchiq, ALLOWED_HOSTS, sirlar muhitdan), check --deploy, DATABASE_URL orqali PostgreSQL, collectstatic va WhiteNoise bilan statik fayllar, obyekt omboridagi media, konteynerda Gunicorn (yoki ASGI uchun Uvicorn), relizda migratsiyalar, HTTPS va xavfsizlik sarlavhalari, loglash va xatolarni kuzatish."
+takeaways:
+  - "Production sozlamalari muhit oʻzgaruvchilaridan olinadi: DEBUG=False, haqiqiy SECRET_KEY, domeningiz uchun ALLOWED_HOSTS va CSRF_TRUSTED_ORIGINS hamda dj-database-url bilan tahlil qilingan DATABASE_URL. python manage.py check --deploy hali xavfli boʻlgan narsalarni sanab beradi."
+  - "collectstatic ni qurish vaqtida bajaring va statik fayllarni WhiteNoise (yoki CDN) bilan bering; foydalanuvchi yuklanmalarini S3-mos omborda saqlang. Ilovani gunicorn config.wsgi (yoki uvicorn config.asgi) bilan ishga tushiring va migrate ni reliz qadami sifatida bajaring."
+  - "Faqat HTTPS sozlamalarini yoqing (SECURE_SSL_REDIRECT, HSTS, xavfsiz cookieʼlar, proksi ortida SECURE_PROXY_SSL_HEADER), loglarni stdoutʼga yozing, xatolarni Sentryʼga yuboring va bazaning zaxira nusxalarini oling."
+quiz:
+  - q: "Nega productionda DEBUG False boʻlishi kerak?"
+    options: ["Sahifalar tezroq yuklanadi", "Debug sahifalari kod va sozlamalarni oshkor qiladi", "Aks holda Django ishga tushmaydi", "Bu adminni yoqadi"]
+  - q: "DEBUG=False bilan deploydan keyin CSS fayllari 404 qaytaradi. Odatiy tuzatish?"
+    options: ["DEBUG ni qayta yoqish", "collectstatic ni bajarib, statik fayllarni WhiteNoise yoki CDN orqali berish", "CSSʼni shablonlarga koʻchirish", "static papkasini qayta nomlash"]
+  - q: "Qaysi buyruq sozlamalaringizni keng tarqalgan production xatolariga tekshiradi?"
+    options: ["python manage.py runserver --prod", "python manage.py check --deploy", "python manage.py migrate --check", "pip audit"]
+cards:
+  - q: "Nega productionda DEBUG False boʻlishi kerak?"
+    a: "Debug sahifalari kod va sozlamalarni oshkor qiladi."
+  - q: "WhiteNoise nima qiladi?"
+    a: "Django ilovasining oʻziga yigʻilgan statik fayllarni alohida veb-serversiz samarali berish imkonini beradi (siqish, hashli fayl nomlari, uzoq kesh sarlavhalari)."
+---
+
+Djangoʼni deploy qilish FastAPI va NestJS bilan bir xil rejaga amal qiladi — konteyner, muhit, migratsiyalar, health checklar — ikki Django xususiyati bilan: statik fayllar va xavfsizlik sozlamalari roʻyxati.
+
+<Analogy title="test oshxonasidan haqiqiy kafega koʻchish">
+
+Test oshxonasida eshik ochiq, retseptlar devorga ilingan va har bir xato baland ovozda tushuntiriladi (DEBUG). Haqiqiy kafe orqa eshikni qulflaydi, retseptlarni seyfda saqlaydi (sirlar muhitda), menyu taxtalarini mijozlar tez koʻradigan oldingi joyga osadi (statik fayllar) va ochilishdan oldin yongʻin tekshiruvidan oʻtadi (check --deploy).
+
+</Analogy>
+
+## Production sozlamalari
+
+```python
+# config/settings.py
+import os
+import dj_database_url          # uv add dj-database-url "psycopg[binary]"
+
+SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
+DEBUG = os.getenv("DJANGO_DEBUG", "false") == "true"
+ALLOWED_HOSTS = os.environ["DJANGO_ALLOWED_HOSTS"].split(",")              # cafe.example,api.cafe.example
+CSRF_TRUSTED_ORIGINS = [f"https://{h}" for h in ALLOWED_HOSTS]
+
+DATABASES = {"default": dj_database_url.config(conn_max_age=600, conn_health_checks=True)}
+
+if not DEBUG:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")   # behind the platform's proxy
+    SECURE_SSL_REDIRECT = True
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = 60 * 60 * 24 * 30
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+```
+
+```bash
+DJANGO_DEBUG=false uv run python manage.py check --deploy
+```
+
+## Statik va media fayllar
+
+```python
+# uv add whitenoise
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",       # right after SecurityMiddleware
+    # ...
+]
+STATIC_URL = "static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
+STORAGES = {
+    "default": {"BACKEND": "storages.backends.s3.S3Storage"},          # uploads → S3/R2/Supabase Storage
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+}
+```
+
+Statik fayllar — qurish vaqtida yigʻiladigan CSS/JS/rasmlaringiz. Media fayllar — foydalanuvchi yuklanmalari; konteynerlar har bir deployda lokal fayllarni yoʻqotadi, shuning uchun ularning joyi obyekt omborida.
+
+## Dockerfile
+
+```dockerfile
+FROM python:3.13-slim AS build
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+COPY . .
+RUN uv sync --frozen --no-dev
+RUN DJANGO_SECRET_KEY=build DJANGO_ALLOWED_HOSTS=localhost .venv/bin/python manage.py collectstatic --noinput
+
+FROM python:3.13-slim
+WORKDIR /app
+RUN useradd --create-home app
+COPY --from=build --chown=app /app /app
+ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
+USER app
+CMD ["sh", "-c", "gunicorn config.wsgi --bind 0.0.0.0:${PORT:-8000} --workers 3 --timeout 30"]
+```
+
+Asinxron viewʼlar yoki Channels uchun `config.asgi` ni Uvicorn workerlari bilan bering.
+
+## Reliz qadamlari
+
+| Qadam | Buyruq |
+|---|---|
+| qurish | bogʻliqliklarni oʻrnatish, `collectstatic` |
+| pre-deploy / reliz | `python manage.py migrate --noinput` |
+| ishga tushirish | `gunicorn config.wsgi` |
+| health check | `/healthz` dagi `select 1` ni bajaradigan kichik view |
+
+Renderʼda: Dockerfile bilan Web Service, muhit oʻzgaruvchilari (`DJANGO_SECRET_KEY`, `DATABASE_URL`, `DJANGO_ALLOWED_HOSTS`, ombor kalitlari), Pre-Deploy Command `python manage.py migrate --noinput` va boshqariladigan Postgres yoki Supabase bazasi.
+
+## Loglar va xatolar
+
+```python
+LOGGING = {
+    "version": 1,
+    "handlers": {"console": {"class": "logging.StreamHandler"}},
+    "root": {"handlers": ["console"], "level": "INFO"},
+}
+# uv add sentry-sdk ; sentry_sdk.init(dsn=os.environ["SENTRY_DSN"], traces_sample_rate=0.1)
+```
+
+DEBUG oʻchiq boʻlganda foydalanuvchilar `404.html` va `500.html` shablonlaringizni koʻradi, tafsilotlar esa loglar va Sentryʼga ketadi.
+
+## Ishga tushirish roʻyxati
+
+- [ ] `check --deploy` toza; DEBUG oʻchiq; SECRET_KEY noyob va maxfiy.
+- [ ] Migratsiyalar trafik oʻtishidan oldin bajariladi; baza zaxira nusxalari yoqilgan.
+- [ ] Statik fayllar WhiteNoise/CDN orqali, yuklanmalar obyekt omborida.
+- [ ] Admin standart boʻlmagan yoʻlda, xodimlar uchun kuchli parollar yoki 2FA.
+- [ ] Pochta sozlangan (parolni tiklash), xatolarni kuzatish va ishlash monitoringi.
+- [ ] CI `main` ni deploy qilishdan oldin testlar va `makemigrations --check` ni ishga tushiradi.
+
+<Warning>Hech qachon `DEBUG = True` bilan deploy qilmang. Shunda bitta xato sahifasi sozlamalaringiz, muhit, SQL soʻrovlari va manba kodini uni keltirib chiqargan har kimga koʻrsatadi — baza xostlari va API kalitlari bilan birga.</Warning>

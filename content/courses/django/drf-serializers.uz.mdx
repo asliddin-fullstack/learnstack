@@ -1,0 +1,172 @@
+---
+title: "Django REST Framework: serializerlar"
+summary: "Kafeni Django REST Framework bilan JSON APIʼga aylantiring: uni oʻrnating va sozlang, ModelSerializerʼlar yozing, maydonlarni read_only va write_only bilan boshqaring, bogʻliq obyektlarni ichma-ich joylang va bogʻlang, maydonlar va butun obyektlarni tekshiring, ichma-ich pozitsiyalar bilan yarating va yangilang, hisoblanadigan qiymatlar uchun SerializerMethodField dan foydalaning va hammasini browsable APIʼda koʻring."
+takeaways:
+  - "Serializer model nusxalarini JSONʼga tayyor maʼlumotlarga aylantiradi (serializer.data) va kiruvchi maʼlumotlarni tekshiradi (serializer.is_valid(), serializer.validated_data) — Django formasi yoki Pydantic modelining DRF versiyasi."
+  - "ModelSerializer maydonlarni modeldan quradi; maydonlarni aniq sanab oʻting, server boshqaradigan maydonlarni read_only_fields ga, sirlarni write_only ga belgilang, bogʻliq va hisoblanadigan maʼlumotlar uchun ichma-ich serializerlar yoki SerializerMethodField dan foydalaning."
+  - "validate_<maydon>() va validate() bilan tekshiring; kiritish ichma-ich boʻlganda (pozitsiyali buyurtma) create()/update() ni yozing va ularni transaction.atomic ga oʻrang. Narxlar va egalarni serverda oling, hech qachon soʻrov tanasidan emas."
+quiz:
+  - q: "Serializer nima qiladi?"
+    options: ["Maʼlumotlarni bazada saqlaydi", "Modellarni JSONʼga aylantiradi va kiruvchi maʼlumotlarni tekshiradi", "URLʼlarni marshrutlaydi", "HTML shablonlarni render qiladi"]
+  - q: "Buyurtma yaratishda mijoz {'customer': 7, 'items': […]} yuboradi. Mijoz qanday belgilanishi kerak?"
+    options: ["Tanadagi customer maydoniga ishonish", "customer ni faqat oʻqiladigan qilib, viewʼda request.user dan belgilash (serializer.save(customer=request.user))", "Mijozdan parolni ham yuborishni soʻrash", "Tasodifiy mijozni tanlash"]
+  - q: "Bazada ustun boʻlmagan hisoblanadigan 'total' ni javobda qaysi biri koʻrsatadi?"
+    options: ["default bilan CharField", "get_total metodi bilan total = serializers.SerializerMethodField()", "Yangi migratsiya", "Shablon filtri"]
+cards:
+  - q: "Serializer nima qiladi?"
+    a: "Modellarni JSONʼga aylantiradi va kiruvchi maʼlumotlarni tekshiradi."
+  - q: "read_only yoki write_only?"
+    a: "read_only maydonlar javoblarda boʻladi, lekin kirishda eʼtiborsiz qoldiriladi (id, created_at, total); write_only maydonlar kirishda qabul qilinadi, lekin hech qachon qaytarilmaydi (password)."
+---
+
+Django HTMLʼni yaxshi render qiladi, lekin mobil ilovalar, React frontendlar va hamkorlar JSON istaydi. Django REST Framework (DRF) — modellaringiz, autentifikatsiya va ruxsatlarni qayta ishlatib, Djangoʼda API qurishning standart usuli.
+
+<Analogy title="peshtaxtadagi tarjimon">
+
+Modellaringiz “baza” tilida, mijozlar esa JSON tilida gapiradi. Serializer — peshtaxtadagi tarjimon: u Drinkʼni mijoz uchun toza JSON kartochkaga aylantiradi, mijoz JSON buyurtma uzatganda esa oshxonaga biror narsa yetib borishidan oldin har bir qatorni tekshiradi — va tushunmagan qatorlarni rad etadi.
+
+</Analogy>
+
+## Oʻrnatish
+
+```bash
+uv add djangorestframework
+```
+
+```python
+# settings.py
+INSTALLED_APPS += ["rest_framework"]
+
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "rest_framework.authentication.SessionAuthentication",
+        "rest_framework.authentication.TokenAuthentication",
+    ],
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticatedOrReadOnly"],
+    "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
+    "PAGE_SIZE": 20,
+}
+```
+
+## ModelSerializer
+
+```python
+# menu/serializers.py
+from rest_framework import serializers
+from .models import Category, Drink
+
+class CategorySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Category
+        fields = ["id", "name"]
+
+class DrinkSerializer(serializers.ModelSerializer):
+    category = CategorySerializer(read_only=True)                       # nested on output
+    category_id = serializers.PrimaryKeyRelatedField(
+        queryset=Category.objects.all(), source="category", write_only=True)   # id on input
+
+    class Meta:
+        model = Drink
+        fields = ["id", "name", "slug", "price", "category", "category_id", "active", "created_at"]
+        read_only_fields = ["created_at"]
+
+    def validate_price(self, value):
+        if value > 20:
+            raise serializers.ValidationError("That's a very expensive coffee — check the price.")
+        return value
+```
+
+```python
+>>> DrinkSerializer(Drink.objects.get(slug="latte")).data
+{'id': 1, 'name': 'Latte', 'slug': 'latte', 'price': '3.50',
+ 'category': {'id': 1, 'name': 'Coffee'}, 'active': True, 'created_at': '2026-12-07T09:30:00Z'}
+
+>>> s = DrinkSerializer(data={"name": "Mocha", "slug": "mocha", "price": "4.20", "category_id": 1})
+>>> s.is_valid(), s.errors
+(True, {})
+>>> s.save()
+<Drink: Mocha>
+```
+
+Decimalʼlar aniqlik yoʻqolmasligi uchun standart holatda satr sifatida chiqadi.
+
+## Ichma-ich yozish: pozitsiyali buyurtma
+
+```python
+# orders/serializers.py
+from django.db import transaction
+from rest_framework import serializers
+from menu.models import Drink
+from .models import Order, OrderItem
+
+class OrderItemSerializer(serializers.ModelSerializer):
+    drink = serializers.SlugRelatedField(slug_field="slug", queryset=Drink.objects.filter(active=True))
+
+    class Meta:
+        model = OrderItem
+        fields = ["drink", "qty", "price"]
+        read_only_fields = ["price"]
+        extra_kwargs = {"qty": {"min_value": 1, "max_value": 20}}
+
+class OrderSerializer(serializers.ModelSerializer):
+    items = OrderItemSerializer(many=True)
+    total = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Order
+        fields = ["id", "status", "created_at", "items", "total"]
+        read_only_fields = ["status", "created_at"]
+
+    def get_total(self, order):
+        return str(sum(i.price * i.qty for i in order.items.all()))
+
+    def validate_items(self, items):
+        if not items:
+            raise serializers.ValidationError("An order needs at least one drink.")
+        if len({i["drink"].pk for i in items}) != len(items):
+            raise serializers.ValidationError("List each drink once and set qty instead.")
+        return items
+
+    @transaction.atomic
+    def create(self, validated_data):
+        items = validated_data.pop("items")
+        order = Order.objects.create(**validated_data)            # customer comes from save(customer=…)
+        OrderItem.objects.bulk_create(
+            OrderItem(order=order, drink=i["drink"], qty=i["qty"], price=i["drink"].price) for i in items
+        )
+        return order
+```
+
+```json
+{ "items": [{ "drink": "latte", "qty": 2 }, { "drink": "croissant", "qty": 1 }] }
+```
+
+## Butun obyektni tekshirish
+
+```python
+def validate(self, attrs):
+    if attrs.get("pickup_at") and attrs["pickup_at"].hour < 7:
+        raise serializers.ValidationError({"pickup_at": "We open at 7:00."})
+    return attrs
+```
+
+Xatolar maydon → xabarlar lugʻati bilan 400 sifatida qaytadi — FastAPIʼdagi 422 ga juda oʻxshash.
+
+## Kontekst
+
+Viewʼlar serializer kontekstiga `request` ni uzatadi, shuning uchun serializerlar mutlaq URLʼlar qura oladi yoki foydalanuvchini tekshira oladi:
+
+```python
+class DrinkSerializer(serializers.ModelSerializer):
+    is_favourite = serializers.SerializerMethodField()
+
+    def get_is_favourite(self, drink):
+        user = self.context["request"].user
+        return user.is_authenticated and user.favourite_drink_id == drink.pk
+```
+
+## Browsable API
+
+Istalgan DRF endpointini brauzerda oching — JSON, POST/PUT uchun formalar va kirish havolasi bor HTML sahifa olasiz: ishlab chiqish uchun ajoyib. FastAPIʼdagi `/docs` kabi OpenAPI sxemasi va Swagger UI yaratish uchun drf-spectacularʼni qoʻshing.
+
+<Warning>Kiritishni qabul qiladigan serializerlarda hech qachon `fields = "__all__"` ishlatmang va narx, ega, status yoki rolni hech qachon soʻrov tanasidan qabul qilmang. Ularni faqat oʻqiladigan qilib, serverda belgilang — aks holda mijoz bajonidil boshqa birovning hisobidan tekin latte buyurtma qiladi.</Warning>

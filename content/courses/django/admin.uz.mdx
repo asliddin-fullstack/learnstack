@@ -1,0 +1,135 @@
+---
+title: "Admin sayti"
+summary: "Toʻliq bek-ofisni tekinga oling: superfoydalanuvchi yarating, modellarni roʻyxatdan oʻtkazing va adminni list_display, list_filter, search_fields, tahrirlanadigan roʻyxatlar, buyurtma pozitsiyalari uchun inlineʼlar, faqat oʻqiladigan maydonlar, maxsus amallar, avtotoʻldirish va xodimlar guruhlari uchun ruxsatlar bilan sozlang — hamda admin qayerda toʻgʻri vosita boʻlmay qolishini biling."
+takeaways:
+  - "Modelni admin.py da roʻyxatdan oʻtkazing (admin.site.register yoki @admin.register) — python manage.py createsuperuser va kirishdan keyin xodimlar /admin da satrlarni koʻrishi, qidirishi, qoʻshishi, tahrirlashi va oʻchirishi mumkin."
+  - "ModelAdmin klassi sahifalarni shakllantiradi: list_display ustunlari, list_filter yon paneli, search_fields, list_editable, readonly_fields, autocomplete_fields, bola satrlar uchun inlines va ommaviy amallar uchun actions."
+  - "Admin Django ruxsatlarini hurmat qiladi: barista va menejerlarni faqat kerakli ruxsatlarga ega guruhlarga joylang, is_superuser ni juda kam odamga qoldiring va adminni kuchli parollar yoki SSO bilan noaniq yoʻlda saqlang. Bu mijozlar uchun interfeys emas, xodimlar vositasi."
+quiz:
+  - q: "Modelni adminda qanday koʻrsatasiz?"
+    options: ["Uni urls.py ga qoʻshish", "Uni admin.py da roʻyxatdan oʻtkazish", "U uchun shablon yaratish", "makemigrations ni ishga tushirish"]
+  - q: "Menejerlar koʻp buyurtmalarni birdaniga “done” deb belgilamoqchi. Bu qaysi admin imkoniyati?"
+    options: ["list_filter", "Maxsus admin amali (action)", "readonly_fields", "search_fields"]
+  - q: "Baristalar buyurtma statuslarini oʻzgartirishi, lekin ichimliklarni hech qachon oʻchirmasligi kerak. Qanday?"
+    options: ["Ularni superfoydalanuvchi qilib, iltimos qilish", "Faqat buyurtmalarni oʻzgartirish ruxsatlariga ega “Baristalar” guruhi", "Oʻchirish tugmasini CSS bilan yashirish", "Alohida baza"]
+cards:
+  - q: "Modelni adminda qanday koʻrsatasiz?"
+    a: "Uni admin.py da roʻyxatdan oʻtkazing."
+  - q: "Admindagi inline nima?"
+    a: "Bogʻliq bola satrlarni (masalan, OrderItem) ota sahifasida (Order) tahrirlash — TabularInline yoki StackedInline."
+---
+
+Admin — Djangoʼning eng mashhur “batareykasi”: modellaringizdan yaratilgan, ruxsatlarni hisobga oladigan xavfsiz bek-ofis. Koʻp loyihalarda u ichki CRUD ekranlarini qurishning haftalarini almashtiradi.
+
+<Analogy title="bek-ofis">
+
+Mijozlar kafe zalini koʻradi; xodimlar “faqat xodimlar uchun” eshigidan jurnallar, ombor roʻyxatlari va smenalar jadvali turgan bek-ofisga kiradi. Django admin — modellaringizdan avtomatik qurilgan oʻsha bek-ofis: siz faqat javonda qaysi jurnallar turishini va kimda qaysi kalitlar borligini hal qilasiz.
+
+</Analogy>
+
+## Kirish
+
+```bash
+uv run python manage.py createsuperuser
+uv run python manage.py runserver        # then open /admin
+```
+
+## Modellarni roʻyxatdan oʻtkazish
+
+```python
+# menu/admin.py
+from django.contrib import admin
+from .models import Category, Drink
+
+admin.site.register(Category)
+
+@admin.register(Drink)
+class DrinkAdmin(admin.ModelAdmin):
+    list_display = ["name", "category", "price", "stock", "active"]
+    list_filter = ["active", "category"]
+    search_fields = ["name", "description"]
+    list_editable = ["price", "active"]
+    prepopulated_fields = {"slug": ["name"]}
+    ordering = ["category", "name"]
+```
+
+Modeldagi `__str__` satrlar ochiladigan roʻyxatlar va sarlavhalarda qanday koʻrinishini belgilaydi — uni doim eʼlon qiling.
+
+## Inlineʼlar, faqat oʻqiladigan maydonlar va avtotoʻldirish
+
+```python
+# orders/admin.py
+from django.contrib import admin
+from .models import Order, OrderItem
+
+class OrderItemInline(admin.TabularInline):
+    model = OrderItem
+    extra = 0
+    autocomplete_fields = ["drink"]          # needs search_fields on DrinkAdmin
+    readonly_fields = ["price"]
+
+@admin.register(Order)
+class OrderAdmin(admin.ModelAdmin):
+    list_display = ["id", "customer", "status", "created_at", "item_count"]
+    list_filter = ["status", "created_at"]
+    search_fields = ["customer__email", "id"]
+    date_hierarchy = "created_at"
+    readonly_fields = ["created_at"]
+    inlines = [OrderItemInline]
+    list_select_related = ["customer"]
+
+    @admin.display(description="Items")
+    def item_count(self, obj):
+        return obj.items.count()
+```
+
+## Amallar
+
+```python
+@admin.action(description="Mark selected orders as done")
+def mark_done(modeladmin, request, queryset):
+    updated = queryset.update(status=Order.Status.DONE)
+    modeladmin.message_user(request, f"{updated} orders marked as done.")
+
+class OrderAdmin(admin.ModelAdmin):
+    actions = [mark_done]
+```
+
+## Ruxsatlar va guruhlar
+
+Har bir model avtomatik ravishda `add`, `change`, `delete` va `view` ruxsatlarini oladi. Adminda guruhlar yarating:
+
+| Guruh | Ruxsatlar |
+|---|---|
+| Baristalar | ichimliklarni koʻrish; buyurtmalarni koʻrish va oʻzgartirish |
+| Menejerlar | menyu va buyurtmalar boʻyicha hammasi; foydalanuvchilarni koʻrish |
+| Superfoydalanuvchi | faqat egasi va dasturchi |
+
+Xodimlarga adminga kirish uchun `is_staff=True` kerak, keyin ular faqat guruhlari ruxsat bergan narsani koʻradi.
+
+```python
+class OrderAdmin(admin.ModelAdmin):
+    def has_delete_permission(self, request, obj=None):
+        return request.user.is_superuser          # nobody else deletes orders
+```
+
+## Oʻzingizniki qilish
+
+```python
+# config/urls.py
+admin.site.site_header = "Route Café back office"
+admin.site.site_title = "Route Café"
+
+urlpatterns = [
+    path("backoffice-7f3a/", admin.site.urls),     # not /admin/
+    ...
+]
+```
+
+## Admin qachon mos emas
+
+- Mijozlar uchun sahifalar — oddiy viewʼlar va shablonlar quring (keyingi dars).
+- Koʻp bosqichli murakkab jarayonlar — xodimlar uchun alohida ekran tushunarliroq.
+- Juda katta jadvallar — `list_per_page`, `show_full_result_count = False` va indekslar qoʻshing yoki alohida ekran quring.
+
+<Warning>Admin kuchli: superfoydalanuvchi huquqlariga ega har kim hamma narsani oʻqiy va oʻzgartira oladi. Kuchli parollarni (yoki SSO) talab qiling, ikki bosqichli kirish uchun django-otp haqida oʻylang va hech qachon umumiy “admin/admin” akkauntlarini yaratmang — hatto stagingʼda ham.</Warning>
