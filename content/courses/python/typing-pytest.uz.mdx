@@ -1,0 +1,177 @@
+---
+title: "Tip izohlari va pytest"
+summary: "Pythonʼga tip izohlari bilan TypeScriptʼga oʻxshash xavfsizlik qoʻshing — oʻrnatilgan generiklar, birlashmalar, Optional, TypedDict, Protocol va umumlashgan funksiyalar — ularni mypy yoki Pyright tekshiradi, Pydantic esa bajarilish vaqtida validatsiya qiladi. Keyin pytest bilan test qiling: oddiy assert testlari, fixturelar, parametrize, istisnolarni tekshirish, tmp_path, monkeypatch va soxtalar, qamrov."
+takeaways:
+  - "def total(lines: list[OrderLine], tax: float = 0.12) -> Decimal kabi izohlar kod qanday bajarilishini oʻzgartirmaydi; ularni mypy yoki Pyright tekshiradi, muharrirlar esa avtotoʻldirish uchun ishlatadi. Ixtiyoriy qiymatlar uchun X | None, qatʼiy satrlar uchun Literal, lugʻat shakli uchun TypedDict."
+  - "Pydantic modellari maʼlumotlarni bajarilish vaqtida (API kiritishi, konfiguratsiya fayllari) xuddi shu izohlar boʻyicha tekshiradi: OrderIn.model_validate(payload) yomon maʼlumotda aniq xato chiqaradi. FastAPI shunga asoslangan."
+  - "pytest test_*.py fayllari va test_* funksiyalarini topadi va oddiy assert ishlatadi. Fixturelar nom boʻyicha qayta ishlatiladigan tayyorgarlik beradi, @pytest.mark.parametrize bitta testni koʻp kirishlarda ishga tushiradi, pytest.raises xatolarni tekshiradi, monkeypatch / tmp_path testlarni tashqi dunyodan ajratadi."
+quiz:
+  - q: "Tip izohi bajarilish vaqtida nima qiladi?"
+    options: ["Notoʻgʻri tipda xato chiqaradi", "Oʻzi hech narsa — uni mypy/Pyright kabi vositalar tekshiradi va Pydantic kabi kutubxonalar ishlatadi", "Qiymatlarni koʻrsatilgan tipga oʻzgartiradi", "Kodni tezlashtiradi"]
+  - q: "pytest fixture nima qiladi?"
+    options: ["Yiqilayotgan testlarni avtomatik tuzatadi", "Uni nom boʻyicha soʻragan testlarga qayta ishlatiladigan tayyorgarlik (maʼlumot, mijoz, baza) beradi", "Testni oʻtkazib yuborilgan deb belgilaydi", "Qamrovni oʻlchaydi"]
+  - q: "Funksiya ValueError chiqarishini qanday tekshirasiz?"
+    options: ["assert raises ValueError", "with pytest.raises(ValueError): func()", "try/except va print", "@pytest.mark.error"]
+cards:
+  - q: "pytest fixture nima qiladi?"
+    a: "Uni nom boʻyicha soʻragan testlarga qayta ishlatiladigan tayyorgarlik (maʼlumot, mijoz, baza) beradi."
+  - q: "Zamonaviy Pythonʼda ixtiyoriy parametr tipi qanday yoziladi?"
+    a: "name: str | None = None (Python 3.10+), Optional[str] bilan bir xil."
+---
+
+TypeScript va testlar JavaScriptʼni qanday ishonchliroq qilganini koʻrdingiz. Python ham xuddi shu ikki super kuchni oladi: tip izohlari ishga tushirishdan oldin xatolarni ushlaydi, pytest esa keyin xulq-atvorni isbotlaydi.
+
+<Analogy title="yorliqlar va tatib koʻrish">
+
+Tip izohlari — oshxonadagi har bir bankadagi yorliqlar: “suli suti”, “shakar”. Hech narsa shakar bankasiga tuz solishga xalaqit bermaydi, lekin yorliqlarni oʻqiydigan inspektor (mypy) xizmat boshlanishidan oldin “shakar oʻrniga tuz solyapsiz” deb sezadi. Testlar — ichimlikni berishdan oldin tatib koʻrish: retsept rostdan ishlashining yagona isboti.
+
+</Analogy>
+
+## Tip izohlari
+
+```python
+from decimal import Decimal
+from typing import Literal, TypedDict
+
+Size = Literal["S", "M", "L"]
+
+def price_for(drink: str, size: Size = "M") -> Decimal: ...
+
+def find_customer(phone: str) -> "Customer | None": ...   # may return None
+
+def totals(lines: list[tuple[str, int]]) -> dict[str, int]:
+    result: dict[str, int] = {}
+    for drink, qty in lines:
+        result[drink] = result.get(drink, 0) + qty
+    return result
+
+class OrderPayload(TypedDict):
+    drink: str
+    qty: int
+    size: Size
+```
+
+Umumlashgan funksiyalar:
+
+```python
+def first[T](items: list[T]) -> T | None:       # Python 3.12+ syntax
+    return items[0] if items else None
+```
+
+Tekshiramiz:
+
+```bash
+uv add --dev mypy
+uv run mypy src            # or enable Pyright/Pylance "strict" in the editor
+```
+
+```
+src/cafe/pricing.py:12: error: Argument 1 to "price_for" has incompatible type "int"; expected "str"
+```
+
+## Pydantic bilan bajarilish vaqtidagi validatsiya
+
+```python
+from typing import Literal
+from pydantic import BaseModel, Field, ValidationError
+
+class OrderIn(BaseModel):
+    drink: str = Field(min_length=2)
+    qty: int = Field(ge=1, le=20)
+    size: Literal["S", "M", "L"] = "M"
+
+order = OrderIn.model_validate({"drink": "latte", "qty": "2"})   # '2' coerced to 2
+try:
+    OrderIn.model_validate({"drink": "latte", "qty": 50})
+except ValidationError as e:
+    print(e.errors()[0]["msg"])        # 'Input should be less than or equal to 20'
+```
+
+Tip izohlari tasvirlaydi; Pydantic esa ishonchsiz maʼlumot kiradigan chegarada majburlaydi.
+
+## pytest asoslari
+
+```bash
+uv add --dev pytest pytest-cov
+```
+
+```python
+# tests/test_pricing.py
+from decimal import Decimal
+import pytest
+from cafe.pricing import line_total
+
+def test_line_total_multiplies_price_and_qty():
+    assert line_total(Decimal("3.50"), 2) == Decimal("7.00")
+
+def test_qty_must_be_positive():
+    with pytest.raises(ValueError, match="qty"):
+        line_total(Decimal("3.50"), 0)
+
+@pytest.mark.parametrize(
+    ("qty", "expected"),
+    [(1, Decimal("3.50")), (3, Decimal("10.50")), (20, Decimal("70.00"))],
+)
+def test_line_total_many(qty, expected):
+    assert line_total(Decimal("3.50"), qty) == expected
+```
+
+```bash
+uv run pytest -q
+uv run pytest -k total -x          # only tests matching 'total', stop at first failure
+uv run pytest --cov=cafe --cov-report=term-missing
+```
+
+`assert` yiqilganda pytest solishtirishning ikkala tomonini koʻrsatadi — `expect(...).toBe(...)` kerak emas.
+
+## Fixturelar
+
+```python
+# tests/conftest.py — fixtures here are available to every test
+from decimal import Decimal
+import pytest
+from cafe.orders import Order
+
+@pytest.fixture
+def order() -> Order:
+    o = Order("o81", "Aziz")
+    o.add("latte", 2, Decimal("3.50"))
+    return o
+
+@pytest.fixture
+def menu_file(tmp_path):                       # built-in: a fresh temp dir per test
+    path = tmp_path / "menu.csv"
+    path.write_text("name,price\nlatte,3.5\n", encoding="utf-8")
+    return path
+```
+
+```python
+def test_order_total(order):                   # pytest injects the fixture by name
+    assert order.total == Decimal("7.00")
+
+def test_load_menu(menu_file):
+    assert load_menu(menu_file)[0]["name"] == "latte"
+```
+
+Fixturelar testdan keyin tozalash uchun `yield` qilishi mumkin va test bazasi kabi qimmat tayyorgarlik uchun `scope` (“session”, “module”) oladi.
+
+## Tashqi dunyoni soxtalashtirish
+
+```python
+def test_uses_env(monkeypatch):
+    monkeypatch.setenv("DEBUG", "true")
+    assert load_settings().debug is True
+
+def test_notifies_customer():
+    sent = []
+    class FakeSender:
+        def send(self, user_id, text): sent.append((user_id, text))
+
+    service = OrderService(repo=InMemoryRepo(), sender=FakeSender())
+    service.mark_ready("o81")
+    assert sent == [("Aziz", "Order o81 is ready ☕")]
+```
+
+`unittest.mock.Mock` / `patch` ham bor, lekin konstruktor orqali berilgan kichik, qoʻlda yozilgan soxtalar testlarni oʻqiladigan qiladi.
+
+<Note>mypy va pytest ni har bir pushʼda CIʼda ishga tushiring — JavaScript kurslaridagi tsc va Vitest kabi. `uv sync && uv run ruff check && uv run mypy src && uv run pytest` bilan GitHub Actions vazifasi bir daqiqadan kam vaqt oladi.</Note>

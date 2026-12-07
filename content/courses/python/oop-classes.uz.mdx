@@ -1,0 +1,171 @@
+---
+title: "Klasslar va OOP"
+summary: "Soha modelini klasslar bilan quring: __init__ va self, nusxa va klass atributlari, metodlar, hisoblanadigan qiymatlar va tekshiruv uchun xususiyatlar (property), __repr__ va __eq__ kabi dunder metodlar, merosxoʻrlik va super(), kompozitsiya, abstrakt bazaviy klasslar va protokollar — hamda qolip kodining aksariyatini olib tashlaydigan dataclasslar."
+takeaways:
+  - "class Order: va atributlarni oʻrnatish uchun def __init__(self, …); self — nusxa (JSʼdagi this kabi, lekin aniq). Metodlar klass tanasida eʼlon qilingan funksiyalar boʻlib, birinchi parametr sifatida doim self ni oladi."
+  - "@dataclass izohlangan maydonlardan __init__, __repr__ va __eq__ ni yaratadi — maʼlumot saqlovchi klasslarning aksariyati uchun undan foydalaning. frozen=True nusxalarni oʻzgarmas qiladi; field(default_factory=list) har bir nusxaga oʻz roʻyxatini beradi."
+  - "Hisoblanadigan yoki tekshiriladigan atributlar uchun @property, haqiqiy “bu — u” munosabatlari uchun merosxoʻrlik, qolgan hamma narsa uchun kompozitsiya (boshqa obyektlarni saqlovchi obyekt). Dunder metodlar (__repr__, __len__, __lt__) obyektlarni Pythonʼning oʻrnatilgan funksiyalari bilan ishlatadi."
+quiz:
+  - q: "self nima?"
+    options: ["Klassning oʻzi", "Metod chaqirilgan nusxa", "Global oʻzgaruvchi", "this kabi ixtiyoriy kalit soʻz"]
+  - q: "@dataclass tekinga nima beradi?"
+    options: ["Bazadagi jadval", "Izohlangan maydonlardan yaratilgan __init__, __repr__ va __eq__", "Avtomatik JSON APIʼlar", "Shaxsiy atributlar"]
+  - q: "class Order: items = [] — barcha buyurtmalar bitta items roʻyxatini boʻlishadi. Nega?"
+    options: ["Python xatosi", "items — klass atributi, u bir marta yaratiladi va barcha nusxalar uchun umumiy; __init__ da self.items = [] qiling (yoki field(default_factory=list) dan foydalaning)", "Roʻyxatlar atribut boʻla olmaydi", "Bu faqat Python 2 da boʻladi"]
+cards:
+  - q: "self nima?"
+    a: "Metod chaqirilgan nusxa."
+  - q: "__repr__ yoki __str__?"
+    a: "__repr__ — dasturchi uchun aniq koʻrinish (REPL va loglarda); __str__ — foydalanuvchi uchun qulay koʻrinish, uni print() va f-satrlar ishlatadi."
+---
+
+Klasslar maʼlumotlarni ularga tegishli xulq-atvor bilan birlashtiradi. Pythonʼdagi OOP Javaʼdagidan yengilroq: private kalit soʻzi yoʻq, interfeyslarni eʼlon qilish shart emas — dataclasslar esa oddiy modellarni bir necha qatorga qisqartiradi.
+
+<Analogy title="ichimlik retsepti kartochkasi">
+
+Klass — retsept kartochkasi: “Latte — espresso, koʻpirtirilgan sut, oʻlcham, sut turi”. Barista u boʻyicha tayyorlagan har bir ichimlik — oʻz oʻlchami va suti bor nusxa. Metodlar — kartochkadagi qadamlar (“qoʻshimcha shot qoʻsh”). Merosxoʻrlik — “Lattega oʻxshash, lekin shokolad bilan” deb yozilgan kartochka: mokko hamma narsani qayta ishlatadi va bitta qadamni oʻzgartiradi.
+
+</Analogy>
+
+## Qoʻlda yozilgan klass
+
+```python
+class Drink:
+    category = "coffee"                     # class attribute — shared
+
+    def __init__(self, name: str, price: float, size: str = "M"):
+        self.name = name                    # instance attributes
+        self.price = price
+        self.size = size
+
+    def total(self, qty: int) -> float:
+        return round(self.price * qty, 2)
+
+    def __repr__(self) -> str:
+        return f"Drink({self.name!r}, {self.price}, size={self.size!r})"
+
+latte = Drink("latte", 3.5)
+latte.total(2)        # 7.0
+latte                 # Drink('latte', 3.5, size='M')
+```
+
+`latte.total(2)` aslida `Drink.total(latte, 2)` — `self` shu yerdan keladi.
+
+## Dataclasslar
+
+```python
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+@dataclass
+class OrderLine:
+    drink: str
+    qty: int
+    price: Decimal
+
+    @property
+    def total(self) -> Decimal:
+        return self.price * self.qty
+
+@dataclass
+class Order:
+    id: str
+    customer: str
+    lines: list[OrderLine] = field(default_factory=list)   # a new list per order
+    status: str = "new"
+
+    def add(self, drink: str, qty: int, price: Decimal) -> None:
+        if not 1 <= qty <= 20:
+            raise ValueError("qty must be 1–20")
+        self.lines.append(OrderLine(drink, qty, price))
+
+    @property
+    def total(self) -> Decimal:
+        return sum((line.total for line in self.lines), Decimal("0"))
+
+o = Order("o81", "Aziz")
+o.add("latte", 2, Decimal("3.50"))
+o.total            # Decimal('7.00')
+o == Order("o81", "Aziz", o.lines)   # True — __eq__ compares fields
+```
+
+`@dataclass(frozen=True)` nusxalarni oʻzgarmas va hashlanadigan qiladi — `Money` yoki `Coordinates` kabi qiymat-obyektlar uchun yaxshi.
+
+## Xususiyatlar va tekshiruv
+
+```python
+class Customer:
+    def __init__(self, name: str, phone: str):
+        self.name = name
+        self.phone = phone              # goes through the setter
+
+    @property
+    def phone(self) -> str:
+        return self._phone
+
+    @phone.setter
+    def phone(self, value: str) -> None:
+        digits = "".join(ch for ch in value if ch.isdigit())
+        if len(digits) < 9:
+            raise ValueError("phone looks too short")
+        self._phone = digits
+```
+
+Boshidagi pastki chiziq (`_phone`) “ichki, iltimos, tegmang” degani — bu kelishuv, taqiq emas.
+
+## Dunder metodlar
+
+| Metod | Yozish imkonini beradi |
+|---|---|
+| `__repr__`, `__str__` | `repr(o)`, `print(o)` |
+| `__eq__`, `__lt__` | `a == b`, `sorted(orders)` |
+| `__len__` | `len(cart)` |
+| `__iter__` | `for line in order` |
+| `__contains__` | `"latte" in menu` |
+| `__enter__`, `__exit__` | `with resource:` |
+
+## Merosxoʻrlik va super()
+
+```python
+class Notifier:
+    def send(self, user_id: str, text: str) -> None:
+        raise NotImplementedError
+
+class TelegramNotifier(Notifier):
+    def __init__(self, bot):
+        self.bot = bot
+
+    def send(self, user_id, text):
+        self.bot.send_message(user_id, text)
+
+class LoggingNotifier(TelegramNotifier):
+    def send(self, user_id, text):
+        print(f"→ {user_id}: {text}")
+        super().send(user_id, text)       # reuse the parent's behaviour
+```
+
+## Kompozitsiya va protokollar
+
+Chuqur merosxoʻrlik daraxtlaridan koʻra obyektlarga ularning yordamchilarini berish afzal:
+
+```python
+from typing import Protocol
+
+class Sender(Protocol):
+    def send(self, user_id: str, text: str) -> None: ...
+
+class OrderService:
+    def __init__(self, repo, sender: Sender):    # any object with .send works
+        self.repo = repo
+        self.sender = sender
+
+    def mark_ready(self, order_id: str) -> None:
+        order = self.repo.get(order_id)
+        order.status = "ready"
+        self.repo.save(order)
+        self.sender.send(order.customer, f"Order {order.id} is ready ☕")
+```
+
+`Protocol` shaklni (“send metodi bor”) merosxoʻrliksiz tasvirlaydi — tip tekshiruvchilar tushunadigan “oʻrdak tiplash”. Testlarda siz soxta sender berasiz.
+
+<Note>Hamma narsaga klass kerak emas. Oddiy funksiyalar moduli va bir nechta dataclass — koʻpincha eng “pythoncha” dizayn. Maʼlumot va xulq-atvor rostdan bir-biriga tegishli boʻlganda klasslarga murojaat qiling.</Note>

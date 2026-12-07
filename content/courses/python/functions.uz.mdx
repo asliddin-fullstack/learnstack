@@ -1,0 +1,158 @@
+---
+title: "Funksiyalar"
+summary: "Funksiyalarni def bilan aniqlang, qiymat qaytaring (bir yoʻla bir nechtasini ham) va Pythonʼning moslashuvchan parametrlaridan foydalaning: standart qiymatlar, nomli argumentlar, *args va **kwargs, faqat nom bilan va faqat pozitsiya boʻyicha beriladigan parametrlar. Koʻrinish sohasi, closurelar, lambdalar, qiymat sifatidagi funksiyalar, dekoratorlar va oʻzgaruvchan standart qiymat tuzogʻini oʻrganing."
+takeaways:
+  - "def name(params): va chekinishli tana; return qiymat qaytaradi (yoʻq boʻlsa None). Bir nechta qiymat kortej sifatida qaytariladi va ochiladi: total, tax = calc(order)."
+  - "Pozitsion yoki nomli argumentlar bilan chaqiring (price(drink='latte', size='L')). *args ortiqcha pozitsion argumentlarni kortejga, **kwargs ortiqcha nomli argumentlarni lugʻatga yigʻadi; * dan keyingi parametrlar faqat nom bilan beriladi."
+  - "Hech qachon oʻzgaruvchan standart qiymat (def f(items=[])) ishlatmang — u chaqiruvlar orasida umumiy; None ishlating va roʻyxatni ichkarida yarating. Funksiyalar — qiymatlar: ularni uzating, dekoratorlar bilan oʻrang, kichik bir qatorli ishlar uchun lambda ishlating."
+quiz:
+  - q: "**kwargs nimani yigʻadi?"
+    options: ["Ortiqcha pozitsion argumentlarni roʻyxatga", "Ortiqcha nomli argumentlarni lugʻatga", "Barcha argumentlarni kortejga", "Faqat majburiy argumentlarni"]
+  - q: "def add(item, cart=[]): cart.append(item); return cart. add('a') ning ikkinchi chaqiruvi nima qaytaradi?"
+    options: ["['a']", "['a', 'a'] — standart roʻyxat bir marta yaratiladi va chaqiruvlar orasida umumiy", "Xato", "[]"]
+  - q: "Dekorator nima?"
+    options: ["CSS imkoniyati", "Funksiyani qabul qilib, oʻralgan versiyasini qaytaradigan funksiya; def ustida @name bilan qoʻllanadi", "Tip izohi", "Izoh uslubi"]
+cards:
+  - q: "**kwargs nimani yigʻadi?"
+    a: "Ortiqcha nomli argumentlarni lugʻatga."
+  - q: "Argumentlarni faqat nom bilan berishga qanday majburlaysiz?"
+    a: "Ularni yolgʻiz * dan keyin qoʻying: def order(drink, *, size='M', milk='whole') — order('latte', size='L')."
+---
+
+Pythonʼdagi funksiyalar tinish belgilari kamroq boʻlgan JS funksiyalariga oʻxshaydi — lekin argumentlar tizimi boyroq va bir-ikkita tuzoqni birinchi kundanoq bilgan maʼqul.
+
+<Analogy title="buyurtma blanki">
+
+Funksiya — bosma buyurtma blanki. Baʼzi maydonlar toʻldirilishi shart (majburiy parametrlar), baʼzilari siz chizib tashlamaguningizcha “oʻrtacha” deb oldindan toʻldirilgan (standart qiymatlar), maydonlarni esa tartib boʻyicha emas, yozuv boʻyicha ham toʻldirish mumkin (“oʻlcham: katta”) — nomli argumentlar. *args — istagancha qoʻshimchani sanab oʻtish mumkin boʻlgan “yana nimadir?” qatori.
+
+</Analogy>
+
+## Aniqlash va qaytarish
+
+```python
+def line_total(price: float, qty: int) -> float:
+    """Price of one order line."""          # docstring: shown by help() and editors
+    return price * qty
+
+def split_bill(total, people):
+    each = total / people
+    return round(each, 2), round(total - each * (people - 1), 2)   # a tuple
+
+each, last = split_bill(10, 3)               # unpacking
+```
+
+`return` siz funksiya `None` qaytaradi.
+
+## Argumentlar
+
+```python
+def order(drink, size="M", milk="whole"):
+    return f"{size} {drink} with {milk} milk"
+
+order("latte")                          # defaults
+order("latte", "L")                     # positional
+order("latte", milk="oat")              # keyword — skip size
+order(milk="oat", drink="latte")        # any order by name
+```
+
+### *args va **kwargs
+
+```python
+def total(*prices):                     # prices is a tuple
+    return sum(prices)
+
+total(3.5, 2.0, 1.2)                    # 6.7
+
+def log(event, **fields):               # fields is a dict
+    print(event, fields)
+
+log("order_placed", order_id="o81", qty=2)   # order_placed {'order_id': 'o81', 'qty': 2}
+
+items = [3.5, 2.0]
+total(*items)                           # unpack a list into arguments
+opts = {"size": "L", "milk": "oat"}
+order("latte", **opts)                  # unpack a dict into keyword arguments
+```
+
+### Faqat nom bilan va faqat pozitsiya boʻyicha
+
+```python
+def make(drink, /, *, size="M", extra_shot=False):
+    ...
+
+make("latte", size="L")      # ok
+make("latte", "L")           # TypeError: size must be passed by name
+```
+
+Faqat nom bilan beriladigan argumentlar chaqiruvlarni oʻz-oʻzidan tushunarli qiladi, ayniqsa mantiqiy bayroqlar uchun.
+
+## Oʻzgaruvchan standart qiymat tuzogʻi
+
+```python
+def add_item(item, cart=[]):     # ❌ the same list every call
+    cart.append(item)
+    return cart
+
+def add_item(item, cart=None):   # ✅
+    if cart is None:
+        cart = []
+    cart.append(item)
+    return cart
+```
+
+Standart qiymatlar funksiya aniqlanganda **bir marta** hisoblanadi.
+
+## Koʻrinish sohasi va closurelar
+
+```python
+discount = 0.1                    # module (global) scope
+
+def price_after(p):
+    return p * (1 - discount)     # reads the global
+
+def make_counter():
+    count = 0
+    def next_number():
+        nonlocal count            # modify the enclosing variable
+        count += 1
+        return count
+    return next_number
+
+ticket = make_counter()
+ticket(), ticket()                # 1, 2
+```
+
+## Qiymat sifatidagi funksiyalar, lambda
+
+```python
+drinks = [("latte", 3.5), ("tea", 2.0), ("mocha", 4.2)]
+sorted(drinks, key=lambda d: d[1])            # by price
+max(drinks, key=lambda d: d[1])               # ('mocha', 4.2)
+```
+
+Lambda — bitta ifoda; undan uzunroq har qanday narsa `def` ga loyiq.
+
+## Dekoratorlar
+
+```python
+import functools, time
+
+def timed(fn):
+    @functools.wraps(fn)                       # keep the name and docstring
+    def wrapper(*args, **kwargs):
+        start = time.perf_counter()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            print(f"{fn.__name__} took {time.perf_counter() - start:.3f}s")
+    return wrapper
+
+@timed
+def brew(drink):
+    time.sleep(0.2)
+    return f"{drink} ready"
+```
+
+`@timed` — `brew = timed(brew)` ning qisqartmasi. FastAPI marshrutlari (`@app.get`), pytest fixturelari va Django viewʼlari — hammasi dekoratorlardan foydalanadi.
+
+<Note>Global oʻzgaruvchilarni oʻzgartiradigan emas, kirish qabul qilib natija qaytaradigan kichik funksiyalarni afzal koʻring: ularni test qilish osonroq va pytest (shu kursda keyinroq) sizga rahmat aytadi.</Note>

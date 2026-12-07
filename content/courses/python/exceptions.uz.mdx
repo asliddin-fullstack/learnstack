@@ -1,0 +1,155 @@
+---
+title: "Istisnolar"
+summary: "Xatolarni Python uslubida qayta ishlang: try/except/else/finally, aniq istisnolarni ushlash, traceback oʻqish, aniq xabarli oʻz xatolaringizni chiqarish, maxsus istisno klasslari, raise from bilan sabablar zanjiri va siz uchun tozalab ketadigan kontekst menejerlari. EAFP uslubini va nimani ushlamaslik kerakligini oʻrganing."
+takeaways:
+  - "try: xavfli kod, except SpecificError as e: qayta ishlash, else: hech narsa yiqilmasa bajariladi, finally: doim bajariladi. Kutilgan eng tor istisnoni ushlang (KeyError, ValueError) — hech qachon xatolarni va hatto Ctrl+C ni yashiradigan yalangʻoch except: emas."
+  - "raise ValueError('qty must be 1–20') notoʻgʻri kiritish haqida xabar beradi; chaqiruvchi kod ushlay oladigan soha xatolari uchun class OutOfStock(CafeError) eʼlon qiling. raise NewError(...) from e asl sababni tracebackʼda saqlaydi."
+  - "Tracebackʼlarni pastdan yuqoriga oʻqing: oxirgi qator — xato, yuqoridagi qatorlar — chaqiruvlar yoʻli. Python har bir shartni oldindan tekshirishdan koʻra EAFP ni — amalni bajarib koʻrish va muvaffaqiyatsizlikni qayta ishlashni afzal koʻradi."
+quiz:
+  - q: "Faqat yoʻq kalitni qanday ushlaysiz?"
+    options: ["except:", "except KeyError:", "except Exception:", "catch (KeyError)"]
+  - q: "try ning else bloki qachon bajariladi?"
+    options: ["Doim", "Faqat try bloki istisno chiqarmaganda", "Faqat istisnodan keyin", "Hech qachon — bu sintaksis xatosi"]
+  - q: "Yalangʻoch except: nega xavfli?"
+    options: ["U sekin", "U hamma narsani, jumladan imlo xatolarini (NameError) va KeyboardInterruptʼni ushlab, haqiqiy xatolarni yashiradi", "U faqat KeyErrorʼni ushlaydi", "U xatoni avtomatik qayta chiqaradi"]
+cards:
+  - q: "Faqat yoʻq kalitni qanday ushlaysiz?"
+    a: "except KeyError:"
+  - q: "raise ... from e nima qiladi?"
+    a: "Yangi istisno chiqaradi va asl istisnoni uning sababi sifatida yozib qoʻyadi, shuning uchun traceback ikkalasini koʻrsatadi — “The above exception was the direct cause of…”."
+---
+
+Har xil narsa boʻladi: fayllar yoʻq, foydalanuvchilar 2 oʻrniga “ikki” deb yozadi, APIʼlar javob bermaydi. Istisnolar muammolarni ular bilan biror narsa qilish mumkin boʻlgan joyda qayta ishlash, qolgan hammasini esa baland ovozda koʻrsatish imkonini beradi.
+
+<Analogy title="oshxonadagi hodisalar daftari">
+
+Sut tugaganda barista qotib qolmaydi. U bu aniq muammoni (“suli suti tugadi”) biladi va rejasi bor: soya sutini taklif qilish. Yongʻin signali — boshqa gap: peshtaxtadagi hech kim uni eʼtiborsiz qoldirib “qayta ishlamasligi” kerak. Rejangiz bor muammolarni ushlang; signallar chalinaversin.
+
+</Analogy>
+
+## try / except / else / finally
+
+```python
+def parse_qty(text: str) -> int:
+    try:
+        qty = int(text)
+    except ValueError:
+        print(f"'{text}' is not a number")
+        return 1
+    else:
+        return max(1, min(qty, 20))      # runs only if int() succeeded
+    finally:
+        print("parse attempt done")      # always runs
+
+prices = {"latte": 3.5}
+try:
+    price = prices[drink]
+except KeyError:
+    price = None
+```
+
+Bir nechta tip birdan: `except (ValueError, TypeError) as e:`.
+
+## Tracebackʼni oʻqish
+
+```
+Traceback (most recent call last):
+  File "app.py", line 12, in <module>
+    total = order_total(cart)
+  File "app.py", line 7, in order_total
+    return sum(PRICES[i] for i in items)
+KeyError: 'cocoa'
+```
+
+**Pastdan** boshlang: `KeyError: 'cocoa'`. Keyin oʻz kodingizni (7-qator) va u qanday chaqirilganini (12-qator) topish uchun yuqoriga chiqing.
+
+## Xato chiqarish
+
+```python
+def order(drink: str, qty: int):
+    if not 1 <= qty <= 20:
+        raise ValueError(f"qty must be 1–20, got {qty}")
+    ...
+```
+
+Keng tarqalgan oʻrnatilganlari: `ValueError` (tip toʻgʻri, qiymat yomon), `TypeError` (notoʻgʻri tip), `KeyError`, `IndexError`, `FileNotFoundError`, `PermissionError`, `TimeoutError`, `NotImplementedError`.
+
+## Maxsus istisnolar
+
+```python
+class CafeError(Exception):
+    """Base class for our domain errors."""
+
+class OutOfStock(CafeError):
+    def __init__(self, drink: str):
+        super().__init__(f"{drink} is out of stock")
+        self.drink = drink
+
+class PaymentFailed(CafeError):
+    pass
+
+try:
+    place_order("mocha", 2)
+except OutOfStock as e:
+    suggest_alternative(e.drink)
+except CafeError as e:          # any other domain error
+    show_message(str(e))
+```
+
+Kichik ierarxiya chaqiruvchi kodga aynan oʻzi uddalay oladigan narsani ushlash imkonini beradi — FastAPI va Django bunday xatolarni HTTP javoblarga aylantiradi.
+
+## Zanjirlash
+
+```python
+import json
+
+def load_config(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        raise RuntimeError(f"Can't load config from {path}") from e
+```
+
+Traceback ham asl xatoni, ham sizning xatoingizni koʻrsatadi.
+
+## EAFP va LBYL
+
+```python
+# LBYL — look before you leap
+if "latte" in prices:
+    price = prices["latte"]
+
+# EAFP — easier to ask forgiveness than permission (idiomatic Python)
+try:
+    price = prices["latte"]
+except KeyError:
+    price = None
+
+# often simplest of all
+price = prices.get("latte")
+```
+
+EAFP poygalardan qochadi (fayl “mavjudmi?” va “ochish” orasida yoʻqolishi mumkin).
+
+## Kontekst menejerlari
+
+`with` tozalashni kafolatlaydi — fayllar, qulflar, baza tranzaksiyalari:
+
+```python
+from contextlib import contextmanager
+import time
+
+@contextmanager
+def timer(label):
+    start = time.perf_counter()
+    try:
+        yield
+    finally:
+        print(f"{label}: {time.perf_counter() - start:.2f}s")
+
+with timer("report"):
+    build_report()
+```
+
+<Warning>Xatolarni `except Exception: pass` bilan yutib yubormang. Agar rostdan keng ushlash kerak boʻlsa (yuqori darajadagi worker sikli), toʻliq tracebackʼni `logging.exception(...)` bilan loglang, shunda nosozlik koʻrinadi — jim nosozliklarni topish eng qiyin.</Warning>

@@ -1,0 +1,134 @@
+---
+title: "Satrlar va fayllar"
+summary: "Matn va fayllar bilan ishonchli ishlang: tozalash va boʻlish uchun satr metodlari, f-satrlarda sonlar va sanalarni formatlash, kodlashlar va Unicode, with bloklarida matn fayllarini oʻqish va yozish, yoʻllar uchun pathlib hamda har kuni uchraydigan formatlar uchun csv va json modullari."
+takeaways:
+  - "Satrlar oʻzgarmas; metodlar yangi satr qaytaradi: strip, lower, replace, split, join, startswith. f-satrlar qiymatlarni joyida formatlaydi: f'{price:.2f}', f'{qty:>3}', f'{when:%Y-%m-%d}'."
+  - "Fayllarni with open(path, encoding='utf-8') as f: bilan oching — fayl xato boʻlsa ham avtomatik yopiladi. 'r' rejimi oʻqiydi, 'w' butun faylni almashtiradi, 'a' oxiriga qoʻshadi. Har qanday OTʼda ishlaydigan yoʻllar uchun pathlib.Path dan foydalaning."
+  - "csv.DictReader / DictWriter jadval qatorlarini lugʻatlarga va aksincha aylantiradi; json.load / json.dump JSON fayllarni oʻqiydi va yozadi, json.loads / dumps satrlar bilan ishlaydi. Doim encoding='utf-8' (csv uchun newline='' ham) koʻrsating."
+quiz:
+  - q: "Fayllarni nega with bilan ochish kerak?"
+    options: ["Tezroq", "Xato yuz bersa ham fayl avtomatik yopiladi", "Usiz oʻqib boʻlmaydi", "U faylni shifrlaydi"]
+  - q: "', '.join(['latte', 'tea']) nima qaytaradi?"
+    options: ["['latte', 'tea']", "'latte, tea'", "'latte tea'", "Xato"]
+  - q: "Bitta qator qoʻshish uchun orders.txt ni 'w' rejimida ochasiz. Mavjud tarkib bilan nima boʻladi?"
+    options: ["Qator oxiriga qoʻshiladi", "Fayl boʻshatiladi va almashtiriladi — qoʻshish uchun 'a' dan foydalaning", "Python tasdiq soʻraydi", "Hech narsa, 'w' faqat oʻqiydi"]
+cards:
+  - q: "Fayllarni nega \"with\" bilan ochish kerak?"
+    a: "Fayl xatolarda ham avtomatik yopiladi."
+  - q: "json.load yoki json.loads?"
+    a: "load fayl obyektidan oʻqiydi; loads (load string) str satrini tahlil qiladi. dump / dumps uchun ham shunday."
+---
+
+Haqiqiy dasturlar CSV eksportlarini oʻqiydi, log yozadi, APIʼlardan kelgan JSONʼni tahlil qiladi va foydalanuvchilarning tartibsiz kiritishlarini tozalaydi. Python bularning hammasini qisqa qiladi.
+
+<Analogy title="kafe hujjatlari">
+
+Satrlar — buyurtma blankalaridagi soʻzlar: ularni koʻchirib, qayta yozish mumkin, lekin asl nusxadagi siyohni oʻchirib boʻlmaydi (oʻzgarmaslik). Fayllar — javondagi papkalar: birini olasiz, oʻqiysiz yoki yozasiz va joyiga qoʻyasiz (with siz uchun yopadi). CSV — jadvalning bosma nusxasi; JSON — yetkazib berish xizmati yuboradigan tuzilmali shakl.
+
+</Analogy>
+
+## Satr metodlari
+
+```python
+raw = "  Oat Latte \n"
+raw.strip()                    # 'Oat Latte'
+raw.strip().lower()            # 'oat latte'
+"latte,tea,mocha".split(",")   # ['latte', 'tea', 'mocha']
+" | ".join(["latte", "tea"])   # 'latte | tea'
+"oat latte".replace("oat", "soy")
+"latte".startswith("lat"), "latte".endswith("te")
+"Latte".center(11, "*")        # '***Latte***'
+"42".isdigit()                 # True
+"ORDER-81".removeprefix("ORDER-")   # '81'
+```
+
+## f-satrlar bilan formatlash
+
+```python
+price, qty = 3.5, 2
+f"{price:.2f}"                 # '3.50'
+f"{qty:>3}"                    # '  2'   right-aligned width 3
+f"{1234567:,}"                 # '1,234,567'
+f"{0.125:.1%}"                 # '12.5%'
+f"{price=}"                    # 'price=3.5'  handy for debugging
+
+from datetime import datetime
+f"{datetime.now():%Y-%m-%d %H:%M}"   # '2026-12-07 09:30'
+```
+
+## Unicode va kodlashlar
+
+Python satrlari Unicode: `"Oʻzbekiston"`, `"кофе"` va `"☕"` shunchaki ishlaydi. Baytlar faqat chegaralarda (fayllar, tarmoq) paydo boʻladi:
+
+```python
+data = "кофе".encode("utf-8")      # b'\xd0\xba...'
+text = data.decode("utf-8")
+```
+
+Matn fayllarini ochishda doim `encoding="utf-8"` ni bering — standart kodlash operatsion tizimlarda turlicha.
+
+## Fayllarni oʻqish va yozish
+
+```python
+from pathlib import Path
+
+path = Path("data") / "orders.txt"          # works on Windows and Unix
+path.parent.mkdir(exist_ok=True)
+
+with open(path, "w", encoding="utf-8") as f:   # 'w' replaces the file
+    f.write("o81 latte 2\n")
+
+with open(path, "a", encoding="utf-8") as f:   # 'a' appends
+    f.write("o82 tea 1\n")
+
+with open(path, encoding="utf-8") as f:
+    for line in f:                              # one line at a time, memory-friendly
+        order_id, drink, qty = line.split()
+        print(order_id, drink, int(qty))
+
+text = path.read_text(encoding="utf-8")         # small files in one go
+path.exists(), path.suffix, path.stem           # True, '.txt', 'orders'
+list(Path("data").glob("*.csv"))                # find files
+```
+
+## CSV
+
+```python
+import csv
+
+with open("menu.csv", newline="", encoding="utf-8") as f:
+    menu = [row for row in csv.DictReader(f)]   # [{'name': 'latte', 'price': '3.5'}, …]
+
+for item in menu:
+    item["price"] = float(item["price"])        # csv values are always strings
+
+with open("report.csv", "w", newline="", encoding="utf-8") as f:
+    writer = csv.DictWriter(f, fieldnames=["name", "price"])
+    writer.writeheader()
+    writer.writerows(menu)
+```
+
+## JSON
+
+```python
+import json
+
+with open("config.json", encoding="utf-8") as f:
+    config = json.load(f)                       # dict
+
+payload = json.dumps({"drink": "latte", "qty": 2})          # str
+order = json.loads('{"drink": "latte", "qty": 2}')          # dict
+
+with open("orders.json", "w", encoding="utf-8") as f:
+    json.dump(orders, f, ensure_ascii=False, indent=2)       # keep ʻ and кофе readable
+```
+
+| JSON | Python |
+|---|---|
+| object | `dict` |
+| array | `list` |
+| string | `str` |
+| number | `int` / `float` |
+| `true` / `false` / `null` | `True` / `False` / `None` |
+
+<Warning>`"w"` rejimi fayl ochilgan zahoti uni boʻshatadi — kod yozishdan oldin yiqilsa ham. Faylni xavfsiz yangilash uchun yoniga vaqtinchalik fayl yozing, keyin uni `Path.replace()` bilan asl nusxa ustiga qoʻying.</Warning>

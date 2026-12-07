@@ -1,0 +1,149 @@
+---
+title: "Modullar va paketlar"
+summary: "Kodni fayllar va papkalarga ajrating: import qanday ishlaydi, absolyut va nisbiy importlar, __init__.py li paketlar, if __name__ == '__main__' himoyasi, doimo ishlatadigan standart kutubxona qismlari, requests va httpx kabi uchinchi tomon paketlarini oʻrnatish, konfiguratsiya uchun muhit oʻzgaruvchilari va masshtablanadigan loyiha tuzilmasi."
+takeaways:
+  - "Har bir .py fayl — modul; modullar papkasi (odatda __init__.py bilan) — paket. import cafe.orders yoki from cafe.orders import place_order — from x import * dan koʻra aniq importlarni afzal koʻring."
+  - "if __name__ == '__main__': kodni fayl import qilinganda emas, faqat toʻgʻridan-toʻgʻri ishga tushirilganda bajaradi — python -m cafe.cli esa paket ichidagi modulni toʻgʻri importlar bilan ishga tushiradi."
+  - "Standart kutubxona koʻp narsani qoplaydi (pathlib, json, csv, datetime, logging, argparse, collections, itertools). Qolgani uchun paketlarni venvʼga oʻrnating: HTTP uchun httpx yoki requests, konfiguratsiya uchun python-dotenv yoki pydantic-settings."
+quiz:
+  - q: "if __name__ == '__main__' nima qiladi?"
+    options: ["main funksiyasini eʼlon qiladi", "Blokni fayl import qilinganda emas, faqat toʻgʻridan-toʻgʻri ishga tushirilganda bajaradi", "Modulni shaxsiy qiladi", "Har bir faylda majburiy"]
+  - q: "cafe paketida orders.py ga cafe/pricing.py dagi funksiya kerak. Qaysi import eng tushunarli?"
+    options: ["from pricing import *", "from cafe.pricing import line_total", "import ../pricing", "require('./pricing')"]
+  - q: "Toʻlov xizmatining API kaliti qayerdan olinishi kerak?"
+    options: ["Gitʼga commit qilingan settings.py dagi konstanta", "Muhit oʻzgaruvchisidan (ishlab chiqishda git eʼtiborsiz qoldiradigan .env dan)", "READMEʼdan", "Koddagi izohdan"]
+cards:
+  - q: "if __name__ == \"__main__\" nima qiladi?"
+    a: "Kodni fayl import qilinganda emas, faqat toʻgʻridan-toʻgʻri ishga tushirilganda bajaradi."
+  - q: "HTTP soʻrovlar uchun odatiy tanlov qaysi kutubxona?"
+    a: "requests (yoki httpx)."
+---
+
+Skript uchun bitta fayl yetarli. Undan kattaroq narsaga modullar kerak — Python import tizimi esa fayllarni qanday qidirishini tushunganingizda oddiy.
+
+<Analogy title="kafe papkalari">
+
+Modul — bitta hujjatlar papkasi (“pricing”), paket — papkalar javoni (“cafe”: pricing, orders, menu). import — hamkasbingizdan papkani olib kelishni soʻrash: u avval sizning javoningizga, keyin umumiy kutubxonaga (standart kutubxona), keyin sotib olingan qutilarga (oʻrnatilgan paketlar) qaraydi. __main__ tekshiruvi — papkadagi eslatma: “bu qadamlarni faqat meni oʻzing ochsang bajar, kimdir bir sahifani olib qolsa emas”.
+
+</Analogy>
+
+## Modullar va importlar
+
+```python
+# pricing.py
+TAX = 0.12
+
+def line_total(price, qty):
+    return round(price * qty * (1 + TAX), 2)
+```
+
+```python
+# main.py
+import pricing
+from pricing import line_total
+from pricing import line_total as total     # alias
+import datetime as dt
+
+print(pricing.TAX, line_total(3.5, 2), dt.date.today())
+```
+
+Python modullarni skript papkasida, standart kutubxonada, soʻng faol muhitning `site-packages` papkasida qidiradi.
+
+## main himoyasi
+
+```python
+# pricing.py
+def line_total(price, qty): ...
+
+if __name__ == "__main__":        # only when run as `python pricing.py`
+    print(line_total(3.5, 2))     # a quick manual check
+```
+
+Boshqa fayl `pricing` ni import qilganda `__name__` `"pricing"` ga teng boʻladi va blok oʻtkazib yuboriladi.
+
+## Paketlar va loyiha tuzilmasi
+
+```
+cafe-tools/
+├── pyproject.toml
+├── .env                  # git-ignored
+├── src/
+│   └── cafe/
+│       ├── __init__.py
+│       ├── __main__.py   # python -m cafe
+│       ├── config.py
+│       ├── pricing.py
+│       └── orders/
+│           ├── __init__.py
+│           └── service.py
+└── tests/
+    └── test_pricing.py
+```
+
+```python
+# src/cafe/orders/service.py
+from cafe.pricing import line_total        # absolute — clearest
+from ..pricing import line_total           # relative — also fine inside a package
+```
+
+Modullarni `python -m cafe` (`cafe/__main__.py` ni bajaradi) yoki `python -m cafe.orders.service` bilan ishga tushiring — shunda importlar paket ildizidan hal qilinadi. `uv` va `pip install -e .` `src/` dagi paketni butun loyihada import qilinadigan qiladi.
+
+`__init__.py` ommaviy APIʼni qayta eksport qilishi mumkin:
+
+```python
+# src/cafe/__init__.py
+from .pricing import line_total
+__all__ = ["line_total"]
+```
+
+## Standart kutubxonaning muhim qismlari
+
+| Modul | Nima uchun |
+|---|---|
+| `pathlib` | fayl yoʻllari |
+| `json`, `csv`, `tomllib` | maʼlumot formatlari |
+| `datetime`, `zoneinfo` | sanalar va vaqt zonalari |
+| `logging` | darajali loglar |
+| `argparse` | buyruq qatori argumentlari |
+| `collections`, `itertools`, `functools` | maʼlumot yordamchilari |
+| `re` | muntazam ifodalar |
+| `subprocess`, `shutil` | dasturlarni ishga tushirish, fayllarni nusxalash |
+| `sqlite3` | fayldagi baza |
+| `uuid`, `secrets`, `hashlib` | id, tokenlar, hashlar |
+
+## Uchinchi tomon paketlari
+
+```bash
+uv add httpx python-dotenv        # or: python -m pip install httpx python-dotenv
+```
+
+```python
+import httpx
+
+resp = httpx.get("https://api.example.com/menu", timeout=10)
+resp.raise_for_status()           # raises for 4xx/5xx
+menu = resp.json()
+
+resp = httpx.post("https://api.example.com/orders", json={"drink": "latte", "qty": 2},
+                  headers={"Authorization": f"Bearer {token}"})
+```
+
+`requests` ham xuddi shunday koʻrinishga ega; `httpx` async qoʻllab-quvvatlashni qoʻshadi, bu FastAPI bilan kerak boʻladi.
+
+## Muhitdan konfiguratsiya
+
+```python
+# src/cafe/config.py
+import os
+from dotenv import load_dotenv
+
+load_dotenv()                                   # reads .env in development
+
+DATABASE_URL = os.environ["DATABASE_URL"]       # required: fail fast if missing
+DEBUG = os.getenv("DEBUG", "false").lower() == "true"
+PAYMENT_KEY = os.environ["PAYMENT_KEY"]
+```
+
+Keyinroq pydantic-settings buni tiplangan, tekshiriladigan `Settings` klassiga aylantiradi.
+
+<Warning>Hech qachon oʻz faylingizni import qilinadigan modul nomi bilan atamang — loyihadagi `random.py` yoki `json.py` standart kutubxonani toʻsib qoʻyadi va “module 'json' has no attribute 'load'” kabi gʻalati xatolarni keltirib chiqaradi.</Warning>
