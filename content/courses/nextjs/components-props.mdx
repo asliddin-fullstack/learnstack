@@ -1,16 +1,95 @@
 ---
-title: Components & props
-summary: Shared components in app/components
-stub: true
-minutes: 6
-xp: 20
+title: "Components & props in Next.js"
+summary: "Next.js pages are built from ordinary React components with props. Keep shared ones in a components/ folder, import them with the @/ alias, and type props with TypeScript. By default they run on the server, so they can read data directly."
+minutes: 10
+xp: 40
+takeaways:
+  - "Put shared UI in components/ (or app/_components/) and import it with the @/ alias: import { DrinkCard } from '@/components/DrinkCard'."
+  - "Props work exactly as in React. Type them with a TypeScript type so wrong props fail before the browser."
+  - "Components in app/ are server components by default: they can be async and fetch data, but can't use state or event handlers."
+quiz:
+  - q: What does the @/ in import { Button } from '@/components/Button' mean?
+    options: ["An npm package called @", "An alias for the project root set in tsconfig.json", "A private file", "A server-only import"]
+    answer: 1
+  - q: How do you pass data from a page to a DrinkCard component?
+    options: ["Through a global variable", "As props: <DrinkCard name=\"Latte\" price={3.4} />", "With localStorage", "Through the URL only"]
+    answer: 1
+  - q: Can a default (server) component in app/ use onClick?
+    options: ["Yes, always", "No — event handlers and state need a client component", "Only on buttons", "Only in layouts"]
+    answer: 1
 cards:
-  - q: Where do shared components usually live?
-    a: A components folder imported by pages.
+  - q: Where are shared components usually kept?
+    a: "In a components/ folder at the root (or app/_components/), imported via the @/ alias."
+  - q: How do you type props in TypeScript?
+    a: "type Props = { name: string; price: number }; function DrinkCard({ name, price }: Props) { … }"
 ---
-<Draft />
 
-## What you'll learn
+Everything you learned about components in React still applies. Next.js only adds conventions about **where** they live and **where** they run.
 
-- Shared components in app/components
-- props as in React
+<Analogy title="a box of LEGO bricks">
+
+Pages are the models you build; components are the bricks. Keep the bricks in one labelled box (`components/`) so every page can grab the same ones — and props are the colour and size you choose each time you use a brick.
+
+</Analogy>
+
+## A shared component
+
+```tsx
+// components/DrinkCard.tsx
+type Props = { name: string; price: number; tags?: string[] };
+
+export function DrinkCard({ name, price, tags = [] }: Props) {
+  return (
+    <article className="drink">
+      <h3>{name}</h3>
+      <p>€{price.toFixed(2)}</p>
+      {tags.length > 0 && <p>{tags.join(' · ')}</p>}
+    </article>
+  );
+}
+```
+
+```tsx
+// app/menu/page.tsx
+import { DrinkCard } from '@/components/DrinkCard';
+
+const drinks = [
+  { name: 'Latte', price: 3.4, tags: ['milk'] },
+  { name: 'Espresso', price: 2.2 },
+];
+
+export default function MenuPage() {
+  return (
+    <main>
+      {drinks.map((d) => <DrinkCard key={d.name} {...d} />)}
+    </main>
+  );
+}
+```
+
+`@/` is an **import alias** for the project root, configured in `tsconfig.json`. No more `../../../components`.
+
+## children
+
+Layout-like components take `children`:
+
+```tsx
+export function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return <section><h2>{title}</h2>{children}</section>;
+}
+```
+
+## Server by default
+
+Components in the App Router are **server components** unless you say otherwise. That means they can be `async` and load data directly:
+
+```tsx
+export default async function MenuPage() {
+  const drinks = await db.drink.findMany();   // runs on the server only
+  return drinks.map((d) => <DrinkCard key={d.id} {...d} />);
+}
+```
+
+It also means no `useState`, `useEffect` or `onClick` here — those need a **client component**, covered two lessons from now.
+
+<Note>Where to put files is a team choice. Common setups: `components/` for shared UI, `lib/` for helpers and data access, and small components that one page uses kept next to that page.</Note>

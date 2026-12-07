@@ -1,15 +1,106 @@
 ---
 title: Layouts
-summary: layout.js wraps pages and persists between navigations
-stub: true
-minutes: 6
-xp: 20
+summary: "layout.tsx wraps every page in its folder and below it. Layouts nest, keep their state during navigation and don't re-render, which makes them the place for headers, sidebars and navigation. loading.tsx and error.tsx add loading and error screens for a segment."
+minutes: 12
+xp: 40
+takeaways:
+  - "A layout receives children and wraps all pages in its segment. app/layout.tsx wraps the whole site; app/dashboard/layout.tsx wraps only /dashboard/*."
+  - "Layouts nest and persist: navigating between sibling pages keeps the layout mounted, with its state and scroll."
+  - "loading.tsx shows instantly while a page loads (a Suspense boundary); error.tsx catches errors in a segment and offers a retry."
+quiz:
+  - q: You navigate from /dashboard/orders to /dashboard/settings. What happens to app/dashboard/layout.tsx?
+    options: ["It unmounts and mounts again", "It stays mounted; only the page changes", "It is replaced by the root layout", "The browser reloads"]
+    answer: 1
+  - q: Which file shows a skeleton while a slow page is loading?
+    options: ["error.tsx", "loading.tsx", "not-found.tsx", "template.tsx"]
+    answer: 1
+  - q: What must error.tsx be?
+    options: ["A server component", "A client component ('use client'), because it receives a reset function to retry", "A CSS file", "A route handler"]
+    answer: 1
 cards:
-  - q: What stays mounted between pages?
-    a: The layout.
+  - q: Layout vs page?
+    a: "A page is unique to one URL; a layout wraps every page in its segment and persists between them."
+  - q: What does loading.tsx do?
+    a: "Wraps the page in a Suspense boundary and shows its UI immediately while the page's data loads."
 ---
-<Draft />
 
-## What you'll learn
+Most sites repeat the same frame on every page: header, navigation, footer. In Next.js that frame is a **layout**.
 
-- layout.js wraps pages and persists between navigations
+<Analogy title="a picture frame">
+
+The layout is the frame on the wall; pages are the photos you swap in and out. Changing the photo doesn't take the frame down — and a big frame can hold a smaller frame inside it.
+
+</Analogy>
+
+## Nested layouts
+
+```
+app/
+├─ layout.tsx            ← <html>, header, footer — whole site
+├─ page.tsx              → /
+└─ dashboard/
+   ├─ layout.tsx         ← sidebar — only /dashboard/*
+   ├─ page.tsx           → /dashboard
+   └─ orders/page.tsx    → /dashboard/orders
+```
+
+```tsx
+// app/dashboard/layout.tsx
+import Link from 'next/link';
+
+export default function DashboardLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="grid grid-cols-[200px_1fr]">
+      <aside>
+        <Link href="/dashboard">Overview</Link>
+        <Link href="/dashboard/orders">Orders</Link>
+      </aside>
+      <section>{children}</section>
+    </div>
+  );
+}
+```
+
+`/dashboard/orders` renders: root layout → dashboard layout → orders page.
+
+## Layouts persist
+
+When you click from *Overview* to *Orders*, only the page part changes. The sidebar keeps its scroll position and any state (an open menu, a search box) — and it isn't re-rendered or re-fetched.
+
+That's also a limit: a layout **doesn't** know the current page. For an active link, use a small client component with `usePathname()`.
+
+## Different layouts with route groups
+
+```
+app/
+├─ (site)/layout.tsx      ← header + footer
+├─ (site)/page.tsx        → /
+└─ (auth)/layout.tsx      ← centered card, no header
+   └─ login/page.tsx      → /login
+```
+
+## loading and error
+
+```tsx
+// app/dashboard/loading.tsx
+export default function Loading() {
+  return <p className="animate-pulse">Loading orders…</p>;
+}
+```
+
+```tsx
+// app/dashboard/error.tsx
+'use client';
+export default function Error({ error, reset }: { error: Error; reset: () => void }) {
+  return (
+    <div role="alert">
+      <p>Something went wrong.</p>
+      <button onClick={reset}>Try again</button>
+    </div>
+  );
+}
+```
+
+`loading.tsx` appears instantly while the segment's server components fetch data; `error.tsx` catches errors thrown below it so the rest of the site keeps working.
+
+<Note>The root `app/layout.tsx` is required and must render `<html>` and `<body>`. Other layouts only wrap content — never repeat `<html>` in them.</Note>

@@ -1,15 +1,100 @@
 ---
 title: Client components
-summary: '''use client'' for useState, useEffect and events'
-stub: true
-minutes: 6
-xp: 20
+summary: "Server components render on the server and send no JavaScript. Anything interactive — state, effects, event handlers, browser APIs — needs a client component, marked with 'use client' at the top of the file. Keep client components small and at the leaves of the tree."
+minutes: 14
+xp: 50
+takeaways:
+  - "'use client' at the top of a file makes it (and everything it imports) a client component: it renders on the server for HTML, then hydrates and runs in the browser."
+  - "Use a client component for useState, useEffect, onClick/onChange, window/localStorage and browser-only libraries. Everything else can stay on the server."
+  - "Push 'use client' down: keep pages as server components and make only the interactive piece (a button, a form) a client component. Server components can pass serialisable props and children to it."
+quiz:
+  - q: Which component needs 'use client'?
+    options: ["A page that reads products from a database", "An AddToCart button with an onClick and a counter", "A footer with static text", "A layout with a header"]
+    answer: 1
+  - q: A page has a big static article and one Like button. What's the best structure?
+    options: ["Mark the whole page 'use client'", "Keep the page a server component and make only LikeButton a client component", "Use two separate pages", "Put the article in useEffect"]
+    answer: 1
+  - q: Which prop can a server component NOT pass to a client component?
+    options: ["A string", "A number", "An array of plain objects", "A regular function such as onSelect={() => …}"]
+    answer: 3
 cards:
-  - q: When do you need 'use client'?
-    a: 'When the component uses state, effects or browser events.'
+  - q: What does 'use client' mark?
+    a: "The boundary where code starts running in the browser: this file and the modules it imports become client code."
+  - q: Do client components render on the server?
+    a: "Yes — they are pre-rendered to HTML on the server, then hydrated in the browser so they become interactive."
+  - q: Can a client component import a server component?
+    a: "No, but a server component can pass one in as children (or another prop) to a client component."
 ---
-<Draft />
 
-## What you'll learn
+In Next.js you choose **where** each component runs. This is the single most important idea of the App Router.
 
-- 'use client' for useState, useEffect and events
+<Analogy title="a printed menu and a waiter">
+
+Server components are the printed menu: prepared in the kitchen, handed over finished, nothing to do in the guest's hands. Client components are the waiter at your table: they react to what you do — take an order, change it, bring the bill. You need a few waiters, not a waiter for every line of the menu.
+
+</Analogy>
+
+## Server components (default)
+
+- Run only on the server; their code never reaches the browser.
+- Can be `async`, read databases and secrets directly.
+- Can't use state, effects, event handlers or `window`.
+
+## Client components
+
+```tsx
+// components/AddToCart.tsx
+'use client';
+import { useState } from 'react';
+
+export function AddToCart({ name }: { name: string }) {
+  const [count, setCount] = useState(0);
+  return (
+    <button onClick={() => setCount(count + 1)}>
+      Add {name} ({count})
+    </button>
+  );
+}
+```
+
+```tsx
+// app/menu/[slug]/page.tsx — still a server component
+import { AddToCart } from '@/components/AddToCart';
+
+export default async function DrinkPage() {
+  const drink = await getDrink('latte');      // server: database
+  return (
+    <main>
+      <h1>{drink.name}</h1>
+      <p>{drink.description}</p>
+      <AddToCart name={drink.name} />          {/* client island */}
+    </main>
+  );
+}
+```
+
+The page's HTML comes from the server, and only the button's JavaScript ships to the browser.
+
+## When you need 'use client'
+
+| Need | Where |
+|---|---|
+| fetch data, read a database, use secrets | server |
+| `useState`, `useReducer`, `useEffect` | client |
+| `onClick`, `onChange`, forms with instant feedback | client |
+| `window`, `localStorage`, geolocation | client |
+| Context providers (theme, cart), most UI libraries with hooks | client |
+
+## Rules at the boundary
+
+- Props from server to client must be **serialisable**: strings, numbers, plain objects, arrays, dates. Not functions (except Server Actions, next lesson) or class instances.
+- A client file can't import a server component — but a server component can pass one in as `children`:
+
+```tsx
+// server
+<ThemeProvider>      {/* client: holds state */}
+  <ServerSidebar />  {/* still rendered on the server */}
+</ThemeProvider>
+```
+
+<Warning>Putting `'use client'` on the root layout or every page "to make errors go away" turns your whole site into a classic React app: more JavaScript, no server data loading. Add it only where interaction actually happens.</Warning>

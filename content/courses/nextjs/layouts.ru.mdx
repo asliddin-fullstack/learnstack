@@ -1,0 +1,101 @@
+---
+title: "Макеты (layouts)"
+summary: "layout.tsx оборачивает каждую страницу в своей папке и ниже. Макеты вкладываются, сохраняют состояние при навигации и не перерисовываются, поэтому в них живут шапки, боковые панели и навигация. loading.tsx и error.tsx добавляют экраны загрузки и ошибки для сегмента."
+takeaways:
+  - "Макет получает children и оборачивает все страницы своего сегмента. app/layout.tsx оборачивает весь сайт; app/dashboard/layout.tsx — только /dashboard/*."
+  - "Макеты вкладываются и сохраняются: при переходе между соседними страницами макет остаётся смонтированным вместе с состоянием и прокруткой."
+  - "loading.tsx показывается сразу, пока страница грузится (граница Suspense); error.tsx ловит ошибки в сегменте и предлагает повторить."
+quiz:
+  - q: "Вы переходите с /dashboard/orders на /dashboard/settings. Что происходит с app/dashboard/layout.tsx?"
+    options: ["Он размонтируется и монтируется снова", "Он остаётся смонтированным; меняется только страница", "Его заменяет корневой макет", "Браузер перезагружается"]
+  - q: "Какой файл показывает скелетон, пока медленная страница грузится?"
+    options: ["error.tsx", "loading.tsx", "not-found.tsx", "template.tsx"]
+  - q: "Каким должен быть error.tsx?"
+    options: ["Серверным компонентом", "Клиентским компонентом ('use client'), потому что получает функцию reset для повтора", "CSS-файлом", "Обработчиком маршрута"]
+cards:
+  - q: "Макет или страница?"
+    a: "Страница уникальна для одного URL; макет оборачивает все страницы своего сегмента и сохраняется между ними."
+  - q: "Что делает loading.tsx?"
+    a: "Оборачивает страницу в границу Suspense и сразу показывает свой UI, пока загружаются данные страницы."
+---
+
+Большинство сайтов повторяют одну и ту же рамку на каждой странице: шапку, навигацию, подвал. В Next.js эта рамка — **макет**.
+
+<Analogy title="рамка для фото">
+
+Макет — рамка на стене; страницы — фотографии, которые вы меняете. Смена фото не снимает рамку со стены — а в большой рамке может быть рамка поменьше.
+
+</Analogy>
+
+## Вложенные макеты
+
+```
+app/
+├─ layout.tsx            ← <html>, header, footer — whole site
+├─ page.tsx              → /
+└─ dashboard/
+   ├─ layout.tsx         ← sidebar — only /dashboard/*
+   ├─ page.tsx           → /dashboard
+   └─ orders/page.tsx    → /dashboard/orders
+```
+
+```tsx
+// app/dashboard/layout.tsx
+import Link from 'next/link';
+
+export default function DashboardLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="grid grid-cols-[200px_1fr]">
+      <aside>
+        <Link href="/dashboard">Overview</Link>
+        <Link href="/dashboard/orders">Orders</Link>
+      </aside>
+      <section>{children}</section>
+    </div>
+  );
+}
+```
+
+`/dashboard/orders` рендерится так: корневой макет → макет dashboard → страница orders.
+
+## Макеты сохраняются
+
+Когда вы переходите с *Overview* на *Orders*, меняется только страница. Боковая панель сохраняет прокрутку и состояние (открытое меню, поле поиска) — она не перерисовывается и не загружает данные заново.
+
+Это же и ограничение: макет **не знает** текущую страницу. Для активной ссылки используйте маленький клиентский компонент с `usePathname()`.
+
+## Разные макеты через группы маршрутов
+
+```
+app/
+├─ (site)/layout.tsx      ← header + footer
+├─ (site)/page.tsx        → /
+└─ (auth)/layout.tsx      ← centered card, no header
+   └─ login/page.tsx      → /login
+```
+
+## loading и error
+
+```tsx
+// app/dashboard/loading.tsx
+export default function Loading() {
+  return <p className="animate-pulse">Loading orders…</p>;
+}
+```
+
+```tsx
+// app/dashboard/error.tsx
+'use client';
+export default function Error({ error, reset }: { error: Error; reset: () => void }) {
+  return (
+    <div role="alert">
+      <p>Something went wrong.</p>
+      <button onClick={reset}>Try again</button>
+    </div>
+  );
+}
+```
+
+`loading.tsx` появляется сразу, пока серверные компоненты сегмента загружают данные; `error.tsx` ловит ошибки ниже себя, и остальной сайт продолжает работать.
+
+<Note>Корневой `app/layout.tsx` обязателен и должен рендерить `<html>` и `<body>`. Остальные макеты только оборачивают контент — никогда не повторяйте в них `<html>`.</Note>

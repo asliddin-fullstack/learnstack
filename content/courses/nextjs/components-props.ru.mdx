@@ -1,0 +1,90 @@
+---
+title: "Компоненты и пропсы в Next.js"
+summary: "Страницы Next.js собираются из обычных React-компонентов с пропсами. Общие компоненты держите в папке components/, импортируйте через алиас @/ и типизируйте пропсы с помощью TypeScript. По умолчанию они работают на сервере, поэтому могут читать данные напрямую."
+takeaways:
+  - "Кладите общий UI в components/ (или app/_components/) и импортируйте через алиас @/: import { DrinkCard } from '@/components/DrinkCard'."
+  - "Пропсы работают точно так же, как в React. Типизируйте их через type в TypeScript, чтобы неправильные пропсы падали ещё до браузера."
+  - "Компоненты в app/ по умолчанию серверные: они могут быть async и загружать данные, но не могут использовать состояние и обработчики событий."
+quiz:
+  - q: "Что означает @/ в import { Button } from '@/components/Button'?"
+    options: ["npm-пакет с именем @", "Алиас для корня проекта, заданный в tsconfig.json", "Приватный файл", "Импорт только для сервера"]
+  - q: "Как передать данные со страницы в компонент DrinkCard?"
+    options: ["Через глобальную переменную", "Пропсами: <DrinkCard name=\"Latte\" price={3.4} />", "Через localStorage", "Только через URL"]
+  - q: "Может ли обычный (серверный) компонент в app/ использовать onClick?"
+    options: ["Да, всегда", "Нет — обработчикам событий и состоянию нужен клиентский компонент", "Только на кнопках", "Только в макетах"]
+cards:
+  - q: "Где обычно хранят общие компоненты?"
+    a: "В папке components/ в корне (или app/_components/), импортируя через алиас @/."
+  - q: "Как типизировать пропсы в TypeScript?"
+    a: "type Props = { name: string; price: number }; function DrinkCard({ name, price }: Props) { … }"
+---
+
+Всё, что вы знаете о компонентах в React, по-прежнему работает. Next.js добавляет лишь соглашения о том, **где** они лежат и **где** выполняются.
+
+<Analogy title="коробка с деталями LEGO">
+
+Страницы — это модели, которые вы собираете; компоненты — детали. Храните детали в одной подписанной коробке (`components/`), чтобы любая страница брала одинаковые, а пропсы — это цвет и размер, который вы выбираете каждый раз, когда берёте деталь.
+
+</Analogy>
+
+## Общий компонент
+
+```tsx
+// components/DrinkCard.tsx
+type Props = { name: string; price: number; tags?: string[] };
+
+export function DrinkCard({ name, price, tags = [] }: Props) {
+  return (
+    <article className="drink">
+      <h3>{name}</h3>
+      <p>€{price.toFixed(2)}</p>
+      {tags.length > 0 && <p>{tags.join(' · ')}</p>}
+    </article>
+  );
+}
+```
+
+```tsx
+// app/menu/page.tsx
+import { DrinkCard } from '@/components/DrinkCard';
+
+const drinks = [
+  { name: 'Latte', price: 3.4, tags: ['milk'] },
+  { name: 'Espresso', price: 2.2 },
+];
+
+export default function MenuPage() {
+  return (
+    <main>
+      {drinks.map((d) => <DrinkCard key={d.name} {...d} />)}
+    </main>
+  );
+}
+```
+
+`@/` — **алиас импорта** для корня проекта, заданный в `tsconfig.json`. Больше никаких `../../../components`.
+
+## children
+
+Компоненты-обёртки принимают `children`:
+
+```tsx
+export function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return <section><h2>{title}</h2>{children}</section>;
+}
+```
+
+## Сервер по умолчанию
+
+Компоненты в App Router — **серверные**, если не указано иное. Значит, они могут быть `async` и загружать данные напрямую:
+
+```tsx
+export default async function MenuPage() {
+  const drinks = await db.drink.findMany();   // runs on the server only
+  return drinks.map((d) => <DrinkCard key={d.id} {...d} />);
+}
+```
+
+Это же значит, что здесь нет `useState`, `useEffect` и `onClick` — для них нужен **клиентский компонент**, о нём через урок.
+
+<Note>Где хранить файлы — решение команды. Частые варианты: `components/` для общего UI, `lib/` для хелперов и доступа к данным, а маленькие компоненты, которые нужны одной странице, — рядом с ней.</Note>
