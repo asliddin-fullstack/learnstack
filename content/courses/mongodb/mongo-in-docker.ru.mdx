@@ -1,0 +1,92 @@
+---
+title: "Mongo в Docker"
+summary: "Запустите MongoDB локально в Docker-контейнере с именованным томом, подключитесь через mongosh и освойте основы оболочки: переключение баз через use, список коллекций, вставку и чтение первых документов. Базы и коллекции создаются в момент первой записи."
+takeaways:
+  - "docker run -d --name cafe-mongo -p 27017:27017 -v cafe-mongo-data:/data/db mongo:8 запускает MongoDB с данными в именованном томе."
+  - "mongosh — это оболочка: use cafe переключает базу, show collections показывает коллекции, db.drinks.insertOne({…}) и db.drinks.find() пишут и читают."
+  - "Никакого CREATE TABLE: база и коллекция появляются при первой вставке. Строка подключения — mongodb://localhost:27017/cafe."
+quiz:
+  - q: "Что делает часть -v cafe-mongo-data:/data/db?"
+    options: ["Задаёт версию", "Хранит файлы базы в именованном томе Docker, чтобы они пережили удаление контейнера", "Включает подробные логи", "Открывает порт 27017"]
+  - q: "Вы набрали use shop в mongosh, но база не появляется в show dbs. Почему?"
+    options: ["Команда не сработала", "База создаётся только при первой записи данных в неё", "show dbs сломан", "Нужен CREATE DATABASE"]
+  - q: "Какой порт MongoDB слушает по умолчанию?"
+    options: ["5432", "27017", "3306", "6379"]
+cards:
+  - q: "Что такое mongosh?"
+    a: "MongoDB Shell — JavaScript-REPL для подключения к серверу, выполнения запросов и административных команд."
+  - q: "Как выглядит локальная строка подключения MongoDB?"
+    a: "mongodb://localhost:27017/cafe — протокол, хост, порт и (необязательно) имя базы. С авторизацией: mongodb://user:pass@host:27017/cafe?authSource=admin."
+---
+
+Самый быстрый способ получить настоящую MongoDB на ноутбуке — контейнер: без установщика и без следов после удаления.
+
+<Analogy title="арендованная ячейка хранения">
+
+Контейнер — здание склада, которое можно снести и построить заново в любой момент. Том — ваша запертая ячейка внутри: снесите здание, поставьте новое — коробки на месте.
+
+</Analogy>
+
+## Запуск сервера
+
+```bash
+docker run -d --name cafe-mongo \
+  -p 27017:27017 \
+  -v cafe-mongo-data:/data/db \
+  mongo:8
+
+docker ps                      # is it running?
+docker logs cafe-mongo --tail 20
+```
+
+С логином и паролем (ближе к продакшену):
+
+```bash
+docker run -d --name cafe-mongo -p 27017:27017 \
+  -e MONGO_INITDB_ROOT_USERNAME=admin \
+  -e MONGO_INITDB_ROOT_PASSWORD=devpass \
+  -v cafe-mongo-data:/data/db mongo:8
+```
+
+Или как часть `docker-compose.yml` проекта:
+
+```yaml
+services:
+  mongo:
+    image: mongo:8
+    ports: ["27017:27017"]
+    volumes: [mongo-data:/data/db]
+volumes:
+  mongo-data:
+```
+
+## Подключение через mongosh
+
+```bash
+docker exec -it cafe-mongo mongosh
+# or, if mongosh is installed locally:
+mongosh "mongodb://localhost:27017"
+```
+
+```js
+show dbs                    // list databases
+use cafe                    // switch (created on first write)
+db.drinks.insertOne({ _id: "latte", name: "Latte", price: 3.4, tags: ["milk", "hot"] })
+show collections            // drinks
+db.drinks.find()
+db.drinks.countDocuments()
+```
+
+Оболочка — это JavaScript, так что переменные и циклы работают:
+
+```js
+const names = ["Espresso", "Flat white", "Cappuccino"]
+names.forEach((name, i) => db.drinks.insertOne({ name, price: 2.2 + i * 0.6 }))
+```
+
+## Графические клиенты
+
+- **MongoDB Compass** — официальный GUI: просмотр документов, конструктор запросов и агрегаций, использование индексов.
+- **Расширение MongoDB для VS Code** — запуск playground-файлов прямо в редакторе.
+
+<Note>У каждого документа есть `_id`. Если вы его не задали, MongoDB создаст `ObjectId` — 12 байт, в которых зашито и время создания (`ObjectId(...).getTimestamp()`).</Note>

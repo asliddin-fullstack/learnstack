@@ -1,0 +1,98 @@
+---
+title: "Поиск и вставка"
+summary: "insertOne и insertMany добавляют документы; find и findOne читают их по объекту-фильтру. Операторы запросов $gt, $in, $and, $or, $exists строят условия; проекция выбирает поля; sort, limit и skip формируют результат. Точечная нотация добирается до вложенных объектов и массивов."
+takeaways:
+  - "db.drinks.insertMany([...]) добавляет документы; db.drinks.find({ price: { $lt: 4 } }) возвращает курсор по совпадениям, findOne — первое совпадение или null."
+  - "Операторы: $eq $ne $gt $gte $lt $lte $in $nin, логика через $and/$or/$not, $exists для отсутствующих полей, $regex для шаблонов. Поля одного фильтра объединяются через И."
+  - "Проекция { name: 1, price: 1, _id: 0 } выбирает поля; .sort({ price: -1 }).limit(10) упорядочивает и ограничивает результат. 'items.drink': 'latte' ищет внутри массивов объектов."
+quiz:
+  - q: "Какой фильтр найдёт напитки дороже или равные 3 с тегом 'hot'?"
+    options: ["{ price: 3, tags: 'hot' }", "{ price: { $gte: 3 }, tags: 'hot' }", "{ $gte: { price: 3 } }", "{ price: '>= 3', tags: ['hot'] }"]
+  - q: "У заказов есть массив items из { drink, qty }. Как найти заказы с латте?"
+    options: ["{ items: 'latte' }", "{ 'items.drink': 'latte' }", "{ items: { drink: 'latte' } } работает всегда", "Для этого нужен SQL"]
+  - q: "Что возвращает find() в Node и mongosh?"
+    options: ["Сразу массив всех документов", "Курсор, по которому идут итерацией (или вызывают .toArray()); он получает результаты порциями", "Один документ", "Количество"]
+cards:
+  - q: "Что делает $in?"
+    a: "Совпадение, если поле равно любому значению из списка: { status: { $in: ['new', 'brewing'] } }."
+  - q: "find или findOne?"
+    a: "find возвращает курсор по всем совпадениям; findOne — первый подходящий документ или null, если его нет."
+---
+
+Запрос в MongoDB — это описание нужных документов другим документом.
+
+<Analogy title="фото того, что ищете">
+
+Вместо фразы (SQL) вы даёте библиотекарю образец карточки с заполненными графами: «status: brewing, price: меньше 4». Он приносит все карточки, совпадающие по заполненным графам.
+
+</Analogy>
+
+## Вставка
+
+```js
+use cafe
+
+db.drinks.insertMany([
+  { _id: "latte", name: "Latte", price: 3.4, tags: ["milk", "hot"], active: true },
+  { _id: "espresso", name: "Espresso", price: 2.2, tags: ["hot"], active: true },
+  { _id: "iced-tea", name: "Iced tea", price: 2.8, tags: ["cold"], active: false }
+])
+
+db.orders.insertOne({
+  customer: { name: "Aziz" },
+  status: "new",
+  items: [{ drink: "latte", qty: 2 }, { drink: "espresso", qty: 1 }],
+  createdAt: new Date()
+})
+// { acknowledged: true, insertedId: ObjectId("...") }
+```
+
+## Поиск
+
+```js
+db.drinks.find()                                   // everything
+db.drinks.find({ active: true })                   // equality
+db.drinks.find({ price: { $lt: 3 } })              // comparison
+db.drinks.find({ tags: "hot" })                    // array contains a value
+db.drinks.find({ tags: { $all: ["milk", "hot"] } })
+db.drinks.find({ _id: { $in: ["latte", "espresso"] } })
+db.drinks.find({ $or: [{ price: { $lt: 2.5 } }, { tags: "cold" }] })
+db.drinks.find({ calories: { $exists: false } })
+db.drinks.find({ name: { $regex: "^fla", $options: "i" } })
+
+db.drinks.findOne({ _id: "latte" })
+```
+
+| Оператор | Значение |
+|---|---|
+| `$eq`, `$ne` | равно, не равно |
+| `$gt`, `$gte`, `$lt`, `$lte` | сравнения |
+| `$in`, `$nin` | в списке / не в списке |
+| `$and`, `$or`, `$nor`, `$not` | логика |
+| `$exists` | поле есть или нет |
+| `$all`, `$size`, `$elemMatch` | массивы |
+
+## Вложенные поля и массивы
+
+```js
+db.orders.find({ "customer.name": "Aziz" })
+db.orders.find({ "items.drink": "latte" })
+db.orders.find({ items: { $elemMatch: { drink: "latte", qty: { $gte: 2 } } } })
+```
+
+`$elemMatch` применяет оба условия к **одному и тому же** элементу массива; без него один элемент мог бы совпасть по напитку, а другой — по количеству.
+
+## Проекция, сортировка, лимит
+
+```js
+db.drinks.find({ active: true }, { name: 1, price: 1, _id: 0 })
+  .sort({ price: -1, name: 1 })
+  .limit(10)
+
+db.orders.countDocuments({ status: "new" })
+db.drinks.distinct("tags")
+```
+
+Для пагинации лучше диапазон по отсортированному индексированному полю (`{ createdAt: { $lt: lastSeen } }`), чем большой `.skip()` — как пагинация по ключу в SQL.
+
+<Note>Типы важны: `{ price: "3.4" }` (строка) не совпадёт с `3.4` (число), а даты должны быть настоящими объектами `Date`, чтобы корректно сравниваться. Храните согласованные типы с самого начала.</Note>

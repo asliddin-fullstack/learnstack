@@ -1,0 +1,98 @@
+---
+title: "Индексы"
+summary: "Без индекса MongoDB читает каждый документ коллекции (COLLSCAN), чтобы ответить на запрос. Создавайте индексы по полям, по которым фильтруете и сортируете, проверяйте план через explain('executionStats') и разберитесь с составными индексами и правилом ESR, а также с уникальными, частичными, TTL- и текстовыми индексами."
+takeaways:
+  - "db.orders.createIndex({ customerId: 1, createdAt: -1 }) — после этого explain('executionStats') должен показать IXSCAN, а totalDocsExamined — быть близким к nReturned."
+  - "Порядок полей в составном индексе — по ESR: сначала поля равенства (Equality), затем сортировки (Sort), затем диапазона (Range). { status: 1, createdAt: -1 } обслуживает «status = new, сначала новые»."
+  - "Особые индексы: unique (без дубликатов), partial (только часть документов), TTL (истечение документов через время), text (поиск по словам). Каждый индекс стоит памяти и немного замедляет запись — индексируйте реальные запросы."
+quiz:
+  - q: "explain() показывает COLLSCAN с totalDocsExamined: 500000 и nReturned: 12. Что это значит?"
+    options: ["Запрос оптимален", "MongoDB просмотрела всю коллекцию, чтобы найти 12 документов, — не хватает индекса", "Коллекция повреждена", "Использовано 12 индексов"]
+  - q: "Запрос — find({ status: 'new' }).sort({ createdAt: -1 }). Какой индекс подходит лучше всего?"
+    options: ["{ createdAt: -1, status: 1 }", "{ status: 1, createdAt: -1 }", "{ _id: 1 }", "Два отдельных индекса всегда лучше"]
+  - q: "Как сделать, чтобы коды входа исчезали через 10 минут после создания?"
+    options: ["Cron-задача, сканирующая каждую минуту", "TTL-индекс: createIndex({ createdAt: 1 }, { expireAfterSeconds: 600 })", "Уникальный индекс", "Текстовый индекс"]
+cards:
+  - q: "Что такое покрытый запрос (covered query)?"
+    a: "Запрос, на который можно ответить только по индексу (фильтр и возвращаемые поля все в нём), так что MongoDB вообще не читает документы — видно как totalDocsExamined: 0."
+  - q: "Что такое правило ESR?"
+    a: "Порядок полей составного индекса: сначала равенство (Equality), затем сортировка (Sort), затем диапазон (Range) — для того запроса, который он обслуживает."
+---
+
+Один и тот же запрос может выполняться 2 мс или 2 секунды. Разница почти всегда в индексе.
+
+<Analogy title="телефонный справочник">
+
+Справочник, отсортированный по фамилиям, находит «Каримов» за секунды. Попросите его найти всех, кто живёт на улице Навои, — придётся читать каждую страницу: он так не отсортирован. Индекс — дополнительный отсортированный список одного поля (или нескольких) с номерами страниц, указывающими на полные документы.
+
+</Analogy>
+
+## Создание и просмотр
+
+```js
+db.orders.createIndex({ customerId: 1 })
+db.orders.createIndex({ status: 1, createdAt: -1 })
+db.customers.createIndex({ email: 1 }, { unique: true })
+
+db.orders.getIndexes()
+```
+
+`_id` индексируется всегда. `1` и `-1` — по возрастанию и по убыванию; это важно для составных индексов с сортировкой в разных направлениях.
+
+## Как читать explain()
+
+```js
+db.orders.find({ status: "new" }).sort({ createdAt: -1 }).explain("executionStats")
+```
+
+Смотрите на:
+
+| Поле | Хороший признак |
+|---|---|
+| `winningPlan.stage` | `IXSCAN` (а не `COLLSCAN`), без `SORT` в памяти |
+| `totalDocsExamined` | близко к `nReturned` |
+| `totalKeysExamined` | близко к `nReturned` |
+| `executionTimeMillis` | маленькое и стабильное |
+
+## Составные индексы и ESR
+
+Один составной индекс обычно лучше нескольких одиночных. Располагайте поля так:
+
+1. **E**quality — поля с точным совпадением (`status: "new"`, `customerId: …`)
+2. **S**ort — поля сортировки (`createdAt: -1`)
+3. **R**ange — `$gt`, `$lt`, `$in` с множеством значений (`total: { $gte: 10 }`)
+
+```js
+// query: this customer's orders over $10, newest first
+db.orders.find({ customerId: id, total: { $gte: 10 } }).sort({ createdAt: -1 })
+db.orders.createIndex({ customerId: 1, createdAt: -1, total: 1 })   // E, S, R
+```
+
+Индекс `{ a: 1, b: 1, c: 1 }` обслуживает также запросы по `a` и по `a, b` (его префиксы), но не по одному `b`.
+
+## Особые индексы
+
+```js
+// only index open orders — smaller and faster
+db.orders.createIndex({ createdAt: -1 }, { partialFilterExpression: { status: { $ne: "done" } } })
+
+// expire documents automatically
+db.loginCodes.createIndex({ createdAt: 1 }, { expireAfterSeconds: 600 })
+
+// word search on names and descriptions
+db.drinks.createIndex({ name: "text", description: "text" })
+db.drinks.find({ $text: { $search: "oat vanilla" } })
+
+// unique per pair
+db.reviews.createIndex({ drinkId: 1, userId: 1 }, { unique: true })
+```
+
+В Mongoose объявляйте их в схеме: `orderSchema.index({ status: 1, createdAt: -1 })` или `email: { type: String, unique: true }`.
+
+## Цена
+
+- Каждая вставка и обновление обновляет и каждый индекс — десятки индексов замедляют запись.
+- Индексы держатся в оперативной памяти ради скорости; слишком много — и данные вытесняются из памяти.
+- Убирайте неиспользуемые индексы: `db.orders.aggregate([{ $indexStats: {} }])` показывает, как часто срабатывает каждый.
+
+<Note>Performance Advisor в Atlas отслеживает реальные медленные запросы и предлагает точный индекс. Загляните туда после запуска: один недостающий индекс — самая частая причина того, что приложение «вдруг стало медленным» с ростом данных.</Note>

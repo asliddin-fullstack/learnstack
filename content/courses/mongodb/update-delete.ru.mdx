@@ -1,0 +1,114 @@
+---
+title: "Обновление и удаление"
+summary: "updateOne и updateMany меняют документы операторами обновления — $set, $unset, $inc, $push, $pull, $addToSet — а не заменяют их целиком. Upsert вставляет документ, если ничего не нашлось; findOneAndUpdate возвращает сам документ. deleteOne и deleteMany удаляют документы, поэтому фильтр важен не меньше, чем WHERE в SQL."
+takeaways:
+  - "db.orders.updateOne({ _id }, { $set: { status: 'ready' } }) меняет только перечисленные поля. Без оператора replaceOne заменяет документ целиком."
+  - "$inc атомарно прибавляет к числам, $push/$addToSet/$pull правят массивы, $unset удаляет поле. { upsert: true } вставляет документ, если совпадений нет."
+  - "deleteOne / deleteMany принимают фильтр — пустой фильтр {} совпадает со всем. Сначала проверьте через find(), а если важна история, предпочтите мягкое удаление (deletedAt)."
+quiz:
+  - q: "Что делает updateOne({ _id: 'latte' }, { $inc: { stock: -1 } })?"
+    options: ["Ставит stock равным -1", "Атомарно уменьшает stock на 1", "Удаляет поле stock", "Падает, потому что -1 отрицательное"]
+  - q: "Нужно добавить напитку тег 'seasonal', только если его ещё нет. Какой оператор?"
+    options: ["$push", "$addToSet", "$set", "$inc"]
+  - q: "Что произойдёт при deleteMany({})?"
+    options: ["Ничего — фильтр пустой", "Будут удалены все документы коллекции", "Удалится только первый документ", "Будет ошибка"]
+cards:
+  - q: "Что такое upsert?"
+    a: "Обновление с { upsert: true }: если документ подходит под фильтр — он обновляется, иначе вставляется новый из фильтра и обновления."
+  - q: "updateOne или findOneAndUpdate?"
+    a: "updateOne возвращает счётчики (matchedCount, modifiedCount); findOneAndUpdate возвращает сам документ — до или после изменения (returnDocument: 'after')."
+---
+
+Изменение данных в MongoDB — это описание того, **что** поменять, через операторы. Тогда два человека, правящие разные поля одного документа, не перезапишут друг друга.
+
+<Analogy title="стикеры вместо переписывания">
+
+`$set` — наклеить стикер на одну строку бланка: «status → ready». `replaceOne` — выбросить бланк и написать новый: всё, что забыли переписать, пропало. Почти всегда вам нужен стикер.
+
+</Analogy>
+
+## Обновление полей
+
+```js
+db.orders.updateOne(
+  { _id: ObjectId("675419a2c1e4f8b2a1d3e901") },
+  { $set: { status: "ready", readyAt: new Date() } }
+)
+// { matchedCount: 1, modifiedCount: 1 }
+
+db.drinks.updateMany(
+  { tags: "milk" },
+  { $mul: { price: 1.05 } }               // +5% for all milk drinks
+)
+
+db.drinks.updateOne({ _id: "latte" }, { $unset: { calories: "" } })
+```
+
+| Оператор | Что делает |
+|---|---|
+| `$set`, `$unset` | задать / убрать поле |
+| `$inc`, `$mul` | прибавить к числу / умножить |
+| `$min`, `$max` | обновить, только если меньше / больше |
+| `$push`, `$addToSet` | добавить в массив (всегда / если нет) |
+| `$pull`, `$pop` | убрать из массива |
+| `$currentDate` | записать текущее время |
+
+## Массивы
+
+```js
+db.drinks.updateOne({ _id: "latte" }, { $addToSet: { tags: "seasonal" } })
+db.drinks.updateOne({ _id: "latte" }, { $pull: { tags: "seasonal" } })
+
+db.orders.updateOne(
+  { _id: orderId },
+  { $push: { items: { drink: "cookie", qty: 1 } } }
+)
+
+// change the qty of the latte line only ($ = the matched element)
+db.orders.updateOne(
+  { _id: orderId, "items.drink": "latte" },
+  { $inc: { "items.$.qty": 1 } }
+)
+```
+
+## Атомарные условия
+
+Каждое обновление одного документа атомарно, поэтому проверку кладите в фильтр:
+
+```js
+// sell one croissant only if there's stock — no race between two baristas
+db.products.updateOne(
+  { _id: "croissant", stock: { $gt: 0 } },
+  { $inc: { stock: -1 } }
+)
+// matchedCount: 0 → sold out
+```
+
+## Upsert и findOneAndUpdate
+
+```js
+db.dailyStats.updateOne(
+  { day: "2026-12-07" },
+  { $inc: { orders: 1, revenue: 7.2 } },
+  { upsert: true }                        // creates the day's document on first order
+)
+
+const order = db.orders.findOneAndUpdate(
+  { status: "new" },
+  { $set: { status: "brewing", barista: "Malika" } },
+  { sort: { createdAt: 1 }, returnDocument: "after" }   // take the oldest new order
+)
+```
+
+## Удаление
+
+```js
+db.orders.deleteOne({ _id: orderId })
+db.orders.deleteMany({ status: "done", createdAt: { $lt: new Date("2025-12-07") } })
+```
+
+Привычка: сначала запустите тот же фильтр с `find()` или `countDocuments()`, потом подставьте `deleteMany`.
+
+Многие приложения вообще не удаляют заказы — они ставят `deletedAt: new Date()` (мягкое удаление) и отфильтровывают такие документы в запросах, чтобы ошибки можно было отменить, а отчёты оставались верными. Для данных, которые должны истекать сами (сессии, одноразовые коды), **TTL-индекс** удаляет документы автоматически — см. урок про индексы.
+
+<Warning>`updateMany({}, …)` и `deleteMany({})` совпадают со всеми документами. В продакшен-оболочке перепроверьте фильтр и базу, к которой подключены (`db.getName()`), прежде чем нажать Enter.</Warning>

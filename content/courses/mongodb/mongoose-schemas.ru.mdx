@@ -1,0 +1,131 @@
+---
+title: "Схемы и модели Mongoose"
+summary: "Mongoose добавляет то, чего нет в MongoDB: схему для каждой коллекции, приведение типов, валидацию, значения по умолчанию, ссылки с populate, метки времени и хуки. Опишите схему, скомпилируйте её в модель и делайте запросы вроде Order.find().populate('customer')."
+takeaways:
+  - "new Schema({ name: { type: String, required: true }, price: { type: Number, min: 0 } }, { timestamps: true }); const Drink = model('Drink', schema) — модель — это ваша коллекция с правилами."
+  - "Валидация срабатывает при save и create (и при обновлениях с runValidators: true). Встроенные: required, min/max, enum, match, unique (это индекс, а не валидатор)."
+  - "Ссылайтесь на другие документы через { type: Schema.Types.ObjectId, ref: 'Customer' } и подгружайте их через .populate('customer'). Добавьте .lean(), чтобы получать простые объекты в запросах только на чтение."
+quiz:
+  - q: "Что добавляет { timestamps: true } в схеме?"
+    options: ["TTL-индекс", "Поля createdAt и updatedAt, которые обновляются автоматически", "Номер версии", "Ничего в MongoDB 8"]
+  - q: "Является ли unique: true валидатором в Mongoose?"
+    options: ["Да, проверяет перед сохранением", "Нет — создаёт уникальный индекс; дубликаты отклоняет MongoDB с ошибкой 11000", "Только для строк", "Только с populate"]
+  - q: "Что делает .populate('customer')?"
+    options: ["Создаёт клиента", "Заменяет сохранённый ObjectId клиента самим документом клиента дополнительным запросом", "Навсегда вкладывает клиента", "Проверяет клиента"]
+cards:
+  - q: "Зачем .lean()?"
+    a: "Возвращает простые объекты JavaScript вместо полноценных документов Mongoose — быстрее и легче, когда вы только читаете и отдаёте JSON."
+  - q: "Что такое middleware (хук) в Mongoose?"
+    a: "Функция, выполняемая до или после операции, например schema.pre('save', …), чтобы захешировать пароль перед сохранением."
+---
+
+Голый драйвер доверяет вам полностью. Mongoose — коллега, который проверяет бланк перед тем, как подшить его.
+
+<Analogy title="бланк с напечатанными правилами">
+
+MongoDB сама по себе принимает любой листок. Схема Mongoose — печатный бланк: «название — обязательно», «цена — число, не отрицательное», «статус — одно из: new, brewing, ready, done». Бланк без названия вернут ещё до того, как он попадёт в шкаф.
+
+</Analogy>
+
+## Схема и модель
+
+```bash
+npm install mongoose
+```
+
+```js
+// src/models/drink.js
+import { Schema, model } from 'mongoose';
+
+const drinkSchema = new Schema(
+  {
+    _id: { type: String, lowercase: true, trim: true },         // 'latte'
+    name: { type: String, required: true, trim: true, maxlength: 60 },
+    price: { type: Number, required: true, min: 0.5 },
+    tags: { type: [String], default: [] },
+    active: { type: Boolean, default: true },
+  },
+  { timestamps: true },
+);
+
+export const Drink = model('Drink', drinkSchema);   // collection: "drinks"
+```
+
+```js
+// src/models/order.js
+import { Schema, model } from 'mongoose';
+
+const itemSchema = new Schema(
+  {
+    drink: { type: String, ref: 'Drink', required: true },
+    qty: { type: Number, required: true, min: 1, max: 20 },
+    price: { type: Number, required: true },        // price at the time of the order
+  },
+  { _id: false },
+);
+
+const orderSchema = new Schema(
+  {
+    customer: { type: Schema.Types.ObjectId, ref: 'Customer', required: true, index: true },
+    status: { type: String, enum: ['new', 'brewing', 'ready', 'done'], default: 'new' },
+    items: { type: [itemSchema], validate: (v) => v.length > 0 },
+  },
+  { timestamps: true },
+);
+
+orderSchema.virtual('total').get(function () {
+  return this.items.reduce((sum, i) => sum + i.qty * i.price, 0);
+});
+
+export const Order = model('Order', orderSchema);
+```
+
+## Подключение и запросы
+
+```js
+import mongoose from 'mongoose';
+await mongoose.connect(process.env.MONGODB_URI);
+
+const drinks = await Drink.find({ active: true }).sort({ price: 1 }).select('name price').lean();
+
+const order = await Order.create({
+  customer: customerId,
+  items: [{ drink: 'latte', qty: 2, price: 3.4 }],
+});
+
+const recent = await Order.find({ status: { $ne: 'done' } })
+  .populate('customer', 'name email')
+  .sort({ createdAt: -1 })
+  .limit(20);
+
+await Order.updateOne({ _id: id }, { status: 'ready' }, { runValidators: true });
+```
+
+## Ошибки валидации
+
+```js
+try {
+  await Drink.create({ _id: 'mystery', price: -1 });
+} catch (err) {
+  if (err.name === 'ValidationError') {
+    // err.errors.name.message → "Path `name` is required."
+    // err.errors.price.message → "Path `price` (-1) is less than minimum allowed value (0.5)."
+  }
+}
+```
+
+Сопоставляйте `ValidationError` и `CastError` (неверный ObjectId) с 400, а код ошибки `11000` — с 409.
+
+## Хуки
+
+```js
+import bcrypt from 'bcrypt';
+
+userSchema.pre('save', async function () {
+  if (this.isModified('password')) this.password = await bcrypt.hash(this.password, 12);
+});
+```
+
+Курс по аутентификации строится именно на этом приёме.
+
+<Note>Mongoose или чистый драйвер? Mongoose даёт структуру и валидацию для данных приложения с понятной формой. Драйвер легче и один в один соответствует документации MongoDB. В любом случае проверяйте входящие данные на границе API (zod) — валидация схемы это вторая линия обороны, а не первая.</Note>
