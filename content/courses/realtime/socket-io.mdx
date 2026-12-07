@@ -1,16 +1,165 @@
 ---
-title: Socket.IO
-summary: 'Rooms, named events, reconnection on top of WebSocket'
-stub: true
-minutes: 6
-xp: 20
+title: "Socket.IO"
+summary: "Socket.IO is a library on top of WebSocket that adds what you'd otherwise build yourself: named events with acknowledgements, rooms and namespaces for broadcasting to groups, automatic reconnection with backoff, buffering while offline, middleware for auth, and a Redis adapter for running many servers. Learn the server and client APIs and how to use them in Express and NestJS."
+minutes: 15
+xp: 50
+takeaways:
+  - "Events instead of raw messages: socket.emit('order:placed', data) on one side, socket.on('order:placed', handler) on the other. Add a callback as the last argument to get an acknowledgement (a reply) from the receiver."
+  - "Rooms group sockets: socket.join(`order:${id}`) then io.to(`order:${id}`).emit(...). Namespaces (io.of('/staff')) split different features. socket.broadcast sends to everyone except the sender."
+  - "io.use(middleware) authenticates the handshake (socket.handshake.auth.token or cookies) and stores the user on socket.data. The client reconnects automatically; on the server, the Redis adapter lets io.to(room).emit reach sockets on every instance."
+quiz:
+  - q: "How do you send a status update only to people watching order 42?"
+    options: ["io.emit('status', data)", "Have watchers socket.join('order:42'), then io.to('order:42').emit('status', data)", "Loop over every socket and check a variable", "socket.broadcast.emit('status')"]
+    answer: 1
+  - q: "Can a plain browser WebSocket connect to a Socket.IO server?"
+    options: ["Yes, it's the same protocol", "No — Socket.IO has its own protocol on top of WebSocket, so you need the socket.io-client library", "Only over HTTP/2", "Only with Redis"]
+    answer: 1
+  - q: "What is an acknowledgement in Socket.IO?"
+    options: ["A TCP packet", "A callback passed with emit that the receiver calls to reply, e.g. to confirm a message was saved", "A login token", "A room name"]
+    answer: 1
 cards:
-  - q: What does Socket.IO add?
-    a: 'Auto reconnection, rooms, named events and fallbacks.'
+  - q: "Where do you authenticate a Socket.IO connection?"
+    a: "In io.use((socket, next) => …): read socket.handshake.auth or cookies, verify, set socket.data.user, call next() or next(new Error('unauthorized'))."
+  - q: "Why does Socket.IO need a Redis adapter with several servers?"
+    a: "Each server only knows its own sockets; the adapter publishes room emits through Redis so every instance delivers them to its local sockets."
 ---
-<Draft />
 
-## What you'll learn
+The WebSocket lesson ended with a list of things to build by hand: message types, reconnects, heartbeats, groups, auth. Socket.IO ships all of them.
 
-- Rooms, named events, reconnection on top of WebSocket
-- --
+<Analogy title="a radio station with channels">
+
+Raw WebSocket is a walkie-talkie: one channel, you shout and hope the right person is listening. Socket.IO is a radio station: named programmes (events), separate frequencies for different audiences (rooms and namespaces), a "message received" button (acknowledgements), and radios that retune themselves automatically after a tunnel (reconnection).
+
+</Analogy>
+
+## Server
+
+```bash
+npm i socket.io
+```
+
+```js
+import express from 'express';
+import { createServer } from 'node:http';
+import { Server } from 'socket.io';
+
+const app = express();
+const httpServer = createServer(app);
+const io = new Server(httpServer, {
+  cors: { origin: 'https://cafe.example', credentials: true },
+});
+
+io.use(async (socket, next) => {                       // runs once per connection
+  try {
+    socket.data.user = await verifyToken(socket.handshake.auth.token);
+    next();
+  } catch {
+    next(new Error('unauthorized'));
+  }
+});
+
+io.on('connection', (socket) => {
+  const { user } = socket.data;
+  if (user.role === 'BARISTA') socket.join('baristas');
+
+  socket.on('order:watch', async (orderId, ack) => {
+    const order = await orders.findForUser(orderId, user);    // ownership check
+    if (!order) return ack({ ok: false, error: 'not_found' });
+    socket.join(`order:${orderId}`);
+    ack({ ok: true, status: order.status });
+  });
+
+  socket.on('disconnect', (reason) => console.log(user.id, 'left:', reason));
+});
+
+// from an HTTP route or a service, when a barista changes the status
+export function notifyStatus(order) {
+  io.to(`order:${order.id}`).emit('order:status', { id: order.id, status: order.status });
+  io.to('baristas').emit('queue:changed');
+}
+
+httpServer.listen(3000);
+```
+
+## Client
+
+```bash
+npm i socket.io-client
+```
+
+```js
+import { io } from 'socket.io-client';
+
+const socket = io('https://api.cafe.example', {
+  auth: { token: accessToken },                         // read on the server as socket.handshake.auth
+  withCredentials: true,
+});
+
+socket.on('connect', async () => {
+  const res = await socket.emitWithAck('order:watch', orderId);   // ask and wait for the reply
+  if (res.ok) render(res.status);
+});
+
+socket.on('order:status', ({ status }) => render(status));
+socket.on('connect_error', (err) => console.log('cannot connect:', err.message));
+```
+
+On reconnect, the `connect` handler runs again and rejoins the room — rooms live on the server and are cleared when a socket disconnects.
+
+## Emit cheat sheet
+
+| Code | Who receives |
+|---|---|
+| `socket.emit('e', d)` | only this client |
+| `socket.broadcast.emit('e', d)` | everyone except this client |
+| `io.emit('e', d)` | everyone connected |
+| `io.to('room').emit('e', d)` | everyone in the room |
+| `socket.to('room').emit('e', d)` | everyone in the room except this client |
+| `io.of('/staff').emit('e', d)` | everyone in the namespace |
+| `io.timeout(5000).emit('e', d, cb)` | everyone, with acknowledgements and a timeout |
+
+## Socket.IO in NestJS
+
+```bash
+npm i @nestjs/websockets @nestjs/platform-socket.io
+```
+
+```ts
+@WebSocketGateway({ cors: { origin: process.env.WEB_ORIGIN, credentials: true } })
+export class OrdersGateway implements OnGatewayConnection {
+  @WebSocketServer() server: Server;
+
+  constructor(private readonly jwt: JwtService, private readonly orders: OrdersService) {}
+
+  async handleConnection(socket: Socket) {
+    try {
+      socket.data.user = await this.jwt.verifyAsync(socket.handshake.auth.token);
+    } catch {
+      socket.disconnect(true);
+    }
+  }
+
+  @SubscribeMessage('order:watch')
+  async watch(@ConnectedSocket() socket: Socket, @MessageBody() orderId: string) {
+    await this.orders.getForUser(orderId, socket.data.user);     // throws if not theirs
+    socket.join(`order:${orderId}`);
+    return { ok: true };                                          // becomes the acknowledgement
+  }
+
+  notifyStatus(order: { id: string; status: string }) {
+    this.server.to(`order:${order.id}`).emit('order:status', order);
+  }
+}
+```
+
+`OrdersService` injects `OrdersGateway` (or emits an event the gateway listens to) and calls `notifyStatus` after saving.
+
+## Socket.IO or plain WebSocket?
+
+| Socket.IO | Plain WebSocket (ws, uWebSockets) |
+|---|---|
+| rooms, acks, reconnection, fallbacks built in | smallest overhead and dependencies |
+| JS/TS on both ends (clients exist for other languages too) | any client that speaks the WebSocket standard |
+| quick to build chat, notifications, dashboards | you control the protocol fully, e.g. games, IoT |
+
+<Note>Socket.IO falls back to HTTP long polling when WebSockets are blocked, and buffers events while disconnected. That's convenient, but buffered events can arrive late — for things like "start brewing", send the current state on reconnect instead of replaying old events.</Note>

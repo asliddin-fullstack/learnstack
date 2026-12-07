@@ -1,16 +1,127 @@
 ---
-title: HTTP/2
-summary: Multiplexed streams over one connection
-stub: true
-minutes: 6
-xp: 20
+title: "HTTP/2"
+summary: "HTTP/2 keeps HTTP's meaning — methods, headers, status codes — but changes how bytes travel: many requests share one connection as multiplexed streams, headers are compressed, and the server can stream data over a long-lived response. Learn what HTTP/2 (and HTTP/3) fix, why browsers require HTTPS for them, and how to push updates to the browser with Server-Sent Events."
+minutes: 12
+xp: 40
+takeaways:
+  - "HTTP/1.1 sends one request at a time per connection, so browsers open ~6 connections per site and requests queue. HTTP/2 multiplexes many streams over one TLS connection with binary framing and HPACK header compression."
+  - "Browsers only speak HTTP/2 over HTTPS (negotiated with ALPN). In practice your CDN or load balancer (Vercel, Cloudflare, Nginx) speaks HTTP/2/3 to the browser and often HTTP/1.1 to your Node app — you get the benefit without changing code."
+  - "Server-Sent Events (text/event-stream) stream one-way updates from server to browser over a normal HTTP response; EventSource reconnects automatically. With HTTP/2 many SSE streams share one connection, removing the old 6-connection limit."
+quiz:
+  - q: "What is the main improvement of HTTP/2 over HTTP/1.1?"
+    options: ["New HTTP methods", "Many requests and responses share one connection at the same time (multiplexing)", "JSON instead of HTML", "No more status codes"]
+    answer: 1
+  - q: "Your order page only needs the server to tell the browser when the status changes. What's the simplest push technology?"
+    options: ["A custom TCP protocol", "Server-Sent Events with EventSource", "Email", "WebRTC"]
+    answer: 1
+  - q: "Why might your local Node server still speak HTTP/1.1 in production while users get HTTP/2?"
+    options: ["HTTP/2 is broken", "The CDN/load balancer terminates TLS and speaks HTTP/2 or HTTP/3 to browsers, then forwards to the app", "Node can't do HTTP/2 at all", "Browsers downgrade automatically"]
+    answer: 1
 cards:
-  - q: What does multiplexing mean?
-    a: Many requests share one connection at once.
+  - q: "What does HTTP/3 change?"
+    a: "It runs HTTP over QUIC (UDP) instead of TCP, so one lost packet doesn't stall every stream, and connections set up faster and survive network changes."
+  - q: "SSE vs WebSocket?"
+    a: "SSE: server → client only, plain HTTP, auto-reconnect, text events. WebSocket: two-way, its own protocol after an upgrade, binary or text."
 ---
-<Draft />
 
-## What you'll learn
+Real-time starts with understanding the pipe. HTTP/2 makes many small requests cheap and makes long streaming responses practical — which is exactly what Server-Sent Events use.
 
-- Multiplexed streams over one connection
-- browsers need HTTPS for it
+<Analogy title="one lane vs a multi-lane road">
+
+HTTP/1.1 is a one-lane road: each car (response) must wait for the one ahead, so browsers build six parallel roads to the same town. HTTP/2 is one wide motorway with many lanes: cars from every request travel side by side, and nobody waits behind a slow lorry. Server-Sent Events are a delivery van that never leaves — it parks and drops off a parcel every time there's news.
+
+</Analogy>
+
+## What changed
+
+| | HTTP/1.1 | HTTP/2 | HTTP/3 |
+|---|---|---|---|
+| format | text | binary frames | binary frames |
+| requests per connection | one at a time | many streams at once | many streams at once |
+| headers | repeated in full | compressed (HPACK) | compressed (QPACK) |
+| transport | TCP | TCP + TLS | QUIC (UDP) + TLS |
+| head-of-line blocking | per connection | per TCP connection | none between streams |
+
+What stays the same: URLs, methods, headers, status codes, cookies. Your Express or Nest code doesn't change.
+
+## HTTPS is required
+
+Browsers negotiate HTTP/2 during the TLS handshake (ALPN), so no HTTPS means no HTTP/2. Check it in DevTools → Network → right-click the headers → enable the **Protocol** column: `h2` or `h3`.
+
+```bash
+curl -sI --http2 https://learnstack-three.vercel.app | head -1     # HTTP/2 200
+```
+
+Typical production setup:
+
+```
+browser ──h2/h3 + TLS──▶ CDN / load balancer ──HTTP/1.1──▶ Node app
+```
+
+Old HTTP/1.1 tricks — domain sharding, bundling every file into one, image sprites — are no longer needed and can hurt with HTTP/2.
+
+## Server-Sent Events
+
+SSE is a normal HTTP response that never ends. The server writes events as lines of text:
+
+```
+event: status
+data: {"orderId":"3f1c","status":"BREWING"}
+id: 17
+
+```
+
+Each event ends with a blank line. `id` lets the browser resume after a reconnect.
+
+### Server (Express)
+
+```js
+const clients = new Map();                         // orderId → Set of responses
+
+app.get('/v1/orders/:id/events', requireAuth, async (req, res) => {
+  const order = await orders.getForUser(req.params.id, req.user);   // 404 for other people's orders
+  res.set({
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    Connection: 'keep-alive',
+  });
+  res.flushHeaders();
+  res.write(`event: status\ndata: ${JSON.stringify({ status: order.status })}\n\n`);
+
+  const set = clients.get(order.id) ?? new Set();
+  set.add(res);
+  clients.set(order.id, set);
+
+  const ping = setInterval(() => res.write(': ping\n\n'), 25_000);  // keep proxies from closing it
+  req.on('close', () => { clearInterval(ping); set.delete(res); });
+});
+
+export function publishStatus(orderId, status) {    // call this when a barista changes the status
+  for (const res of clients.get(orderId) ?? []) {
+    res.write(`event: status\ndata: ${JSON.stringify({ status })}\n\n`);
+  }
+}
+```
+
+### Browser
+
+```js
+const source = new EventSource(`/v1/orders/${id}/events`, { withCredentials: true });
+
+source.addEventListener('status', (e) => {
+  const { status } = JSON.parse(e.data);
+  render(status);
+  if (status === 'DONE') source.close();
+});
+
+source.onerror = () => console.log('lost connection — EventSource retries automatically');
+```
+
+## SSE limits
+
+- One direction only: the browser sends with normal `fetch` requests.
+- Text only (send JSON); no custom headers in `EventSource` — use cookies for auth.
+- Over HTTP/1.1, browsers allow only ~6 connections per domain across all tabs; HTTP/2 removes that problem.
+- The `clients` map lives in one process. With several servers, publish through Redis pub/sub so every instance hears the update — the same problem WebSockets have (see the chat practice).
+
+<Note>SSE is also how AI chat apps stream tokens as they're generated (`fetch` with a readable stream, or `EventSource`). If you only need the server to talk, SSE is usually simpler than WebSockets.</Note>

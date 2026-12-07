@@ -1,17 +1,180 @@
 ---
-title: WebSocket
-summary: Persistent two-way connection
-stub: true
-minutes: 6
-xp: 20
+title: "WebSocket"
+summary: "A WebSocket is a persistent, two-way connection between browser and server: after one HTTP upgrade request, either side can send messages at any time with almost no overhead. Learn the handshake, the browser WebSocket API, a Node server with the ws library, a simple JSON message protocol, authentication, heartbeats and reconnecting with backoff."
+minutes: 15
+xp: 50
+takeaways:
+  - "The client sends an HTTP GET with Upgrade: websocket; the server answers 101 Switching Protocols, and from then on the TCP connection carries WebSocket frames in both directions. Use wss:// in production, just as you use https://."
+  - "Browser: new WebSocket(url), then onopen, onmessage, onclose, and ws.send(JSON.stringify(...)). Server (Node): new WebSocketServer({ server }) from the ws package, ws.on('message'), ws.send(), and loop over wss.clients to broadcast."
+  - "Raw WebSocket gives you only messages — you build the rest: a typed message format ({ type, data }), auth during the upgrade (cookie or short-lived token), heartbeats (ping/pong) to detect dead connections, and reconnect with exponential backoff on the client."
+quiz:
+  - q: "Which status code does the server return to accept a WebSocket upgrade?"
+    options: ["200 OK", "101 Switching Protocols", "201 Created", "426 Upgrade Required"]
+    answer: 1
+  - q: "How do you send an object over a WebSocket?"
+    options: ["ws.send(object)", "ws.send(JSON.stringify(object)) and JSON.parse on the other side", "ws.post(object)", "Objects can't be sent"]
+    answer: 1
+  - q: "Why send ping/pong heartbeats?"
+    options: ["To measure CPU", "To find connections that died silently (closed laptop, lost Wi-Fi) and to keep proxies from closing idle connections", "Browsers require them to send messages", "To encrypt data"]
+    answer: 1
 cards:
-  - q: WebSocket vs HTTP?
-    a: A WebSocket stays open and both sides can send at any time.
+  - q: "Can a browser WebSocket send custom headers like Authorization?"
+    a: "No. Authenticate with cookies sent on the upgrade request, a short-lived token in the URL query, or an auth message as the first frame."
+  - q: "What does ws.readyState tell you?"
+    a: "0 CONNECTING, 1 OPEN, 2 CLOSING, 3 CLOSED — only send when it's 1 (OPEN)."
 ---
-<Draft />
 
-## What you'll learn
+Polling asks "anything new?" over and over. SSE lets the server talk. WebSocket opens a phone line: both sides talk whenever they want, for as long as the call lasts.
 
-- Persistent two-way connection
-- ws library
-- send / onmessage
+<Analogy title="letters vs a phone call">
+
+HTTP is sending letters: each request is a new envelope with a full address, and the server can only reply to letters it receives. A WebSocket is a phone call: one dial (the handshake), then both people speak whenever they like until someone hangs up. A heartbeat is saying "still there?" when the line has been quiet for a while.
+
+</Analogy>
+
+## The handshake
+
+```
+GET /ws HTTP/1.1
+Host: api.cafe.example
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
+Sec-WebSocket-Version: 13
+Cookie: access=eyJhbGciOi…
+
+HTTP/1.1 101 Switching Protocols
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+```
+
+After the `101`, the same TCP connection carries small frames — text, binary, ping, pong, close.
+
+## A server with ws
+
+```bash
+npm i ws
+```
+
+```js
+// server.js
+import express from 'express';
+import { createServer } from 'node:http';
+import { WebSocketServer } from 'ws';
+
+const app = express();
+const server = createServer(app);                 // HTTP and WebSocket share one port
+const wss = new WebSocketServer({ server, path: '/ws' });
+
+wss.on('connection', (ws, req) => {
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+
+  ws.send(JSON.stringify({ type: 'hello', data: { online: wss.clients.size } }));
+
+  ws.on('message', (raw) => {
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return ws.close(1003, 'Invalid JSON'); }
+
+    if (msg.type === 'order:status') {
+      broadcast({ type: 'order:status', data: msg.data });
+    }
+  });
+
+  ws.on('close', (code) => console.log('closed', code));
+});
+
+function broadcast(message) {
+  const text = JSON.stringify(message);
+  for (const client of wss.clients) {
+    if (client.readyState === 1) client.send(text);    // 1 = OPEN
+  }
+}
+
+// heartbeat: drop connections that didn't answer the last ping
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.isAlive) { ws.terminate(); continue; }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, 30_000);
+
+server.listen(3000);
+```
+
+## The browser side
+
+```js
+let ws;
+let attempt = 0;
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+
+  ws.onopen = () => { attempt = 0; };
+  ws.onmessage = (e) => {
+    const { type, data } = JSON.parse(e.data);
+    if (type === 'order:status') updateBoard(data);
+  };
+  ws.onclose = () => {
+    const delay = Math.random() * Math.min(30_000, 500 * 2 ** attempt++);   // backoff + jitter
+    setTimeout(connect, delay);
+  };
+}
+connect();
+
+function send(type, data) {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type, data }));
+}
+```
+
+## A message protocol
+
+Raw WebSocket messages are just strings. Agree on a shape and validate it like any other input:
+
+```js
+// { type: 'order:status', data: { orderId: '3f1c', status: 'READY' } }
+const Message = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('order:status'), data: z.object({ orderId: z.string().uuid(), status: z.enum(['BREWING', 'READY', 'DONE']) }) }),
+  z.object({ type: z.literal('chat:send'), data: z.object({ room: z.string().max(40), text: z.string().min(1).max(500) }) }),
+]);
+```
+
+## Authentication
+
+Browsers can't set an `Authorization` header on `new WebSocket()`. Options:
+
+1. **Cookies** — sent automatically with the upgrade request if the socket is on the same site. Verify them before accepting:
+
+```js
+const wss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', async (req, socket, head) => {
+  try {
+    const user = await userFromCookie(req.headers.cookie);   // verify the JWT / session
+    if (!allowedOrigin(req.headers.origin)) throw new Error('bad origin');
+    wss.handleUpgrade(req, socket, head, (ws) => { ws.user = user; wss.emit('connection', ws, req); });
+  } catch {
+    socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+    socket.destroy();
+  }
+});
+```
+
+2. **A short-lived ticket** — `POST /ws-ticket` returns a one-time token valid for 30 seconds; connect with `wss://…/ws?ticket=…`. Don't put long-lived tokens in URLs — they end up in logs.
+
+## Close codes
+
+| Code | Meaning |
+|---|---|
+| 1000 | normal closure |
+| 1001 | going away (page closed, server restarting) |
+| 1003 | unsupported data |
+| 1008 | policy violation (e.g. not authorised) |
+| 1011 | server error |
+| 4000–4999 | your own application codes |
+
+<Warning>Check the `Origin` header during the upgrade. Cookies are sent with cross-site WebSocket connections too, so without an origin check any website could open a socket as your logged-in user (cross-site WebSocket hijacking).</Warning>
