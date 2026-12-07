@@ -1,0 +1,83 @@
+---
+title: "React Query bilan server holati"
+summary: "TanStack React Query serverda yashaydigan maʼlumotlarni boshqaradi: useQuery ularni yuklanish va xato holatlari bilan birga yuklaydi, keshlaydi va yangilaydi; useMutation oʻzgarishlarni yuboradi va bogʻliq soʻrovlarni yangilaydi."
+takeaways:
+  - "const { data, isPending, isError } = useQuery({ queryKey: ['menu'], queryFn: fetchMenu }) — useEffect ham, qoʻlda yuklanish holati ham kerak emas."
+  - "queryKey keshlangan maʼlumotni belgilaydi; bir xil kalitni soʻragan komponentlar bitta soʻrov va bitta keshni baham koʻradi."
+  - "useMutation({ mutationFn, onSuccess: () => queryClient.invalidateQueries({ queryKey: ['menu'] }) }) oʻzgarishdan keyin maʼlumotni yangilaydi."
+tasks:
+  - title: "useQuery bilan menyu"
+    prompt: "useQuery ishlating: queryKey ['menu'], queryFn /api/menu ga soʻrov yuborib res.json() qaytaradi. Kutilayotganda <p className=\"loading\">Loading…</p> ni, pozitsiyalar kelganda esa ularni <li className=\"item\"> sifatida koʻrsating."
+    tests: ["Avval Loading… koʻrsatiladi", "Pozitsiyalar kelganda koʻrsatiladi", "useQuery ishlatilgan"]
+quiz:
+  - q: "“Server holati” nima?"
+    options: ["useState dagi holat", "Serverda yashaydigan va ilovangiz bilmagan holda oʻzgarishi mumkin boʻlgan maʼlumot — uni yuklash, keshlash va yangilash kerak", "Serverdagi CSS", "Cookies"]
+  - q: "queryKey nima qiladi?"
+    options: ["Soʻrovni shifrlaydi", "Keshlangan maʼlumotni belgilaydi — bitta kalit, bitta kesh va soʻrov", "URL ni belgilaydi", "Komponentga nom beradi"]
+  - q: "Mutatsiya buyurtma qoʻshdi. Buyurtmalar roʻyxatini qanday yangilash mumkin?"
+    options: ["Sahifani qayta yuklash", "queryClient.invalidateQueries({ queryKey: ['orders'] })", "useQuery ni yana chaqirish", "setState"]
+cards:
+  - q: "Eng oddiy useQuery?"
+    a: "useQuery({ queryKey: ['menu'], queryFn: () => fetch('/api/menu').then((r) => r.json()) })"
+  - q: "React Query nimalarni tekinga beradi?"
+    a: "Keshlash, bir xil soʻrovlarni birlashtirish, yuklanish/xato holatlari, qayta urinishlar, oynaga qaytganda yangilash va stale-while-revalidate."
+---
+
+Maʼlumot yuklash darslarida siz bitta soʻrov uchun yuklanish bayroqlari, xato bayroqlari, ignore bayroqlari va qayta urinish hisoblagichlarini yozdingiz. Haqiqiy ilovada ular oʻnlab. **TanStack React Query** bularning hammasini oʻz zimmasiga oladi: siz *nimani* yuklashni aytasiz, u esa keshlash, yuklanish, xatolar, qayta urinishlar va yangilash bilan shugʻullanadi.
+
+<Analogy title="gazetaga obuna">
+
+Har safar yangiliklar uchun kioskka borish oʻrniga (har bir komponentda soʻrov) obuna boʻlasiz: gazeta keladi, uydagi har kim oʻqishi uchun stolda yotadi (kesh), eskirganda esa yangisi keladi. React Query — server maʼlumotlaringiz uchun obuna xizmati.
+
+</Analogy>
+
+## Sozlash
+
+```bash
+npm install @tanstack/react-query
+```
+
+```jsx
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+const queryClient = new QueryClient();
+
+<QueryClientProvider client={queryClient}><App /></QueryClientProvider>
+```
+
+## Oʻqish: useQuery
+
+```jsx
+function Menu() {
+  const { data, isPending, isError, error } = useQuery({
+    queryKey: ['menu'],
+    queryFn: async () => {
+      const res = await fetch('/api/menu');
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    },
+  });
+
+  if (isPending) return <p>Loading…</p>;
+  if (isError) return <p>{error.message}</p>;
+  return <ul>{data.map((i) => <li key={i.id}>{i.name}</li>)}</ul>;
+}
+```
+
+`['menu']` kalitini ishlatadigan ikki komponent **bitta** soʻrov va bitta kesh yozuvini baham koʻradi. Kalitlar parametrlarni ham oʻz ichiga olishi mumkin: `['menu', category]` har bir toifani alohida keshlaydi.
+
+## Yozish: useMutation
+
+```jsx
+const queryClient = useQueryClient();
+
+const addOrder = useMutation({
+  mutationFn: (name) => fetch('/api/orders', { method: 'POST', body: JSON.stringify({ name }) }),
+  onSuccess: () => queryClient.invalidateQueries({ queryKey: ['orders'] }),
+});
+
+<button onClick={() => addOrder.mutate('Latte')} disabled={addOrder.isPending}>Order</button>
+```
+
+`invalidateQueries` buyurtmalarni eskirgan deb belgilaydi va ularni koʻrsatadigan har bir komponent ularni qayta yuklaydi.
+
+<Note>Ishlab chiqishda React Query Devtoolsʼni oʻrnating — har bir soʻrov, uning keshi va qachon yangilanishi koʻrinadi. Bu sayt progressingiz, statistikangiz va profilingiz uchun React Queryʼdan foydalanadi.</Note>
