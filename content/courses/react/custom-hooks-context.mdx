@@ -1,16 +1,146 @@
 ---
-title: Custom hooks & Context
-summary: Extract logic into useSomething
-stub: true
-minutes: 6
-xp: 20
+title: Custom hooks & context
+summary: "A custom hook is a function starting with use that bundles state and effects for reuse — useLocalStorage, useFetch. Context passes a value deep into the tree without props: createContext, a Provider, and useContext."
+minutes: 14
+xp: 50
+takeaways:
+  - "Custom hook: function useToggle(initial) { const [on, setOn] = useState(initial); return [on, () => setOn((v) => !v)]; } — reuse logic, not markup."
+  - "Context: const ThemeContext = createContext('light'); wrap with <ThemeContext.Provider value={theme}>; read with useContext(ThemeContext)."
+  - "Use context for values many components need (theme, user, language). Frequently changing data is better in a store."
+tasks:
+  - id: theme
+    title: Theme without prop drilling
+    prompt: "Create ThemeContext. App keeps theme state ('light' / 'dark') and provides it. ThemeLabel, deep inside Page → Sidebar, reads it with useContext and shows it in .label. The .toggle button switches the theme."
+    focus: js
+    react: true
+    html: |
+      <div id="root"></div>
+    js: |
+      import { useState, createContext, useContext } from 'react';
+      import { createRoot } from 'react-dom/client';
+
+      // Create ThemeContext here
+
+      function ThemeLabel() {
+        return <span className="label">light</span>;
+      }
+
+      function Sidebar() {
+        return <aside>Theme: <ThemeLabel /></aside>;
+      }
+
+      function Page() {
+        return <main><Sidebar /></main>;
+      }
+
+      function App() {
+        return (
+          <div>
+            <button className="toggle">Toggle theme</button>
+            <Page />
+          </div>
+        );
+      }
+
+      createRoot(document.getElementById('root')).render(<App />);
+    solution:
+      js: |
+        import { useState, createContext, useContext } from 'react';
+        import { createRoot } from 'react-dom/client';
+
+        const ThemeContext = createContext('light');
+
+        function ThemeLabel() {
+          const theme = useContext(ThemeContext);
+          return <span className="label">{theme}</span>;
+        }
+
+        function Sidebar() {
+          return <aside>Theme: <ThemeLabel /></aside>;
+        }
+
+        function Page() {
+          return <main><Sidebar /></main>;
+        }
+
+        function App() {
+          const [theme, setTheme] = useState('light');
+          return (
+            <ThemeContext.Provider value={theme}>
+              <button className="toggle" onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}>Toggle theme</button>
+              <Page />
+            </ThemeContext.Provider>
+          );
+        }
+
+        createRoot(document.getElementById('root')).render(<App />);
+    tests:
+      - name: The deep label switches with the theme
+        code: "if ($('.label').textContent.trim() !== 'light') return false; $('.toggle').click(); await tick(); return $('.label').textContent.trim() === 'dark'"
+      - name: It uses createContext and useContext
+        code: "const src = $('#rm-src').textContent.replace(/import[^;]*;/g, ''); return /createContext\\(/.test(src) && /useContext\\(/.test(src)"
+quiz:
+  - q: What makes a function a custom hook?
+    options: ["It returns JSX", "Its name starts with use and it calls other hooks", "It's in a hooks folder", "It uses classes"]
+    answer: 1
+  - q: What problem does context solve?
+    options: ["Slow rendering", "Passing a value through many components that don't need it (prop drilling)", "Fetching data", "Styling"]
+    answer: 1
+  - q: Where does useContext get its value?
+    options: ["From the closest Provider above it in the tree", "From localStorage", "From props", "From the server"]
+    answer: 0
 cards:
-  - q: What is a custom hook?
-    a: A function starting with use that reuses hook logic.
+  - q: Example custom hook?
+    a: "function useLocalStorage(key, initial) — useState + useEffect that saves to localStorage, returning [value, setValue]."
+  - q: The three steps of context?
+    a: "createContext(default) → <Ctx.Provider value={…}> → useContext(Ctx) in any descendant."
 ---
-<Draft />
 
-## What you'll learn
+Two ways to share across components: **custom hooks** share *logic*, **context** shares a *value*. Both remove repetition you'd otherwise copy around.
 
-- Extract logic into useSomething
-- Context for theme or auth
+<Analogy title="a recipe card and a radio station">
+
+A custom hook is a recipe card: every cook who uses it makes their own dish with the same steps. Context is a radio station: one broadcaster (the Provider), and any room in the building with a radio (useContext) hears the same programme without wires running through every room.
+
+</Analogy>
+
+## Custom hooks
+
+Any function whose name starts with `use` and that calls hooks:
+
+```jsx
+function useLocalStorage(key, initial) {
+  const [value, setValue] = useState(() => JSON.parse(localStorage.getItem(key)) ?? initial);
+  useEffect(() => { localStorage.setItem(key, JSON.stringify(value)); }, [key, value]);
+  return [value, setValue];
+}
+
+// anywhere:
+const [theme, setTheme] = useLocalStorage('theme', 'light');
+```
+
+Each component calling the hook gets its **own** state — hooks share logic, not data. Common ones: `useToggle`, `useDebounce`, `useMediaQuery`, `useOnClickOutside`.
+
+## Context
+
+```jsx
+const ThemeContext = createContext('light');
+
+function App() {
+  const [theme, setTheme] = useState('light');
+  return (
+    <ThemeContext.Provider value={theme}>      {/* React 19 also allows <ThemeContext value={theme}> */}
+      <Page />
+    </ThemeContext.Provider>
+  );
+}
+
+function ThemeLabel() {
+  const theme = useContext(ThemeContext);      // no props needed, however deep
+  return <span>{theme}</span>;
+}
+```
+
+A tidy pattern combines both: a `ThemeProvider` component holding the state and a `useTheme()` hook that calls `useContext` and throws a helpful error if used outside the provider.
+
+<Note>Every component reading a context re-renders when its value changes. For values that change often (cart contents, form input), a store like Zustand is usually smoother; context shines for theme, language and the current user.</Note>

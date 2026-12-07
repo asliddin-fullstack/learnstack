@@ -1,18 +1,81 @@
 ---
-title: "Testing React components"
-summary: "Vitest + React Testing Library"
-stub: true
-minutes: 8
-xp: 20
+title: Testing React
+summary: "Test components the way users use them: render with React Testing Library, find elements by role and label, click and type with user-event, and assert on what appears. Vitest runs the tests."
+minutes: 14
+xp: 50
+takeaways:
+  - "Query like a user: getByRole('button', { name: /add/i }), getByLabelText('Email') — not by class names or internal state."
+  - "Interact with user-event (await user.click(...), await user.type(...)) and assert with expect(...).toBeInTheDocument()."
+  - "Use findBy… for things that appear later (after fetching); mock the network with MSW or a stubbed fetch."
+quiz:
+  - q: Which query best matches how users find a button?
+    options: ["container.querySelector('.btn-primary')", "screen.getByRole('button', { name: 'Order' })", "getByTestId('btn-1') always", "Reading the component's state"]
+    answer: 1
+  - q: An item appears after a fetch. Which query waits for it?
+    options: ["getByText", "findByText (returns a promise)", "queryByText", "getAllByRole"]
+    answer: 1
+  - q: Why avoid testing implementation details like state variable names?
+    options: ["They're private", "Tests then break on refactors even when the app still works for users", "They're slower", "Vitest forbids it"]
+    answer: 1
 cards:
-  - q: "Why query by role instead of class names?"
-    a: "It tests what users and screen readers see, so refactors don't break tests."
+  - q: The React testing toolbox?
+    a: "Vitest (runner), React Testing Library (render + queries), @testing-library/user-event (interactions), jest-dom matchers, MSW for network mocks."
+  - q: getBy vs queryBy vs findBy?
+    a: "getBy throws if missing; queryBy returns null (for asserting absence); findBy waits (async) for it to appear."
 ---
-<Draft />
 
-## What you'll learn
+The checks in this course's editor are tests: they click buttons and look at what appears. In your own projects you write the same kind of tests with **Vitest** and **React Testing Library**, so a refactor or a new feature can't silently break what already worked.
 
-- Vitest + React Testing Library
-- query by role and label, like a user
-- user-event for clicks and typing
-- mocking fetch
+<Analogy title="a mystery shopper">
+
+A mystery shopper doesn't inspect the kitchen's wiring — they walk in, order a latte, and check it arrives hot and correct. Good component tests are mystery shoppers: they use the UI like a person (find the button, click, read the result) and don't care how it's built inside.
+
+</Analogy>
+
+## Setup (Vite)
+
+```bash
+npm install -D vitest jsdom @testing-library/react @testing-library/user-event @testing-library/jest-dom
+```
+
+```js
+// vite.config.js
+export default defineConfig({ plugins: [react()], test: { environment: 'jsdom', setupFiles: './src/setupTests.js' } });
+// src/setupTests.js
+import '@testing-library/jest-dom/vitest';
+```
+
+## A first test
+
+```jsx
+// Cups.test.jsx
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import Cups from './Cups';
+
+test('adds a cup when + is clicked', async () => {
+  const user = userEvent.setup();
+  render(<Cups />);
+
+  await user.click(screen.getByRole('button', { name: '+' }));
+
+  expect(screen.getByRole('status')).toHaveTextContent('1');
+});
+```
+
+Run with `npx vitest`. It re-runs on every save.
+
+## Querying like a user
+
+Prefer, in order: `getByRole` (with `name`), `getByLabelText`, `getByText`, and only then `getByTestId`. If you can't find something by role or label, a screen-reader user probably can't either — the test is hinting at an accessibility bug.
+
+## Async and the network
+
+```jsx
+render(<Menu />);
+expect(await screen.findByText('Latte')).toBeInTheDocument();   // waits for the fetch
+```
+
+Mock the server with **MSW** (Mock Service Worker) so tests don't hit a real API — the same idea as the fake `fetch` in this course's tasks.
+
+<Note>Write a few tests for what matters most — the checkout, the login form, the calculation that would cost money if wrong — rather than chasing 100% coverage. End-to-end tests with Playwright (in the APIs & testing course) cover whole user journeys in a real browser.</Note>

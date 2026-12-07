@@ -1,16 +1,139 @@
 ---
-title: Server state (React Query)
-summary: 'Caching, refetching, loading and error built in'
-stub: true
-minutes: 6
-xp: 20
+title: Server state with React Query
+summary: "TanStack React Query manages data that lives on the server: useQuery fetches, caches and refreshes it with loading and error states built in; useMutation sends changes and refreshes the related queries."
+minutes: 16
+xp: 60
+takeaways:
+  - "const { data, isPending, isError } = useQuery({ queryKey: ['menu'], queryFn: fetchMenu }) — no useEffect, no manual loading state."
+  - "The queryKey identifies cached data; components asking for the same key share one request and one cache."
+  - "useMutation({ mutationFn, onSuccess: () => queryClient.invalidateQueries({ queryKey: ['menu'] }) }) refreshes data after a change."
+tasks:
+  - id: menu
+    title: The menu with useQuery
+    prompt: "Use useQuery: queryKey ['menu'], queryFn fetching /api/menu and returning res.json(). Show <p className=\"loading\">Loading…</p> while pending and the items as <li className=\"item\"> when they arrive."
+    focus: js
+    react: true
+    html: |
+      <div id="root"></div>
+      <script>
+        // Fake API for this task: answers after 200 ms.
+        window.fetch = () => new Promise((resolve) => setTimeout(() => resolve({
+          ok: true, json: async () => [{ id: 1, name: 'Latte' }, { id: 2, name: 'Tea' }],
+        }), 200));
+      </script>
+    js: |
+      import { createRoot } from 'react-dom/client';
+      import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+
+      const queryClient = new QueryClient();
+
+      function Menu() {
+        // use useQuery here
+        return <ul></ul>;
+      }
+
+      createRoot(document.getElementById('root')).render(
+        <QueryClientProvider client={queryClient}><Menu /></QueryClientProvider>
+      );
+    solution:
+      js: |
+        import { createRoot } from 'react-dom/client';
+        import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+
+        const queryClient = new QueryClient();
+
+        function Menu() {
+          const { data, isPending, isError } = useQuery({
+            queryKey: ['menu'],
+            queryFn: () => fetch('/api/menu').then((res) => res.json()),
+          });
+          if (isPending) return <p className="loading">Loading…</p>;
+          if (isError) return <p>Could not load the menu.</p>;
+          return <ul>{data.map((item) => <li key={item.id} className="item">{item.name}</li>)}</ul>;
+        }
+
+        createRoot(document.getElementById('root')).render(
+          <QueryClientProvider client={queryClient}><Menu /></QueryClientProvider>
+        );
+    tests:
+      - name: Shows Loading… first
+        code: "return !!$('.loading') && $('.loading').textContent.trim() === 'Loading…'"
+      - name: Shows the items when they arrive
+        code: "await tick(500); return $$('li.item').map((li) => li.textContent).join('|') === 'Latte|Tea'"
+      - name: It uses useQuery
+        code: "return /useQuery\\(/.test($('#rm-src').textContent.replace(/import[^;]*;/g, ''))"
+quiz:
+  - q: What is "server state"?
+    options: ["State stored in useState", "Data that lives on a server and can change without your app knowing — it must be fetched, cached and refreshed", "CSS on the server", "Cookies"]
+    answer: 1
+  - q: What does the queryKey do?
+    options: ["Encrypts the request", "Identifies the cached data — same key, same cache and request", "Sets the URL", "Names the component"]
+    answer: 1
+  - q: After a mutation adds an order, how do you refresh the orders list?
+    options: ["Reload the page", "queryClient.invalidateQueries({ queryKey: ['orders'] })", "Call useQuery again", "setState"]
+    answer: 1
 cards:
-  - q: What does React Query replace?
-    a: Hand-written fetch + loading + error + caching code.
+  - q: Minimal useQuery?
+    a: "useQuery({ queryKey: ['menu'], queryFn: () => fetch('/api/menu').then((r) => r.json()) })"
+  - q: What do you get for free from React Query?
+    a: "Caching, request deduplication, loading/error states, retries, refetch on window focus, and stale-while-revalidate."
 ---
-<Draft />
 
-## What you'll learn
+In the fetching lessons you wrote loading flags, error flags, ignore flags and retry counters — for one request. A real app has dozens. **TanStack React Query** handles all of that: you say *what* to fetch, it handles caching, loading, errors, retries and refreshing.
 
-- Caching, refetching, loading and error built in
-- --
+<Analogy title="a newspaper subscription">
+
+Instead of walking to the kiosk every time you want the news (fetching in every component), you subscribe: the paper arrives, sits on the table for anyone in the house to read (cache), and a fresh one comes when the old one is out of date. React Query is the subscription service for your server data.
+
+</Analogy>
+
+## Setup
+
+```bash
+npm install @tanstack/react-query
+```
+
+```jsx
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+const queryClient = new QueryClient();
+
+<QueryClientProvider client={queryClient}><App /></QueryClientProvider>
+```
+
+## Reading: useQuery
+
+```jsx
+function Menu() {
+  const { data, isPending, isError, error } = useQuery({
+    queryKey: ['menu'],
+    queryFn: async () => {
+      const res = await fetch('/api/menu');
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    },
+  });
+
+  if (isPending) return <p>Loading…</p>;
+  if (isError) return <p>{error.message}</p>;
+  return <ul>{data.map((i) => <li key={i.id}>{i.name}</li>)}</ul>;
+}
+```
+
+Two components using `['menu']` share **one** request and one cache entry. Keys can include parameters: `['menu', category]` caches each category separately.
+
+## Writing: useMutation
+
+```jsx
+const queryClient = useQueryClient();
+
+const addOrder = useMutation({
+  mutationFn: (name) => fetch('/api/orders', { method: 'POST', body: JSON.stringify({ name }) }),
+  onSuccess: () => queryClient.invalidateQueries({ queryKey: ['orders'] }),
+});
+
+<button onClick={() => addOrder.mutate('Latte')} disabled={addOrder.isPending}>Order</button>
+```
+
+`invalidateQueries` marks the orders as out of date, so every component showing them refetches.
+
+<Note>Install the React Query Devtools in development — you can see every query, its cache and when it refetches. This site uses React Query for your progress, stats and profile.</Note>

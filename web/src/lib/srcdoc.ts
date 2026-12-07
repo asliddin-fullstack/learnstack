@@ -26,6 +26,7 @@ const REACT_IMPORTS = {
   zustand: 'https://esm.sh/zustand@5.0.5?deps=react@19.1.0',
   '@reduxjs/toolkit': 'https://esm.sh/@reduxjs/toolkit@2.8.2',
   'react-redux': 'https://esm.sh/react-redux@9.2.0?deps=react@19.1.0,react-dom@19.1.0',
+  '@tanstack/react-query': 'https://esm.sh/@tanstack/react-query@5.80.7?deps=react@19.1.0',
 };
 // Compiles the user's code and runs it as a module; window.__rmReady marks "module finished" for the test runner.
 const REACT_BOOT = `(function(){try{var src=document.getElementById('rm-src').textContent;var out=Babel.transform(src,{presets:[['react',{runtime:'automatic'}]],filename:'App.jsx'}).code;var m=document.createElement('script');m.type='module';m.textContent=out+'\\nwindow.__rmReady=true;';document.body.appendChild(m);}catch(e){console.error(String(e&&e.message||e));window.__rmReady=true;}})();`;
