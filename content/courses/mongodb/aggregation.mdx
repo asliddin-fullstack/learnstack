@@ -1,15 +1,113 @@
 ---
 title: Aggregation
-summary: 'Pipeline: $match, $group, $sort, $project, $lookup'
-stub: true
-minutes: 6
-xp: 20
+summary: "The aggregation pipeline is MongoDB's answer to GROUP BY, JOIN and reports. Documents flow through stages — $match, $group, $sort, $project, $unwind, $lookup — each transforming the stream. Build pipelines step by step and put $match first so indexes can help."
+minutes: 16
+xp: 50
+takeaways:
+  - "db.orders.aggregate([ { $match }, { $group }, { $sort } ]) — each stage receives the previous stage's output. Order matters."
+  - "$group: { _id: '$status', count: { $sum: 1 }, revenue: { $sum: '$total' } } is GROUP BY. $unwind turns an array into one document per element so you can group by items."
+  - "$lookup joins another collection, $project/$addFields reshape documents, $facet runs several pipelines at once. $match and $sort early use indexes; later stages can't."
+quiz:
+  - q: "Which stage works like SQL's WHERE?"
+    options: ["$group", "$match", "$project", "$lookup"]
+    answer: 1
+  - q: "Orders have an items array. To count cups sold per drink, what do you need before $group?"
+    options: ["$lookup", "$unwind: '$items' so each item becomes its own document", "$sort", "$limit"]
+    answer: 1
+  - q: "In $group, what does _id: null mean?"
+    options: ["Delete the _id field", "Put every document into a single group (totals for the whole collection)", "Group by missing values only", "It's an error"]
+    answer: 1
 cards:
-  - q: Where should $match go?
-    a: 'Early, so later stages process fewer documents.'
+  - q: "What does $lookup do?"
+    a: "A left outer join: for each document, it finds matching documents in another collection and adds them as an array field."
+  - q: "Why put $match first?"
+    a: "It shrinks the data early and can use an index; stages after $group or $project work on computed documents and can't use indexes."
 ---
-<Draft />
 
-## What you'll learn
+`find()` answers "which documents?". The aggregation pipeline answers "what do these documents add up to?".
 
-- Pipeline: $match, $group, $sort, $project, $lookup
+<Analogy title="an assembly line">
+
+Documents ride a conveyor belt past workers. The first one throws away orders that aren't from today ($match). The next unpacks each order's items onto the belt one by one ($unwind). Another sorts them into bins by drink and counts them ($group). The last arranges the bins from biggest to smallest ($sort). You only see what comes out at the end.
+
+</Analogy>
+
+## A first pipeline
+
+```js
+db.orders.aggregate([
+  { $match: { createdAt: { $gte: ISODate("2026-12-01") } } },
+  { $group: { _id: "$status", count: { $sum: 1 } } },
+  { $sort: { count: -1 } }
+])
+// [ { _id: "done", count: 412 }, { _id: "new", count: 9 }, ... ]
+```
+
+Field values are referenced with `$`: `"$status"`, `"$customer.name"`, `"$items.qty"`.
+
+## Grouping by array items
+
+```js
+db.orders.aggregate([
+  { $match: { status: "done" } },
+  { $unwind: "$items" },
+  { $group: {
+      _id: "$items.drink",
+      cups: { $sum: "$items.qty" },
+      revenue: { $sum: { $multiply: ["$items.qty", "$items.price"] } }
+  } },
+  { $sort: { revenue: -1 } },
+  { $limit: 5 }
+])
+```
+
+| Accumulator | Does |
+|---|---|
+| `$sum`, `$avg` | total, average |
+| `$min`, `$max` | smallest, largest |
+| `$first`, `$last` | first/last in the group (after a $sort) |
+| `$push`, `$addToSet` | collect values into an array |
+
+## Revenue per day
+
+```js
+db.orders.aggregate([
+  { $match: { status: "done" } },
+  { $unwind: "$items" },
+  { $group: {
+      _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } },
+      revenue: { $sum: { $multiply: ["$items.qty", "$items.price"] } },
+      orders: { $addToSet: "$_id" }
+  } },
+  { $project: { _id: 0, day: "$_id", revenue: { $round: ["$revenue", 2] }, orders: { $size: "$orders" } } },
+  { $sort: { day: 1 } }
+])
+```
+
+## Joining with $lookup
+
+```js
+db.orders.aggregate([
+  { $match: { status: "new" } },
+  { $lookup: {
+      from: "customers",
+      localField: "customerId",
+      foreignField: "_id",
+      as: "customer"
+  } },
+  { $unwind: "$customer" },                // one customer per order
+  { $project: { status: 1, "customer.name": 1, "customer.email": 1, items: 1 } }
+])
+```
+
+If you find yourself using `$lookup` on almost every query, that data might be better embedded — or the project might be a better fit for Postgres.
+
+## Other useful stages
+
+- `$addFields` / `$set` — add computed fields, keep the rest.
+- `$count` — count documents at that point.
+- `$facet` — several sub-pipelines on the same input (e.g. results + total count for a page).
+- `$bucket` — group into ranges (price bands).
+- `$out` / `$merge` — write the result into a collection (a pre-computed report).
+
+<Note>Build pipelines one stage at a time: run with just `$match`, look at the output, add the next stage. Compass has a visual aggregation builder that shows the result after each stage.</Note>

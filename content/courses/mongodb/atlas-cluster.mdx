@@ -1,17 +1,82 @@
 ---
 title: Atlas cluster
-summary: Hosted MongoDB
-stub: true
-minutes: 6
-xp: 20
+summary: "MongoDB Atlas hosts MongoDB for you: a free M0 cluster is a three-node replica set with backups-ready infrastructure, monitoring and a web UI. Create a cluster, add a database user with the least privilege it needs, allow network access, and connect your app with an SRV connection string kept in an environment variable."
+minutes: 12
+xp: 40
+takeaways:
+  - "Atlas → Create cluster (M0 free) → Database Access: a user with readWrite on your database → Network Access: your IPs (or 0.0.0.0/0 only with a strong password, for platforms with changing IPs)."
+  - "The connection string looks like mongodb+srv://user:pass@cluster0.abcde.mongodb.net/cafe?retryWrites=true&w=majority — put it in MONGODB_URI on your host, never in Git."
+  - "A cluster is a replica set: one primary takes writes, secondaries copy it and take over on failure. That's what makes transactions and high availability possible."
+quiz:
+  - q: "Your Render or Vercel app can't connect to Atlas, but your laptop can. What's the likely cause?"
+    options: ["Atlas is down", "Network Access only allows your home IP; the platform's servers are blocked", "Node is too old", "The database is full"]
+    answer: 1
+  - q: "Which role should your app's database user usually have?"
+    options: ["atlasAdmin", "readWrite on the app's own database only", "No role", "root"]
+    answer: 1
+  - q: "What does the +srv in mongodb+srv:// mean?"
+    options: ["Secure server", "The driver looks up the cluster's hosts and options through DNS, so you don't list every node", "Server-side rendering", "A paid plan"]
+    answer: 1
 cards:
-  - q: What must you allow in Atlas network access?
-    a: The IP addresses allowed to connect.
+  - q: "What is a replica set?"
+    a: "A group of MongoDB servers holding the same data: one primary accepts writes, secondaries replicate it and one is elected primary if it fails."
+  - q: "Where do you see slow queries in Atlas?"
+    a: "In the cluster's Performance Advisor and Query Profiler, which also suggest indexes."
 ---
-<Draft />
 
-## What you'll learn
+Running your own database server in production means backups, upgrades, monitoring and 3 a.m. alerts. Atlas does that part.
 
-- Hosted MongoDB
-- database users
-- network access
+<Analogy title="a bank vault vs a safe under the bed">
+
+A container on your laptop is a safe under the bed — fine for practice. Atlas is a bank vault: guards (network rules), named keys (database users), copies in other rooms (replicas), and a log of who opened what. You still decide who gets a key.
+
+</Analogy>
+
+## Create a cluster
+
+1. Sign up at cloud.mongodb.com and create a project (e.g. `cafe`).
+2. **Create** → **M0 Free** → choose a cloud provider and the region closest to your API server.
+3. Wait a minute or two while the three-node replica set starts.
+
+## Database users
+
+**Security → Database Access → Add New Database User**
+
+- Authentication: password (generate a long random one).
+- Privileges: **Specific privileges** → `readWrite` on database `cafe`. Not `atlasAdmin`.
+- Use different users for development and production, so you can rotate one without breaking the other.
+
+## Network access
+
+**Security → Network Access → Add IP Address**
+
+- Add your current IP for development.
+- For hosts with fixed outbound IPs, add those.
+- Serverless platforms often have changing IPs; `0.0.0.0/0` (anywhere) works but then the password is the only lock — make it long, and keep the user's privileges narrow.
+
+## Connect
+
+**Connect → Drivers** gives you the string:
+
+```bash
+# .env (not committed)
+MONGODB_URI="mongodb+srv://cafe_app:<password>@cluster0.abcde.mongodb.net/cafe?retryWrites=true&w=majority"
+```
+
+```bash
+mongosh "$MONGODB_URI"      # quick test from the terminal
+```
+
+Your code doesn't change — the same `MongoClient` or `mongoose.connect(process.env.MONGODB_URI)` works locally and on Atlas. On Render, Vercel or Railway, add `MONGODB_URI` in the service's environment settings.
+
+If the password contains characters like `@`, `:` or `/`, URL-encode them (`encodeURIComponent`) or generate one without them.
+
+## What you get
+
+- **Data Explorer** — browse and edit documents in the browser.
+- **Metrics** — connections, operations per second, disk.
+- **Performance Advisor** — suggests indexes for slow queries.
+- **Backups** — snapshots on paid tiers; on M0, export important data yourself (`mongodump`).
+- **Atlas Search** and **Vector Search** — full-text and embedding search on the same cluster (used in the AI track).
+
+<Warning>Leaked connection strings are one of the most common breaches. If one ever lands in a commit, screenshot or chat, rotate that user's password in Database Access right away — deleting the commit isn't enough.</Warning>

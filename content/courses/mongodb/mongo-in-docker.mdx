@@ -1,18 +1,97 @@
 ---
 title: Mongo in Docker
-summary: docker run mongo
-stub: true
-minutes: 6
-xp: 20
+summary: "Run MongoDB locally in a Docker container with a named volume, connect with mongosh, and learn the shell basics: switch databases with use, list collections, insert and read your first documents. Collections and databases are created the moment you first write to them."
+minutes: 10
+xp: 30
+takeaways:
+  - "docker run -d --name cafe-mongo -p 27017:27017 -v cafe-mongo-data:/data/db mongo:8 starts MongoDB with data kept in a named volume."
+  - "mongosh is the shell: use cafe switches database, show collections lists them, db.drinks.insertOne({…}) and db.drinks.find() write and read."
+  - "No CREATE TABLE: a database and collection appear on the first insert. The connection string is mongodb://localhost:27017/cafe."
+quiz:
+  - q: "What does the -v cafe-mongo-data:/data/db part do?"
+    options: ["Sets the version", "Keeps the database files in a named Docker volume so they survive removing the container", "Enables verbose logs", "Opens port 27017"]
+    answer: 1
+  - q: "You type use shop in mongosh, but the database doesn't show up in show dbs. Why?"
+    options: ["It failed", "A database is only created when you first write data into it", "show dbs is broken", "You need CREATE DATABASE"]
+    answer: 1
+  - q: "Which port does MongoDB listen on by default?"
+    options: ["5432", "27017", "3306", "6379"]
+    answer: 1
 cards:
-  - q: What is a collection?
-    a: 'A group of documents, like a table.'
+  - q: "What is mongosh?"
+    a: "The MongoDB Shell — a JavaScript REPL for connecting to a server, running queries and admin commands."
+  - q: "What does a local MongoDB connection string look like?"
+    a: "mongodb://localhost:27017/cafe — protocol, host, port and (optionally) the database name. With auth: mongodb://user:pass@host:27017/cafe?authSource=admin."
 ---
-<Draft />
 
-## What you'll learn
+The fastest way to get a real MongoDB on your laptop is a container — no installer, nothing left behind.
 
-- docker run mongo
-- mongosh
-- use db
-- collections
+<Analogy title="a rented storage unit">
+
+The container is the storage building you can pull down and rebuild at any time. The volume is your own locked unit inside it: knock down the building, put up a new one, and your boxes are still there.
+
+</Analogy>
+
+## Start the server
+
+```bash
+docker run -d --name cafe-mongo \
+  -p 27017:27017 \
+  -v cafe-mongo-data:/data/db \
+  mongo:8
+
+docker ps                      # is it running?
+docker logs cafe-mongo --tail 20
+```
+
+With a username and password (closer to production):
+
+```bash
+docker run -d --name cafe-mongo -p 27017:27017 \
+  -e MONGO_INITDB_ROOT_USERNAME=admin \
+  -e MONGO_INITDB_ROOT_PASSWORD=devpass \
+  -v cafe-mongo-data:/data/db mongo:8
+```
+
+Or as part of your project's `docker-compose.yml`:
+
+```yaml
+services:
+  mongo:
+    image: mongo:8
+    ports: ["27017:27017"]
+    volumes: [mongo-data:/data/db]
+volumes:
+  mongo-data:
+```
+
+## Connect with mongosh
+
+```bash
+docker exec -it cafe-mongo mongosh
+# or, if mongosh is installed locally:
+mongosh "mongodb://localhost:27017"
+```
+
+```js
+show dbs                    // list databases
+use cafe                    // switch (created on first write)
+db.drinks.insertOne({ _id: "latte", name: "Latte", price: 3.4, tags: ["milk", "hot"] })
+show collections            // drinks
+db.drinks.find()
+db.drinks.countDocuments()
+```
+
+The shell is JavaScript, so variables and loops work:
+
+```js
+const names = ["Espresso", "Flat white", "Cappuccino"]
+names.forEach((name, i) => db.drinks.insertOne({ name, price: 2.2 + i * 0.6 }))
+```
+
+## GUIs
+
+- **MongoDB Compass** — the official GUI: browse documents, build queries and aggregations, see index usage.
+- **VS Code MongoDB extension** — run playground files right in the editor.
+
+<Note>Every document gets an `_id`. If you don't set one, MongoDB creates an `ObjectId` — 12 bytes that also contain the creation time (`ObjectId(...).getTimestamp()`).</Note>

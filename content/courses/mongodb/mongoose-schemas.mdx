@@ -1,17 +1,136 @@
 ---
 title: "Mongoose schemas & models"
-summary: "Schema, model, validation"
-stub: true
-minutes: 8
-xp: 20
+summary: "Mongoose adds what MongoDB leaves out: a schema for each collection, type casting, validation, defaults, references with populate, timestamps and middleware hooks. Define a schema, compile it into a model, and query with methods like Order.find().populate('customer')."
+minutes: 16
+xp: 50
+takeaways:
+  - "new Schema({ name: { type: String, required: true }, price: { type: Number, min: 0 } }, { timestamps: true }); const Drink = model('Drink', schema) — the model is your collection with rules."
+  - "Validation runs on save and create (and on updates with runValidators: true). Built-ins: required, min/max, enum, match, unique (an index, not a validator)."
+  - "Reference other documents with { type: Schema.Types.ObjectId, ref: 'Customer' } and load them with .populate('customer'). Add .lean() to get plain objects for read-only queries."
+quiz:
+  - q: "What does { timestamps: true } on a schema add?"
+    options: ["A TTL index", "createdAt and updatedAt fields maintained automatically", "A version number", "Nothing in MongoDB 8"]
+    answer: 1
+  - q: "Is unique: true a validator in Mongoose?"
+    options: ["Yes, it checks before saving", "No — it creates a unique index; duplicates are rejected by MongoDB with error 11000", "Only for strings", "Only with populate"]
+    answer: 1
+  - q: "What does .populate('customer') do?"
+    options: ["Creates a customer", "Replaces the stored customer ObjectId with the customer document by running an extra query", "Embeds the customer forever", "Validates the customer"]
+    answer: 1
 cards:
-  - q: "What does populate do?"
-    a: "Replaces a stored ObjectId with the referenced document."
+  - q: "Why use .lean()?"
+    a: "It returns plain JavaScript objects instead of full Mongoose documents — faster and lighter when you only read and send JSON."
+  - q: "What is a Mongoose middleware (hook)?"
+    a: "A function that runs before or after an operation, e.g. schema.pre('save', …) to hash a password before it's stored."
 ---
-<Draft />
 
-## What you'll learn
+The raw driver trusts you completely. Mongoose is the colleague who checks your form before filing it.
 
-- Schema, model, validation
-- populate for references
-- timestamps and hooks
+<Analogy title="a form with rules printed on it">
+
+MongoDB alone accepts any piece of paper. A Mongoose schema is a printed form: "name — required", "price — a number, not negative", "status — one of: new, brewing, ready, done". Hand in a form with a missing name and it's sent back before it reaches the cabinet.
+
+</Analogy>
+
+## Schema and model
+
+```bash
+npm install mongoose
+```
+
+```js
+// src/models/drink.js
+import { Schema, model } from 'mongoose';
+
+const drinkSchema = new Schema(
+  {
+    _id: { type: String, lowercase: true, trim: true },         // 'latte'
+    name: { type: String, required: true, trim: true, maxlength: 60 },
+    price: { type: Number, required: true, min: 0.5 },
+    tags: { type: [String], default: [] },
+    active: { type: Boolean, default: true },
+  },
+  { timestamps: true },
+);
+
+export const Drink = model('Drink', drinkSchema);   // collection: "drinks"
+```
+
+```js
+// src/models/order.js
+import { Schema, model } from 'mongoose';
+
+const itemSchema = new Schema(
+  {
+    drink: { type: String, ref: 'Drink', required: true },
+    qty: { type: Number, required: true, min: 1, max: 20 },
+    price: { type: Number, required: true },        // price at the time of the order
+  },
+  { _id: false },
+);
+
+const orderSchema = new Schema(
+  {
+    customer: { type: Schema.Types.ObjectId, ref: 'Customer', required: true, index: true },
+    status: { type: String, enum: ['new', 'brewing', 'ready', 'done'], default: 'new' },
+    items: { type: [itemSchema], validate: (v) => v.length > 0 },
+  },
+  { timestamps: true },
+);
+
+orderSchema.virtual('total').get(function () {
+  return this.items.reduce((sum, i) => sum + i.qty * i.price, 0);
+});
+
+export const Order = model('Order', orderSchema);
+```
+
+## Connect and query
+
+```js
+import mongoose from 'mongoose';
+await mongoose.connect(process.env.MONGODB_URI);
+
+const drinks = await Drink.find({ active: true }).sort({ price: 1 }).select('name price').lean();
+
+const order = await Order.create({
+  customer: customerId,
+  items: [{ drink: 'latte', qty: 2, price: 3.4 }],
+});
+
+const recent = await Order.find({ status: { $ne: 'done' } })
+  .populate('customer', 'name email')
+  .sort({ createdAt: -1 })
+  .limit(20);
+
+await Order.updateOne({ _id: id }, { status: 'ready' }, { runValidators: true });
+```
+
+## Validation errors
+
+```js
+try {
+  await Drink.create({ _id: 'mystery', price: -1 });
+} catch (err) {
+  if (err.name === 'ValidationError') {
+    // err.errors.name.message → "Path `name` is required."
+    // err.errors.price.message → "Path `price` (-1) is less than minimum allowed value (0.5)."
+  }
+}
+```
+
+Map `ValidationError` and `CastError` (a bad ObjectId) to 400, and error code `11000` to 409.
+
+## Hooks
+
+```js
+import bcrypt from 'bcrypt';
+
+userSchema.pre('save', async function () {
+  if (this.isModified('password')) this.password = await bcrypt.hash(this.password, 12);
+});
+```
+
+The Auth course builds on exactly this pattern.
+
+<Note>Mongoose or the plain driver? Mongoose gives structure and validation for app data with a clear shape. The driver is lighter and maps one-to-one to the MongoDB docs. Either way, validate request input at the API edge (zod) — schema validation is a second line, not the first.</Note>

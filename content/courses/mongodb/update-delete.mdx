@@ -1,16 +1,119 @@
 ---
-title: Update & delete
-summary: 'updateOne/Many with $set, $inc'
-stub: true
-minutes: 6
-xp: 20
+title: "Update & delete"
+summary: "updateOne and updateMany change documents with update operators — $set, $unset, $inc, $push, $pull, $addToSet — instead of replacing them. Upserts insert when nothing matches; findOneAndUpdate returns the document. deleteOne and deleteMany remove documents, so the filter matters as much as WHERE in SQL."
+minutes: 14
+xp: 50
+takeaways:
+  - "db.orders.updateOne({ _id }, { $set: { status: 'ready' } }) changes only the listed fields. Without an operator, replaceOne swaps the whole document."
+  - "$inc adds to numbers atomically, $push/$addToSet/$pull edit arrays, $unset removes a field. { upsert: true } inserts when no document matches."
+  - "deleteOne / deleteMany take a filter — an empty filter {} matches everything. Check with find() first, and prefer a soft delete (deletedAt) when history matters."
+quiz:
+  - q: "What does updateOne({ _id: 'latte' }, { $inc: { stock: -1 } }) do?"
+    options: ["Sets stock to -1", "Atomically decreases stock by 1", "Deletes the stock field", "Fails because -1 is negative"]
+    answer: 1
+  - q: "You want to add the tag 'seasonal' to a drink only if it isn't already there. Which operator?"
+    options: ["$push", "$addToSet", "$set", "$inc"]
+    answer: 1
+  - q: "What happens with deleteMany({})?"
+    options: ["Nothing — the filter is empty", "Every document in the collection is removed", "Only the first document is removed", "It throws an error"]
+    answer: 1
 cards:
-  - q: What does $inc do?
-    a: Increments a numeric field.
+  - q: "What is an upsert?"
+    a: "An update with { upsert: true }: if a document matches the filter it's updated, otherwise a new one is inserted from the filter and the update."
+  - q: "updateOne vs findOneAndUpdate?"
+    a: "updateOne returns counts (matchedCount, modifiedCount); findOneAndUpdate returns the document itself — before or after the change (returnDocument: 'after')."
 ---
-<Draft />
 
-## What you'll learn
+Changing data in MongoDB means describing **what** to change with operators, so two people editing different fields of the same document don't overwrite each other.
 
-- updateOne/Many with $set, $inc
-- deleteOne/Many
+<Analogy title="sticky notes vs a rewrite">
+
+`$set` is putting a sticky note on one line of the form: "status → ready". `replaceOne` is throwing the form away and writing a new one — anything you forgot to copy is gone. Almost always you want the sticky note.
+
+</Analogy>
+
+## Updating fields
+
+```js
+db.orders.updateOne(
+  { _id: ObjectId("675419a2c1e4f8b2a1d3e901") },
+  { $set: { status: "ready", readyAt: new Date() } }
+)
+// { matchedCount: 1, modifiedCount: 1 }
+
+db.drinks.updateMany(
+  { tags: "milk" },
+  { $mul: { price: 1.05 } }               // +5% for all milk drinks
+)
+
+db.drinks.updateOne({ _id: "latte" }, { $unset: { calories: "" } })
+```
+
+| Operator | Does |
+|---|---|
+| `$set`, `$unset` | set / remove a field |
+| `$inc`, `$mul` | add to / multiply a number |
+| `$min`, `$max` | update only if lower / higher |
+| `$push`, `$addToSet` | append to an array (always / if missing) |
+| `$pull`, `$pop` | remove from an array |
+| `$currentDate` | set a field to now |
+
+## Arrays
+
+```js
+db.drinks.updateOne({ _id: "latte" }, { $addToSet: { tags: "seasonal" } })
+db.drinks.updateOne({ _id: "latte" }, { $pull: { tags: "seasonal" } })
+
+db.orders.updateOne(
+  { _id: orderId },
+  { $push: { items: { drink: "cookie", qty: 1 } } }
+)
+
+// change the qty of the latte line only ($ = the matched element)
+db.orders.updateOne(
+  { _id: orderId, "items.drink": "latte" },
+  { $inc: { "items.$.qty": 1 } }
+)
+```
+
+## Atomic conditions
+
+Each single-document update is atomic, so put the check in the filter:
+
+```js
+// sell one croissant only if there's stock — no race between two baristas
+db.products.updateOne(
+  { _id: "croissant", stock: { $gt: 0 } },
+  { $inc: { stock: -1 } }
+)
+// matchedCount: 0 → sold out
+```
+
+## Upsert and findOneAndUpdate
+
+```js
+db.dailyStats.updateOne(
+  { day: "2026-12-07" },
+  { $inc: { orders: 1, revenue: 7.2 } },
+  { upsert: true }                        // creates the day's document on first order
+)
+
+const order = db.orders.findOneAndUpdate(
+  { status: "new" },
+  { $set: { status: "brewing", barista: "Malika" } },
+  { sort: { createdAt: 1 }, returnDocument: "after" }   // take the oldest new order
+)
+```
+
+## Deleting
+
+```js
+db.orders.deleteOne({ _id: orderId })
+db.orders.deleteMany({ status: "done", createdAt: { $lt: new Date("2025-12-07") } })
+```
+
+Habit: run the same filter with `find()` or `countDocuments()` first, then swap in `deleteMany`.
+
+Many apps never remove orders at all — they set `deletedAt: new Date()` (a soft delete) and filter it out in queries, so mistakes can be undone and reports stay correct. For data that should expire on its own (sessions, one-time codes), a **TTL index** removes documents automatically — see the Indexes lesson.
+
+<Warning>`updateMany({}, …)` and `deleteMany({})` match every document. In a production shell, double-check the filter and the database you're connected to (`db.getName()`) before pressing Enter.</Warning>

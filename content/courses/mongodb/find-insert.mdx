@@ -1,16 +1,103 @@
 ---
-title: Find & insert
-summary: 'find, findOne, insertOne/Many'
-stub: true
-minutes: 6
-xp: 20
+title: "Find & insert"
+summary: "insertOne and insertMany add documents; find and findOne read them back with a filter object. Query operators like $gt, $in, $and, $or and $exists build conditions; projection picks fields; sort, limit and skip shape the result. Dot notation reaches into nested objects and arrays."
+minutes: 14
+xp: 50
+takeaways:
+  - "db.drinks.insertMany([...]) adds documents; db.drinks.find({ price: { $lt: 4 } }) returns a cursor of matches, findOne returns the first or null."
+  - "Operators: $eq $ne $gt $gte $lt $lte $in $nin, logic with $and/$or/$not, $exists for missing fields, $regex for patterns. Fields in one filter object are ANDed."
+  - "Projection { name: 1, price: 1, _id: 0 } chooses fields; .sort({ price: -1 }).limit(10) orders and caps the result. 'items.drink': 'latte' matches inside arrays of objects."
+quiz:
+  - q: "Which filter finds drinks costing at least 3 that are tagged 'hot'?"
+    options: ["{ price: 3, tags: 'hot' }", "{ price: { $gte: 3 }, tags: 'hot' }", "{ $gte: { price: 3 } }", "{ price: '>= 3', tags: ['hot'] }"]
+    answer: 1
+  - q: "Orders have an items array of { drink, qty }. How do you find orders containing a latte?"
+    options: ["{ items: 'latte' }", "{ 'items.drink': 'latte' }", "{ items: { drink: 'latte' } } always works", "You need SQL for that"]
+    answer: 1
+  - q: "What does find() return in Node and mongosh?"
+    options: ["An array of all documents immediately", "A cursor you iterate (or call .toArray() on), which fetches results in batches", "A single document", "A count"]
+    answer: 1
 cards:
-  - q: Find users older than 18.
-    a: 'db.users.find({age:{$gt:18}})'
+  - q: "What does $in do?"
+    a: "Matches if the field equals any value in the list: { status: { $in: ['new', 'brewing'] } }."
+  - q: "find vs findOne?"
+    a: "find returns a cursor over every match; findOne returns the first matching document, or null if there is none."
 ---
-<Draft />
 
-## What you'll learn
+Querying MongoDB means describing the documents you want with another document.
 
-- find, findOne, insertOne/Many
-- operators $gt, $in, $and
+<Analogy title="a photo of what you're looking for">
+
+Instead of writing a sentence (SQL), you hand the librarian a sample card with some boxes filled in: "status: brewing, price: less than 4". They bring back every card that matches the filled-in boxes.
+
+</Analogy>
+
+## Insert
+
+```js
+use cafe
+
+db.drinks.insertMany([
+  { _id: "latte", name: "Latte", price: 3.4, tags: ["milk", "hot"], active: true },
+  { _id: "espresso", name: "Espresso", price: 2.2, tags: ["hot"], active: true },
+  { _id: "iced-tea", name: "Iced tea", price: 2.8, tags: ["cold"], active: false }
+])
+
+db.orders.insertOne({
+  customer: { name: "Aziz" },
+  status: "new",
+  items: [{ drink: "latte", qty: 2 }, { drink: "espresso", qty: 1 }],
+  createdAt: new Date()
+})
+// { acknowledged: true, insertedId: ObjectId("...") }
+```
+
+## Find
+
+```js
+db.drinks.find()                                   // everything
+db.drinks.find({ active: true })                   // equality
+db.drinks.find({ price: { $lt: 3 } })              // comparison
+db.drinks.find({ tags: "hot" })                    // array contains a value
+db.drinks.find({ tags: { $all: ["milk", "hot"] } })
+db.drinks.find({ _id: { $in: ["latte", "espresso"] } })
+db.drinks.find({ $or: [{ price: { $lt: 2.5 } }, { tags: "cold" }] })
+db.drinks.find({ calories: { $exists: false } })
+db.drinks.find({ name: { $regex: "^fla", $options: "i" } })
+
+db.drinks.findOne({ _id: "latte" })
+```
+
+| Operator | Meaning |
+|---|---|
+| `$eq`, `$ne` | equal, not equal |
+| `$gt`, `$gte`, `$lt`, `$lte` | comparisons |
+| `$in`, `$nin` | in / not in a list |
+| `$and`, `$or`, `$nor`, `$not` | logic |
+| `$exists` | field present or not |
+| `$all`, `$size`, `$elemMatch` | arrays |
+
+## Nested fields and arrays
+
+```js
+db.orders.find({ "customer.name": "Aziz" })
+db.orders.find({ "items.drink": "latte" })
+db.orders.find({ items: { $elemMatch: { drink: "latte", qty: { $gte: 2 } } } })
+```
+
+`$elemMatch` makes both conditions apply to the **same** array element; without it, one item could match the drink and another the quantity.
+
+## Projection, sort, limit
+
+```js
+db.drinks.find({ active: true }, { name: 1, price: 1, _id: 0 })
+  .sort({ price: -1, name: 1 })
+  .limit(10)
+
+db.orders.countDocuments({ status: "new" })
+db.drinks.distinct("tags")
+```
+
+For pagination, prefer a range on a sorted, indexed field (`{ createdAt: { $lt: lastSeen } }`) over a large `.skip()`, just like keyset pagination in SQL.
+
+<Note>Types matter: `{ price: "3.4" }` (a string) won't match `3.4` (a number), and dates must be real `Date` objects to compare correctly. Store consistent types from the start.</Note>

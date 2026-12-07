@@ -1,16 +1,144 @@
 ---
-title: Node + MongoDB app
-summary: MongoClient connect
-stub: true
-minutes: 6
-xp: 20
+title: "Node + MongoDB app"
+summary: "Use the official mongodb driver from Node: create one MongoClient, connect once at startup, and pass collections into your Express routes. Convert ids with ObjectId, validate input before it reaches a query, and map duplicate-key errors to 409. Then swap the in-memory store of your todo API for MongoDB."
+minutes: 18
+xp: 60
+takeaways:
+  - "const client = new MongoClient(process.env.MONGODB_URI); await client.connect(); const db = client.db('cafe') — one client per app; it manages a connection pool."
+  - "Route ids arrive as strings: check ObjectId.isValid(id) and use new ObjectId(id) in filters, otherwise nothing matches (or the call throws)."
+  - "Never pass req.body straight into a filter: { email: { $ne: null } } from a user is an operator injection. Validate with zod and build the filter yourself."
+quiz:
+  - q: "Where should you create the MongoClient?"
+    options: ["Inside every route handler", "Once at startup, shared by the whole app", "In the browser", "In a cron job"]
+    answer: 1
+  - q: "db.collection('todos').findOne({ _id: req.params.id }) never finds anything. Why?"
+    options: ["MongoDB is case-sensitive", "The _id is an ObjectId but req.params.id is a string — convert with new ObjectId(id)", "findOne needs a projection", "Express strips ids"]
+    answer: 1
+  - q: "A login route does users.findOne({ email: req.body.email, password: req.body.password }). What's the danger?"
+    options: ["None", "A body like { \"password\": { \"$ne\": null } } turns into an operator and can bypass the check (NoSQL injection)", "It's slow", "Passwords are too long"]
+    answer: 1
 cards:
-  - q: Where do you keep the connection string?
-    a: In an environment variable.
+  - q: "What error code means duplicate key in MongoDB?"
+    a: "11000 — a unique index was violated. Map it to HTTP 409 Conflict."
+  - q: "Where should MONGODB_URI live?"
+    a: "In environment variables (.env locally, platform settings in production) — never in the repository."
 ---
-<Draft />
 
-## What you'll learn
+Time to give the Express todo API a real database — this time a document one.
 
-- MongoClient connect
-- collection ops inside Express routes
+<Analogy title="one phone line to head office">
+
+Opening a database connection is like setting up a phone line to head office. You don't install a new line every time a customer asks something — you set up one switchboard (MongoClient) when the shop opens, and every request uses it.
+
+</Analogy>
+
+## Setup
+
+```bash
+npm install mongodb zod
+```
+
+```js
+// src/db/mongo.js
+import { MongoClient } from 'mongodb';
+
+export const client = new MongoClient(process.env.MONGODB_URI ?? 'mongodb://localhost:27017');
+export const db = client.db('cafe');
+export const todos = db.collection('todos');
+
+export async function connectMongo() {
+  await client.connect();
+  await todos.createIndex({ createdAt: -1, _id: -1 });
+}
+```
+
+```js
+// src/server.js
+import { app } from './app.js';
+import { connectMongo, client } from './db/mongo.js';
+
+await connectMongo();
+const server = app.listen(process.env.PORT ?? 3000, () => console.log('API ready'));
+
+process.on('SIGTERM', async () => {
+  server.close();
+  await client.close();
+});
+```
+
+## The MongoDB store
+
+```js
+// src/store/mongo.js
+import { ObjectId } from 'mongodb';
+import { todos } from '../db/mongo.js';
+
+const toApi = ({ _id, ...rest }) => ({ id: _id.toString(), ...rest });
+
+export const mongoStore = {
+  async list({ done, limit, cursor }) {
+    const filter = {};
+    if (done !== undefined) filter.done = done;
+    if (cursor && ObjectId.isValid(cursor)) filter._id = { $lt: new ObjectId(cursor) };
+    const docs = await todos.find(filter).sort({ _id: -1 }).limit(limit + 1).toArray();
+    const items = docs.slice(0, limit).map(toApi);
+    return { items, nextCursor: docs.length > limit ? items.at(-1).id : null };
+  },
+
+  async get(id) {
+    if (!ObjectId.isValid(id)) return null;
+    const doc = await todos.findOne({ _id: new ObjectId(id) });
+    return doc && toApi(doc);
+  },
+
+  async insert({ title }) {
+    const doc = { title, done: false, createdAt: new Date() };
+    const { insertedId } = await todos.insertOne(doc);
+    return toApi({ _id: insertedId, ...doc });
+  },
+
+  async update(id, changes) {
+    if (!ObjectId.isValid(id)) return null;
+    const doc = await todos.findOneAndUpdate(
+      { _id: new ObjectId(id) },
+      { $set: changes },
+      { returnDocument: 'after' },
+    );
+    return doc && toApi(doc);
+  },
+};
+```
+
+ObjectIds grow over time, so sorting by `_id` doubles as "newest first" and makes a simple cursor.
+
+## Validate before you query
+
+```js
+import { z } from 'zod';
+
+const updateTodo = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  done: z.boolean().optional(),
+}).strict();
+
+router.patch('/:id', async (req, res) => {
+  const changes = updateTodo.parse(req.body);     // rejects { "done": { "$ne": … } }
+  const todo = await mongoStore.update(req.params.id, changes);
+  if (!todo) throw new HttpError(404, 'Todo not found');
+  res.json(todo);
+});
+```
+
+Because MongoDB filters are objects, a request body like `{ "email": { "$gt": "" } }` can smuggle operators into a query. Validating types (a string must be a string) closes that hole. Libraries like `express-mongo-sanitize` add a second layer by stripping keys that start with `$`.
+
+## Errors
+
+```js
+export function errorHandler(err, req, res, next) {
+  if (err.code === 11000) return res.status(409).json({ error: 'Already exists' });
+  if (err.name === 'ZodError') return res.status(400).json({ error: 'Invalid input', issues: err.issues });
+  // … HttpError and 500 as before
+}
+```
+
+<Warning>Don't connect inside each request handler — you'll open a new pool every time and quickly run out of connections. Connect once, reuse the client, close it on shutdown.</Warning>

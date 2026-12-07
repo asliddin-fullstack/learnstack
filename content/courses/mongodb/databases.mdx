@@ -1,16 +1,95 @@
 ---
-title: Databases
-summary: 'ACID: atomicity, consistency, isolation, durability'
-stub: true
-minutes: 6
-xp: 20
+title: "Databases: SQL vs NoSQL"
+summary: "Not every database is a set of tables. Document databases like MongoDB store JSON-like documents in collections, with no fixed schema and nested data in one place. Learn what ACID promises, how documents differ from rows, and how to choose between Postgres and MongoDB for a project."
+minutes: 12
+xp: 40
+takeaways:
+  - "Relational (SQL) databases store rows in tables with a fixed schema and join them by keys. Document (NoSQL) databases store self-contained documents — nested objects and arrays — in collections."
+  - "ACID — atomicity, consistency, isolation, durability — is the promise that a write is all-or-nothing and survives a crash. Postgres gives it everywhere; MongoDB gives it per document, and across documents with multi-document transactions."
+  - "Pick by data shape: lots of relationships, reports and strict integrity → Postgres. Data read and written as whole nested objects, with varied shapes → MongoDB. Both are fine for most apps; consistency of your choice matters more."
+quiz:
+  - q: "In MongoDB, what plays the role of a table row?"
+    options: ["A collection", "A document (a BSON object with fields, nested objects and arrays)", "A cluster", "An index"]
+    answer: 1
+  - q: "A blog post with its tags and comments is always loaded together and rarely queried separately. How would MongoDB usually store it?"
+    options: ["Four separate collections joined on every read", "One post document with tags and comments embedded as arrays", "In a single string field", "MongoDB can't store comments"]
+    answer: 1
+  - q: "What does the 'A' in ACID guarantee?"
+    options: ["Answers are fast", "Atomicity: all parts of a write happen, or none do", "Data is always available", "Every field has an index"]
+    answer: 1
 cards:
-  - q: What does atomicity mean?
-    a: A transaction happens fully or not at all.
+  - q: "What is BSON?"
+    a: "Binary JSON — MongoDB's storage format. Like JSON, plus extra types such as ObjectId, Date, Decimal128 and binary data."
+  - q: "Embed or reference?"
+    a: "Embed data that belongs to the parent and is read with it (order items in an order). Reference (store an id) when data is shared, large or grows without limit (customers referenced from orders)."
 ---
-<Draft />
 
-## What you'll learn
+You've met relational databases in the SQL course. MongoDB solves the same problem — keep data safe and queryable — with a different shape.
 
-- ACID: atomicity, consistency, isolation, durability
-- SQL vs NoSQL
+<Analogy title="a filing cabinet vs a box of folders">
+
+A relational database is a filing cabinet with printed forms: every customer card has the same boxes, and an order card just says "customer 17". MongoDB is a box of folders: each order folder holds everything about that order — the customer's name, the drinks, the notes — and two folders don't have to contain exactly the same papers.
+
+</Analogy>
+
+## Rows vs documents
+
+The same order, two ways:
+
+```sql
+-- SQL: three tables, joined when you read
+orders(id, customer_id, status, created_at)
+order_items(order_id, drink_id, qty)
+drinks(id, name, price)
+```
+
+```js
+// MongoDB: one document in the orders collection
+{
+  _id: ObjectId("675419a2c1e4f8b2a1d3e901"),
+  customer: { id: ObjectId("67541..."), name: "Aziz" },
+  status: "brewing",
+  items: [
+    { drink: "latte", name: "Latte", qty: 2, price: 3.40 },
+    { drink: "espresso", name: "Espresso", qty: 1, price: 2.20 }
+  ],
+  createdAt: ISODate("2026-12-07T09:14:00Z")
+}
+```
+
+| SQL | MongoDB |
+|---|---|
+| database | database |
+| table | collection |
+| row | document |
+| column | field |
+| primary key | `_id` (ObjectId by default) |
+| JOIN | embedding, or `$lookup` |
+| schema in the database | schema in your code (or optional JSON Schema validation) |
+
+## ACID
+
+- **Atomicity** — all of a write happens, or none of it.
+- **Consistency** — rules and constraints hold before and after.
+- **Isolation** — concurrent operations don't see each other's half-done work.
+- **Durability** — once confirmed, the data survives a crash.
+
+A write to **one document** in MongoDB is always atomic — that's why embedding related data is so common. Changing several documents at once needs a multi-document **transaction** (supported on replica sets, which Atlas gives you by default).
+
+## Other NoSQL families
+
+| Type | Example | Good at |
+|---|---|---|
+| Document | MongoDB, Firestore | app data shaped like JSON |
+| Key-value | Redis | caching, sessions, counters |
+| Wide-column | Cassandra | huge write volumes |
+| Graph | Neo4j | relationships (friends of friends) |
+| Search | Elasticsearch, Meilisearch | full-text search |
+
+## Choosing
+
+- **Postgres** when data is highly related, you need reports and joins, or money and inventory must stay consistent.
+- **MongoDB** when you read and write whole objects, shapes vary (product catalogs, CMS content, event logs), or you want to move fast from JSON.
+- Many teams use both: Postgres for orders and billing, MongoDB or Redis for content, logs or caching.
+
+<Note>"Schemaless" doesn't mean "no schema" — it means the database won't enforce one unless you ask. Your app still expects certain fields. Later in this course you'll add that schema with Mongoose and validation.</Note>

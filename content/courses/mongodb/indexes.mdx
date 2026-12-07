@@ -1,17 +1,103 @@
 ---
 title: Indexes
-summary: createIndex on queried fields
-stub: true
-minutes: 6
-xp: 20
+summary: "Without an index MongoDB reads every document in a collection (COLLSCAN) to answer a query. Create indexes on the fields you filter and sort by, check the plan with explain('executionStats'), and learn compound indexes and the ESR rule, unique, partial, TTL and text indexes."
+minutes: 14
+xp: 50
+takeaways:
+  - "db.orders.createIndex({ customerId: 1, createdAt: -1 }) — then explain('executionStats') should show IXSCAN, with totalDocsExamined close to nReturned."
+  - "Compound index order follows ESR: Equality fields first, then Sort fields, then Range fields. { status: 1, createdAt: -1 } serves 'status = new, newest first'."
+  - "Special indexes: unique (no duplicates), partial (only some documents), TTL (expire documents after a time), text (word search). Every index costs RAM and slows writes a little — index real queries only."
+quiz:
+  - q: "explain() shows COLLSCAN with totalDocsExamined: 500000 and nReturned: 12. What does that mean?"
+    options: ["The query is optimal", "MongoDB scanned the whole collection to find 12 documents — an index is missing", "The collection is corrupted", "12 indexes were used"]
+    answer: 1
+  - q: "The query is find({ status: 'new' }).sort({ createdAt: -1 }). Which index fits best?"
+    options: ["{ createdAt: -1, status: 1 }", "{ status: 1, createdAt: -1 }", "{ _id: 1 }", "Two separate single-field indexes are always better"]
+    answer: 1
+  - q: "How do you make login codes disappear 10 minutes after they're created?"
+    options: ["A cron job that scans every minute", "A TTL index: createIndex({ createdAt: 1 }, { expireAfterSeconds: 600 })", "A unique index", "A text index"]
+    answer: 1
 cards:
-  - q: Why add an index?
-    a: Queries avoid scanning every document.
+  - q: "What is a covered query?"
+    a: "One answered entirely from the index (filter and returned fields are all in it), so MongoDB never reads the documents — shown as totalDocsExamined: 0."
+  - q: "What is the ESR rule?"
+    a: "Order compound index fields as Equality, then Sort, then Range for the query they serve."
 ---
-<Draft />
 
-## What you'll learn
+The same query can take 2 ms or 2 seconds. The difference is almost always an index.
 
-- createIndex on queried fields
-- explain() to check the plan
-- --
+<Analogy title="a phone book">
+
+A phone book sorted by surname finds "Karimov" in seconds. Asking it for everyone living on Navoi Street means reading every page — it isn't sorted that way. An index is an extra sorted list of one field (or a few) with page numbers pointing to the full documents.
+
+</Analogy>
+
+## Create and inspect
+
+```js
+db.orders.createIndex({ customerId: 1 })
+db.orders.createIndex({ status: 1, createdAt: -1 })
+db.customers.createIndex({ email: 1 }, { unique: true })
+
+db.orders.getIndexes()
+```
+
+`_id` is always indexed. `1` and `-1` mean ascending and descending — that matters for compound indexes with sorts in different directions.
+
+## Reading explain()
+
+```js
+db.orders.find({ status: "new" }).sort({ createdAt: -1 }).explain("executionStats")
+```
+
+Look at:
+
+| Field | Good sign |
+|---|---|
+| `winningPlan.stage` | `IXSCAN` (not `COLLSCAN`), no in-memory `SORT` |
+| `totalDocsExamined` | close to `nReturned` |
+| `totalKeysExamined` | close to `nReturned` |
+| `executionTimeMillis` | small and stable |
+
+## Compound indexes and ESR
+
+One compound index usually beats several single ones. Order fields by:
+
+1. **E**quality — fields matched exactly (`status: "new"`, `customerId: …`)
+2. **S**ort — fields you sort by (`createdAt: -1`)
+3. **R**ange — `$gt`, `$lt`, `$in` with many values (`total: { $gte: 10 }`)
+
+```js
+// query: this customer's orders over $10, newest first
+db.orders.find({ customerId: id, total: { $gte: 10 } }).sort({ createdAt: -1 })
+db.orders.createIndex({ customerId: 1, createdAt: -1, total: 1 })   // E, S, R
+```
+
+An index on `{ a: 1, b: 1, c: 1 }` also serves queries on `a` and on `a, b` (its prefixes), but not on `b` alone.
+
+## Special indexes
+
+```js
+// only index open orders — smaller and faster
+db.orders.createIndex({ createdAt: -1 }, { partialFilterExpression: { status: { $ne: "done" } } })
+
+// expire documents automatically
+db.loginCodes.createIndex({ createdAt: 1 }, { expireAfterSeconds: 600 })
+
+// word search on names and descriptions
+db.drinks.createIndex({ name: "text", description: "text" })
+db.drinks.find({ $text: { $search: "oat vanilla" } })
+
+// unique per pair
+db.reviews.createIndex({ drinkId: 1, userId: 1 }, { unique: true })
+```
+
+In Mongoose, declare them in the schema: `orderSchema.index({ status: 1, createdAt: -1 })`, or `email: { type: String, unique: true }`.
+
+## The cost
+
+- Every insert and update also updates each index — dozens of indexes slow writes.
+- Indexes live in RAM for speed; too many push data out of memory.
+- Remove indexes nothing uses: `db.orders.aggregate([{ $indexStats: {} }])` shows how often each one is hit.
+
+<Note>Atlas's Performance Advisor watches real slow queries and suggests the exact index to create. Check it after launch — a single missing index is the most common reason an app "suddenly got slow" as data grows.</Note>
