@@ -1,0 +1,163 @@
+---
+title: "Документация API"
+summary: "API без документации — головоломка. Опишите каждый эндпоинт в документе OpenAPI — пути, параметры, тела запросов, ответы, авторизацию и примеры, — затем отдавайте интерактивную документацию через Swagger UI или Scalar, генерируйте из неё типы клиента и держите её честной, генерируя из своих zod-схем и проверяя в CI."
+takeaways:
+  - "OpenAPI (раньше — Swagger) — это YAML/JSON-описание HTTP API: пути, методы, параметры, схемы, безопасность и примеры. Инструменты превращают его в документацию, моки, клиентов и тесты."
+  - "Каждому эндпоинту нужны: краткое описание, схема запроса, каждый код ответа со схемой, требования к авторизации и хотя бы один реалистичный пример. Ошибкам тоже нужны примеры."
+  - "Избегайте расхождений: генерируйте спецификацию из кода (zod-to-openapi, декораторы NestJS, FastAPI) или проверяйте запросы по спецификации и линтуйте её в CI. Типизированных клиентов генерируйте через openapi-typescript."
+quiz:
+  - q: "Как связаны Swagger и OpenAPI?"
+    options: ["Они конкуренты", "OpenAPI — спецификация (раньше называвшаяся Swagger); Swagger UI и Swagger Editor — инструменты для неё", "Swagger — для GraphQL", "OpenAPI — язык программирования"]
+  - q: "В документации POST /orders возвращает 200, а код возвращает 201. Как не допустить такого снова?"
+    options: ["Писать документацию внимательнее", "Генерировать спецификацию из тех же схем, что использует код, и проверять ответы по ней в CI", "Удалить документацию", "Возвращать 200"]
+  - q: "Зачем примеры для каждого эндпоинта?"
+    options: ["Их требует HTTP", "Разработчики первым делом копируют примеры — они показывают реальные значения, форматы и крайние случаи быстрее схемы", "Чтобы файл был больше", "Без них Swagger UI не загрузится"]
+cards:
+  - q: "Где в OpenAPI описываются переиспользуемые схемы?"
+    a: "В components/schemas, а ссылаются на них через $ref: '#/components/schemas/Order'."
+  - q: "Что делает openapi-typescript?"
+    a: "Генерирует типы TypeScript из файла OpenAPI, так что fetch-вызовы фронтенда типизированы по настоящему API."
+---
+
+Лучший API — тот, которым правильно пользуются с первой попытки. Для этого нужна документация — полная, интерактивная и правдивая.
+
+<Analogy title="меню ресторана">
+
+Кухня может готовить блестяще, но если меню нет, оно устарело или там просто написано «суп», гости заказывают не то или уходят. OpenAPI — меню в стандартном формате: каждое блюдо (эндпоинт), его ингредиенты (параметры), что приносят на тарелке (ответы), аллергены (авторизация) и фото (примеры). Типографии (инструменты) печатают из одного источника и меню на стене, и меню в приложении, и блокнот официанта.
+
+</Analogy>
+
+## Документ OpenAPI
+
+```yaml
+openapi: 3.1.0
+info:
+  title: Cafe API
+  version: 1.0.0
+servers:
+  - url: https://api.cafe.example/v1
+  - url: http://localhost:3000/v1
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: access }
+  schemas:
+    Item:
+      type: object
+      required: [drinkId, qty]
+      properties:
+        drinkId: { type: string, example: latte }
+        qty: { type: integer, minimum: 1, maximum: 20, example: 2 }
+    Order:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [new, brewing, ready, done] }
+        items: { type: array, items: { $ref: '#/components/schemas/Item' } }
+        total: { type: number, example: 6.8 }
+        createdAt: { type: string, format: date-time }
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string, example: validation_failed }
+            message: { type: string }
+            details: { type: array, items: { type: object } }
+paths:
+  /orders:
+    post:
+      summary: Place an order
+      tags: [Orders]
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Item' } }
+            example: { items: [{ drinkId: latte, qty: 2 }] }
+      responses:
+        '201':
+          description: Created
+          headers:
+            Location: { schema: { type: string }, example: /v1/orders/3f1c… }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '400':
+          description: Invalid input
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { code: validation_failed, message: Invalid input, details: [{ path: body.items, message: Array must contain at least 1 element(s) }] } }
+        '401': { description: Not logged in }
+```
+
+## Интерактивная документация
+
+```bash
+npm install swagger-ui-express yaml
+```
+
+```js
+import swaggerUi from 'swagger-ui-express';
+import { parse } from 'yaml';
+import { readFileSync } from 'node:fs';
+
+const spec = parse(readFileSync('openapi.yaml', 'utf8'));
+app.get('/openapi.json', (req, res) => res.json(spec));
+app.use('/docs', swaggerUi.serve, swaggerUi.setup(spec));
+```
+
+Откройте `/docs` и через **Try it out** отправляйте настоящие запросы. Scalar и Redoc — популярные и более красивые альтернативы, читающие тот же файл.
+
+## Один источник правды
+
+Написанный вручную YAML расходится с кодом. Генерируйте его из схем, которыми вы уже валидируете:
+
+```js
+import { z } from 'zod';
+import { extendZodWithOpenApi, OpenAPIRegistry, OpenApiGeneratorV31 } from '@asteasolutions/zod-to-openapi';
+
+extendZodWithOpenApi(z);
+const registry = new OpenAPIRegistry();
+
+const Item = registry.register('Item', z.object({
+  drinkId: z.string().openapi({ example: 'latte' }),
+  qty: z.number().int().min(1).max(20).openapi({ example: 2 }),
+}));
+
+registry.registerPath({
+  method: 'post',
+  path: '/orders',
+  summary: 'Place an order',
+  request: { body: { content: { 'application/json': { schema: z.object({ items: z.array(Item).min(1) }) } } } },
+  responses: { 201: { description: 'Created' }, 400: { description: 'Invalid input' } },
+});
+
+export const spec = new OpenApiGeneratorV31(registry.definitions).generateDocument({
+  openapi: '3.1.0',
+  info: { title: 'Cafe API', version: '1.0.0' },
+});
+```
+
+NestJS (`@nestjs/swagger`) и FastAPI генерируют OpenAPI из кода автоматически — вы увидите оба дальше по маршруту.
+
+## Как использовать спецификацию
+
+- **Типизированные клиенты**: `npx openapi-typescript openapi.yaml -o src/api-types.ts`, затем `openapi-fetch` для полностью типизированных вызовов.
+- **Мок-серверы**: Prism (`prism mock openapi.yaml`) позволяет фронтенду начать работу до готовности бэкенда.
+- **Линтинг**: Spectral или Redocly CLI в CI ловят пропущенные описания, примеры и разнобой в именах.
+- **Контрактные тесты**: проверяйте настоящие ответы по спецификации в наборе Supertest.
+
+## Что хорошая документация добавляет к спецификации
+
+- Страница **начала работы**: базовый URL, как авторизоваться, первый запрос через curl.
+- **Ошибки**: форма ошибки и список значений `code`.
+- **Пагинация, лимиты, версии** и **журнал изменений**.
+
+<Note>Относитесь к спецификации как к коду: проверяйте изменения в pull request, версионируйте вместе с API и объявляйте о несовместимых изменениях до того, как они выйдут.</Note>

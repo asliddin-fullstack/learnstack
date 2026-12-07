@@ -1,0 +1,181 @@
+---
+title: "Модульные и интеграционные тесты"
+summary: "Тесты позволяют менять код без страха. Пишите быстрые модульные тесты для чистой логики на Vitest (или Jest), интеграционные тесты, которые бьют в маршруты Express через Supertest с настоящей тестовой базой, и держите пирамиду тестов в форме: много модульных, меньше интеграционных, несколько сквозных."
+takeaways:
+  - "Модульные тесты проверяют одну функцию изолированно, работают за миллисекунды и не требуют сети или базы. Интеграционные тесты запускают несколько частей вместе — маршрут + валидация + база — через HTTP с Supertest."
+  - "Экспортируйте приложение Express без вызова listen(), чтобы тесты могли делать request(app).post('/v1/orders').send({...}).expect(201). Используйте отдельную тестовую базу и сбрасывайте её между тестами."
+  - "Тестируйте поведение, а не реализацию: входы и выходы, коды статуса и тела ответов. Мокайте только то, чем не владеете или что не можете запустить (платёжные провайдеры, почта), и гоняйте набор в CI на каждый push."
+quiz:
+  - q: "Что из этого модульный тест?"
+    options: ["Прокликать оформление заказа в настоящем браузере", "Вызвать calculateTotal(items) и проверить, что вернулось 7.2", "Отправить POST /v1/orders на работающий сервер с базой", "Нагрузочный тест на 1000 пользователей"]
+  - q: "Зачем экспортировать app отдельно от app.listen()?"
+    options: ["Так быстрее", "Supertest вызывает приложение внутри процесса без открытия порта, и тесты не дерутся за порт 3000", "Этого требует Express", "Чтобы скрыть порт"]
+  - q: "Тесты проходят по одному, но падают вместе. Самая вероятная причина?"
+    options: ["Медленный процессор", "Общее состояние — данные, оставленные в базе или в переменной модуля предыдущим тестом", "Vitest сломан", "Слишком много проверок"]
+cards:
+  - q: "Что такое пирамида тестов?"
+    a: "Внизу много быстрых модульных тестов, в середине меньше интеграционных, наверху несколько медленных сквозных."
+  - q: "Что заменяет мок?"
+    a: "Настоящую зависимость (HTTP-клиент, отправку почты, часы) подделкой под вашим контролем, чтобы тест был быстрым, детерминированным и не ходил во внешний мир."
+---
+
+Без тестов каждое изменение — лотерея: не сломало ли исправление скидки оформление заказа? С тестами вы узнаёте это за секунды.
+
+<Analogy title="проверка автомобиля">
+
+Модульный тест — проверка каждой детали на стенде: держат ли колодки, горит ли лампа. Интеграционный — собрать машину в гараже и нажать на тормоз: останавливается ли она. Сквозной — тест-драйв по настоящей дороге. Стендовые проверки вы делаете постоянно, гаражные — часто, а тест-драйв — перед тем как отдать ключи.
+
+</Analogy>
+
+## Пирамида
+
+```
+        ▲  E2E (Playwright)          few, slow, most realistic
+       ▲▲▲ Integration (Supertest)   some: routes + db
+     ▲▲▲▲▲▲ Unit (Vitest)           many, milliseconds
+```
+
+## Настройка
+
+```bash
+npm install -D vitest supertest
+```
+
+```json
+// package.json
+{ "scripts": { "test": "vitest run", "test:watch": "vitest" } }
+```
+
+## Модульные тесты
+
+```js
+// src/lib/pricing.js
+export function orderTotal(items, { discountPercent = 0 } = {}) {
+  const cents = items.reduce((sum, i) => sum + i.qty * Math.round(i.price * 100), 0);
+  return Math.round(cents * (1 - discountPercent / 100)) / 100;
+}
+```
+
+```js
+// src/lib/pricing.test.js
+import { describe, it, expect } from 'vitest';
+import { orderTotal } from './pricing.js';
+
+describe('orderTotal', () => {
+  it('adds up qty × price', () => {
+    expect(orderTotal([{ qty: 2, price: 3.4 }, { qty: 1, price: 0.4 }])).toBe(7.2);
+  });
+
+  it('applies a percentage discount', () => {
+    expect(orderTotal([{ qty: 1, price: 10 }], { discountPercent: 15 })).toBe(8.5);
+  });
+
+  it('is zero for an empty order', () => {
+    expect(orderTotal([])).toBe(0);
+  });
+});
+```
+
+Каждый тест: **подготовить** входные данные, **выполнить** (вызвать функцию), **проверить** результат. Называйте тесты по поведению, чтобы падение читалось как баг-репорт.
+
+## Интеграционные тесты с Supertest
+
+Отделите приложение от сервера:
+
+```js
+// src/app.js
+export const app = express();
+// … middleware and routes …
+
+// src/server.js
+import { app } from './app.js';
+app.listen(process.env.PORT ?? 3000);
+```
+
+```js
+// test/orders.test.js
+import { describe, it, expect, beforeEach } from 'vitest';
+import request from 'supertest';
+import { app } from '../src/app.js';
+import { resetDb, createUser, loginCookie } from './helpers.js';
+
+describe('POST /v1/orders', () => {
+  let cookie;
+
+  beforeEach(async () => {
+    await resetDb();                               // clean test database for every test
+    const user = await createUser({ email: 'aziz@example.com' });
+    cookie = await loginCookie(user);
+  });
+
+  it('creates an order', async () => {
+    const res = await request(app)
+      .post('/v1/orders')
+      .set('Cookie', cookie)
+      .send({ items: [{ drinkId: 'latte', qty: 2 }] })
+      .expect(201);
+
+    expect(res.body).toMatchObject({ status: 'new', total: 6.8 });
+    expect(res.headers.location).toBe(`/v1/orders/${res.body.id}`);
+  });
+
+  it('rejects an empty order', async () => {
+    const res = await request(app).post('/v1/orders').set('Cookie', cookie).send({ items: [] }).expect(400);
+    expect(res.body.error.code).toBe('validation_failed');
+  });
+
+  it('requires login', async () => {
+    await request(app).post('/v1/orders').send({ items: [{ drinkId: 'latte', qty: 1 }] }).expect(401);
+  });
+
+  it("doesn't show other users' orders", async () => {
+    const other = await createUser({ email: 'malika@example.com' });
+    const order = await placeOrderFor(other);
+    await request(app).get(`/v1/orders/${order.id}`).set('Cookie', cookie).expect(404);
+  });
+});
+```
+
+## Тестовая база
+
+- Направьте `DATABASE_URL` / `MONGODB_URI` на **отдельную** тестовую базу через `.env.test` — никогда на настоящую.
+- Сбрасывайте между тестами: очищайте таблицы или коллекции в `beforeEach`.
+- Локально запускайте её в Docker; в CI — сервис-контейнер или `mongodb-memory-server`.
+
+## Моки — только на границах
+
+```js
+import { vi } from 'vitest';
+import * as email from '../src/services/email.js';
+
+vi.spyOn(email, 'sendReceipt').mockResolvedValue({ id: 'test' });
+// … place an order …
+expect(email.sendReceipt).toHaveBeenCalledWith(expect.objectContaining({ to: 'aziz@example.com' }));
+```
+
+Мокайте платёжных провайдеров, почту, часы (`vi.useFakeTimers()`) и сторонние API. Не мокайте собственные запросы к базе в интеграционных тестах — это именно то, что вы хотите проверить.
+
+## В CI
+
+```yaml
+# .github/workflows/test.yml
+name: test
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: test }
+        ports: ["5432:5432"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm test
+        env: { DATABASE_URL: postgres://postgres:test@localhost:5432/postgres }
+```
+
+<Note>Покрытие (`vitest run --coverage`) показывает, какие строки выполнились, а не правильны ли они. Стремитесь тестировать то, поломка чего будет болезненной, — деньги, права, валидацию, — а не цифру покрытия.</Note>

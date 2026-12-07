@@ -1,0 +1,165 @@
+---
+title: "GraphQL"
+summary: "GraphQL открывает один эндпоинт и типизированную схему; клиенты отправляют запросы (query) ровно с нужными полями и мутации для изменения данных. Резолверы получают каждое поле. Разберитесь в типах схемы, запросах, мутациях, резолверах на Apollo Server, проблеме N+1 и DataLoader — и в том, когда GraphQL лучше REST, а когда нет."
+takeaways:
+  - "Схема (SDL) описывает типы (type Order { id: ID!, items: [Item!]! }), Query для чтения и Mutation для записи. ! означает non-null. Схема — это и контракт, и документация."
+  - "Клиенты выбирают поля: query { order(id: \"42\") { status customer { name } } } — ни лишних, ни недостающих данных. Резолверы — функции на каждое поле, возвращающие данные."
+  - "Вложенные резолверы могут вызывать N+1 запросов (по одному на заказ, чтобы загрузить клиента). DataLoader объединяет их в один запрос на HTTP-запрос. Добавьте лимиты глубины и сложности, чтобы один запрос не мог перегрузить сервер."
+quiz:
+  - q: "Сколько HTTP-эндпоинтов обычно у GraphQL API?"
+    options: ["По одному на тип", "Обычно один (POST /graphql)", "По одному на поле", "Четыре, как CRUD"]
+  - q: "Запрос загружает 50 заказов, и резолвер клиента каждого заказа делает свой запрос к базе. Как это называется?"
+    options: ["Избыточная выборка", "Проблема N+1 — решается пакетной загрузкой через DataLoader", "Мутация", "Склейка схем"]
+  - q: "Когда простой REST обычно проще?"
+    options: ["Никогда", "Для простого CRUD, публичных API, которым выгодно HTTP-кеширование, и загрузки файлов", "Для мобильных приложений с множеством экранов", "Когда клиентам нужны разные формы данных"]
+cards:
+  - q: "Query или mutation?"
+    a: "Query читает данные и может выполнять поля параллельно; mutation меняет данные и выполняет поля верхнего уровня по порядку."
+  - q: "Что получает резолвер?"
+    a: "(parent, args, context, info): родительский объект, аргументы поля, контекст запроса (пользователь, загрузчики, база) и метаданные запроса."
+---
+
+REST даёт каждому ресурсу свой URL и фиксированную форму ответа. GraphQL даёт клиентам одну дверь и меню, из которого можно заказывать.
+
+<Analogy title="à la carte против комплексного обеда">
+
+REST-эндпоинт — комплексный обед: `GET /orders/42` приносит закуску, основное и десерт, хотели вы их или нет, а если нужен ещё и клиент — заказывайте второй комплекс. GraphQL — à la carte: «заказ 42 — только статус и имя клиента». Один поход — ровно то, что попросили. Кухня (резолверы) готовит каждое названное блюдо.
+
+</Analogy>
+
+## Схема
+
+```graphql
+type Drink {
+  id: ID!
+  name: String!
+  price: Float!
+}
+
+type Customer {
+  id: ID!
+  name: String!
+  orders(limit: Int = 10): [Order!]!
+}
+
+type Item {
+  drink: Drink!
+  qty: Int!
+}
+
+enum OrderStatus { NEW BREWING READY DONE }
+
+type Order {
+  id: ID!
+  status: OrderStatus!
+  customer: Customer!
+  items: [Item!]!
+  total: Float!
+}
+
+type Query {
+  drinks: [Drink!]!
+  order(id: ID!): Order
+}
+
+input ItemInput { drinkId: ID!, qty: Int! }
+
+type Mutation {
+  placeOrder(items: [ItemInput!]!): Order!
+  updateOrderStatus(id: ID!, status: OrderStatus!): Order!
+}
+```
+
+## Запросы и мутации
+
+```graphql
+query OrderScreen($id: ID!) {
+  order(id: $id) {
+    status
+    total
+    customer { name }
+    items { qty drink { name } }
+  }
+}
+
+mutation {
+  placeOrder(items: [{ drinkId: "latte", qty: 2 }]) { id status total }
+}
+```
+
+Всё отправляется как `POST /graphql` с `{ "query": "...", "variables": { "id": "42" } }`.
+
+## Резолверы на Apollo Server
+
+```bash
+npm install @apollo/server graphql dataloader
+```
+
+```js
+import { ApolloServer } from '@apollo/server';
+import { startStandaloneServer } from '@apollo/server/standalone';
+import DataLoader from 'dataloader';
+
+const resolvers = {
+  Query: {
+    drinks: (_, __, { db }) => db.drinks.findAll(),
+    order: (_, { id }, { db, user }) => db.orders.findForUser(id, user.id),
+  },
+  Mutation: {
+    placeOrder: (_, { items }, { db, user }) => {
+      if (!user) throw new Error('Not logged in');
+      return db.orders.create(user.id, items);
+    },
+  },
+  Order: {
+    customer: (order, _, { loaders }) => loaders.customer.load(order.customerId),
+    total: (order) => order.items.reduce((s, i) => s + i.qty * i.price, 0),
+  },
+  Item: {
+    drink: (item, _, { loaders }) => loaders.drink.load(item.drinkId),
+  },
+};
+
+const server = new ApolloServer({ typeDefs, resolvers });
+await startStandaloneServer(server, {
+  context: async ({ req }) => ({
+    db,
+    user: await userFromRequest(req),
+    loaders: {
+      customer: new DataLoader((ids) => db.customers.findByIds(ids)),   // one query for all ids
+      drink: new DataLoader((ids) => db.drinks.findByIds(ids)),
+    },
+  }),
+});
+```
+
+## Проблема N+1
+
+Без DataLoader `orders { customer { name } }` для 50 заказов выполняет 1 запрос за заказами + 50 за клиентами. DataLoader собирает все вызовы `.load(id)` за один тик и вызывает вашу пакетную функцию один раз со всеми id. Создавайте загрузчики **на каждый запрос** (в `context`), чтобы кеш никогда не протекал между пользователями.
+
+Пакетная функция должна возвращать результаты в том же порядке, что и id:
+
+```js
+async function findByIds(ids) {
+  const rows = await Customer.find({ _id: { $in: ids } }).lean();
+  const byId = new Map(rows.map((r) => [String(r._id), r]));
+  return ids.map((id) => byId.get(String(id)) ?? null);
+}
+```
+
+## Защита GraphQL-сервера
+
+- Авторизация живёт в резолверах (или общем сервисном слое) — те же проверки владения, что и в REST.
+- Ограничивайте глубину и сложность запросов (`graphql-depth-limit`, плагины Apollo), чтобы `customer { orders { customer { orders … } } }` не мог взорваться.
+- Отключайте интроспекцию в продакшене, если API приватный, и логируйте медленные операции.
+
+## GraphQL или REST?
+
+| Берите GraphQL, когда | Берите REST, когда |
+|---|---|
+| многим экранам нужны разные формы одних данных | ресурсы — простой CRUD |
+| мобильным клиентам нужно меньше запросов | хочется бесплатного HTTP-кеширования и CDN |
+| несколько команд делят один типизированный контракт | это публичный API для многих неизвестных клиентов |
+| иначе пришлось бы строить много BFF-эндпоинтов | вы загружаете и стримите файлы |
+
+<Note>На клиенте кешированием занимаются Apollo Client, urql или TanStack Query с `graphql-request`. С кодогенерацией (`graphql-codegen`) типы TypeScript берутся прямо из схемы.</Note>

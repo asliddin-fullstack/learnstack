@@ -1,0 +1,115 @@
+---
+title: "API-клиенты: Postman и компания"
+summary: "API-клиент позволяет отправить любой HTTP-запрос — метод, URL, заголовки, тело — и изучить ответ без написания фронтенда. Используйте Postman, Insomnia, Bruno, REST Client для VS Code или curl, чтобы исследовать и отлаживать API, группируйте запросы в коллекции, переключайтесь между локальным сервером и продакшеном через окружения и переменные и добавляйте простые тестовые скрипты."
+takeaways:
+  - "Запрос — это метод + URL + заголовки + тело. Для JSON ставьте Content-Type: application/json, для авторизации — Authorization: Bearer <token> или cookie."
+  - "Коллекции группируют запросы по функциям; окружения хранят переменные вроде {{baseUrl}} и {{token}}, так что один и тот же запрос идёт на localhost или в продакшен."
+  - "Скрипты могут сохранять значения из ответа (токен после входа) и проверять результат (статус 201). Файловые клиенты (Bruno, .http-файлы) держат запросы в Git рядом с кодом — без секретов."
+quiz:
+  - q: "POST возвращает 400 «body is undefined», хотя вы набрали JSON. Вероятное решение?"
+    options: ["Использовать GET", "Поставить заголовок Content-Type: application/json (в Postman — «raw → JSON»)", "Перезагрузить компьютер", "Добавить слэш в конце"]
+  - q: "Что делает {{baseUrl}}/v1/orders в коллекции?"
+    options: ["Ничего", "Подставляет вместо {{baseUrl}} значение из активного окружения, например http://localhost:3000 или продакшен-URL", "Вызывает все окружения сразу", "Это синтаксическая ошибка"]
+  - q: "Где хранить настоящие API-ключи для окружений?"
+    options: ["Закоммиченными в файле коллекции", "В локальных/секретных значениях окружения, которые не экспортируются и не коммитятся", "В URL запроса", "В README"]
+cards:
+  - q: "Назовите три API-клиента."
+    a: "Postman, Insomnia, Bruno (файловый, дружит с Git), Hoppscotch (веб), REST Client для VS Code / HTTP-клиент JetBrains (.http-файлы), а в терминале — curl и HTTPie."
+  - q: "Как поделиться запросом с разработчиком, который работает в терминале?"
+    a: "Большинство клиентов умеют экспортировать запрос как команду curl (Postman: Code → cURL)."
+---
+
+Пока фронтенда нет — и каждый раз, когда что-то ломается, — нужно говорить с API напрямую.
+
+<Analogy title="универсальный пульт">
+
+Фронтенд приложения — пульт с несколькими фиксированными кнопками. API-клиент — универсальный пульт, где можно нажать любую комбинацию: любой канал, любую громкость, любую настройку. Идеально, чтобы понять, что телевизор на самом деле умеет, прежде чем проектировать простой пульт.
+
+</Analogy>
+
+## Устройство запроса
+
+```
+POST http://localhost:3000/v1/orders
+Content-Type: application/json
+Authorization: Bearer eyJhbGciOi…
+
+{ "items": [{ "drinkId": "latte", "qty": 2 }] }
+```
+
+У ответа есть статус, заголовки и тело. Проверяйте всё три — `Set-Cookie`, `Location` и `Retry-After` живут в заголовках.
+
+## Сначала curl
+
+```bash
+curl -i http://localhost:3000/v1/drinks
+
+curl -i -X POST http://localhost:3000/v1/orders \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"items":[{"drinkId":"latte","qty":2}]}'
+
+# cookies: save on login, send afterwards
+curl -c cookies.txt -X POST localhost:3000/login -H "Content-Type: application/json" \
+  -d '{"email":"aziz@example.com","password":"qwerty123"}'
+curl -b cookies.txt localhost:3000/v1/orders
+```
+
+`-i` показывает заголовки, `-X` — метод, `-H` — заголовок, `-d` — тело. HTTPie (`http POST :3000/v1/orders items:='[...]'`) — более дружелюбная альтернатива.
+
+## Postman (или Insomnia, Bruno)
+
+1. **New request** → выберите метод, вставьте URL.
+2. **Body → raw → JSON** → вставьте JSON (это само выставит `Content-Type`).
+3. Вкладка **Authorization** → Bearer Token, или пусть cookie идут автоматически.
+4. **Save** в **коллекцию** — например, `Cafe API` с папками `Auth`, `Drinks`, `Orders`.
+
+## Окружения и переменные
+
+| Переменная | Локально | Продакшен |
+|---|---|---|
+| `baseUrl` | `http://localhost:3000` | `https://api.cafe.example` |
+| `token` | (задаётся скриптом входа) | (задаётся скриптом входа) |
+
+Запросы используют `{{baseUrl}}/v1/orders` и `Bearer {{token}}`. Переключите окружение в правом верхнем углу — те же запросы, другой сервер.
+
+Помечайте секреты как **secret**/«только текущее значение», чтобы они не синхронизировались и не экспортировались.
+
+## Скрипты и тесты
+
+После запроса входа (Postman **Scripts → Post-response**):
+
+```js
+const data = pm.response.json();
+pm.environment.set('token', data.token);
+
+pm.test('logged in', () => {
+  pm.response.to.have.status(200);
+  pm.expect(data.token).to.be.a('string');
+});
+```
+
+Запускайте всю коллекцию через **Runner** (или `newman` / `postman collection run` в CI) как быстрый смоук-тест после каждого деплоя.
+
+## Запросы в репозитории
+
+Файловые клиенты хранят запросы рядом с кодом и проверяются в pull request:
+
+```http
+### api.http (VS Code REST Client / JetBrains)
+@baseUrl = http://localhost:3000
+
+### List drinks
+GET {{baseUrl}}/v1/drinks
+
+### Place an order
+POST {{baseUrl}}/v1/orders
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{ "items": [{ "drinkId": "latte", "qty": 2 }] }
+```
+
+Bruno хранит каждый запрос маленьким `.bru`-файлом в папке, которую вы коммитите.
+
+<Warning>Экспортированные коллекции и окружения часто содержат токены и API-ключи. Проверяйте их перед тем, как поделиться или закоммитить, и меняйте любой утёкший ключ — то же правило, что и для `.env`.</Warning>
