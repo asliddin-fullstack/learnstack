@@ -1,17 +1,166 @@
 ---
-title: Refresh tokens & sessions
-summary: Short access token + long refresh token
-stub: true
-minutes: 6
-xp: 20
+title: "Refresh tokens & sessions"
+summary: "A JWT can't be taken back before it expires. The standard fix: a short-lived access token (minutes) plus a long-lived refresh token that is stored, rotated on every use and revocable. Or skip JWTs and use classic server sessions with express-session and a shared store. Learn both, and how to log a user out everywhere."
+minutes: 16
+xp: 50
+takeaways:
+  - "Access token: JWT, ~15 minutes, checked without a database. Refresh token: random string, days to weeks, stored hashed in the database, sent only to /auth/refresh, exchanged for a new pair."
+  - "Rotate refresh tokens on every use and remember the old ones. If an already-used token shows up again, someone copied it — revoke the whole family and force a new login."
+  - "Server sessions (express-session + a Redis or Mongo store) are simpler for a single web app: one cookie, instant logout, 'log out of all devices' by deleting sessions."
+quiz:
+  - q: "Why keep access tokens short-lived?"
+    options: ["They're smaller", "A stolen access token is only useful for minutes, and you don't need a database lookup to check it", "Browsers delete them", "JWT requires it"]
+    answer: 1
+  - q: "A refresh token that was already exchanged is presented again. What's the safest reaction?"
+    options: ["Accept it", "Treat it as theft: revoke every token in that family and make the user log in again", "Ignore the request", "Extend its life"]
+    answer: 1
+  - q: "How do you implement 'log out of all devices' with server sessions?"
+    options: ["Change JWT_SECRET", "Delete all session records belonging to that user from the session store", "Clear the browser cache", "It's impossible"]
+    answer: 1
 cards:
-  - q: Why short-lived access tokens?
-    a: A stolen token stops working soon.
+  - q: "Why store refresh tokens hashed?"
+    a: "If the database leaks, the attacker gets hashes that can't be used as tokens — the same idea as hashing passwords (a fast SHA-256 is fine here because the tokens are long and random)."
+  - q: "What cookie path suits a refresh token?"
+    a: "path: '/auth/refresh' — the browser then only sends it to that one endpoint, not with every request."
 ---
-<Draft />
 
-## What you'll learn
+The previous lessons used one JWT valid for three days. If it leaks, it works for three days, and "log out" can't stop it. Here are the two grown-up options.
 
-- Short access token + long refresh token
-- server sessions as an alternative
-- --
+<Analogy title="a day pass and a membership card">
+
+The access token is a paper day pass: the guard just checks the stamp, but it's only good until this afternoon. The refresh token is your membership card, kept in the office: when your pass runs out you show the card at the desk and get a new pass — and the desk can cancel your card at any moment. A server session skips the passes entirely: the desk checks your card every time you walk in.
+
+</Analogy>
+
+## Option A: access + refresh tokens
+
+```
+POST /login           → Set-Cookie: access=JWT(15 min); Path=/
+                        Set-Cookie: refresh=random(30 days); Path=/auth/refresh
+GET  /api/orders      → access valid? ✓
+GET  /api/orders      → 401 (access expired)
+POST /auth/refresh    → new access + new refresh, old refresh marked used
+GET  /api/orders      → ✓
+```
+
+### Storing refresh tokens
+
+```js
+// models/RefreshToken.js
+const refreshSchema = new mongoose.Schema({
+  user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', index: true, required: true },
+  tokenHash: { type: String, unique: true, required: true },
+  family: { type: String, required: true, index: true },   // one family per login
+  usedAt: Date,
+  revokedAt: Date,
+  expiresAt: { type: Date, required: true },
+});
+refreshSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });   // TTL: Mongo cleans up
+export const RefreshToken = mongoose.model('RefreshToken', refreshSchema);
+```
+
+### Issuing a pair
+
+```js
+import crypto from 'node:crypto';
+
+const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+
+async function issueTokens(res, userId, family = crypto.randomUUID()) {
+  const access = jwt.sign({ id: userId }, process.env.JWT_SECRET, { expiresIn: '15m' });
+  const refresh = crypto.randomBytes(48).toString('base64url');
+
+  await RefreshToken.create({
+    user: userId,
+    tokenHash: sha256(refresh),
+    family,
+    expiresAt: new Date(Date.now() + 30 * 24 * 3600 * 1000),
+  });
+
+  const base = { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' };
+  res.cookie('access', access, { ...base, maxAge: 15 * 60 * 1000 });
+  res.cookie('refresh', refresh, { ...base, path: '/auth/refresh', maxAge: 30 * 24 * 3600 * 1000 });
+}
+```
+
+### Refreshing with rotation and reuse detection
+
+```js
+router.post('/auth/refresh', async (req, res) => {
+  const raw = req.cookies.refresh;
+  const stored = raw && (await RefreshToken.findOne({ tokenHash: sha256(raw) }));
+
+  if (!stored || stored.revokedAt || stored.expiresAt < new Date()) {
+    return res.status(401).json({ error: 'Please log in again' });
+  }
+
+  if (stored.usedAt) {
+    // the same token twice → it was copied; kill the whole login
+    await RefreshToken.updateMany({ family: stored.family }, { revokedAt: new Date() });
+    return res.status(401).json({ error: 'Please log in again' });
+  }
+
+  stored.usedAt = new Date();
+  await stored.save();
+  await issueTokens(res, stored.user, stored.family);
+  res.json({ ok: true });
+});
+```
+
+On the client, a small wrapper retries once after refreshing:
+
+```js
+async function api(url, options = {}) {
+  let res = await fetch(url, { credentials: 'include', ...options });
+  if (res.status === 401 && (await fetch('/auth/refresh', { method: 'POST', credentials: 'include' })).ok) {
+    res = await fetch(url, { credentials: 'include', ...options });
+  }
+  return res;
+}
+```
+
+Logout revokes the family and clears both cookies; "log out everywhere" revokes every family of that user.
+
+## Option B: server sessions
+
+```bash
+npm install express-session connect-mongo
+```
+
+```js
+import session from 'express-session';
+import MongoStore from 'connect-mongo';
+
+app.set('trust proxy', 1);                 // behind Render/Vercel proxies, for secure cookies
+app.use(session({
+  name: 'sid',
+  secret: process.env.SESSION_SECRET,
+  resave: false,
+  saveUninitialized: false,
+  store: MongoStore.create({ mongoUrl: process.env.MONGODB_URI, ttl: 14 * 24 * 3600 }),
+  cookie: { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', maxAge: 14 * 24 * 3600 * 1000 },
+}));
+
+// login
+req.session.regenerate((err) => {          // new id after login prevents session fixation
+  if (err) return next(err);
+  req.session.userId = user._id.toString();
+  res.json({ ok: true });
+});
+
+// requireAuth
+const requireAuth = (req, res, next) => (req.session.userId ? next() : res.status(401).end());
+
+// logout
+req.session.destroy(() => res.clearCookie('sid').redirect('/'));
+```
+
+With Redis instead of Mongo, use `connect-redis` — faster for busy apps.
+
+## Which to choose
+
+- **One web app, one server or a shared store** → sessions. Less code, instant revocation.
+- **Mobile apps, several APIs, third parties** → access + refresh tokens.
+- **Using an auth provider** (Supabase Auth, Clerk, Auth.js) → it does all of this for you; you still need to understand it to configure it well.
+
+<Note>Whatever you pick, regenerate the session or issue fresh tokens after login and after a password change, and invalidate everything when a user resets their password.</Note>

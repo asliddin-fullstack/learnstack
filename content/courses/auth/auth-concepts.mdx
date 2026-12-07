@@ -1,17 +1,94 @@
 ---
 title: "How authentication works: sessions vs JWT"
-summary: "Authentication (who you are) vs authorization (what you may do)"
-stub: true
-minutes: 6
-xp: 20
+summary: "Authentication answers 'who are you?', authorization answers 'what may you do?'. HTTP forgets every request, so after login the server hands the browser proof — a session id or a signed JWT — that comes back with each request, usually in an httpOnly cookie. Learn both models, what a JWT really contains, and where each one fits."
+minutes: 10
+xp: 30
+takeaways:
+  - "Authentication (authn) proves identity — password, Google, a code. Authorization (authz) decides access — roles, ownership. Do authn once, authz on every request."
+  - "Session: the server stores the login state and gives the browser a random id. JWT: the server signs the state (user id, expiry) into a token and stores nothing. Sessions are easy to revoke; JWTs are easy to scale."
+  - "A JWT is header.payload.signature in base64url — anyone can read the payload, only the server's secret can create a valid signature. Never put secrets in it; keep it in an httpOnly, Secure, SameSite cookie rather than localStorage."
+quiz:
+  - q: "A logged-in user tries to open another user's invoice. Which check should stop them?"
+    options: ["Authentication", "Authorization", "Hashing", "CORS"]
+    answer: 1
+  - q: "Can a user read the contents of their own JWT?"
+    options: ["No, it's encrypted", "Yes — the payload is only base64url-encoded; the signature stops them from changing it, not from reading it", "Only with the server secret", "Only in Chrome"]
+    answer: 1
+  - q: "Why store the token in an httpOnly cookie instead of localStorage?"
+    options: ["Cookies are bigger", "JavaScript on the page — including an injected XSS script — can't read an httpOnly cookie", "localStorage is deprecated", "Cookies never expire"]
+    answer: 1
 cards:
-  - q: "Can anyone read a JWT payload?"
-    a: "Yes, it's only base64; never put secrets in it."
+  - q: "What are the three parts of a JWT?"
+    a: "Header (algorithm, type), payload (claims like sub, exp, iat) and signature (HMAC or RSA over the first two), joined by dots."
+  - q: "Main downside of stateless JWTs?"
+    a: "You can't easily revoke one before it expires — which is why access tokens are kept short and paired with refresh tokens or a session check."
 ---
-<Draft />
 
-## What you'll learn
+Every app with accounts solves the same two problems: proving who someone is, then remembering it on every click.
 
-- Authentication (who you are) vs authorization (what you may do)
-- JWT = header.payload.signature
-- sessions vs tokens: where the state lives
+<Analogy title="a hotel">
+
+At check-in you show your passport — that's **authentication**. You get a key card. From then on nobody asks for your passport: the card opens your room and the gym, but not other guests' rooms — that's **authorization**. A **session** is a card with just a number; the front desk's computer knows what number 417 may open. A **JWT** is a card with "Room 417, valid until Friday" printed on it and a hologram the hotel can verify without checking any computer.
+
+</Analogy>
+
+## Authentication vs authorization
+
+| | Authentication | Authorization |
+|---|---|---|
+| Question | Who are you? | What may you do? |
+| When | At login | On every request |
+| Failure | 401 Unauthorized | 403 Forbidden |
+| Examples | password, Google sign-in, magic link, passkey | admin-only pages, "only the author can edit" |
+
+## HTTP is stateless
+
+Each request arrives alone. After a successful login the server must give the browser something to send back every time:
+
+```
+POST /login  { email, password }
+← 200  Set-Cookie: jwt=eyJhbGciOi…; HttpOnly; Secure; SameSite=Lax; Max-Age=259200
+
+GET /orders
+Cookie: jwt=eyJhbGciOi…           ← the browser attaches it automatically
+```
+
+## Sessions: state on the server
+
+1. Login succeeds → server creates `{ userId: 42, createdAt }` in a store (memory, Redis, Postgres) under a random id.
+2. Browser gets `Set-Cookie: sid=9f2c…`.
+3. Each request: look the id up in the store.
+4. Logout: delete the entry — the cookie is now worthless.
+
+Easy to revoke and inspect; needs a shared store when you run several servers.
+
+## JWT: state in a signed token
+
+```
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9      ← header  {"alg":"HS256","typ":"JWT"}
+.eyJpZCI6IjY3NTQxOSIsImlhdCI6MTczMzU2…   ← payload {"id":"675419","iat":1733561640,"exp":1733820840}
+.Qm9Xb2Z0c1VhY2x0ZWZmZWN0aXZlbHk…        ← signature = HMAC-SHA256(header.payload, secret)
+```
+
+- The server verifies the signature with its secret — no database lookup needed.
+- Change one character of the payload and the signature no longer matches.
+- The payload is **readable** by anyone (paste it into jwt.io) — put ids and roles there, never passwords or personal data.
+
+## Which one?
+
+| | Sessions | JWT |
+|---|---|---|
+| Server storage | yes | no |
+| Revoke instantly | yes | hard (wait for expiry) |
+| Several servers / services | need a shared store | just share the secret or public key |
+| Mobile apps and third-party APIs | possible | natural fit |
+
+A common modern mix: a short-lived JWT access token plus a refresh token or session you *can* revoke — you'll build that later in this course.
+
+## Where the token lives
+
+- **httpOnly cookie** — sent automatically, unreadable by JavaScript, so an XSS bug can't steal it. Add `Secure` (HTTPS only) and `SameSite=Lax` or `Strict` against CSRF.
+- **localStorage + Authorization header** — common in tutorials, but any injected script can read and exfiltrate the token.
+- Mobile apps store tokens in the OS keychain (Expo SecureStore).
+
+<Note>This course builds a small Express + MongoDB app (the cafe again) with sign-up, login, protected pages, refresh tokens, Google sign-in and roles. Each lesson adds one piece; by the end you'll recognise every part of a real login system.</Note>

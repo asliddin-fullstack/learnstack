@@ -1,19 +1,163 @@
 ---
 title: "Validation & showing errors"
-summary: "Schema validators with custom messages"
-stub: true
+summary: "Users mistype emails, pick short passwords and sign up twice. Give schema validators clear custom messages, turn Mongoose validation errors and duplicate-key error 11000 into a simple { errors: { field: message } } object with a handleErrors function, and show each message under the right form field."
 minutes: 12
-xp: 20
+xp: 40
+takeaways:
+  - "Schema rules carry their own messages: required: [true, 'Please enter an email'], minlength: [8, 'Minimum password length is 8 characters']."
+  - "handleErrors(err) builds { email: '', password: '' }: copy messages from err.errors for ValidationError, and map code 11000 to 'That email is already registered'."
+  - "The API returns 400 with { errors } and the form fills each .error element. Validate on the server always; browser checks (required, type='email') are only a convenience."
+quiz:
+  - q: "Signing up with an email that already exists produces which MongoDB error code?"
+    options: ["404", "11000", "500", "ValidationError"]
+    answer: 1
+  - q: "Why keep server-side validation if the form already has required and type='email'?"
+    options: ["Browsers ignore those attributes", "Anyone can send a request directly with curl or DevTools, skipping the form entirely", "It's faster", "EJS needs it"]
+    answer: 1
+  - q: "What's the benefit of returning errors keyed by field ({ email: '…', password: '…' })?"
+    options: ["Smaller responses", "The front end can show each message next to the field it belongs to", "It hides the errors", "MongoDB requires it"]
+    answer: 1
 cards:
-  - q: "What is Mongo error 11000?"
-    a: "Duplicate key."
-  - q: "Where do form errors appear?"
-    a: "Next to each field, from the JSON response."
+  - q: "What does err.errors contain on a Mongoose ValidationError?"
+    a: "An object keyed by path (email, password…), each with properties.message, kind and the rejected value."
+  - q: "Which status code for invalid sign-up input?"
+    a: "400 Bad Request (or 422). Use 409 for a duplicate email if you prefer to separate it."
 ---
-<Draft />
 
-## What you'll learn
+A login form that only ever says "Something went wrong" sends people away. Good errors say exactly what to fix, next to the field.
 
-- Schema validators with custom messages
-- handleErrors maps error codes (11000 = duplicate)
-- Return errors as JSON and render them in the form
+<Analogy title="a helpful clerk">
+
+A bad clerk hands back your form with "REJECTED" stamped on top. A good one circles the date of birth and writes "use DD.MM.YYYY" next to it, and points out that this passport number is already registered. Same rules, far less frustration.
+
+</Analogy>
+
+## Messages in the schema
+
+```js
+// models/User.js
+const userSchema = new mongoose.Schema({
+  email: {
+    type: String,
+    required: [true, 'Please enter an email'],
+    unique: true,                                  // index — message comes from handleErrors
+    lowercase: true,
+    trim: true,
+    validate: [validator.isEmail, 'Please enter a valid email'],
+  },
+  password: {
+    type: String,
+    required: [true, 'Please enter a password'],
+    minlength: [8, 'Minimum password length is 8 characters'],
+    select: false,
+  },
+});
+```
+
+## handleErrors
+
+```js
+// controllers/authController.js
+function handleErrors(err) {
+  const errors = { email: '', password: '' };
+
+  if (err.message === 'Incorrect email or password') {
+    errors.password = err.message;
+    return errors;
+  }
+
+  if (err.code === 11000) {
+    errors.email = 'That email is already registered';
+    return errors;
+  }
+
+  if (err.name === 'ValidationError') {
+    for (const { path, message } of Object.values(err.errors)) {
+      errors[path] = message;
+    }
+    return errors;
+  }
+
+  throw err;                    // unexpected → let the error middleware return 500
+}
+
+export async function signup(req, res, next) {
+  try {
+    const user = await User.create({ email: req.body.email, password: req.body.password });
+    sendToken(res, user, 201);
+  } catch (err) {
+    try {
+      res.status(400).json({ errors: handleErrors(err) });
+    } catch (unexpected) {
+      next(unexpected);
+    }
+  }
+}
+
+export async function login(req, res, next) {
+  try {
+    const user = await User.login(req.body.email, req.body.password);
+    sendToken(res, user, 200);
+  } catch (err) {
+    try {
+      res.status(401).json({ errors: handleErrors(err) });
+    } catch (unexpected) {
+      next(unexpected);
+    }
+  }
+}
+```
+
+Unknown errors (database down, a bug) aren't shown to users — they go to the error handler from the Express course and are logged.
+
+## Showing them in the form
+
+```html
+<form id="signup" novalidate>
+  <label>Email <input name="email" type="email" required /></label>
+  <div class="error email" aria-live="polite"></div>
+  <label>Password <input name="password" type="password" minlength="8" required /></label>
+  <div class="error password" aria-live="polite"></div>
+  <button>Sign up</button>
+</form>
+<script>
+  const form = document.querySelector('#signup');
+  const show = (errors = {}) => {
+    for (const field of ['email', 'password']) {
+      form.querySelector(`.error.${field}`).textContent = errors[field] ?? '';
+      form[field].setAttribute('aria-invalid', errors[field] ? 'true' : 'false');
+    }
+  };
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    show();                                          // clear old messages
+    const res = await fetch('/signup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: form.email.value, password: form.password.value }),
+    });
+    const data = await res.json();
+    if (res.ok) return location.assign('/');
+    show(data.errors);
+  });
+</script>
+```
+
+`aria-live` makes screen readers announce new messages; `aria-invalid` marks the field.
+
+## Validating at the edge
+
+You can also validate the request body before it reaches Mongoose, as in the Express course:
+
+```js
+import { z } from 'zod';
+export const credentials = z.object({
+  email: z.string().trim().toLowerCase().email('Please enter a valid email'),
+  password: z.string().min(8, 'Minimum password length is 8 characters').max(200),
+});
+```
+
+This guarantees types (strings, not objects) before any database call. Keep the schema rules too — they protect data written from scripts and other routes.
+
+<Note>Don't over-validate emails with your own regex — `validator.isEmail` or zod's `.email()` handle the real rules. The only true check is sending a confirmation link.</Note>

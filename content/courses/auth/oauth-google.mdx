@@ -1,17 +1,139 @@
 ---
 title: "Sign in with Google (OAuth)"
-summary: "OAuth 2.0 / OpenID Connect in plain words"
-stub: true
-minutes: 8
-xp: 20
+summary: "OAuth 2.0 lets users prove who they are with an account they already have, and OpenID Connect adds a signed ID token that says who they are. Add a Google sign-in button, send the ID token to your server, verify it with google-auth-library, then find or create the user and link the Google account by its stable sub id."
+minutes: 16
+xp: 50
+takeaways:
+  - "OAuth 2.0 is delegated access ('let this app do X for me'); OpenID Connect sits on top and returns an ID token — a JWT signed by Google with sub, email, email_verified and name."
+  - "Always verify the ID token on the server: signature, audience (your client ID), issuer and expiry. OAuth2Client.verifyIdToken does all of it. Never trust a user id sent from the browser."
+  - "Link accounts by Google's sub (stable), not by email alone. Only merge with an existing email account when email_verified is true."
+quiz:
+  - q: "What does OpenID Connect add on top of OAuth 2.0?"
+    options: ["Payments", "An ID token that tells your app who the user is", "Faster logins", "Password hashing"]
+    answer: 1
+  - q: "The browser sends { email: 'aziz@gmail.com' } after the Google popup closes. Should the server log that user in?"
+    options: ["Yes", "No — anyone can send that JSON; verify the signed ID token and read the email from it", "Only on weekends", "Only if the email ends in gmail.com"]
+    answer: 1
+  - q: "Which field should you store to recognise the same Google account later?"
+    options: ["The user's name", "sub — Google's unique, stable account id", "The profile picture URL", "The access token"]
+    answer: 1
 cards:
-  - q: "What must the server check in a Google ID token?"
-    a: "Its signature and that the audience is your client ID."
+  - q: "What is the audience (aud) check?"
+    a: "Confirming the ID token was issued for your app's client ID — otherwise a token from some other app could be replayed against yours."
+  - q: "Authorization code flow in one line?"
+    a: "The browser is redirected to the provider, comes back with a short code, and your server swaps that code (plus its secret) for tokens."
 ---
-<Draft />
 
-## What you'll learn
+Many users would rather click "Continue with Google" than invent yet another password. You get fewer weak passwords to store, and a verified email.
 
-- OAuth 2.0 / OpenID Connect in plain words
-- verifying a Google ID token on the server
-- linking OAuth accounts to users
+<Analogy title="a passport from a country you trust">
+
+Instead of issuing your own ID card, you accept passports from a country you trust. The passport (ID token) is stamped with a seal you can check (Google's signature), says which border it was issued for (the audience — your app), and has an expiry date. You don't call the country every time — you check the seal.
+
+</Analogy>
+
+## The words
+
+| Term | Meaning |
+|---|---|
+| OAuth 2.0 | a standard for letting an app act on a user's behalf ("read my calendar") |
+| OpenID Connect (OIDC) | identity layer on OAuth: "who is this user?" |
+| Client ID | public id of your app, from Google Cloud Console |
+| Client secret | private key of your app — server only (for the code flow) |
+| ID token | JWT about the user, signed by Google |
+| Access token | lets you call Google APIs for the user — not needed just to log in |
+| Scopes | what you ask for: `openid email profile` |
+
+## Set up
+
+1. Google Cloud Console → **APIs & Services → Credentials → Create OAuth client ID** → Web application.
+2. Authorized JavaScript origins: `http://localhost:3000` and your production URL.
+3. Copy the client ID into `.env` as `GOOGLE_CLIENT_ID`.
+4. Fill in the OAuth consent screen (app name, support email, logo).
+
+## The button (Google Identity Services)
+
+```html
+<script src="https://accounts.google.com/gsi/client" async></script>
+
+<div id="g_id_onload"
+     data-client_id="<%= googleClientId %>"
+     data-callback="onGoogleCredential"
+     data-auto_prompt="false"></div>
+<div class="g_id_signin" data-type="standard" data-text="continue_with"></div>
+
+<script>
+  async function onGoogleCredential({ credential }) {
+    const res = await fetch('/auth/google', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential }),        // the ID token
+    });
+    if (res.ok) location.assign('/');
+  }
+</script>
+```
+
+## Verify on the server
+
+```bash
+npm install google-auth-library
+```
+
+```js
+// controllers/googleController.js
+import { OAuth2Client } from 'google-auth-library';
+import { User } from '../models/User.js';
+
+const google = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+
+export async function googleLogin(req, res) {
+  let payload;
+  try {
+    const ticket = await google.verifyIdToken({
+      idToken: String(req.body.credential),
+      audience: process.env.GOOGLE_CLIENT_ID,     // must be issued for *this* app
+    });
+    payload = ticket.getPayload();               // signature, iss and exp checked
+  } catch {
+    return res.status(401).json({ error: 'Google sign-in failed' });
+  }
+
+  const { sub, email, email_verified, name, picture } = payload;
+
+  let user = await User.findOne({ googleId: sub });
+  if (!user && email_verified) {
+    user = await User.findOne({ email });          // existing password account → link it
+    if (user) {
+      user.googleId = sub;
+      await user.save();
+    }
+  }
+  if (!user) {
+    user = await User.create({ email, name, avatar: picture, googleId: sub });
+  }
+
+  sendToken(res, user, 200);                       // same cookie as password login
+}
+```
+
+## Schema changes
+
+```js
+googleId: { type: String, unique: true, sparse: true },   // sparse: many users have none
+password: {
+  type: String,
+  minlength: 8,
+  select: false,
+  required: function () { return !this.googleId; },       // Google-only users have no password
+},
+avatar: String,
+```
+
+`User.login` must also refuse accounts with no password set, so nobody can log into a Google-only account with an empty password.
+
+## The redirect (authorization code) flow
+
+The button above uses a popup and an ID token, which is all you need to log in. When you also need to call Google APIs (Calendar, Drive) or use a provider without such a button (GitHub), use the **authorization code flow**: redirect to the provider with a `state` value, receive `?code=…&state=…` on your callback, check `state` matches, and exchange the code on the server using the client secret. Libraries like Passport.js, Auth.js or Supabase Auth handle these redirects for dozens of providers.
+
+<Warning>Keep the client secret on the server only, check the `state` parameter on callbacks to block CSRF, and never accept an email or user id from the browser as proof of a Google login — only a verified ID token counts.</Warning>

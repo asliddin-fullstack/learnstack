@@ -1,29 +1,196 @@
 ---
 title: "Sign up & log in with JWT cookies"
-summary: "Clone the starter, MongoDB Atlas cluster, DB user, connect with mongoose"
-stub: true
-minutes: 15
-xp: 20
+summary: "Build the core of the login system: an Express app connected to MongoDB Atlas with Mongoose, auth routes mapped to controller functions, a static User.login that finds the user and compares the bcrypt hash, and a signed JWT sent back in an httpOnly cookie. Simple EJS forms call the API with fetch."
+minutes: 20
+xp: 70
+takeaways:
+  - "MVC-style layout: routes/authRoutes.js maps URLs to controllers/authController.js; models/User.js holds data rules; views/ holds EJS templates."
+  - "jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: '3d' }) creates the token; res.cookie('jwt', token, { httpOnly: true, secure, sameSite: 'lax', maxAge }) stores it in the browser."
+  - "User.login(email, password) is a static that loads the user with the hash and runs bcrypt.compare. On failure, say 'incorrect email or password' — don't reveal which one was wrong."
+quiz:
+  - q: "Where must JWT_SECRET come from?"
+    options: ["Hard-coded in authController.js", "An environment variable with a long random value, different per environment", "The user's password", "The JWT header"]
+    answer: 1
+  - q: "Why does the login form send fetch with credentials and no Authorization header?"
+    options: ["fetch can't send headers", "The server sets an httpOnly cookie; the browser stores it and sends it automatically on later same-site requests", "Cookies are faster", "EJS requires it"]
+    answer: 1
+  - q: "A login fails because the email doesn't exist. What should the response say?"
+    options: ["'No user with that email'", "A generic 'Incorrect email or password', so attackers can't use the form to discover which emails have accounts", "Nothing — return 200", "The list of valid emails"]
+    answer: 1
 cards:
-  - q: "What connects Node to MongoDB with schemas?"
-    a: "Mongoose"
-  - q: "Why separate controllers?"
-    a: "It keeps routing and logic apart and easier to test."
-  - q: "Why httpOnly?"
-    a: "JS can't read it, which blunts token theft by XSS."
-  - q: "What does bcrypt.compare do?"
-    a: "Checks a plain password against the stored hash."
-  - q: "What is a cookie?"
-    a: "Small data the browser stores and sends with each request."
+  - q: "What is a Mongoose static?"
+    a: "A function on the model itself (userSchema.statics.login = …), called as User.login(...) — handy for logic about finding users rather than one document."
+  - q: "What do maxAge and expiresIn control?"
+    a: "maxAge (ms) is how long the browser keeps the cookie; expiresIn is the exp claim inside the JWT. Keep them in step."
 ---
-<Draft />
 
-## What you'll learn
+Time to build it. By the end of this lesson you can sign up, log in, and see the JWT cookie in DevTools.
 
-- Clone the starter, MongoDB Atlas cluster, DB user, connect with mongoose
-- MVC: routes map URLs to controller functions (authController)
-- jwt.sign(\{id\}, secret, \{expiresIn\})
-- httpOnly cookie
-- Static User.login: find by email, bcrypt.compare
-- Signup/login forms (EJS)
-- cookies set by the server
+<Analogy title="the cloakroom ticket">
+
+Sign up is handing in your coat for the first time; the attendant writes your details in the book. Log in is showing your face; the attendant checks the book, then hands you a ticket stamped with the venue's seal (the JWT). The ticket goes in a pocket only the venue can reach (the httpOnly cookie) — you carry it, but you can't easily forge or lose it to a pickpocket.
+
+</Analogy>
+
+## Project setup
+
+```bash
+mkdir cafe-auth && cd cafe-auth
+npm init -y
+npm install express mongoose bcrypt validator jsonwebtoken cookie-parser ejs dotenv
+```
+
+```bash
+# .env — never committed
+MONGODB_URI="mongodb+srv://cafe_app:<password>@cluster0.abcde.mongodb.net/cafe-auth"
+JWT_SECRET="paste the output of: node -e \"console.log(require('crypto').randomBytes(48).toString('hex'))\""
+```
+
+Create the Atlas cluster, database user and network access as in the MongoDB course.
+
+```
+cafe-auth/
+├─ app.js
+├─ models/User.js          ← from the previous lesson
+├─ routes/authRoutes.js
+├─ controllers/authController.js
+└─ views/ (home.ejs, signup.ejs, login.ejs, partials/header.ejs)
+```
+
+## The app
+
+```js
+// app.js
+import 'dotenv/config';
+import express from 'express';
+import mongoose from 'mongoose';
+import cookieParser from 'cookie-parser';
+import authRoutes from './routes/authRoutes.js';
+
+const app = express();
+app.set('view engine', 'ejs');
+app.use(express.static('public'));
+app.use(express.json());
+app.use(cookieParser());
+
+app.get('/', (req, res) => res.render('home'));
+app.use(authRoutes);
+
+await mongoose.connect(process.env.MONGODB_URI);
+app.listen(3000, () => console.log('http://localhost:3000'));
+```
+
+## Routes → controllers
+
+```js
+// routes/authRoutes.js
+import { Router } from 'express';
+import * as auth from '../controllers/authController.js';
+
+const router = Router();
+router.get('/signup', auth.signupPage);
+router.post('/signup', auth.signup);
+router.get('/login', auth.loginPage);
+router.post('/login', auth.login);
+export default router;
+```
+
+## Login as a static
+
+```js
+// models/User.js (add before mongoose.model)
+userSchema.statics.login = async function (email, password) {
+  const user = await this.findOne({ email: String(email).toLowerCase() }).select('+password');
+  const ok = user && (await bcrypt.compare(String(password), user.password));
+  if (!ok) throw new Error('Incorrect email or password');
+  return user;
+};
+```
+
+`String(...)` keeps someone from sending `{ "$ne": null }` as the email (the operator injection from the MongoDB course).
+
+## The controller
+
+```js
+// controllers/authController.js
+import jwt from 'jsonwebtoken';
+import { User } from '../models/User.js';
+
+const MAX_AGE = 3 * 24 * 60 * 60;   // 3 days in seconds
+
+function createToken(id) {
+  return jwt.sign({ id }, process.env.JWT_SECRET, { expiresIn: MAX_AGE });
+}
+
+function sendToken(res, user, status) {
+  res.cookie('jwt', createToken(user._id.toString()), {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    maxAge: MAX_AGE * 1000,
+  });
+  res.status(status).json({ user: { id: user._id, email: user.email } });
+}
+
+export const signupPage = (req, res) => res.render('signup');
+export const loginPage = (req, res) => res.render('login');
+
+export async function signup(req, res) {
+  const { email, password } = req.body;
+  try {
+    const user = await User.create({ email, password });
+    sendToken(res, user, 201);
+  } catch (err) {
+    res.status(400).json({ error: err.message });   // improved in the next lesson
+  }
+}
+
+export async function login(req, res) {
+  const { email, password } = req.body;
+  try {
+    const user = await User.login(email, password);
+    sendToken(res, user, 200);
+  } catch {
+    res.status(401).json({ error: 'Incorrect email or password' });
+  }
+}
+```
+
+## The form
+
+```html
+<!-- views/login.ejs -->
+<%- include('partials/header') %>
+<form id="login">
+  <h2>Log in</h2>
+  <label>Email <input name="email" type="email" required autocomplete="email" /></label>
+  <div class="error email"></div>
+  <label>Password <input name="password" type="password" required autocomplete="current-password" /></label>
+  <div class="error password"></div>
+  <button>Log in</button>
+</form>
+<script>
+  const form = document.querySelector('#login');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const res = await fetch('/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: form.email.value, password: form.password.value }),
+    });
+    const data = await res.json();
+    if (res.ok) location.assign('/');
+    else form.querySelector('.error.password').textContent = data.error;
+  });
+</script>
+```
+
+`signup.ejs` is the same form posting to `/signup` with `autocomplete="new-password"`.
+
+## Check it
+
+1. Sign up → DevTools → Application → Cookies: a `jwt` cookie with the HttpOnly box ticked.
+2. In the Console, `document.cookie` doesn't show it — that's the point.
+3. Paste the token into jwt.io: you can read `id`, `iat`, `exp`, but the signature only verifies with your secret.
+
+<Warning>Use a long random `JWT_SECRET`, a different one for each environment, and never commit it. Anyone who has the secret can create a valid token for any user — including admins.</Warning>

@@ -1,17 +1,122 @@
 ---
 title: "Roles & permissions"
-summary: "role-based access (user, admin)"
-stub: true
-minutes: 8
-xp: 20
+summary: "Authentication tells you who; authorization decides what they may do. Add a role field (user, barista, admin) checked by a requireRole middleware, and ownership checks so users can only edit their own things. Learn when to return 403 vs 404, and why the server must never trust a role sent by the client."
+minutes: 14
+xp: 50
+takeaways:
+  - "Role-based access control (RBAC): store role on the user (enum, default 'user'), load it from the database on each request, and guard routes with requireRole('admin')."
+  - "Ownership: filter by both ids — Order.findOne({ _id: id, customer: req.userId }). Most real bugs are a missing ownership check, not a missing role check (IDOR)."
+  - "401 = not logged in, 403 = logged in but not allowed. Return 404 instead of 403 when even revealing that the item exists would leak information."
+quiz:
+  - q: "A user changes /orders/671a… to another order's id in the URL and sees someone else's order. What's missing?"
+    options: ["Password hashing", "An ownership check in the query (this is an IDOR bug)", "HTTPS", "A refresh token"]
+    answer: 1
+  - q: "Where should the server read the user's role from?"
+    options: ["A role field in the request body", "The database (or a token the server signed) — never from anything the client can edit", "A hidden form input", "localStorage"]
+    answer: 1
+  - q: "A barista opens /admin/reports while logged in. Which status fits?"
+    options: ["401", "403", "500", "200"]
+    answer: 1
 cards:
-  - q: "401 or 403?"
-    a: "401: not signed in. 403: signed in but not allowed."
+  - q: "What is IDOR?"
+    a: "Insecure Direct Object Reference — accessing someone else's data by changing an id, because the server checked login but not ownership."
+  - q: "RBAC vs permissions?"
+    a: "RBAC grants by role (admin can do X). Finer systems map roles to permissions ('orders:refund') and check permissions in code, so roles can change without code changes."
 ---
-<Draft />
 
-## What you'll learn
+The last piece of the login system: deciding what each logged-in person is allowed to touch.
 
-- role-based access (user, admin)
-- checking ownership: can this user edit this item?
-- return 403 vs 404
+<Analogy title="keys in an office building">
+
+Everyone with a badge gets in the front door (authenticated). Cleaners' badges open every floor but not the safe; managers' badges open their own department's offices; only security opens the server room (roles). And your badge opens **your** locker — not the one next to it, even though it's the same model of locker (ownership).
+
+</Analogy>
+
+## A role on the user
+
+```js
+// models/User.js
+role: { type: String, enum: ['user', 'barista', 'admin'], default: 'user' },
+```
+
+Sign-up never accepts `role` from the body — the zod schema only allows email and password, and new users get the default. Promote people from an admin page or a script.
+
+## requireRole
+
+```js
+// middleware/authMiddleware.js
+export function requireRole(...roles) {
+  return async (req, res, next) => {
+    const user = await User.findById(req.userId).select('role').lean();
+    if (!user) return res.status(401).json({ error: 'Not logged in' });
+    if (!roles.includes(user.role)) return res.status(403).json({ error: 'Not allowed' });
+    req.userRole = user.role;
+    next();
+  };
+}
+```
+
+```js
+app.get('/admin/reports', requireAuth, requireRole('admin'), reportsPage);
+app.patch('/orders/:id/status', requireAuthApi, requireRole('barista', 'admin'), updateStatus);
+```
+
+Reading the role from the database means a demotion takes effect on the next request. If you put the role inside the JWT to save a query, it stays valid until the token expires — another reason for short access tokens.
+
+## Ownership checks
+
+```js
+// ❌ checks login, not ownership
+const order = await Order.findById(req.params.id);
+
+// ✅ the owner is part of the query
+const order = await Order.findOne({ _id: req.params.id, customer: req.userId });
+if (!order) return res.status(404).json({ error: 'Order not found' });
+```
+
+Combine both when staff can see more:
+
+```js
+function orderScope(req) {
+  return ['barista', 'admin'].includes(req.userRole) ? {} : { customer: req.userId };
+}
+const orders = await Order.find({ ...orderScope(req), status: { $ne: 'done' } });
+```
+
+Put the scope in one function so every route uses the same rule.
+
+## 401, 403 or 404?
+
+| Situation | Status |
+|---|---|
+| No token, expired token | 401 Unauthorized |
+| Logged in, wrong role for an admin page | 403 Forbidden |
+| Logged in, asking for someone else's order | 404 Not Found (don't reveal it exists) |
+| Logged in, editing your own order after it's done | 409 Conflict or 403, with a clear message |
+
+## Hide what users can't use — but still check
+
+```html
+<% if (user && user.role === 'admin') { %>
+  <a href="/admin/reports">Reports</a>
+<% } %>
+```
+
+Hiding the link is for a clean UI only. Anyone can type the URL or call the API with curl, so the server-side `requireRole` is the real lock.
+
+## Growing beyond roles
+
+When "admin" starts meaning ten different things, switch to permissions:
+
+```js
+const permissions = {
+  user: ['orders:create', 'orders:read:own'],
+  barista: ['orders:read:any', 'orders:update:status'],
+  admin: ['orders:read:any', 'orders:update:status', 'orders:refund', 'users:manage'],
+};
+const can = (role, permission) => permissions[role]?.includes(permission) ?? false;
+```
+
+In Postgres with Supabase, the same idea moves into the database as Row Level Security policies — you'll see that in the Supabase course.
+
+<Warning>Test authorization like an attacker: log in as a normal user and try every admin URL, every other user's id, and every API call with a modified body. Automated tests for "user B can't read user A's order" catch the most common security bug in web apps.</Warning>

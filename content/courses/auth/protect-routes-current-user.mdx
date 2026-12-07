@@ -1,19 +1,147 @@
 ---
 title: "Protected routes & the current user"
-summary: "requireAuth middleware verifies the JWT"
-stub: true
-minutes: 12
-xp: 20
+summary: "Now use the cookie. A requireAuth middleware verifies the JWT and redirects or returns 401 when it's missing or invalid. A checkUser middleware loads the user into res.locals so every view can show 'Hello, Aziz' and a log-out link. Logging out replaces the cookie with one that expires immediately."
+minutes: 14
+xp: 50
+takeaways:
+  - "requireAuth: read req.cookies.jwt, jwt.verify it with the secret, attach req.userId and call next(); on error, redirect to /login (pages) or return 401 (API)."
+  - "checkUser runs on every request: if the token is valid, load the user (without the password) into res.locals.user; otherwise set it to null. Views use <% if (user) { %>."
+  - "Log out with res.cookie('jwt', '', { maxAge: 1 }) — or res.clearCookie('jwt') with the same options — then redirect home. The JWT itself stays valid until it expires, so keep expiry reasonable."
+quiz:
+  - q: "jwt.verify throws for an expired token. What should requireAuth do on a page route?"
+    options: ["Crash the server", "Redirect to /login", "Show the page anyway", "Return 200 with no body"]
+    answer: 1
+  - q: "Where does checkUser put the user so EJS templates can read it?"
+    options: ["req.body.user", "res.locals.user", "process.env.USER", "A global variable"]
+    answer: 1
+  - q: "After logout, an attacker who copied the old JWT earlier can still use it until it expires. How do you close that gap?"
+    options: ["Delete the user", "Short access-token lifetimes plus a revocable refresh token or server session (next lesson)", "Use a longer secret", "Store the JWT in localStorage"]
+    answer: 1
 cards:
-  - q: "How do you log out with JWT cookies?"
-    a: "Replace the cookie with an expired one."
-  - q: "What is res.locals for?"
-    a: "Data available to views for this request."
+  - q: "What is res.locals?"
+    a: "An object scoped to one request whose properties are available to the view rendered for that request."
+  - q: "401 or 403?"
+    a: "401: not logged in (or the token is invalid). 403: logged in but not allowed to do this."
 ---
-<Draft />
 
-## What you'll learn
+Logging in is pointless until some pages refuse visitors who haven't.
 
-- requireAuth middleware verifies the JWT
-- logout replaces the cookie with maxAge 1
-- checkUser middleware puts the user in res.locals for views
+<Analogy title="the bouncer and the name badge">
+
+`requireAuth` is the bouncer at the VIP door: no valid wristband, no entry — "please go to the front desk". `checkUser` is the host who glances at your wristband in the lobby and greets you by name, but lets everyone into the lobby either way.
+
+</Analogy>
+
+## requireAuth
+
+```js
+// middleware/authMiddleware.js
+import jwt from 'jsonwebtoken';
+import { User } from '../models/User.js';
+
+export function requireAuth(req, res, next) {
+  const token = req.cookies.jwt;
+  if (!token) return res.redirect('/login');
+
+  try {
+    const { id } = jwt.verify(token, process.env.JWT_SECRET);
+    req.userId = id;
+    next();
+  } catch {
+    res.redirect('/login');           // expired, tampered or signed with another secret
+  }
+}
+```
+
+For JSON APIs use a version that answers instead of redirecting:
+
+```js
+export function requireAuthApi(req, res, next) {
+  try {
+    req.userId = jwt.verify(req.cookies.jwt ?? '', process.env.JWT_SECRET).id;
+    next();
+  } catch {
+    res.status(401).json({ error: 'Not logged in' });
+  }
+}
+```
+
+## checkUser
+
+```js
+export async function checkUser(req, res, next) {
+  res.locals.user = null;
+  const token = req.cookies.jwt;
+  if (token) {
+    try {
+      const { id } = jwt.verify(token, process.env.JWT_SECRET);
+      res.locals.user = await User.findById(id).lean();     // password has select: false
+    } catch {
+      // invalid token: treat as logged out
+    }
+  }
+  next();
+}
+```
+
+## Wiring it up
+
+```js
+// app.js
+import { requireAuth, checkUser } from './middleware/authMiddleware.js';
+
+app.use(checkUser);                            // every page knows who's here
+app.get('/', (req, res) => res.render('home'));
+app.get('/orders', requireAuth, async (req, res) => {
+  const orders = await Order.find({ customer: req.userId }).sort({ createdAt: -1 }).lean();
+  res.render('orders', { orders });
+});
+app.use(authRoutes);
+```
+
+Note the query uses `req.userId` from the verified token — never an id from the URL or body — so users only ever see their own orders.
+
+## The header
+
+```html
+<!-- views/partials/header.ejs -->
+<nav>
+  <a href="/">Cafe</a>
+  <% if (user) { %>
+    <span>Hello, <%= user.name || user.email %></span>
+    <a href="/orders">My orders</a>
+    <a href="/logout">Log out</a>
+  <% } else { %>
+    <a href="/login">Log in</a>
+    <a href="/signup" class="btn">Sign up</a>
+  <% } %>
+</nav>
+```
+
+`<%= %>` escapes HTML, so a name like `<script>` is shown as text, not run.
+
+## Logout
+
+```js
+// controllers/authController.js
+export function logout(req, res) {
+  res.cookie('jwt', '', { maxAge: 1, httpOnly: true, sameSite: 'lax' });
+  res.redirect('/');
+}
+// routes: router.get('/logout', auth.logout);
+```
+
+Prefer `POST /logout` from a small form in production, so a third-party page can't log users out with an image tag.
+
+## Redirect back after login
+
+```js
+if (!token) return res.redirect(`/login?next=${encodeURIComponent(req.originalUrl)}`);
+// after a successful login on the page:
+const next = new URLSearchParams(location.search).get('next');
+location.assign(next?.startsWith('/') && !next.startsWith('//') ? next : '/');
+```
+
+Only accept same-site paths, or `?next=https://evil.example` becomes an open redirect.
+
+<Warning>Never trust a user id sent by the client (`req.body.userId`, a hidden input, a query string) to decide whose data to show. The only trustworthy id is the one inside the verified token or session.</Warning>
