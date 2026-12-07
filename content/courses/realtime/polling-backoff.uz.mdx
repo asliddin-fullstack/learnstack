@@ -1,0 +1,122 @@
+---
+title: "Soʻrov yuborib turish va kechiktirish"
+summary: "Yangi maʼlumotni koʻrsatishning eng oddiy yoʻli — qayta soʻrash: mijoz har bir necha soniyada serverga murojaat qiladi. Qisqa polling, long polling, polling qachon toʻgʻri vosita ekanini, yashirin tablar va tugagan vazifalar uchun pollingni qanday toʻxtatishni hamda qiynalayotgan serverni oʻz mijozlari bosib qolmasligi uchun muvaffaqiyatsiz soʻrovlarni eksponensial kechiktirish va jitter bilan qanday qayta yuborishni oʻrganing."
+takeaways:
+  - "Qisqa polling: har N soniyada soʻrov. Oddiy, hamma joyda ishlaydi, keshga mos — lekin hech narsa oʻzgarmaganda soʻrovlarni isrof qiladi va maʼlumot hech qachon N dan yangiroq boʻlmaydi. Long polling yangilik yoki vaqt tugaguncha soʻrovni ochiq ushlab turadi."
+  - "Odob bilan soʻrang: keyingi soʻrovni faqat oldingisi tugagandan keyin rejalashtiring (setInterval emas, setTimeout), tab yashirin boʻlsa pauza qiling, vazifa tugaganda toʻxtating va oʻzgarmagan maʼlumot 304 turishi uchun ETag/If-None-Match yuboring."
+  - "Eksponensial kechiktirish va jitter bilan qayta urining: base × 2^attempt (chegarali) kuting, tasodifiylik bilan, va Retry-After ga rioya qiling. Faqat xavfsiz soʻrovlarni (GET yoki idempotentlik kalitli POST) va oʻzi tuzalishi mumkin boʻlgan xatolarni (tarmoq, 429, 5xx) qayta yuboring — 400/401/404 ni emas."
+quiz:
+  - q: "Xaridor lattesini kutyapti. Status sahifasida “buyurtma tayyor” uchun qaysi birinchi amalga oshirish oqilona?"
+    options: ["Redis bilan WebSocket klasteri", "Status READY boʻlguncha har 3–5 soniyada GET /orders/:id ni soʻrash, keyin toʻxtash", "Butun sahifani har soniyada qayta yuklash", "Baristadan xaridorga qoʻngʻiroq qilishni soʻrash"]
+  - q: "Nega qayta urinish kechikishlariga tasodifiy jitter qoʻshiladi?"
+    options: ["Chiroyliroq koʻrinadi", "Bir vaqtda yiqilgan minglab mijozlar yana bir vaqtda qayta urinmasligi uchun", "Buni brauzerlar talab qiladi", "Soʻrovlar tezroq boʻladi"]
+  - q: "Qaysi javobni avtomatik qayta yuborish KERAK EMAS?"
+    options: ["503 Service Unavailable", "Tarmoq xatosi", "422 Unprocessable — kiritish notoʻgʻri va notoʻgʻriligicha qoladi", "429 Too Many Requests"]
+cards:
+  - q: "Long polling nima?"
+    a: "Mijoz soʻrov yuboradi; server yangi maʼlumot paydo boʻlguncha (yoki ~30 s oʻtguncha) uni ochiq ushlab turadi, javob beradi, mijoz esa darhol yana soʻraydi."
+  - q: "Eksponensial kechiktirish formulasi?"
+    a: "delay = min(cap, base × 2^attempt), keyin tasodifiylik (full jitter: random(0, delay)). Server Retry-After yuborsa, unga rioya qiling."
+---
+
+WebSocketʼga qoʻl choʻzishdan oldin oʻzingizdan soʻrang: maʼlumot qanchalik yangi boʻlishi kerak va unga qancha odam qaraydi? Buyurtma status sahifasi uchun “besh soniya ichida” yetarlidan ortiq — polling buni siz allaqachon biladigan kod bilan beradi.
+
+<Analogy title="berish peshtaxtasini tekshirish">
+
+Qahvangiz tayyormi deb har ikki daqiqada berish peshtaxtasiga borib koʻrishingiz mumkin (qisqa polling). Yoki barista uni bermaguncha yoki “hali emas, keyinroq keling” demaguncha peshtaxta oldida turishingiz mumkin (long polling). Peshtaxta oldida olomon boʻlsa, aqlli xaridorlar qayta borishdan oldin biroz koʻproq kutadi — va hammasi birdaniga bormaydi (jitter bilan kechiktirish).
+
+</Analogy>
+
+## Toʻgʻri qilingan qisqa polling
+
+```js
+async function watchOrder(id, onUpdate) {
+  let stopped = false;
+  let etag;
+
+  async function tick() {
+    if (stopped) return;
+    if (document.hidden) return schedule(10_000);          // slow down in background tabs
+
+    const res = await fetch(`/v1/orders/${id}`, { headers: etag ? { 'If-None-Match': etag } : {} });
+    if (res.status === 200) {
+      etag = res.headers.get('ETag');
+      const order = await res.json();
+      onUpdate(order);
+      if (order.status === 'READY' || order.status === 'DONE') return;   // job finished: stop
+    }
+    schedule(4_000);                                       // 304 or 200: ask again later
+  }
+
+  const schedule = (ms) => setTimeout(tick, ms);           // next request only after this one ends
+  tick();
+  return () => { stopped = true; };
+}
+```
+
+- `setTimeout` zanjiri sekin serverli `setInterval` dan farqli oʻlaroq, soʻrovlarni hech qachon bir-birining ustiga qoʻymaydi.
+- `ETag` + `If-None-Match` “hech narsa oʻzgarmadi” ni kichkina `304 Not Modified` ga aylantiradi.
+- Kutubxonalar buni siz uchun qiladi: TanStack Query `refetchInterval`, SWR `refreshInterval`.
+
+## Long polling
+
+```js
+// server (Express): hold the request until the order changes or 25 s pass
+app.get('/v1/orders/:id/wait', async (req, res) => {
+  const since = req.query.since;                           // last status the client saw
+  const order = await waitForChange(req.params.id, since, 25_000);
+  res.json(order);                                         // client immediately calls /wait again
+});
+```
+
+Long polling oddiy HTTP orqali deyarli bir zumda yangilanish beradi, lekin har bir kutayotgan mijoz ulanishni band qiladi va kutayotgan soʻrovni “uygʻotish” usuli (event emitter yoki Redis pub/sub) kerak. Agar bu sizga kerak boʻlsa, siz allaqachon WebSocket yoki SSE yoʻlining yarmidasiz.
+
+## Polling qachon toʻgʻri vosita
+
+| Polling mos | Push (SSE/WebSocket) mos |
+|---|---|
+| har bir necha soniya yoki daqiqada yangilanish yetarli | yangilanish bir soniyadan tez kelishi kerak |
+| mijozlar kam yoki maʼlumot umumiy va keshlanadigan | koʻp mijozlar kam oʻzgaradigan maʼlumotni kuzatadi |
+| vazifa statusi, dashboardlar, “yangi xabarlar” belgisi | chat, jonli kursorlar, multiplayer, savdo |
+| yangi infratuzilma kerak emas | uzoq yashaydigan ulanishlarni ushlab tura olasiz |
+
+## Jitter bilan eksponensial kechiktirish
+
+Soʻrov yiqilganda darhol qayta urinish — har bir mijozdan — kichik nosozlikni kattasiga aylantiradi.
+
+```js
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const RETRYABLE = new Set([408, 429, 500, 502, 503, 504]);
+
+export async function fetchWithRetry(url, options = {}, { retries = 5, base = 500, cap = 30_000 } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const res = await fetch(url, options);
+      if (res.ok || !RETRYABLE.has(res.status) || attempt >= retries) return res;
+
+      const retryAfter = Number(res.headers.get('Retry-After'));   // seconds, if the server says
+      const backoff = Math.min(cap, base * 2 ** attempt);
+      await sleep(retryAfter > 0 ? retryAfter * 1000 : Math.random() * backoff);   // full jitter
+    } catch (err) {                                        // network error / offline
+      if (attempt >= retries) throw err;
+      await sleep(Math.random() * Math.min(cap, base * 2 ** attempt));
+    }
+  }
+}
+```
+
+| Urinish | Eng koʻp kutish (base 500 ms) |
+|---|---|
+| 1 | 0,5 s |
+| 2 | 1 s |
+| 3 | 2 s |
+| 4 | 4 s |
+| 5 | 8 s |
+
+## Nimani qayta yuborish kerak
+
+- **Qayta yuboring**: tarmoq xatolari, vaqt tugashi, `429`, `502/503/504`, baʼzan `500`.
+- **Qayta yubormang**: `400`, `401`, `403`, `404`, `409`, `422` — bir xil soʻrov xuddi shunday yiqiladi.
+- **Faqat idempotent soʻrovlar**: GET, PUT, DELETE ni takrorlash xavfsiz. Pul yechadigan POSTʼga server takrorni taniy olishi uchun `Idempotency-Key` sarlavhasi kerak.
+
+<Note>Xuddi shu kechiktirish mantiqi keyingi darslarda WebSocketʼni qayta ulaydi: soket uzilganda qayta ulanishdan oldin 0,5 s, 1 s, 2 s, 4 s… (jitter bilan) kuting va muvaffaqiyatli ulanishdan keyin hisoblagichni nolga qaytaring.</Note>

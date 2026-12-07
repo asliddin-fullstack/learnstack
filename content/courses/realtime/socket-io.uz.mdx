@@ -1,0 +1,160 @@
+---
+title: "Socket.IO"
+summary: "Socket.IO — WebSocket ustidagi kutubxona boʻlib, aks holda oʻzingiz quradigan narsalarni qoʻshadi: tasdiqlovchi nomli hodisalar, guruhlarga tarqatish uchun xonalar va nomlar maydonlari, kechiktirish bilan avtomatik qayta ulanish, oflayn paytda buferlash, autentifikatsiya uchun middleware va koʻp serverlar uchun Redis adapteri. Server va mijoz APIʼlarini hamda ularni Express va NestJSʼda qanday ishlatishni oʻrganing."
+takeaways:
+  - "Xom xabarlar oʻrniga hodisalar: bir tomonda socket.emit('order:placed', data), boshqasida socket.on('order:placed', handler). Qabul qiluvchidan tasdiq (javob) olish uchun oxirgi argument sifatida callback qoʻshing."
+  - "Xonalar soketlarni guruhlaydi: socket.join(`order:${id}`), keyin io.to(`order:${id}`).emit(...). Nomlar maydonlari (io.of('/staff')) turli funksiyalarni ajratadi. socket.broadcast joʻnatuvchidan boshqa hammaga yuboradi."
+  - "io.use(middleware) qoʻl berishuvni autentifikatsiya qiladi (socket.handshake.auth.token yoki cookieʼlar) va foydalanuvchini socket.data ga saqlaydi. Mijoz avtomatik qayta ulanadi; serverda Redis adapteri io.to(room).emit ni har bir instansdagi soketlarga yetkazadi."
+quiz:
+  - q: "Status yangilanishini faqat 42-buyurtmani kuzatayotganlarga qanday yuborasiz?"
+    options: ["io.emit('status', data)", "Kuzatuvchilar socket.join('order:42') qiladi, keyin io.to('order:42').emit('status', data)", "Barcha soketlarni aylanib oʻzgaruvchini tekshirish", "socket.broadcast.emit('status')"]
+  - q: "Oddiy brauzer WebSocketʼi Socket.IO serveriga ulana oladimi?"
+    options: ["Ha, bu bir xil protokol", "Yoʻq — Socket.IO ning WebSocket ustida oʻz protokoli bor, socket.io-client kutubxonasi kerak", "Faqat HTTP/2 orqali", "Faqat Redis bilan"]
+  - q: "Socket.IO da tasdiq (acknowledgement) nima?"
+    options: ["TCP paket", "emit bilan uzatiladigan callback; qabul qiluvchi uni javob berish uchun chaqiradi, masalan xabar saqlanganini tasdiqlash uchun", "Kirish tokeni", "Xona nomi"]
+cards:
+  - q: "Socket.IO ulanishini qayerda autentifikatsiya qilasiz?"
+    a: "io.use((socket, next) => …) ichida: socket.handshake.auth yoki cookieʼlarni oʻqing, tekshiring, socket.data.user ni oʻrnating, next() yoki next(new Error('unauthorized')) ni chaqiring."
+  - q: "Nega bir nechta serverli Socket.IO ga Redis adapteri kerak?"
+    a: "Har bir server faqat oʻz soketlarini biladi; adapter xonalarga yuborishni Redis orqali eʼlon qiladi, shunda har bir instans ularni oʻz lokal soketlariga yetkazadi."
+---
+
+WebSocket darsi qoʻlda quriladigan narsalar roʻyxati bilan tugagan edi: xabar turlari, qayta ulanishlar, heartbeat, guruhlar, autentifikatsiya. Socket.IO ularning hammasini tayyor beradi.
+
+<Analogy title="kanalli radiostansiya">
+
+Xom WebSocket — ratsiya: bitta kanal, baqirasiz va kerakli odam eshitayotganiga umid qilasiz. Socket.IO — radiostansiya: nomli eshittirishlar (hodisalar), turli tinglovchilar uchun alohida chastotalar (xonalar va nomlar maydonlari), “xabar olindi” tugmasi (tasdiqlar) va tunneldan keyin oʻzi qayta sozlanadigan radiolar (qayta ulanish).
+
+</Analogy>
+
+## Server
+
+```bash
+npm i socket.io
+```
+
+```js
+import express from 'express';
+import { createServer } from 'node:http';
+import { Server } from 'socket.io';
+
+const app = express();
+const httpServer = createServer(app);
+const io = new Server(httpServer, {
+  cors: { origin: 'https://cafe.example', credentials: true },
+});
+
+io.use(async (socket, next) => {                       // runs once per connection
+  try {
+    socket.data.user = await verifyToken(socket.handshake.auth.token);
+    next();
+  } catch {
+    next(new Error('unauthorized'));
+  }
+});
+
+io.on('connection', (socket) => {
+  const { user } = socket.data;
+  if (user.role === 'BARISTA') socket.join('baristas');
+
+  socket.on('order:watch', async (orderId, ack) => {
+    const order = await orders.findForUser(orderId, user);    // ownership check
+    if (!order) return ack({ ok: false, error: 'not_found' });
+    socket.join(`order:${orderId}`);
+    ack({ ok: true, status: order.status });
+  });
+
+  socket.on('disconnect', (reason) => console.log(user.id, 'left:', reason));
+});
+
+// from an HTTP route or a service, when a barista changes the status
+export function notifyStatus(order) {
+  io.to(`order:${order.id}`).emit('order:status', { id: order.id, status: order.status });
+  io.to('baristas').emit('queue:changed');
+}
+
+httpServer.listen(3000);
+```
+
+## Mijoz
+
+```bash
+npm i socket.io-client
+```
+
+```js
+import { io } from 'socket.io-client';
+
+const socket = io('https://api.cafe.example', {
+  auth: { token: accessToken },                         // read on the server as socket.handshake.auth
+  withCredentials: true,
+});
+
+socket.on('connect', async () => {
+  const res = await socket.emitWithAck('order:watch', orderId);   // ask and wait for the reply
+  if (res.ok) render(res.status);
+});
+
+socket.on('order:status', ({ status }) => render(status));
+socket.on('connect_error', (err) => console.log('cannot connect:', err.message));
+```
+
+Qayta ulanishda `connect` ishlovchisi yana ishga tushadi va xonaga qayta kiradi — xonalar serverda yashaydi va soket uzilganda tozalanadi.
+
+## emit boʻyicha shpargalka
+
+| Kod | Kim oladi |
+|---|---|
+| `socket.emit('e', d)` | faqat shu mijoz |
+| `socket.broadcast.emit('e', d)` | shu mijozdan boshqa hamma |
+| `io.emit('e', d)` | ulangan hamma |
+| `io.to('room').emit('e', d)` | xonadagi hamma |
+| `socket.to('room').emit('e', d)` | xonadagi shu mijozdan boshqa hamma |
+| `io.of('/staff').emit('e', d)` | nomlar maydonidagi hamma |
+| `io.timeout(5000).emit('e', d, cb)` | hamma, tasdiqlar va vaqt chegarasi bilan |
+
+## NestJSʼda Socket.IO
+
+```bash
+npm i @nestjs/websockets @nestjs/platform-socket.io
+```
+
+```ts
+@WebSocketGateway({ cors: { origin: process.env.WEB_ORIGIN, credentials: true } })
+export class OrdersGateway implements OnGatewayConnection {
+  @WebSocketServer() server: Server;
+
+  constructor(private readonly jwt: JwtService, private readonly orders: OrdersService) {}
+
+  async handleConnection(socket: Socket) {
+    try {
+      socket.data.user = await this.jwt.verifyAsync(socket.handshake.auth.token);
+    } catch {
+      socket.disconnect(true);
+    }
+  }
+
+  @SubscribeMessage('order:watch')
+  async watch(@ConnectedSocket() socket: Socket, @MessageBody() orderId: string) {
+    await this.orders.getForUser(orderId, socket.data.user);     // throws if not theirs
+    socket.join(`order:${orderId}`);
+    return { ok: true };                                          // becomes the acknowledgement
+  }
+
+  notifyStatus(order: { id: string; status: string }) {
+    this.server.to(`order:${order.id}`).emit('order:status', order);
+  }
+}
+```
+
+`OrdersService` `OrdersGateway` ni kiritadi (yoki gateway tinglaydigan hodisa chiqaradi) va saqlagandan keyin `notifyStatus` ni chaqiradi.
+
+## Socket.IO yoki oddiy WebSocket?
+
+| Socket.IO | Oddiy WebSocket (ws, uWebSockets) |
+|---|---|
+| xonalar, tasdiqlar, qayta ulanish, zaxira transportlar tayyor | eng kam qoʻshimcha xarajat va bogʻliqliklar |
+| ikkala uchida JS/TS (boshqa tillar uchun ham mijozlar bor) | WebSocket standartida gaplashadigan istalgan mijoz |
+| chat, bildirishnomalar, dashboardlarni tez qurish | protokolni toʻliq nazorat qilasiz, masalan oʻyinlar, IoT |
+
+<Note>WebSocket bloklanganda Socket.IO HTTP long pollingʼga qaytadi va uzilish paytida hodisalarni buferlaydi. Bu qulay, lekin buferlangan hodisalar kech kelishi mumkin — “damlashni boshlash” kabi narsalar uchun qayta ulanishda eski hodisalarni qayta yubormasdan, joriy holatni yuboring.</Note>

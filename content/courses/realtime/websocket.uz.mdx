@@ -1,0 +1,175 @@
+---
+title: "WebSocket"
+summary: "WebSocket — brauzer va server oʻrtasidagi doimiy ikki tomonlama ulanish: bitta HTTP upgrade soʻrovidan keyin istalgan tomon istalgan paytda deyarli qoʻshimcha xarajatsiz xabar yubora oladi. Qoʻl berishuv, brauzer WebSocket APIʼsi, ws kutubxonasi bilan Node serveri, oddiy JSON xabar protokoli, autentifikatsiya, heartbeat va kechiktirish bilan qayta ulanishni oʻrganing."
+takeaways:
+  - "Mijoz Upgrade: websocket bilan HTTP GET yuboradi; server 101 Switching Protocols javobini beradi va shundan keyin TCP ulanish ikki tomonga WebSocket freymlarini tashiydi. Productionʼda https:// kabi wss:// dan foydalaning."
+  - "Brauzer: new WebSocket(url), keyin onopen, onmessage, onclose va ws.send(JSON.stringify(...)). Server (Node): ws paketidan new WebSocketServer({ server }), ws.on('message'), ws.send() va tarqatish uchun wss.clients boʻylab sikl."
+  - "Xom WebSocket faqat xabarlarni beradi — qolganini siz qurasiz: tiplangan xabar formati ({ type, data }), upgrade paytida autentifikatsiya (cookie yoki qisqa muddatli token), oʻlik ulanishlarni aniqlash uchun heartbeat (ping/pong) va mijozda eksponensial kechiktirish bilan qayta ulanish."
+quiz:
+  - q: "Server WebSocket upgradeʼni qabul qilish uchun qaysi status kodini qaytaradi?"
+    options: ["200 OK", "101 Switching Protocols", "201 Created", "426 Upgrade Required"]
+  - q: "WebSocket orqali obyektni qanday yuborasiz?"
+    options: ["ws.send(object)", "ws.send(JSON.stringify(object)) va boshqa tomonda JSON.parse", "ws.post(object)", "Obyektlarni yuborib boʻlmaydi"]
+  - q: "Nega ping/pong heartbeat yuboriladi?"
+    options: ["Protsessor yuklamasini oʻlchash uchun", "Jimgina oʻlgan ulanishlarni (yopilgan noutbuk, yoʻqolgan Wi-Fi) topish va proksilar boʻsh turgan ulanishlarni yopmasligi uchun", "Ularsiz brauzer xabar yubormaydi", "Maʼlumotni shifrlash uchun"]
+cards:
+  - q: "Brauzer WebSocketʼi Authorization kabi oʻz sarlavhalarini yubora oladimi?"
+    a: "Yoʻq. Upgrade soʻrovidagi cookieʼlar, URL querydagi qisqa muddatli token yoki birinchi freym sifatida autentifikatsiya xabari bilan autentifikatsiya qiling."
+  - q: "ws.readyState nimani bildiradi?"
+    a: "0 CONNECTING, 1 OPEN, 2 CLOSING, 3 CLOSED — faqat 1 (OPEN) boʻlganda yuboring."
+---
+
+Polling qayta-qayta “yangilik bormi?” deb soʻraydi. SSE serverga gapirish imkonini beradi. WebSocket telefon liniyasini ochadi: qoʻngʻiroq davom etar ekan, ikkala tomon xohlagan paytda gapiradi.
+
+<Analogy title="xatlar va telefon qoʻngʻirogʻi">
+
+HTTP — xatlar: har bir soʻrov toʻliq manzilli yangi konvert, server esa faqat olgan xatlariga javob bera oladi. WebSocket — telefon qoʻngʻirogʻi: bitta raqam terish (qoʻl berishuv), keyin kimdir goʻshakni qoʻymaguncha ikkalasi xohlagan paytda gapiradi. Heartbeat — liniya uzoq jim boʻlganda “hali shu yerdamisan?” deyish.
+
+</Analogy>
+
+## Qoʻl berishuv
+
+```
+GET /ws HTTP/1.1
+Host: api.cafe.example
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
+Sec-WebSocket-Version: 13
+Cookie: access=eyJhbGciOi…
+
+HTTP/1.1 101 Switching Protocols
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+```
+
+`101` dan keyin xuddi shu TCP ulanish kichik freymlarni tashiydi — matn, binar, ping, pong, close.
+
+## ws bilan server
+
+```bash
+npm i ws
+```
+
+```js
+// server.js
+import express from 'express';
+import { createServer } from 'node:http';
+import { WebSocketServer } from 'ws';
+
+const app = express();
+const server = createServer(app);                 // HTTP and WebSocket share one port
+const wss = new WebSocketServer({ server, path: '/ws' });
+
+wss.on('connection', (ws, req) => {
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+
+  ws.send(JSON.stringify({ type: 'hello', data: { online: wss.clients.size } }));
+
+  ws.on('message', (raw) => {
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return ws.close(1003, 'Invalid JSON'); }
+
+    if (msg.type === 'order:status') {
+      broadcast({ type: 'order:status', data: msg.data });
+    }
+  });
+
+  ws.on('close', (code) => console.log('closed', code));
+});
+
+function broadcast(message) {
+  const text = JSON.stringify(message);
+  for (const client of wss.clients) {
+    if (client.readyState === 1) client.send(text);    // 1 = OPEN
+  }
+}
+
+// heartbeat: drop connections that didn't answer the last ping
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.isAlive) { ws.terminate(); continue; }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, 30_000);
+
+server.listen(3000);
+```
+
+## Brauzer tomoni
+
+```js
+let ws;
+let attempt = 0;
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+
+  ws.onopen = () => { attempt = 0; };
+  ws.onmessage = (e) => {
+    const { type, data } = JSON.parse(e.data);
+    if (type === 'order:status') updateBoard(data);
+  };
+  ws.onclose = () => {
+    const delay = Math.random() * Math.min(30_000, 500 * 2 ** attempt++);   // backoff + jitter
+    setTimeout(connect, delay);
+  };
+}
+connect();
+
+function send(type, data) {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type, data }));
+}
+```
+
+## Xabar protokoli
+
+Xom WebSocket xabarlari shunchaki satrlar. Shaklga kelishib oling va uni boshqa har qanday kiritish kabi tekshiring:
+
+```js
+// { type: 'order:status', data: { orderId: '3f1c', status: 'READY' } }
+const Message = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('order:status'), data: z.object({ orderId: z.string().uuid(), status: z.enum(['BREWING', 'READY', 'DONE']) }) }),
+  z.object({ type: z.literal('chat:send'), data: z.object({ room: z.string().max(40), text: z.string().min(1).max(500) }) }),
+]);
+```
+
+## Autentifikatsiya
+
+Brauzerlar `new WebSocket()` da `Authorization` sarlavhasini qoʻya olmaydi. Variantlar:
+
+1. **Cookieʼlar** — soket oʻsha saytda boʻlsa, upgrade soʻrovi bilan avtomatik yuboriladi. Ulanishni qabul qilishdan oldin ularni tekshiring:
+
+```js
+const wss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', async (req, socket, head) => {
+  try {
+    const user = await userFromCookie(req.headers.cookie);   // verify the JWT / session
+    if (!allowedOrigin(req.headers.origin)) throw new Error('bad origin');
+    wss.handleUpgrade(req, socket, head, (ws) => { ws.user = user; wss.emit('connection', ws, req); });
+  } catch {
+    socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+    socket.destroy();
+  }
+});
+```
+
+2. **Qisqa muddatli chipta** — `POST /ws-ticket` 30 soniya amal qiladigan bir martalik token qaytaradi; `wss://…/ws?ticket=…` bilan ulaning. Uzoq muddatli tokenlarni URLʼga qoʻymang — ular loglarga tushadi.
+
+## Yopish kodlari
+
+| Kod | Maʼnosi |
+|---|---|
+| 1000 | oddiy yopilish |
+| 1001 | ketish (sahifa yopildi, server qayta ishga tushmoqda) |
+| 1003 | qoʻllab-quvvatlanmaydigan maʼlumot |
+| 1008 | siyosat buzilishi (masalan, ruxsat yoʻq) |
+| 1011 | server xatosi |
+| 4000–4999 | ilovangizning oʻz kodlari |
+
+<Warning>Upgrade paytida `Origin` sarlavhasini tekshiring. Cookieʼlar saytlararo WebSocket ulanishlari bilan ham yuboriladi, shuning uchun origin tekshiruvisiz istalgan sayt tizimga kirgan foydalanuvchingiz nomidan soket ochishi mumkin (cross-site WebSocket hijacking).</Warning>

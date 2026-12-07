@@ -1,0 +1,122 @@
+---
+title: "HTTP/2"
+summary: "HTTP/2 HTTP maʼnosini — metodlar, sarlavhalar, status kodlari — saqlaydi, lekin baytlar qanday harakatlanishini oʻzgartiradi: koʻp soʻrovlar bitta ulanishni multiplekslangan oqimlar sifatida boʻlishadi, sarlavhalar siqiladi, server esa uzoq yashaydigan javobda maʼlumotni oqim bilan yuborishi mumkin. HTTP/2 (va HTTP/3) nimani tuzatishini, brauzerlar nega ular uchun HTTPS talab qilishini va Server-Sent Events bilan brauzerga yangilanishlarni qanday yuborishni oʻrganing."
+takeaways:
+  - "HTTP/1.1 bitta ulanishda bir vaqtda bitta soʻrov yuboradi, shuning uchun brauzerlar saytga ~6 ta ulanish ochadi va soʻrovlar navbatda turadi. HTTP/2 bitta TLS ulanishda koʻp oqimlarni binar freymlar va HPACK sarlavha siqish bilan multiplekslaydi."
+  - "Brauzerlar HTTP/2 da faqat HTTPS orqali gaplashadi (ALPN bilan kelishiladi). Amalda CDN yoki load balancer (Vercel, Cloudflare, Nginx) brauzer bilan HTTP/2/3 da, Node ilovangiz bilan esa koʻpincha HTTP/1.1 da gaplashadi — kodni oʻzgartirmasdan foyda olasiz."
+  - "Server-Sent Events (text/event-stream) oddiy HTTP javobida serverdan brauzerga bir tomonlama yangilanishlarni oqim bilan yuboradi; EventSource avtomatik qayta ulanadi. HTTP/2 da koʻp SSE oqimlari bitta ulanishni boʻlishadi va eski 6 ta ulanish cheklovi yoʻqoladi."
+quiz:
+  - q: "HTTP/2 ning HTTP/1.1 ga nisbatan asosiy yaxshilanishi nima?"
+    options: ["Yangi HTTP metodlari", "Koʻp soʻrov va javoblar bir vaqtda bitta ulanishni boʻlishadi (multiplekslash)", "HTML oʻrniga JSON", "Status kodlari endi yoʻq"]
+  - q: "Buyurtma sahifangizga faqat status oʻzgarganda server brauzerga xabar berishi kerak. Eng oddiy push texnologiyasi qaysi?"
+    options: ["Oʻz TCP protokoli", "EventSource bilan Server-Sent Events", "Email", "WebRTC"]
+  - q: "Nega productionʼda Node serveringiz HTTP/1.1 da gaplashishi, foydalanuvchilar esa HTTP/2 olishi mumkin?"
+    options: ["HTTP/2 buzilgan", "CDN/load balancer TLSʼni tugatadi va brauzerlar bilan HTTP/2 yoki HTTP/3 da gaplashadi, keyin soʻrovni ilovaga uzatadi", "Node umuman HTTP/2 qila olmaydi", "Brauzerlar versiyani avtomatik pasaytiradi"]
+cards:
+  - q: "HTTP/3 nimani oʻzgartiradi?"
+    a: "U HTTPʼni TCP emas, QUIC (UDP) ustida ishlatadi, shuning uchun bitta yoʻqolgan paket barcha oqimlarni toʻxtatmaydi, ulanishlar tezroq oʻrnatiladi va tarmoq almashganda ham saqlanadi."
+  - q: "SSE yoki WebSocket?"
+    a: "SSE: faqat server → mijoz, oddiy HTTP, avto-qayta ulanish, matnli hodisalar. WebSocket: ikki tomonlama, upgradeʼdan keyin oʻz protokoli, binar yoki matn."
+---
+
+Real-time quvurni tushunishdan boshlanadi. HTTP/2 koʻp kichik soʻrovlarni arzon, uzun oqimli javoblarni esa amaliy qiladi — Server-Sent Events aynan shundan foydalanadi.
+
+<Analogy title="bir qatorli yoʻl va koʻp qatorli magistral">
+
+HTTP/1.1 — bir qatorli yoʻl: har bir mashina (javob) oldindagisini kutishi kerak, shuning uchun brauzerlar bitta shaharga oltita parallel yoʻl quradi. HTTP/2 — koʻp qatorli bitta keng magistral: har bir soʻrovning mashinalari yonma-yon yuradi va hech kim sekin yuk mashinasi ortida qolmaydi. Server-Sent Events — hech qachon ketmaydigan yetkazib berish furgoni: u uy oldida turadi va har safar yangilik boʻlganda posilka tashlab ketadi.
+
+</Analogy>
+
+## Nima oʻzgardi
+
+| | HTTP/1.1 | HTTP/2 | HTTP/3 |
+|---|---|---|---|
+| format | matn | binar freymlar | binar freymlar |
+| ulanishdagi soʻrovlar | bittadan | bir vaqtda koʻp oqim | bir vaqtda koʻp oqim |
+| sarlavhalar | har safar toʻliq | siqilgan (HPACK) | siqilgan (QPACK) |
+| transport | TCP | TCP + TLS | QUIC (UDP) + TLS |
+| navbat boshida bloklanish | ulanish boʻyicha | TCP ulanish boʻyicha | oqimlar orasida yoʻq |
+
+Oʻzgarmagan narsalar: URLʼlar, metodlar, sarlavhalar, status kodlari, cookieʼlar. Express yoki Nest kodingiz oʻzgarmaydi.
+
+## HTTPS majburiy
+
+Brauzerlar HTTP/2 ni TLS qoʻl berishuvi paytida kelishib oladi (ALPN), shuning uchun HTTPS boʻlmasa, HTTP/2 ham yoʻq. DevTools → Network → sarlavhalarga oʻng tugma → **Protocol** ustunini yoqing: `h2` yoki `h3`.
+
+```bash
+curl -sI --http2 https://learnstack-three.vercel.app | head -1     # HTTP/2 200
+```
+
+Odatiy production sxemasi:
+
+```
+browser ──h2/h3 + TLS──▶ CDN / load balancer ──HTTP/1.1──▶ Node app
+```
+
+Eski HTTP/1.1 hiylalari — domen sharding, barcha fayllarni bittaga yigʻish, spritelar — endi kerak emas va HTTP/2 bilan zarar qilishi mumkin.
+
+## Server-Sent Events
+
+SSE — hech qachon tugamaydigan oddiy HTTP javob. Server hodisalarni matn qatorlari sifatida yozadi:
+
+```
+event: status
+data: {"orderId":"3f1c","status":"BREWING"}
+id: 17
+
+```
+
+Har bir hodisa boʻsh qator bilan tugaydi. `id` brauzerga qayta ulangandan keyin davom ettirish imkonini beradi.
+
+### Server (Express)
+
+```js
+const clients = new Map();                         // orderId → Set of responses
+
+app.get('/v1/orders/:id/events', requireAuth, async (req, res) => {
+  const order = await orders.getForUser(req.params.id, req.user);   // 404 for other people's orders
+  res.set({
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    Connection: 'keep-alive',
+  });
+  res.flushHeaders();
+  res.write(`event: status\ndata: ${JSON.stringify({ status: order.status })}\n\n`);
+
+  const set = clients.get(order.id) ?? new Set();
+  set.add(res);
+  clients.set(order.id, set);
+
+  const ping = setInterval(() => res.write(': ping\n\n'), 25_000);  // keep proxies from closing it
+  req.on('close', () => { clearInterval(ping); set.delete(res); });
+});
+
+export function publishStatus(orderId, status) {    // call this when a barista changes the status
+  for (const res of clients.get(orderId) ?? []) {
+    res.write(`event: status\ndata: ${JSON.stringify({ status })}\n\n`);
+  }
+}
+```
+
+### Brauzer
+
+```js
+const source = new EventSource(`/v1/orders/${id}/events`, { withCredentials: true });
+
+source.addEventListener('status', (e) => {
+  const { status } = JSON.parse(e.data);
+  render(status);
+  if (status === 'DONE') source.close();
+});
+
+source.onerror = () => console.log('lost connection — EventSource retries automatically');
+```
+
+## SSE cheklovlari
+
+- Faqat bir yoʻnalish: brauzer maʼlumotni oddiy `fetch` soʻrovlari bilan yuboradi.
+- Faqat matn (JSON yuboring); `EventSource` da oʻz sarlavhalaringizni qoʻya olmaysiz — autentifikatsiya uchun cookieʼlardan foydalaning.
+- HTTP/1.1 da brauzerlar barcha tablarda domen uchun atigi ~6 ta ulanishga ruxsat beradi; HTTP/2 bu muammoni yoʻqotadi.
+- `clients` xaritasi bitta jarayonda yashaydi. Bir nechta server boʻlsa, har bir instans yangilanishni eshitishi uchun Redis pub/sub orqali eʼlon qiling — WebSocketʼdagi bilan bir xil muammo (chat amaliyotiga qarang).
+
+<Note>AI chat ilovalari ham tokenlarni yaratilishi bilan SSE orqali oqim bilan yuboradi (oʻqiladigan oqimli `fetch` yoki `EventSource`). Agar faqat server gapirishi kerak boʻlsa, SSE odatda WebSocketʼdan soddaroq.</Note>
