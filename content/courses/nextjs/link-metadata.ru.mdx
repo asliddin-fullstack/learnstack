@@ -1,0 +1,82 @@
+---
+title: "Ссылки, навигация и метаданные"
+summary: "<Link> из next/link переходит между страницами без полной перезагрузки и заранее подгружает их в фоне. useRouter и redirect выполняют переход из кода. Экспортируйте metadata из страницы или макета, чтобы задать <title>, описание и превью для соцсетей."
+takeaways:
+  - "Используйте <Link href=\"/menu\"> для внутренних ссылок: навигация на клиенте сохраняет макет, обходится без полной перезагрузки и заранее подгружает видимые ссылки."
+  - "В клиентских компонентах useRouter() даёт router.push('/cart'); usePathname() сообщает текущий URL (для активных ссылок). На сервере — redirect('/login')."
+  - "export const metadata = { title, description } в page.tsx или layout.tsx заполняет <head>. Шаблон заголовка в корневом макете добавляет имя сайта к каждой странице."
+quiz:
+  - q: "Зачем использовать <Link> вместо <a> для внутренних страниц?"
+    options: ["<a> не работает в Next.js", "<Link> переходит на клиенте без полной перезагрузки и заранее подгружает страницу", "<Link> обязателен для SEO", "У <a> не может быть href"]
+  - q: "Как задать заголовок страницы в App Router?"
+    options: ["document.title в useEffect", "Экспортировать объект metadata (или generateMetadata) из page.tsx или layout.tsx", "Поставить <title> в page.tsx", "Изменить public/index.html"]
+  - q: "Как подсветить текущую ссылку в навбаре?"
+    options: ["Сравнить usePathname() с href ссылки в клиентском компоненте", "CSS :visited", "Прочитать window.title", "Это происходит автоматически"]
+cards:
+  - q: "Что подгружает Link заранее?"
+    a: "Маршруты ссылок, видимых в окне (в продакшене), поэтому клик по ним ощущается мгновенным."
+  - q: "Что делает шаблон заголовка?"
+    a: "В корневом макете title: { template: '%s · Bean There', default: 'Bean There' } превращает заголовок страницы «Menu» в «Menu · Bean There»."
+---
+
+Сайт — это не набор отдельных страниц: люди переходят между ними, а поисковики и мессенджеры читают заголовок и описание каждой.
+
+<Analogy title="двери внутри одного здания">
+
+Обычная ссылка `<a>` — как выйти из здания и снова войти через главный вход: вся страница перезагружается. `<Link>` — внутренняя дверь: вы остаётесь в здании, коридор (макет) остаётся на месте, меняется только комната. Next.js даже заранее отпирает двери, которые вы видите (prefetch), — и они открываются мгновенно.
+
+</Analogy>
+
+## Link
+
+```tsx
+import Link from 'next/link';
+
+export function Nav() {
+  return (
+    <nav>
+      <Link href="/">Home</Link>
+      <Link href="/menu">Menu</Link>
+      <Link href={`/menu/${drink.slug}`}>{drink.name}</Link>
+    </nav>
+  );
+}
+```
+
+Для внешних сайтов оставьте обычный `<a href="https://…" target="_blank" rel="noopener">`.
+
+## Активные ссылки и переход из кода
+
+```tsx
+'use client';
+import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
+
+export function NavLink({ href, children }: { href: string; children: React.ReactNode }) {
+  const active = usePathname() === href;
+  return <Link href={href} className={active ? 'font-bold' : ''} aria-current={active ? 'page' : undefined}>{children}</Link>;
+}
+
+// elsewhere, after a form succeeds:
+const router = useRouter();
+router.push('/order/thanks');
+```
+
+Хукам нужен **клиентский компонент** (`'use client'` в начале файла) — почему, узнаете в одном из следующих уроков. На сервере используйте `redirect('/login')` из `next/navigation`.
+
+## Метаданные
+
+```tsx
+// app/layout.tsx
+export const metadata = {
+  title: { template: '%s · Bean There', default: 'Bean There' },
+  description: 'Specialty coffee near the station.',
+};
+
+// app/menu/page.tsx
+export const metadata = { title: 'Menu' };   // → <title>Menu · Bean There</title>
+```
+
+Next.js сам записывает `<title>`, `<meta name="description">` и теги Open Graph в `<head>`. Если заголовок зависит от данных (названия напитка), экспортируйте `async function generateMetadata()` — об этом в уроке *SEO и интернационализация*.
+
+<Warning>Не вставляйте теги `<title>` или `<head>` прямо в страницы. Используйте `metadata`, чтобы макеты и страницы правильно объединялись и ничего не дублировалось.</Warning>

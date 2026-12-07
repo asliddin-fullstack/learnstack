@@ -1,16 +1,87 @@
 ---
-title: Link & metadata
-summary: next/link for client navigation
-stub: true
-minutes: 6
-xp: 20
+title: "Links, navigation & metadata"
+summary: "<Link> from next/link moves between pages without a full reload and prefetches them in the background. useRouter and redirect navigate from code. Export metadata from a page or layout to set its <title>, description and social preview."
+minutes: 12
+xp: 40
+takeaways:
+  - "Use <Link href=\"/menu\"> for internal links: client-side navigation keeps the layout, avoids a full reload and prefetches visible links."
+  - "In client components, useRouter() gives router.push('/cart'); usePathname() tells you the current URL (for active links). On the server, redirect('/login')."
+  - "export const metadata = { title, description } in page.tsx or layout.tsx fills <head>. A title template in the root layout adds the site name to every page."
+quiz:
+  - q: Why use <Link> instead of <a> for internal pages?
+    options: ["<a> doesn't work in Next.js", "<Link> navigates on the client without a full page reload and prefetches the page", "<Link> is required for SEO", "<a> can't have href"]
+    answer: 1
+  - q: How do you set the page title in the App Router?
+    options: ["document.title in useEffect", "Export a metadata object (or generateMetadata) from page.tsx or layout.tsx", "Put <title> in page.tsx", "Edit public/index.html"]
+    answer: 1
+  - q: How do you highlight the current link in a navbar?
+    options: ["Compare usePathname() with the link's href in a client component", "Use CSS :visited", "Read window.title", "It's automatic"]
+    answer: 0
 cards:
-  - q: How do you set a page title in the app router?
-    a: 'export const metadata = { title: ''...'' }'
+  - q: What does Link prefetch?
+    a: "Routes for links visible in the viewport (in production), so clicking them feels instant."
+  - q: What does a title template do?
+    a: "In the root layout, title: { template: '%s · Bean There', default: 'Bean There' } turns a page title 'Menu' into 'Menu · Bean There'."
 ---
-<Draft />
 
-## What you'll learn
+A site is more than separate pages — people move between them, and search engines and chat apps read each page's title and description.
 
-- next/link for client navigation
-- metadata export for title and description
+<Analogy title="doors inside one building">
+
+A normal `<a>` link is like leaving the building and walking back in through the main entrance — the whole page reloads. `<Link>` is an inside door: you stay in the building, the hallway (layout) stays where it is, only the room changes. Next.js even unlocks the doors you can see (prefetching), so they open instantly.
+
+</Analogy>
+
+## Link
+
+```tsx
+import Link from 'next/link';
+
+export function Nav() {
+  return (
+    <nav>
+      <Link href="/">Home</Link>
+      <Link href="/menu">Menu</Link>
+      <Link href={`/menu/${drink.slug}`}>{drink.name}</Link>
+    </nav>
+  );
+}
+```
+
+For external sites keep a normal `<a href="https://…" target="_blank" rel="noopener">`.
+
+## Active links and navigation from code
+
+```tsx
+'use client';
+import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
+
+export function NavLink({ href, children }: { href: string; children: React.ReactNode }) {
+  const active = usePathname() === href;
+  return <Link href={href} className={active ? 'font-bold' : ''} aria-current={active ? 'page' : undefined}>{children}</Link>;
+}
+
+// elsewhere, after a form succeeds:
+const router = useRouter();
+router.push('/order/thanks');
+```
+
+Hooks need a **client component** (`'use client'` at the top) — you'll learn why in a later lesson. On the server, use `redirect('/login')` from `next/navigation`.
+
+## Metadata
+
+```tsx
+// app/layout.tsx
+export const metadata = {
+  title: { template: '%s · Bean There', default: 'Bean There' },
+  description: 'Specialty coffee near the station.',
+};
+
+// app/menu/page.tsx
+export const metadata = { title: 'Menu' };   // → <title>Menu · Bean There</title>
+```
+
+Next.js writes `<title>`, `<meta name="description">` and Open Graph tags into `<head>` for you. When the title depends on data (a drink's name), export an `async function generateMetadata()` instead — covered in *SEO & internationalisation*.
+
+<Warning>Don't put `<title>` or `<head>` tags directly in pages. Use `metadata`, so layouts and pages merge correctly and nothing is duplicated.</Warning>
