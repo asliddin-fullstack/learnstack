@@ -1,0 +1,158 @@
+---
+title: "Validatsiya va xatolarni koʻrsatish"
+summary: "Foydalanuvchilar emailni xato yozadi, qisqa parol tanlaydi va ikki marta roʻyxatdan oʻtadi. Sxema validatorlariga tushunarli xabarlar bering, handleErrors funksiyasi bilan Mongoose validatsiya xatolari va 11000 takroriy kalit xatosini oddiy { errors: { maydon: xabar } } obyektiga aylantiring va har bir xabarni formaning tegishli maydoni ostida koʻrsating."
+takeaways:
+  - "Sxema qoidalari oʻz xabarlariga ega: required: [true, 'Please enter an email'], minlength: [8, 'Minimum password length is 8 characters']."
+  - "handleErrors(err) { email: '', password: '' } ni quradi: ValidationError uchun xabarlarni err.errors dan koʻchiradi, 11000 kodini esa “Bu email allaqachon roʻyxatdan oʻtgan” ga aylantiradi."
+  - "API { errors } bilan 400 qaytaradi, forma esa har bir .error elementini toʻldiradi. Doim serverda tekshiring; brauzer tekshiruvlari (required, type='email') — faqat qulaylik."
+quiz:
+  - q: "Mavjud email bilan roʻyxatdan oʻtish qaysi MongoDB xato kodini beradi?"
+    options: ["404", "11000", "500", "ValidationError"]
+  - q: "Formada required va type='email' boʻlsa ham, nega server validatsiyasi kerak?"
+    options: ["Brauzerlar bu atributlarni eʼtiborsiz qoldiradi", "Istalgan kishi soʻrovni curl yoki DevTools orqali toʻgʻridan-toʻgʻri, formani umuman chetlab yuborishi mumkin", "Tezroq", "Buni EJS talab qiladi"]
+  - q: "Xatolarni maydonlar boʻyicha ({ email: '…', password: '…' }) qaytarishning foydasi nimada?"
+    options: ["Javoblar kichikroq", "Frontend har bir xabarni tegishli maydon yonida koʻrsata oladi", "Bu xatolarni yashiradi", "Buni MongoDB talab qiladi"]
+cards:
+  - q: "Mongoose ValidationError ning err.errors ida nima bor?"
+    a: "Yoʻl (email, password…) boʻyicha kalitlangan obyekt, har birida properties.message, kind va rad etilgan qiymat."
+  - q: "Notoʻgʻri roʻyxatdan oʻtish maʼlumotlari uchun qaysi status?"
+    a: "400 Bad Request (yoki 422). Takroriy email uchun alohida 409 ishlatsa ham boʻladi."
+---
+
+Doim “Nimadir xato ketdi” deydigan kirish formasi odamlarni qochiradi. Yaxshi xatolar aynan nimani tuzatishni maydon yonida aytadi.
+
+<Analogy title="eʼtiborli xodim">
+
+Yomon xodim anketani tepasiga “RAD ETILDI” muhri bosib qaytaradi. Yaxshisi tugʻilgan sanani doiraga olib, yoniga “KK.OO.YYYY formatida” deb yozadi va bu pasport raqami allaqachon roʻyxatdan oʻtganini koʻrsatadi. Qoidalar bir xil — asabiylashish ancha kam.
+
+</Analogy>
+
+## Sxemadagi xabarlar
+
+```js
+// models/User.js
+const userSchema = new mongoose.Schema({
+  email: {
+    type: String,
+    required: [true, 'Please enter an email'],
+    unique: true,                                  // index — message comes from handleErrors
+    lowercase: true,
+    trim: true,
+    validate: [validator.isEmail, 'Please enter a valid email'],
+  },
+  password: {
+    type: String,
+    required: [true, 'Please enter a password'],
+    minlength: [8, 'Minimum password length is 8 characters'],
+    select: false,
+  },
+});
+```
+
+## handleErrors
+
+```js
+// controllers/authController.js
+function handleErrors(err) {
+  const errors = { email: '', password: '' };
+
+  if (err.message === 'Incorrect email or password') {
+    errors.password = err.message;
+    return errors;
+  }
+
+  if (err.code === 11000) {
+    errors.email = 'That email is already registered';
+    return errors;
+  }
+
+  if (err.name === 'ValidationError') {
+    for (const { path, message } of Object.values(err.errors)) {
+      errors[path] = message;
+    }
+    return errors;
+  }
+
+  throw err;                    // unexpected → let the error middleware return 500
+}
+
+export async function signup(req, res, next) {
+  try {
+    const user = await User.create({ email: req.body.email, password: req.body.password });
+    sendToken(res, user, 201);
+  } catch (err) {
+    try {
+      res.status(400).json({ errors: handleErrors(err) });
+    } catch (unexpected) {
+      next(unexpected);
+    }
+  }
+}
+
+export async function login(req, res, next) {
+  try {
+    const user = await User.login(req.body.email, req.body.password);
+    sendToken(res, user, 200);
+  } catch (err) {
+    try {
+      res.status(401).json({ errors: handleErrors(err) });
+    } catch (unexpected) {
+      next(unexpected);
+    }
+  }
+}
+```
+
+Nomaʼlum xatolar (baza ishlamayapti, bag) foydalanuvchilarga koʻrsatilmaydi — ular Express kursidagi xato ishlovchisiga boradi va log qilinadi.
+
+## Ularni formada koʻrsatish
+
+```html
+<form id="signup" novalidate>
+  <label>Email <input name="email" type="email" required /></label>
+  <div class="error email" aria-live="polite"></div>
+  <label>Password <input name="password" type="password" minlength="8" required /></label>
+  <div class="error password" aria-live="polite"></div>
+  <button>Sign up</button>
+</form>
+<script>
+  const form = document.querySelector('#signup');
+  const show = (errors = {}) => {
+    for (const field of ['email', 'password']) {
+      form.querySelector(`.error.${field}`).textContent = errors[field] ?? '';
+      form[field].setAttribute('aria-invalid', errors[field] ? 'true' : 'false');
+    }
+  };
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    show();                                          // clear old messages
+    const res = await fetch('/signup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: form.email.value, password: form.password.value }),
+    });
+    const data = await res.json();
+    if (res.ok) return location.assign('/');
+    show(data.errors);
+  });
+</script>
+```
+
+`aria-live` ekran oʻquvchilariga yangi xabarlarni oʻqib berishni taʼminlaydi; `aria-invalid` maydonni belgilaydi.
+
+## Chegarada validatsiya
+
+Soʻrov tanasini Mongooseʼga yetib bormasdan, Express kursidagidek tekshirish ham mumkin:
+
+```js
+import { z } from 'zod';
+export const credentials = z.object({
+  email: z.string().trim().toLowerCase().email('Please enter a valid email'),
+  password: z.string().min(8, 'Minimum password length is 8 characters').max(200),
+});
+```
+
+Bu har qanday baza chaqiruvidan oldin turlarni (obyekt emas, satr) kafolatlaydi. Sxema qoidalarini ham qoldiring — ular skriptlar va boshqa marshrutlardan yoziladigan maʼlumotni himoya qiladi.
+
+<Note>Emailni oʻz regex bilan haddan tashqari tekshirmang — `validator.isEmail` yoki zodʼning `.email()` metodi haqiqiy qoidalarni biladi. Yagona haqiqiy tekshiruv — tasdiqlash havolasini yuborish.</Note>

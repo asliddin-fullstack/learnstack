@@ -1,0 +1,191 @@
+---
+title: "JWT cookie bilan roʻyxatdan oʻtish va kirish"
+summary: "Kirish tizimining yadrosini quring: Mongoose orqali MongoDB Atlasʼga ulangan Express ilovasi, kontroller funksiyalariga bogʻlangan auth marshrutlari, foydalanuvchini topib bcrypt xeshini solishtiradigan statik User.login va httpOnly cookie ichida qaytariladigan imzolangan JWT. Oddiy EJS formalar APIʼga fetch orqali murojaat qiladi."
+takeaways:
+  - "MVC uslubidagi tuzilma: routes/authRoutes.js URLʼlarni controllers/authController.js ga bogʻlaydi; models/User.js maʼlumot qoidalarini saqlaydi; views/ da EJS shablonlar."
+  - "jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: '3d' }) token yaratadi; res.cookie('jwt', token, { httpOnly: true, secure, sameSite: 'lax', maxAge }) uni brauzerda saqlaydi."
+  - "User.login(email, password) — foydalanuvchini xeshi bilan yuklab, bcrypt.compare ni ishlatadigan statik metod. Xatoda “email yoki parol notoʻgʻri” deng — qaysi biri notoʻgʻriligini oshkor qilmang."
+quiz:
+  - q: "JWT_SECRET qayerdan olinishi kerak?"
+    options: ["authController.js ga qattiq yozilgan", "Har bir muhit uchun alohida, uzun tasodifiy qiymatli muhit oʻzgaruvchisidan", "Foydalanuvchi parolidan", "JWT sarlavhasidan"]
+  - q: "Nega kirish formasi fetchʼni Authorization sarlavhasisiz yuboradi?"
+    options: ["fetch sarlavha yubora olmaydi", "Server httpOnly cookie oʻrnatadi; brauzer uni saqlaydi va keyingi oʻsha saytga soʻrovlarda avtomatik yuboradi", "Cookieʼlar tezroq", "Buni EJS talab qiladi"]
+  - q: "Email mavjud boʻlmagani uchun kirish muvaffaqiyatsiz boʻldi. Javob nima deyishi kerak?"
+    options: ["“Bunday emailli foydalanuvchi yoʻq”", "Umumiy “Email yoki parol notoʻgʻri”, shunda hujumchilar formadan qaysi emaillarda akkaunt borligini bilib ololmaydi", "Hech narsa — 200 qaytarish", "Mavjud emaillar roʻyxati"]
+cards:
+  - q: "Mongoose statik metodi nima?"
+    a: "Modelning oʻzidagi funksiya (userSchema.statics.login = …), User.login(...) tarzida chaqiriladi — bitta hujjat bilan emas, foydalanuvchilarni topish mantigʻi uchun qulay."
+  - q: "maxAge va expiresIn nimani boshqaradi?"
+    a: "maxAge (ms) — brauzer cookieʼni qancha saqlashi; expiresIn — JWT ichidagi exp daʼvosi. Ularni mos holda saqlang."
+---
+
+Qurish vaqti keldi. Dars oxirida roʻyxatdan oʻta, kira va DevToolsʼda JWT cookieʼni koʻra olasiz.
+
+<Analogy title="garderob raqamchasi">
+
+Roʻyxatdan oʻtish — paltongizni birinchi marta topshirish; garderobchi maʼlumotlaringizni daftarga yozadi. Kirish — yuzingizni koʻrsatish; garderobchi daftarni tekshirib, muassasa muhri bosilgan raqamcha (JWT) beradi. Raqamcha faqat muassasa qoʻli yetadigan choʻntakka (httpOnly cookie) solinadi: siz uni olib yurasiz, lekin qalbakilashtirish yoki kissavurga berib qoʻyish oson emas.
+
+</Analogy>
+
+## Loyihani sozlash
+
+```bash
+mkdir cafe-auth && cd cafe-auth
+npm init -y
+npm install express mongoose bcrypt validator jsonwebtoken cookie-parser ejs dotenv
+```
+
+```bash
+# .env — never committed
+MONGODB_URI="mongodb+srv://cafe_app:<password>@cluster0.abcde.mongodb.net/cafe-auth"
+JWT_SECRET="paste the output of: node -e \"console.log(require('crypto').randomBytes(48).toString('hex'))\""
+```
+
+Atlas klasteri, baza foydalanuvchisi va tarmoq kirishini MongoDB kursidagidek yarating.
+
+```
+cafe-auth/
+├─ app.js
+├─ models/User.js          ← from the previous lesson
+├─ routes/authRoutes.js
+├─ controllers/authController.js
+└─ views/ (home.ejs, signup.ejs, login.ejs, partials/header.ejs)
+```
+
+## Ilova
+
+```js
+// app.js
+import 'dotenv/config';
+import express from 'express';
+import mongoose from 'mongoose';
+import cookieParser from 'cookie-parser';
+import authRoutes from './routes/authRoutes.js';
+
+const app = express();
+app.set('view engine', 'ejs');
+app.use(express.static('public'));
+app.use(express.json());
+app.use(cookieParser());
+
+app.get('/', (req, res) => res.render('home'));
+app.use(authRoutes);
+
+await mongoose.connect(process.env.MONGODB_URI);
+app.listen(3000, () => console.log('http://localhost:3000'));
+```
+
+## Marshrutlar → kontrollerlar
+
+```js
+// routes/authRoutes.js
+import { Router } from 'express';
+import * as auth from '../controllers/authController.js';
+
+const router = Router();
+router.get('/signup', auth.signupPage);
+router.post('/signup', auth.signup);
+router.get('/login', auth.loginPage);
+router.post('/login', auth.login);
+export default router;
+```
+
+## Kirish statik metod sifatida
+
+```js
+// models/User.js (add before mongoose.model)
+userSchema.statics.login = async function (email, password) {
+  const user = await this.findOne({ email: String(email).toLowerCase() }).select('+password');
+  const ok = user && (await bcrypt.compare(String(password), user.password));
+  if (!ok) throw new Error('Incorrect email or password');
+  return user;
+};
+```
+
+`String(...)` email oʻrniga `{ "$ne": null }` yuborilishiga yoʻl qoʻymaydi (MongoDB kursidagi operator inyeksiyasi).
+
+## Kontroller
+
+```js
+// controllers/authController.js
+import jwt from 'jsonwebtoken';
+import { User } from '../models/User.js';
+
+const MAX_AGE = 3 * 24 * 60 * 60;   // 3 days in seconds
+
+function createToken(id) {
+  return jwt.sign({ id }, process.env.JWT_SECRET, { expiresIn: MAX_AGE });
+}
+
+function sendToken(res, user, status) {
+  res.cookie('jwt', createToken(user._id.toString()), {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    maxAge: MAX_AGE * 1000,
+  });
+  res.status(status).json({ user: { id: user._id, email: user.email } });
+}
+
+export const signupPage = (req, res) => res.render('signup');
+export const loginPage = (req, res) => res.render('login');
+
+export async function signup(req, res) {
+  const { email, password } = req.body;
+  try {
+    const user = await User.create({ email, password });
+    sendToken(res, user, 201);
+  } catch (err) {
+    res.status(400).json({ error: err.message });   // improved in the next lesson
+  }
+}
+
+export async function login(req, res) {
+  const { email, password } = req.body;
+  try {
+    const user = await User.login(email, password);
+    sendToken(res, user, 200);
+  } catch {
+    res.status(401).json({ error: 'Incorrect email or password' });
+  }
+}
+```
+
+## Forma
+
+```html
+<!-- views/login.ejs -->
+<%- include('partials/header') %>
+<form id="login">
+  <h2>Log in</h2>
+  <label>Email <input name="email" type="email" required autocomplete="email" /></label>
+  <div class="error email"></div>
+  <label>Password <input name="password" type="password" required autocomplete="current-password" /></label>
+  <div class="error password"></div>
+  <button>Log in</button>
+</form>
+<script>
+  const form = document.querySelector('#login');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const res = await fetch('/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: form.email.value, password: form.password.value }),
+    });
+    const data = await res.json();
+    if (res.ok) location.assign('/');
+    else form.querySelector('.error.password').textContent = data.error;
+  });
+</script>
+```
+
+`signup.ejs` — `/signup` ga yuboradigan va `autocomplete="new-password"` li xuddi shunday forma.
+
+## Tekshiring
+
+1. Roʻyxatdan oʻting → DevTools → Application → Cookies: HttpOnly belgilangan `jwt` cookie.
+2. Konsolda `document.cookie` uni koʻrsatmaydi — gap ham shunda.
+3. Tokenni jwt.io ga qoʻying: `id`, `iat`, `exp` oʻqiladi, lekin imzo faqat sizning siringiz bilan tasdiqlanadi.
+
+<Warning>Uzun tasodifiy `JWT_SECRET` dan, har bir muhit uchun alohidasidan foydalaning va uni hech qachon commit qilmang. Sirga ega har qanday kishi istalgan foydalanuvchi — jumladan adminlar — uchun haqiqiy token yarata oladi.</Warning>

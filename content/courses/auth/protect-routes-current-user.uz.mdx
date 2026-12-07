@@ -1,0 +1,142 @@
+---
+title: "Himoyalangan marshrutlar va joriy foydalanuvchi"
+summary: "Endi cookieʼdan foydalanamiz. requireAuth middleware JWTʼni tekshiradi va u yoʻq yoki yaroqsiz boʻlsa yoʻnaltiradi yoki 401 qaytaradi. checkUser middleware foydalanuvchini res.locals ga yuklaydi, shunda har bir shablon “Salom, Aziz” va chiqish havolasini koʻrsata oladi. Chiqish cookieʼni darhol muddati tugaydigan cookie bilan almashtiradi."
+takeaways:
+  - "requireAuth: req.cookies.jwt ni oʻqing, sir bilan jwt.verify qiling, req.userId ni yozing va next() ni chaqiring; xatoda /login ga yoʻnaltiring (sahifalar) yoki 401 qaytaring (API)."
+  - "checkUser har bir soʻrovda ishlaydi: token yaroqli boʻlsa, foydalanuvchini (parolsiz) res.locals.user ga yuklaydi, aks holda null qoʻyadi. Shablonlar <% if (user) { %> dan foydalanadi."
+  - "Chiqish — res.cookie('jwt', '', { maxAge: 1 }) yoki oʻsha opsiyalar bilan res.clearCookie('jwt'), keyin bosh sahifaga yoʻnaltirish. JWTʼning oʻzi muddati tugaguncha yaroqli qoladi, shuning uchun muddatni oqilona tuting."
+quiz:
+  - q: "jwt.verify muddati oʻtgan token uchun xato beradi. Sahifa marshrutida requireAuth nima qilishi kerak?"
+    options: ["Serverni yiqitish", "/login ga yoʻnaltirish", "Baribir sahifani koʻrsatish", "Tanasiz 200 qaytarish"]
+  - q: "EJS shablonlari oʻqiy olishi uchun checkUser foydalanuvchini qayerga qoʻyadi?"
+    options: ["req.body.user", "res.locals.user", "process.env.USER", "Global oʻzgaruvchiga"]
+  - q: "Chiqishdan keyin eski JWTʼni oldindan nusxalab olgan hujumchi undan muddati tugaguncha foydalana oladi. Bu teshikni qanday yopasiz?"
+    options: ["Foydalanuvchini oʻchirish", "Qisqa muddatli access tokenlar va bekor qilinadigan refresh token yoki server sessiyasi (keyingi dars)", "Uzunroq sir ishlatish", "JWTʼni localStorageʼda saqlash"]
+cards:
+  - q: "res.locals nima?"
+    a: "Bitta soʻrov doirasidagi obyekt; uning xususiyatlari shu soʻrov uchun render qilinadigan shablonga ochiq."
+  - q: "401 yoki 403?"
+    a: "401: kirmagan (yoki token yaroqsiz). 403: kirgan, lekin buni qilishga ruxsat yoʻq."
+---
+
+Baʼzi sahifalar kirmaganlarni rad eta boshlamaguncha kirish maʼnosiz.
+
+<Analogy title="qoʻriqchi va ismli beydj">
+
+`requireAuth` — VIP eshik oldidagi qoʻriqchi: yaroqli bilakuzuk yoʻq — kirish yoʻq, “qabulxonaga oʻting”. `checkUser` — vestibyuldagi mezbon: bilakuzugingizga qarab sizni ismingiz bilan kutib oladi, lekin vestibyulga hammani kiritadi.
+
+</Analogy>
+
+## requireAuth
+
+```js
+// middleware/authMiddleware.js
+import jwt from 'jsonwebtoken';
+import { User } from '../models/User.js';
+
+export function requireAuth(req, res, next) {
+  const token = req.cookies.jwt;
+  if (!token) return res.redirect('/login');
+
+  try {
+    const { id } = jwt.verify(token, process.env.JWT_SECRET);
+    req.userId = id;
+    next();
+  } catch {
+    res.redirect('/login');           // expired, tampered or signed with another secret
+  }
+}
+```
+
+JSON APIʼlar uchun yoʻnaltirish oʻrniga javob beradigan variantdan foydalaning:
+
+```js
+export function requireAuthApi(req, res, next) {
+  try {
+    req.userId = jwt.verify(req.cookies.jwt ?? '', process.env.JWT_SECRET).id;
+    next();
+  } catch {
+    res.status(401).json({ error: 'Not logged in' });
+  }
+}
+```
+
+## checkUser
+
+```js
+export async function checkUser(req, res, next) {
+  res.locals.user = null;
+  const token = req.cookies.jwt;
+  if (token) {
+    try {
+      const { id } = jwt.verify(token, process.env.JWT_SECRET);
+      res.locals.user = await User.findById(id).lean();     // password has select: false
+    } catch {
+      // invalid token: treat as logged out
+    }
+  }
+  next();
+}
+```
+
+## Ulash
+
+```js
+// app.js
+import { requireAuth, checkUser } from './middleware/authMiddleware.js';
+
+app.use(checkUser);                            // every page knows who's here
+app.get('/', (req, res) => res.render('home'));
+app.get('/orders', requireAuth, async (req, res) => {
+  const orders = await Order.find({ customer: req.userId }).sort({ createdAt: -1 }).lean();
+  res.render('orders', { orders });
+});
+app.use(authRoutes);
+```
+
+Eʼtibor bering: soʻrov URL yoki tanadagi id emas, tekshirilgan tokendagi `req.userId` dan foydalanadi — shuning uchun foydalanuvchilar faqat oʻz buyurtmalarini koʻradi.
+
+## Sarlavha
+
+```html
+<!-- views/partials/header.ejs -->
+<nav>
+  <a href="/">Cafe</a>
+  <% if (user) { %>
+    <span>Hello, <%= user.name || user.email %></span>
+    <a href="/orders">My orders</a>
+    <a href="/logout">Log out</a>
+  <% } else { %>
+    <a href="/login">Log in</a>
+    <a href="/signup" class="btn">Sign up</a>
+  <% } %>
+</nav>
+```
+
+`<%= %>` HTMLʼni ekranlaydi, shuning uchun `<script>` kabi ism bajarilmaydi, matn sifatida koʻrsatiladi.
+
+## Chiqish
+
+```js
+// controllers/authController.js
+export function logout(req, res) {
+  res.cookie('jwt', '', { maxAge: 1, httpOnly: true, sameSite: 'lax' });
+  res.redirect('/');
+}
+// routes: router.get('/logout', auth.logout);
+```
+
+Productionʼda kichik formadan `POST /logout` afzal, shunda begona sahifa rasm tegi bilan foydalanuvchilarni tizimdan chiqara olmaydi.
+
+## Kirishdan keyin ortga qaytarish
+
+```js
+if (!token) return res.redirect(`/login?next=${encodeURIComponent(req.originalUrl)}`);
+// after a successful login on the page:
+const next = new URLSearchParams(location.search).get('next');
+location.assign(next?.startsWith('/') && !next.startsWith('//') ? next : '/');
+```
+
+Faqat oʻz saytingiz yoʻllarini qabul qiling, aks holda `?next=https://evil.example` ochiq yoʻnaltirishga aylanadi.
+
+<Warning>Kimning maʼlumotini koʻrsatishni hal qilishda mijoz yuborgan foydalanuvchi idʼsiga (`req.body.userId`, yashirin input, soʻrov satri) hech qachon ishonmang. Yagona ishonchli id — tekshirilgan token yoki sessiya ichidagi id.</Warning>

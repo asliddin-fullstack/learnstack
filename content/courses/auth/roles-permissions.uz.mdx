@@ -1,0 +1,117 @@
+---
+title: "Rollar va ruxsatlar"
+summary: "Autentifikatsiya kimligini aytadi; avtorizatsiya ularga nima mumkinligini hal qiladi. requireRole middleware tekshiradigan role maydonini (user, barista, admin) va foydalanuvchilar faqat oʻz narsalarini tahrirlashi uchun egalik tekshiruvlarini qoʻshing. Qachon 403, qachon 404 qaytarishni va nega server mijoz yuborgan rolga hech qachon ishonmasligi kerakligini oʻrganing."
+takeaways:
+  - "Rolga asoslangan kirish (RBAC): roleʼni foydalanuvchida saqlang (enum, standart 'user'), har bir soʻrovda bazadan yuklang va marshrutlarni requireRole('admin') bilan himoya qiling."
+  - "Egalik: ikkala id boʻyicha filtrlang — Order.findOne({ _id: id, customer: req.userId }). Haqiqiy baglarning aksariyati — rol emas, egalik tekshiruvining yoʻqligi (IDOR)."
+  - "401 — kirmagan, 403 — kirgan, lekin ruxsat yoʻq. Obyekt mavjudligini oshkor qilishning oʻzi maʼlumot sizdirsa, 403 oʻrniga 404 qaytaring."
+quiz:
+  - q: "Foydalanuvchi URLʼdagi /orders/671a… ni boshqa buyurtma idʼsiga almashtiradi va birovning buyurtmasini koʻradi. Nima yetishmayapti?"
+    options: ["Parollarni xeshlash", "Soʻrovdagi egalik tekshiruvi (bu IDOR bagi)", "HTTPS", "Refresh token"]
+  - q: "Server foydalanuvchi rolini qayerdan oʻqishi kerak?"
+    options: ["Soʻrov tanasidagi role maydonidan", "Bazadan (yoki server imzolagan tokendan) — mijoz tahrirlay oladigan hech narsadan emas", "Yashirin forma maydonidan", "localStorageʼdan"]
+  - q: "Tizimga kirgan barista /admin/reports ni ochadi. Qaysi status mos?"
+    options: ["401", "403", "500", "200"]
+cards:
+  - q: "IDOR nima?"
+    a: "Insecure Direct Object Reference — idʼni oʻzgartirib birovning maʼlumotiga kirish, chunki server kirishni tekshirgan, lekin egalikni emas."
+  - q: "RBAC yoki ruxsatlar?"
+    a: "RBAC rol boʻyicha beradi (admin X ni qila oladi). Nozikroq tizimlar rollarni ruxsatlarga ('orders:refund') moslaydi va kodda ruxsatlarni tekshiradi, shunda rollarni kodni oʻzgartirmasdan oʻzgartirish mumkin."
+---
+
+Kirish tizimining oxirgi qismi: tizimga kirgan har bir kishi nimaga tegishi mumkinligini hal qilish.
+
+<Analogy title="ofis binosidagi kalitlar">
+
+Beydji bor har kim asosiy eshikdan kiradi (autentifikatsiyadan oʻtgan). Farroshlar beydji barcha qavatlarni ochadi, lekin seyfni emas; rahbarlar beydji oʻz boʻlimi xonalarini ochadi; server xonasini faqat qoʻriqlash ochadi (rollar). Sizning beydjingiz esa **sizning** shkafingizni ochadi — yonidagisini emas, garchi shkaf modeli bir xil boʻlsa ham (egalik).
+
+</Analogy>
+
+## Foydalanuvchidagi rol
+
+```js
+// models/User.js
+role: { type: String, enum: ['user', 'barista', 'admin'], default: 'user' },
+```
+
+Roʻyxatdan oʻtish hech qachon tanadan `role` qabul qilmaydi — zod sxemasi faqat email va parolga ruxsat beradi, yangi foydalanuvchilar esa standart qiymatni oladi. Odamlarni admin sahifasidan yoki skript bilan koʻtaring.
+
+## requireRole
+
+```js
+// middleware/authMiddleware.js
+export function requireRole(...roles) {
+  return async (req, res, next) => {
+    const user = await User.findById(req.userId).select('role').lean();
+    if (!user) return res.status(401).json({ error: 'Not logged in' });
+    if (!roles.includes(user.role)) return res.status(403).json({ error: 'Not allowed' });
+    req.userRole = user.role;
+    next();
+  };
+}
+```
+
+```js
+app.get('/admin/reports', requireAuth, requireRole('admin'), reportsPage);
+app.patch('/orders/:id/status', requireAuthApi, requireRole('barista', 'admin'), updateStatus);
+```
+
+Rolni bazadan oʻqish lavozim pasaytirilishi keyingi soʻrovdanoq kuchga kirishini anglatadi. Bitta soʻrovni tejash uchun rolni JWT ichiga qoʻysangiz, u token muddati tugaguncha amal qiladi — access tokenlarni qisqa qilishning yana bir sababi.
+
+## Egalik tekshiruvlari
+
+```js
+// ❌ checks login, not ownership
+const order = await Order.findById(req.params.id);
+
+// ✅ the owner is part of the query
+const order = await Order.findOne({ _id: req.params.id, customer: req.userId });
+if (!order) return res.status(404).json({ error: 'Order not found' });
+```
+
+Xodimlar koʻproq koʻrganda ikkalasini birlashtiring:
+
+```js
+function orderScope(req) {
+  return ['barista', 'admin'].includes(req.userRole) ? {} : { customer: req.userId };
+}
+const orders = await Order.find({ ...orderScope(req), status: { $ne: 'done' } });
+```
+
+Koʻrinish doirasini bitta funksiyada saqlang, shunda barcha marshrutlar bitta qoidadan foydalanadi.
+
+## 401, 403 yoki 404?
+
+| Vaziyat | Status |
+|---|---|
+| Token yoʻq, token muddati oʻtgan | 401 Unauthorized |
+| Kirgan, lekin admin sahifasi uchun roli mos emas | 403 Forbidden |
+| Kirgan va birovning buyurtmasini soʻrayapti | 404 Not Found (mavjudligini oshkor qilmaymiz) |
+| Kirgan va bajarilgan oʻz buyurtmasini tahrirlayapti | 409 Conflict yoki tushunarli xabarli 403 |
+
+## Foydalana olmaydiganini yashiring — lekin baribir tekshiring
+
+```html
+<% if (user && user.role === 'admin') { %>
+  <a href="/admin/reports">Reports</a>
+<% } %>
+```
+
+Havolani yashirish faqat toza interfeys uchun. Istalgan kishi URLʼni yozishi yoki APIʼni curl bilan chaqirishi mumkin, shuning uchun haqiqiy qulf — serverdagi `requireRole`.
+
+## Rollar yetmay qolganda
+
+“Admin” oʻnta turli narsani anglata boshlaganda, ruxsatlarga oʻting:
+
+```js
+const permissions = {
+  user: ['orders:create', 'orders:read:own'],
+  barista: ['orders:read:any', 'orders:update:status'],
+  admin: ['orders:read:any', 'orders:update:status', 'orders:refund', 'users:manage'],
+};
+const can = (role, permission) => permissions[role]?.includes(permission) ?? false;
+```
+
+Supabase bilan Postgresʼda xuddi shu gʻoya bazaga Row Level Security siyosatlari sifatida koʻchadi — buni Supabase kursida koʻrasiz.
+
+<Warning>Avtorizatsiyani hujumchi kabi sinang: oddiy foydalanuvchi sifatida kirib, har bir admin URLʼini, har bir begona idʼni va oʻzgartirilgan tanali har bir API chaqiruvini sinab koʻring. “B foydalanuvchi A ning buyurtmasini oʻqiy olmaydi” kabi avtomatik testlar veb-ilovalardagi eng keng tarqalgan xavfsizlik bagini ushlaydi.</Warning>

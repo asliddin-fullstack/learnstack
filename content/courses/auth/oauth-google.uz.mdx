@@ -1,0 +1,134 @@
+---
+title: "Google orqali kirish (OAuth)"
+summary: "OAuth 2.0 foydalanuvchilarga kimligini allaqachon mavjud akkaunt bilan isbotlash imkonini beradi, OpenID Connect esa foydalanuvchi kimligini aytadigan imzolangan ID token qoʻshadi. Google orqali kirish tugmasini qoʻshing, ID tokenni serverga yuboring, uni google-auth-library bilan tekshiring, keyin foydalanuvchini toping yoki yarating va Google akkauntini barqaror sub id boʻyicha bogʻlang."
+takeaways:
+  - "OAuth 2.0 — vakolat berilgan kirish (“bu ilovaga men uchun X ni qilishga ruxsat ber”); OpenID Connect uning ustida ID token qaytaradi — Google imzolagan, sub, email, email_verified va name li JWT."
+  - "ID tokenni doim serverda tekshiring: imzo, auditoriya (client ID ingiz), emitent va muddat. OAuth2Client.verifyIdToken hammasini bajaradi. Brauzerdan yuborilgan foydalanuvchi idʼsiga hech qachon ishonmang."
+  - "Akkauntlarni faqat email boʻyicha emas, Googleʼning sub (barqaror) qiymati boʻyicha bogʻlang. Mavjud email akkaunti bilan faqat email_verified true boʻlsa birlashtiring."
+quiz:
+  - q: "OpenID Connect OAuth 2.0 ustiga nima qoʻshadi?"
+    options: ["Toʻlovlar", "Ilovaga foydalanuvchi kimligini aytadigan ID token", "Tezroq kirish", "Parollarni xeshlash"]
+  - q: "Google oynasi yopilgach, brauzer { email: 'aziz@gmail.com' } yuboradi. Server bu foydalanuvchini kiritishi kerakmi?"
+    options: ["Ha", "Yoʻq — bunday JSONʼni istalgan kishi yuborishi mumkin; imzolangan ID tokenni tekshiring va emailni undan oling", "Faqat dam olish kunlari", "Faqat email gmail.com bilan tugasa"]
+  - q: "Kelajakda oʻsha Google akkauntini tanib olish uchun qaysi maydonni saqlash kerak?"
+    options: ["Foydalanuvchi ismi", "sub — Google akkauntining noyob va barqaror idʼsi", "Profil rasmi URLʼi", "Access token"]
+cards:
+  - q: "Auditoriya (aud) tekshiruvi nima?"
+    a: "ID token aynan sizning ilovangiz client IDʼsi uchun berilganini tasdiqlash — aks holda boshqa ilovaning tokeni sizning ilovangizga taqdim etilishi mumkin edi."
+  - q: "Authorization code flow bir qatorda?"
+    a: "Brauzer provayderga yoʻnaltiriladi, qisqa kod bilan qaytadi va serveringiz shu kodni (va oʻz sirini) tokenlarga almashtiradi."
+---
+
+Koʻp foydalanuvchilar yana bitta parol oʻylab topishdan koʻra “Google bilan davom etish” ni bosishni afzal koʻradi. Sizga — saqlanadigan zaif parollar kamroq va tasdiqlangan email.
+
+<Analogy title="siz ishonadigan davlat pasporti">
+
+Oʻz guvohnomalaringizni berish oʻrniga, ishonadigan davlatingiz pasportlarini qabul qilasiz. Pasport (ID token) tekshirsa boʻladigan muhr bilan tasdiqlangan (Google imzosi), qaysi chegara uchun berilganini koʻrsatadi (auditoriya — sizning ilovangiz) va amal qilish muddatiga ega. Har safar oʻsha davlatga qoʻngʻiroq qilmaysiz — muhrni tekshirasiz.
+
+</Analogy>
+
+## Atamalar
+
+| Atama | Maʼnosi |
+|---|---|
+| OAuth 2.0 | ilovaga foydalanuvchi nomidan harakat qilishga ruxsat beruvchi standart (“kalendarimni oʻqi”) |
+| OpenID Connect (OIDC) | OAuth ustidagi identifikatsiya qatlami: “bu foydalanuvchi kim?” |
+| Client ID | Google Cloud Consoleʼdagi ilovangizning ochiq idʼsi |
+| Client secret | ilovangizning maxfiy kaliti — faqat serverda (code flow uchun) |
+| ID token | foydalanuvchi haqidagi, Google imzolagan JWT |
+| Access token | foydalanuvchi nomidan Google APIʼlarini chaqirishga imkon beradi — oddiy kirish uchun kerak emas |
+| Scopes | nimani soʻrayapsiz: `openid email profile` |
+
+## Sozlash
+
+1. Google Cloud Console → **APIs & Services → Credentials → Create OAuth client ID** → Web application.
+2. Authorized JavaScript origins: `http://localhost:3000` va production URLʼingiz.
+3. Client IDʼni `.env` ga `GOOGLE_CLIENT_ID` sifatida koʻchiring.
+4. OAuth rozilik ekranini toʻldiring (ilova nomi, yordam emaili, logotip).
+
+## Tugma (Google Identity Services)
+
+```html
+<script src="https://accounts.google.com/gsi/client" async></script>
+
+<div id="g_id_onload"
+     data-client_id="<%= googleClientId %>"
+     data-callback="onGoogleCredential"
+     data-auto_prompt="false"></div>
+<div class="g_id_signin" data-type="standard" data-text="continue_with"></div>
+
+<script>
+  async function onGoogleCredential({ credential }) {
+    const res = await fetch('/auth/google', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential }),        // the ID token
+    });
+    if (res.ok) location.assign('/');
+  }
+</script>
+```
+
+## Serverda tekshirish
+
+```bash
+npm install google-auth-library
+```
+
+```js
+// controllers/googleController.js
+import { OAuth2Client } from 'google-auth-library';
+import { User } from '../models/User.js';
+
+const google = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+
+export async function googleLogin(req, res) {
+  let payload;
+  try {
+    const ticket = await google.verifyIdToken({
+      idToken: String(req.body.credential),
+      audience: process.env.GOOGLE_CLIENT_ID,     // must be issued for *this* app
+    });
+    payload = ticket.getPayload();               // signature, iss and exp checked
+  } catch {
+    return res.status(401).json({ error: 'Google sign-in failed' });
+  }
+
+  const { sub, email, email_verified, name, picture } = payload;
+
+  let user = await User.findOne({ googleId: sub });
+  if (!user && email_verified) {
+    user = await User.findOne({ email });          // existing password account → link it
+    if (user) {
+      user.googleId = sub;
+      await user.save();
+    }
+  }
+  if (!user) {
+    user = await User.create({ email, name, avatar: picture, googleId: sub });
+  }
+
+  sendToken(res, user, 200);                       // same cookie as password login
+}
+```
+
+## Sxemadagi oʻzgarishlar
+
+```js
+googleId: { type: String, unique: true, sparse: true },   // sparse: many users have none
+password: {
+  type: String,
+  minlength: 8,
+  select: false,
+  required: function () { return !this.googleId; },       // Google-only users have no password
+},
+avatar: String,
+```
+
+`User.login` ham parolsiz akkauntlarni rad etishi kerak, shunda hech kim “faqat Google” akkauntiga boʻsh parol bilan kira olmaydi.
+
+## Yoʻnaltirish (authorization code flow)
+
+Yuqoridagi tugma qalqib chiquvchi oyna va ID tokendan foydalanadi — kirish uchun shu yetarli. Agar Google APIʼlarini (Calendar, Drive) ham chaqirish yoki bunday tugmasiz provayderdan (GitHub) foydalanish kerak boʻlsa, **authorization code flow** ni qoʻllang: provayderga `state` qiymati bilan yoʻnaltiring, callbackʼingizda `?code=…&state=…` ni oling, `state` mosligini tekshiring va kodni serverda client secret yordamida almashtiring. Passport.js, Auth.js yoki Supabase Auth kabi kutubxonalar oʻnlab provayderlar uchun bu yoʻnaltirishlarni oʻz zimmasiga oladi.
+
+<Warning>Client secretʼni faqat serverda saqlang, CSRFʼga qarshi callbackʼlarda `state` parametrini tekshiring va brauzerdan kelgan email yoki foydalanuvchi idʼsini hech qachon Google orqali kirish isboti sifatida qabul qilmang — faqat tekshirilgan ID token hisoblanadi.</Warning>

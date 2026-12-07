@@ -1,0 +1,161 @@
+---
+title: "Refresh tokenlar va sessiyalar"
+summary: "JWTʼni muddati tugashidan oldin qaytarib olib boʻlmaydi. Standart yechim: qisqa muddatli access token (daqiqalar) va saqlanadigan, har foydalanishda almashtiriladigan va bekor qilinishi mumkin boʻlgan uzoq muddatli refresh token. Yoki JWTsiz, express-session va umumiy ombor bilan klassik server sessiyalaridan foydalanish. Ikkalasini va foydalanuvchini hamma joydan chiqarishni oʻrganing."
+takeaways:
+  - "Access token: JWT, ~15 daqiqa, bazasiz tekshiriladi. Refresh token: kunlar yoki haftalarga moʻljallangan tasodifiy satr, bazada xeshlangan holda saqlanadi, faqat /auth/refresh ga yuboriladi va yangi juftlikka almashtiriladi."
+  - "Refresh tokenni har foydalanishda almashtiring va eskilarini eslab qoling. Allaqachon ishlatilgan token yana paydo boʻlsa — uni kimdir nusxalagan: butun oilani bekor qiling va qayta kirishni talab qiling."
+  - "Server sessiyalari (express-session + Redis yoki Mongo ombori) bitta veb-ilova uchun soddaroq: bitta cookie, darhol chiqish, “barcha qurilmalardan chiqish” — sessiyalarni oʻchirish."
+quiz:
+  - q: "Nega access tokenlar qisqa muddatli qilinadi?"
+    options: ["Ular kichikroq", "Oʻgʻirlangan access token bir necha daqiqagina foydali, uni tekshirish uchun esa baza kerak emas", "Brauzerlar ularni oʻchiradi", "Buni JWT talab qiladi"]
+  - q: "Allaqachon almashtirilgan refresh token yana taqdim etildi. Eng xavfsiz javob qanday?"
+    options: ["Qabul qilish", "Buni oʻgʻirlik deb hisoblash: shu oiladagi barcha tokenlarni bekor qilib, foydalanuvchini qayta kirishga majburlash", "Soʻrovni eʼtiborsiz qoldirish", "Muddatini uzaytirish"]
+  - q: "Server sessiyalari bilan “barcha qurilmalardan chiqish” qanday amalga oshiriladi?"
+    options: ["JWT_SECRET ni almashtirish", "Sessiya omboridan shu foydalanuvchiga tegishli barcha sessiya yozuvlarini oʻchirish", "Brauzer keshini tozalash", "Bu imkonsiz"]
+cards:
+  - q: "Nega refresh tokenlar xeshlangan holda saqlanadi?"
+    a: "Baza sizib chiqsa, hujumchi token sifatida ishlatib boʻlmaydigan xeshlarni oladi — parollardagi gʻoya (bu yerda tez SHA-256 yetarli, chunki tokenlar uzun va tasodifiy)."
+  - q: "Refresh token uchun qaysi cookie path mos?"
+    a: "path: '/auth/refresh' — shunda brauzer uni har bir soʻrov bilan emas, faqat shu endpointga yuboradi."
+---
+
+Oldingi darslarda bitta JWT uch kun amal qilardi. U sizib chiqsa, uch kun ishlaydi va “chiqish” uni toʻxtata olmaydi. Mana ikkita jiddiy variant.
+
+<Analogy title="kunlik ruxsatnoma va aʼzolik kartasi">
+
+Access token — qogʻoz kunlik ruxsatnoma: qoʻriqchi faqat muhrni tekshiradi, lekin u faqat bugun kechgacha amal qiladi. Refresh token — ofisda hisobda turgan aʼzolik kartangiz: ruxsatnoma tugaganda kartani stolda koʻrsatib, yangisini olasiz — stol esa kartangizni istalgan payt bekor qila oladi. Server sessiyasi ruxsatnomalarsiz ishlaydi: stol har kirishingizda kartani tekshiradi.
+
+</Analogy>
+
+## A variant: access + refresh
+
+```
+POST /login           → Set-Cookie: access=JWT(15 min); Path=/
+                        Set-Cookie: refresh=random(30 days); Path=/auth/refresh
+GET  /api/orders      → access valid? ✓
+GET  /api/orders      → 401 (access expired)
+POST /auth/refresh    → new access + new refresh, old refresh marked used
+GET  /api/orders      → ✓
+```
+
+### Refresh tokenlarni saqlash
+
+```js
+// models/RefreshToken.js
+const refreshSchema = new mongoose.Schema({
+  user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', index: true, required: true },
+  tokenHash: { type: String, unique: true, required: true },
+  family: { type: String, required: true, index: true },   // one family per login
+  usedAt: Date,
+  revokedAt: Date,
+  expiresAt: { type: Date, required: true },
+});
+refreshSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });   // TTL: Mongo cleans up
+export const RefreshToken = mongoose.model('RefreshToken', refreshSchema);
+```
+
+### Juftlik berish
+
+```js
+import crypto from 'node:crypto';
+
+const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+
+async function issueTokens(res, userId, family = crypto.randomUUID()) {
+  const access = jwt.sign({ id: userId }, process.env.JWT_SECRET, { expiresIn: '15m' });
+  const refresh = crypto.randomBytes(48).toString('base64url');
+
+  await RefreshToken.create({
+    user: userId,
+    tokenHash: sha256(refresh),
+    family,
+    expiresAt: new Date(Date.now() + 30 * 24 * 3600 * 1000),
+  });
+
+  const base = { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' };
+  res.cookie('access', access, { ...base, maxAge: 15 * 60 * 1000 });
+  res.cookie('refresh', refresh, { ...base, path: '/auth/refresh', maxAge: 30 * 24 * 3600 * 1000 });
+}
+```
+
+### Rotatsiya va qayta ishlatishni aniqlash bilan yangilash
+
+```js
+router.post('/auth/refresh', async (req, res) => {
+  const raw = req.cookies.refresh;
+  const stored = raw && (await RefreshToken.findOne({ tokenHash: sha256(raw) }));
+
+  if (!stored || stored.revokedAt || stored.expiresAt < new Date()) {
+    return res.status(401).json({ error: 'Please log in again' });
+  }
+
+  if (stored.usedAt) {
+    // the same token twice → it was copied; kill the whole login
+    await RefreshToken.updateMany({ family: stored.family }, { revokedAt: new Date() });
+    return res.status(401).json({ error: 'Please log in again' });
+  }
+
+  stored.usedAt = new Date();
+  await stored.save();
+  await issueTokens(res, stored.user, stored.family);
+  res.json({ ok: true });
+});
+```
+
+Mijozda kichik oʻram yangilagandan keyin soʻrovni bir marta takrorlaydi:
+
+```js
+async function api(url, options = {}) {
+  let res = await fetch(url, { credentials: 'include', ...options });
+  if (res.status === 401 && (await fetch('/auth/refresh', { method: 'POST', credentials: 'include' })).ok) {
+    res = await fetch(url, { credentials: 'include', ...options });
+  }
+  return res;
+}
+```
+
+Chiqish oilani bekor qiladi va ikkala cookieʼni tozalaydi; “hamma joydan chiqish” shu foydalanuvchining barcha oilalarini bekor qiladi.
+
+## B variant: server sessiyalari
+
+```bash
+npm install express-session connect-mongo
+```
+
+```js
+import session from 'express-session';
+import MongoStore from 'connect-mongo';
+
+app.set('trust proxy', 1);                 // behind Render/Vercel proxies, for secure cookies
+app.use(session({
+  name: 'sid',
+  secret: process.env.SESSION_SECRET,
+  resave: false,
+  saveUninitialized: false,
+  store: MongoStore.create({ mongoUrl: process.env.MONGODB_URI, ttl: 14 * 24 * 3600 }),
+  cookie: { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', maxAge: 14 * 24 * 3600 * 1000 },
+}));
+
+// login
+req.session.regenerate((err) => {          // new id after login prevents session fixation
+  if (err) return next(err);
+  req.session.userId = user._id.toString();
+  res.json({ ok: true });
+});
+
+// requireAuth
+const requireAuth = (req, res, next) => (req.session.userId ? next() : res.status(401).end());
+
+// logout
+req.session.destroy(() => res.clearCookie('sid').redirect('/'));
+```
+
+Mongo oʻrniga Redis bilan `connect-redis` dan foydalaning — band ilovalar uchun tezroq.
+
+## Qaysi birini tanlash
+
+- **Bitta veb-ilova, bitta server yoki umumiy ombor** → sessiyalar. Kamroq kod, darhol bekor qilish.
+- **Mobil ilovalar, bir nechta API, tashqi mijozlar** → access + refresh tokenlar.
+- **Tayyor autentifikatsiya provayderi** (Supabase Auth, Clerk, Auth.js) → bularning hammasini siz uchun qiladi; lekin uni yaxshi sozlash uchun ichini tushunish baribir kerak.
+
+<Note>Qaysi birini tanlasangiz ham, kirishdan va parol oʻzgarishidan keyin sessiyani yangilang yoki yangi tokenlar bering, parol tiklanganda esa hammasini bekor qiling.</Note>

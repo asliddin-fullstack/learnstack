@@ -1,0 +1,89 @@
+---
+title: "Autentifikatsiya qanday ishlaydi: sessiyalar va JWT"
+summary: "Autentifikatsiya “siz kimsiz?” degan savolga, avtorizatsiya esa “sizga nima mumkin?” degan savolga javob beradi. HTTP har bir soʻrovni unutadi, shuning uchun kirishdan keyin server brauzerga isbot — sessiya idʼsi yoki imzolangan JWT — beradi va u har bir soʻrov bilan, odatda httpOnly cookie ichida qaytib keladi. Ikkala modelni, JWT aslida nimadan iboratligini va qaysi biri qayerga mosligini oʻrganing."
+takeaways:
+  - "Autentifikatsiya (authn) shaxsni isbotlaydi — parol, Google, kod. Avtorizatsiya (authz) ruxsatni hal qiladi — rollar, egalik. Autentifikatsiya bir marta, avtorizatsiya har bir soʻrovda."
+  - "Sessiya: server kirish holatini saqlaydi va brauzerga tasodifiy id beradi. JWT: server holatni (foydalanuvchi idʼsi, muddat) tokenga imzolaydi va hech narsa saqlamaydi. Sessiyani bekor qilish oson; JWTʼni masshtablash oson."
+  - "JWT — base64url dagi header.payload.signature: payloadʼni istalgan kishi oʻqiy oladi, haqiqiy imzoni esa faqat serverning siri yarata oladi. Unga sirlarni qoʻymang; tokenni localStorage emas, httpOnly, Secure, SameSite cookieʼda saqlang."
+quiz:
+  - q: "Tizimga kirgan foydalanuvchi boshqa foydalanuvchining hisob-fakturasini ochmoqchi. Uni qaysi tekshiruv toʻxtatishi kerak?"
+    options: ["Autentifikatsiya", "Avtorizatsiya", "Xeshlash", "CORS"]
+  - q: "Foydalanuvchi oʻz JWTʼsi ichidagini oʻqiy oladimi?"
+    options: ["Yoʻq, u shifrlangan", "Ha — payload faqat base64url da kodlangan; imzo uni oʻzgartirishga yoʻl qoʻymaydi, oʻqishga emas", "Faqat server siri bilan", "Faqat Chromeʼda"]
+  - q: "Nega token localStorage emas, httpOnly cookieʼda saqlanadi?"
+    options: ["Cookie kattaroq", "Sahifadagi JavaScript — jumladan kiritilgan XSS skript — httpOnly cookieʼni oʻqiy olmaydi", "localStorage eskirgan", "Cookieʼlar hech qachon tugamaydi"]
+cards:
+  - q: "JWT qaysi uch qismdan iborat?"
+    a: "Sarlavha (algoritm, tur), payload (sub, exp, iat kabi daʼvolar) va imzo (birinchi ikkisi ustidan HMAC yoki RSA), nuqtalar bilan ulangan."
+  - q: "Holatsiz JWTʼning asosiy kamchiligi?"
+    a: "Uni muddati tugashidan oldin bekor qilish qiyin — shuning uchun access tokenlar qisqa qilinadi va refresh tokenlar yoki sessiya tekshiruvi bilan toʻldiriladi."
+---
+
+Akkauntli har bir ilova ikki vazifani hal qiladi: kimligini isbotlash va buni har bir bosishda eslab qolish.
+
+<Analogy title="mehmonxona">
+
+Roʻyxatdan oʻtishda pasportingizni koʻrsatasiz — bu **autentifikatsiya**. Sizga kalit-karta beriladi. Shundan keyin pasportni hech kim soʻramaydi: karta xonangiz va sport zalini ochadi, lekin boshqa mehmonlarning xonalarini emas — bu **avtorizatsiya**. **Sessiya** — faqat raqam yozilgan karta: qabulxona kompyuteri 417-raqam nimani ochishi mumkinligini biladi. **JWT** — ustiga “417-xona, jumagacha amal qiladi” deb bosilgan va mehmonxona hech qanday kompyutersiz tekshira oladigan gologrammali karta.
+
+</Analogy>
+
+## Autentifikatsiya va avtorizatsiya
+
+| | Autentifikatsiya | Avtorizatsiya |
+|---|---|---|
+| Savol | Siz kimsiz? | Sizga nima mumkin? |
+| Qachon | Kirishda | Har bir soʻrovda |
+| Rad etish | 401 Unauthorized | 403 Forbidden |
+| Misollar | parol, Google orqali kirish, sehrli havola, passkey | faqat admin sahifalari, “faqat muallif tahrirlay oladi” |
+
+## HTTP holatsiz
+
+Har bir soʻrov alohida keladi. Muvaffaqiyatli kirishdan keyin server brauzerga har safar qaytarib yuboradigan narsa berishi kerak:
+
+```
+POST /login  { email, password }
+← 200  Set-Cookie: jwt=eyJhbGciOi…; HttpOnly; Secure; SameSite=Lax; Max-Age=259200
+
+GET /orders
+Cookie: jwt=eyJhbGciOi…           ← the browser attaches it automatically
+```
+
+## Sessiyalar: holat serverda
+
+1. Kirish muvaffaqiyatli → server omborda (xotira, Redis, Postgres) tasodifiy id ostida `{ userId: 42, createdAt }` yaratadi.
+2. Brauzer `Set-Cookie: sid=9f2c…` oladi.
+3. Har bir soʻrovda id omborda qidiriladi.
+4. Chiqish: yozuv oʻchiriladi — cookie endi hech narsaga yaramaydi.
+
+Bekor qilish va koʻrish oson; bir nechta server boʻlsa umumiy ombor kerak.
+
+## JWT: holat imzolangan tokenda
+
+```
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9      ← header  {"alg":"HS256","typ":"JWT"}
+.eyJpZCI6IjY3NTQxOSIsImlhdCI6MTczMzU2…   ← payload {"id":"675419","iat":1733561640,"exp":1733820840}
+.Qm9Xb2Z0c1VhY2x0ZWZmZWN0aXZlbHk…        ← signature = HMAC-SHA256(header.payload, secret)
+```
+
+- Server imzoni oʻz siri bilan tekshiradi — bazaga soʻrovsiz.
+- Payloadʼning bitta belgisini oʻzgartiring — imzo endi mos kelmaydi.
+- Payloadʼni istalgan kishi **oʻqiy oladi** (jwt.io ga qoʻying) — unga id va rollarni qoʻying, lekin hech qachon parollar yoki shaxsiy maʼlumotlarni emas.
+
+## Qaysi biri?
+
+| | Sessiyalar | JWT |
+|---|---|---|
+| Serverda saqlash | ha | yoʻq |
+| Darhol bekor qilish | ha | qiyin (muddat tugashini kutish) |
+| Bir nechta server / servis | umumiy ombor kerak | umumiy sir yoki ochiq kalit yetarli |
+| Mobil ilovalar va tashqi APIʼlar | mumkin | tabiiy mos |
+
+Keng tarqalgan zamonaviy aralashma: qisqa muddatli JWT access token va bekor qilish *mumkin* boʻlgan refresh token yoki sessiya — buni kursning keyingi qismida quriladi.
+
+## Token qayerda yashaydi
+
+- **httpOnly cookie** — avtomatik yuboriladi, JavaScript oʻqiy olmaydi, shuning uchun XSS xatosi uni oʻgʻirlay olmaydi. CSRFʼga qarshi `Secure` (faqat HTTPS) va `SameSite=Lax` yoki `Strict` qoʻshing.
+- **localStorage + Authorization sarlavhasi** — darsliklarda koʻp uchraydi, lekin istalgan kiritilgan skript tokenni oʻqib, olib ketishi mumkin.
+- Mobil ilovalar tokenlarni OS kalitlar omborida saqlaydi (Expo SecureStore).
+
+<Note>Bu kursda roʻyxatdan oʻtish, kirish, himoyalangan sahifalar, refresh tokenlar, Google orqali kirish va rollarga ega kichik Express + MongoDB ilovasi (yana kafe) quriladi. Har bir dars bitta qism qoʻshadi; oxirida haqiqiy kirish tizimining har bir qismini taniysiz.</Note>
