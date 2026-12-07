@@ -1,0 +1,154 @@
+---
+title: "ORM: Prisma"
+summary: "ORM jadvallarni kodga moslaydi. Prisma modellaringizni schema.prisma da tasvirlaydi, oʻzgarishlarni SQL migratsiya fayllariga aylantiradi va toʻliq tiplangan mijoz yaratadi: prisma.order.findMany({ where, include }). Modellar va bogʻlanishlar, migratsiyalar, soʻrovlar, tranzaksiyalarni — va qachon toza SQLʼga tushish kerakligini oʻrganing."
+takeaways:
+  - "schema.prisma da datasource, generator va maydonlar, turlar, bogʻlanishlar (@relation) hamda atributlar (@id, @unique, @default) bilan modellaringiz turadi."
+  - "prisma migrate dev ishlab chiqishda migratsiya yaratadi va qoʻllaydi; prisma migrate deploy productionʼda kutayotgan migratsiyalarni qoʻllaydi. migrations papkasini commit qiling."
+  - "Yaratilgan mijoz sxemangizdan tiplangan: where, select, include, orderBy, take/skip bilan findMany/findUnique/create/update/delete. $transaction yozuvlarni guruhlaydi; $queryRaw tagged template SQLʼni xavfsiz bajaradi."
+quiz:
+  - q: "Deploy paytida production serverda qaysi buyruq ishga tushirilishi kerak?"
+    options: ["prisma migrate dev", "prisma migrate deploy", "prisma db push --force-reset", "prisma studio"]
+  - q: "Buyurtmani pozitsiyalari va ularning ichimliklari bilan birga qanday yuklaysiz?"
+    options: ["Qoʻlda uchta alohida soʻrov", "prisma.order.findUnique({ where: { id }, include: { items: { include: { drink: true } } } })", "prisma.join()", "Prisma bilan buning iloji yoʻq"]
+  - q: "prisma.$queryRaw`SELECT * FROM drinks WHERE id = ${id}` SQL inyeksiyasiga zaifmi?"
+    options: ["Ha, doim", "Yoʻq — tagged template ${id} ni parametr sifatida yuboradi (lekin satr yopishtirilgan $queryRawUnsafe zaif)", "Faqat MySQLʼda", "Faqat sonlar uchun"]
+cards:
+  - q: "N+1 soʻrov muammosi qanday koʻrinadi?"
+    a: "Roʻyxatni yuklash (1 soʻrov), keyin bogʻliq maʼlumot uchun har bir element boʻyicha yana bitta soʻrov (N soʻrov); include/JOIN yoki paketlab yuklash bilan tuzatiladi."
+  - q: "select yoki include?"
+    a: "select aynan qaysi maydonlarni (va bogʻlanishlarni) qaytarishni tanlaydi; include barcha skalyar maydonlarga bogʻlanishlarni qoʻshadi."
+---
+
+Toza SQL ajoyib, lekin har bir soʻrovni yozish va har bir satrni qoʻlda moslash zeriktiradi. ORM tiplangan soʻrovlar beradi — migratsiyalar esa qoʻshimcha.
+
+<Analogy title="lugʻatli tarjimon">
+
+Siz TypeScriptʼda gaplashasiz, baza esa SQLʼda. Prisma — maʼlumotlaringiz lugʻati (sxema) bilan yuradigan tarjimon. Siz “Azizning oxirgi uchta buyurtmasini ichimliklari bilan ber” deysiz, u kerakli SQLʼni aytadi va shaklini muharriringiz allaqachon biladigan obyektlarni qaytaradi.
+
+</Analogy>
+
+## Sozlash
+
+```bash
+npm install prisma --save-dev
+npm install @prisma/client
+npx prisma init
+```
+
+```prisma
+// prisma/schema.prisma
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Customer {
+  id        Int      @id @default(autoincrement())
+  name      String
+  email     String   @unique
+  orders    Order[]
+  createdAt DateTime @default(now())
+}
+
+model Drink {
+  id     String      @id
+  name   String
+  price  Decimal     @db.Decimal(6, 2)
+  active Boolean     @default(true)
+  items  OrderItem[]
+}
+
+model Order {
+  id         Int         @id @default(autoincrement())
+  customer   Customer    @relation(fields: [customerId], references: [id])
+  customerId Int
+  status     OrderStatus @default(NEW)
+  items      OrderItem[]
+  createdAt  DateTime    @default(now())
+
+  @@index([customerId, createdAt])
+}
+
+model OrderItem {
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId Int
+  drink   Drink  @relation(fields: [drinkId], references: [id])
+  drinkId String
+  qty     Int
+
+  @@id([orderId, drinkId])
+}
+
+enum OrderStatus {
+  NEW
+  BREWING
+  READY
+  DONE
+}
+```
+
+## Migratsiyalar
+
+```bash
+npx prisma migrate dev --name init     # dev: diff schema → SQL file → apply → generate client
+npx prisma migrate deploy              # prod/CI: apply pending migrations only
+npx prisma studio                      # browse data in the browser
+```
+
+Har bir oʻzgarish — `prisma/migrations/` dagi SQL fayl; uni pull requestʼlarda kod kabi koʻrib chiqing.
+
+## Soʻrovlar
+
+```js
+import { PrismaClient } from '@prisma/client';
+export const prisma = new PrismaClient();   // one instance per app
+
+const drinks = await prisma.drink.findMany({
+  where: { active: true, price: { lte: 4 } },
+  orderBy: { price: 'asc' },
+  select: { id: true, name: true, price: true },
+});
+
+const order = await prisma.order.findUnique({
+  where: { id: 101 },
+  include: { customer: true, items: { include: { drink: true } } },
+});
+
+const created = await prisma.order.create({
+  data: {
+    customer: { connect: { id: 1 } },
+    items: { create: [{ drinkId: 'latte', qty: 2 }] },
+  },
+});
+
+const stats = await prisma.orderItem.groupBy({
+  by: ['drinkId'], _sum: { qty: true }, orderBy: { _sum: { qty: 'desc' } }, take: 5,
+});
+```
+
+## Tranzaksiyalar va toza SQL
+
+```js
+await prisma.$transaction(async (tx) => {
+  const order = await tx.order.update({ where: { id }, data: { status: 'DONE' } });
+  await tx.loyaltyPoint.create({ data: { customerId: order.customerId, points: 10 } });
+});
+
+const rows = await prisma.$queryRaw`
+  SELECT date_trunc('day', "createdAt") AS day, count(*)::int AS orders
+  FROM "Order" WHERE "createdAt" > ${since} GROUP BY day ORDER BY day`;
+```
+
+## ORM yoki SQL?
+
+- ORM — kundalik CRUD, bogʻlanishlar va tip xavfsizligi uchun.
+- Toza SQL — hisobotlar, oyna funksiyalari, ommaviy yangilashlar va ORMʼda noqulay chiqadigan hamma narsa uchun.
+- Biror narsa sekin boʻlsa, doim yaratilgan SQLʼga qarang (`log: ['query']`).
+
+Boshqa mashhur tanlovlar: **Drizzle** (SQLʼga oʻxshash, yengil), **Kysely** (tiplangan soʻrov quruvchi), **TypeORM** (dekoratorlar, NestJS bilan ishlatiladi).
+
+<Warning>`prisma migrate dev` va `prisma db push` sxema bazadan farq qilganda maʼlumotlarni tozalab yuborishi mumkin. Ularni faqat lokal bazangizda ishlating. Productionʼga faqat `prisma migrate deploy` boradi.</Warning>

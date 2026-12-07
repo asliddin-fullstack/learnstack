@@ -1,0 +1,149 @@
+---
+title: "Node + Postgres ilovasi"
+summary: "Nodeʼni pg kutubxonasi bilan Postgresʼga ulang: qayta ishlatiladigan ulanishlar Pooli, SQL inyeksiyasini toʻxtatuvchi $1, $2 li parametrlangan soʻrovlar va kichik maʼlumotlarga kirish qatlami. Keyin Express vazifalar APIʼngizdagi xotiradagi saqlovchini haqiqiy jadvallarga almashtiring."
+takeaways:
+  - "const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL }); await pool.query(sql, params) { rows } qaytaradi. Har bir ilovaga bitta pool, bir marta yaratiladi."
+  - "Foydalanuvchi kiritgan maʼlumot bilan satrlarni yopishtirib hech qachon SQL tuzmang. Oʻrinbosarlardan foydalaning: pool.query('SELECT * FROM todos WHERE id = $1', [id]). Drayver qiymatlarni alohida yuboradi."
+  - "Tranzaksiyalarga bitta mijoz kerak: const c = await pool.connect(); BEGIN … COMMIT/ROLLBACK; finally ichida c.release()."
+quiz:
+  - q: "`SELECT * FROM users WHERE email = '${email}'` nega xavfli?"
+    options: ["Sekin", "Maxsus tuzilgan email SQLʼni oʻzgartirib (SQL inyeksiyasi), maʼlumotni oʻqishi yoki yoʻq qilishi mumkin", "Postgres shablon satrlarni qabul qilmaydi", "Juda koʻp satr qaytaradi"]
+  - q: "Nega har bir soʻrovga yangi ulanish oʻrniga Pool ishlatiladi?"
+    options: ["Poollarni Express talab qiladi", "Ulanish ochish sekin va cheklangan; pool bir nechta ochiq ulanishni qayta ishlatadi", "Poollar maʼlumotni shifrlaydi", "Koʻproq satr olish uchun"]
+  - q: "pool.connect() dan keyin doim nima qilish kerak?"
+    options: ["Hech narsa", "Ulanish poolga qaytishi uchun client.release() ni (finally blokida) chaqirish", "Serverni qayta ishga tushirish", "Poolni yopish"]
+cards:
+  - q: "SQL inyeksiyasi nima?"
+    a: "Foydalanuvchi kiritgan maʼlumot SQL soʻrovining bir qismi sifatida talqin qilinadigan hujum; parametrlangan soʻrovlar bilan oldi olinadi."
+  - q: "DATABASE_URL qayerda saqlanishi kerak?"
+    a: "Muhit oʻzgaruvchilarida (lokal .env, productionʼda platforma sozlamalari) — hech qachon repozitoriyada emas."
+---
+
+Express kursidagi APIʼga haqiqiy maʼlumotlar bazasini berish vaqti keldi.
+
+<Analogy title="taksi bekati">
+
+Maʼlumotlar bazasiga ulanish ochish — boshqa shahardan taksi chaqirishga oʻxshaydi: sekin. Pool — eshik oldidagi taksi bekati: bir nechta mashina kutib turadi, har bir soʻrov bittasini oladi va ishi tugagach qaytaradi. Parametrlangan soʻrovlar — haydovchiga manzilni yoʻlovchiga baqirtirish oʻrniga bosma kartada berish: hech kim “yoʻl-yoʻlakay bankka ham kirib oʻtamiz” deb qoʻsha olmaydi.
+
+</Analogy>
+
+## Sozlash
+
+```bash
+npm install pg
+```
+
+```js
+// src/db/pool.js
+import pg from 'pg';
+
+export const pool = new pg.Pool({
+  connectionString: process.env.DATABASE_URL,
+  max: 10,                                 // connections in the pool
+});
+
+pool.on('error', (err) => console.error('Idle client error', err));
+```
+
+```sql
+-- migrations/001_todos.sql
+CREATE TABLE todos (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  title       text NOT NULL CHECK (length(title) BETWEEN 1 AND 120),
+  done        boolean NOT NULL DEFAULT false,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX todos_created_idx ON todos (created_at DESC, id DESC);
+```
+
+## Postgres saqlovchisi
+
+```js
+// src/store/postgres.js
+import { pool } from '../db/pool.js';
+
+export const postgresStore = {
+  async list({ done, limit, cursor }) {
+    const params = [];
+    const where = [];
+    if (done !== undefined) { params.push(done); where.push(`done = $${params.length}`); }
+    if (cursor) {
+      const [createdAt, id] = JSON.parse(Buffer.from(cursor, 'base64url').toString());
+      params.push(createdAt, id);
+      where.push(`(created_at, id) < ($${params.length - 1}, $${params.length})`);
+    }
+    params.push(limit + 1);
+    const { rows } = await pool.query(
+      `SELECT id, title, done, created_at FROM todos
+       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+       ORDER BY created_at DESC, id DESC
+       LIMIT $${params.length}`,
+      params,
+    );
+    const items = rows.slice(0, limit);
+    const last = items.at(-1);
+    const nextCursor = rows.length > limit
+      ? Buffer.from(JSON.stringify([last.created_at, last.id])).toString('base64url')
+      : null;
+    return { items, nextCursor };
+  },
+
+  async get(id) {
+    const { rows } = await pool.query('SELECT id, title, done, created_at FROM todos WHERE id = $1', [id]);
+    return rows[0] ?? null;
+  },
+
+  async insert({ title }) {
+    const { rows } = await pool.query(
+      'INSERT INTO todos (title) VALUES ($1) RETURNING id, title, done, created_at', [title]);
+    return rows[0];
+  },
+
+  async update(id, { title, done }) {
+    const { rows } = await pool.query(
+      `UPDATE todos SET title = COALESCE($2, title), done = COALESCE($3, done)
+       WHERE id = $1 RETURNING id, title, done, created_at`,
+      [id, title ?? null, done ?? null]);
+    return rows[0] ?? null;
+  },
+};
+```
+
+Faqat **oʻrinbosarlar** (`$1`) dinamik tuziladi — qiymatlar doim `params` massivida uzatiladi.
+
+## Bitta mijoz bilan tranzaksiyalar
+
+```js
+export async function placeOrder(customerId, items) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [order] } = await client.query(
+      'INSERT INTO orders (customer_id) VALUES ($1) RETURNING id', [customerId]);
+    for (const { drinkId, qty } of items) {
+      await client.query(
+        'INSERT INTO order_items (order_id, drink_id, qty) VALUES ($1, $2, $3)', [order.id, drinkId, qty]);
+    }
+    await client.query('COMMIT');
+    return order;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+```
+
+## Uchraydigan xatolar
+
+| Postgres kodi | Maʼnosi | HTTP |
+|---|---|---|
+| `23505` | noyoblik buzilishi | 409 |
+| `23503` | tashqi kalit buzilishi | 400/409 |
+| `23514` | CHECK buzilishi | 400 |
+| `22P02` | notoʻgʻri kiritish (masalan, yomon uuid) | 400 |
+
+Ularni 500 qaytarish oʻrniga xato ishlovchingizda moslang.
+
+<Warning>SQL inyeksiyasi qoidasida istisno yoʻq: “bu faqat admin sahifa” ham, “qoʻshtirnoqlarni ekranladim” ham emas. Agar qiymat tashqaridan kelsa, u params massiviga tushadi. Dinamik ustun nomlari (saralash) uchun ruxsat etilganlar roʻyxatidan tanlang.</Warning>

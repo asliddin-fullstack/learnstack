@@ -1,0 +1,81 @@
+---
+title: "Filtrlash, saralash, yangilash"
+summary: "WHERE satrlarni shartlar boʻyicha tanlaydi, ORDER BY ularni saralaydi, LIMIT va OFFSET (yoki kursor) sahifalab beradi. UPDATE va DELETE xuddi shu WHERE dan foydalanadi — usiz esa har bir satrga taʼsir qiladi. NULLʼning maxsus qoidalarini, matn qidiruvi uchun LIKE/ILIKE ni va oraliqlar uchun IN/BETWEEN ni biling."
+takeaways:
+  - "SELECT … WHERE price < 4 AND active ORDER BY price DESC LIMIT 10. AND, OR, NOT, IN (…), BETWEEN, ILIKE '%oat%' bilan birlashtiring."
+  - "NULL — nomaʼlum degani: IS NULL / IS NOT NULL ishlating, hech qachon = NULL emas. COALESCE(x, default) NULLʼni almashtiradi."
+  - "UPDATE … SET … WHERE … va DELETE … WHERE … — doim avval WHERE ni yozing va SELECT bilan tekshiring. RETURNING nima oʻzgarganini koʻrsatadi."
+quiz:
+  - q: "WHERE siz UPDATE drinks SET price = 5 nima qiladi?"
+    options: ["Birinchi satrni yangilaydi", "Barcha ichimliklar narxini 5 qiladi", "Xato beradi", "Hech narsa"]
+  - q: "Kaloriyasi yozilmagan ichimliklarni qaysi biri topadi?"
+    options: ["WHERE calories = NULL", "WHERE calories IS NULL", "WHERE calories = ''", "WHERE NOT calories"]
+  - q: "Nega kalit (kursor) boʻyicha sahifalash koʻpincha katta OFFSET dan yaxshiroq?"
+    options: ["Qisqaroq", "OFFSET 100000 baribir 100 000 satrni koʻrib chiqib oʻtkazib yuboradi; WHERE id > last_id LIMIT 20 indeks orqali toʻgʻri oʻsha joyga oʻtadi", "OFFSET eskirgan", "Kursorlar yaxshiroq saralaydi"]
+cards:
+  - q: "LIKE yoki ILIKE?"
+    a: "Ikkalasi ham shablonlarga moslaydi (% — istalgan belgilar, _ — bitta belgi); ILIKE katta-kichik harfni farqlamaydi (Postgres)."
+  - q: "DISTINCT nima qiladi?"
+    a: "Natijadan takroriy satrlarni olib tashlaydi: SELECT DISTINCT status FROM orders."
+---
+
+Kundalik yoziladigan SQLʼning koʻp qismi — bitta jadval, bir nechta shart, saralash va limit.
+
+<Analogy title="soʻrov varaqali kutubxonachi">
+
+“Qahva haqidagi kitoblar (WHERE), 2020-yildan keyin chiqqan (AND), avval yangilari (ORDER BY … DESC), faqat birinchi oʻntasi (LIMIT).” Kutubxonachi aynan shuni olib keladi. Undan qaysilarini aytmasdan “hamma kitoblarga muddati oʻtgan muhrini bos” deb soʻrasangiz, u butun kutubxonani muhrlab chiqadi — bu WHERE siz UPDATE.
+
+</Analogy>
+
+## Filtrlash
+
+```sql
+SELECT id, name, price
+FROM drinks
+WHERE active
+  AND price BETWEEN 2 AND 4
+  AND (name ILIKE '%latte%' OR 'oat' = ANY(tags))
+  AND id NOT IN ('seasonal-1', 'seasonal-2');
+```
+
+| Operator | Misol |
+|---|---|
+| `=`, `<>`, `<`, `>=` | `price >= 3` |
+| `AND`, `OR`, `NOT` | qavslar bilan guruhlang |
+| `IN (…)` | `status IN ('new', 'brewing')` |
+| `BETWEEN a AND b` | chegaralar kiritilgan oraliq |
+| `LIKE` / `ILIKE` | `name ILIKE 'fla%'` |
+| `IS NULL` | `calories IS NULL` |
+
+## NULL
+
+`NULL` — “nomaʼlum”, shuning uchun `NULL = NULL` rost emas, balki `NULL`. `IS NULL`, `IS DISTINCT FROM` va standart qiymatlar uchun `COALESCE(calories, 0)` dan foydalaning.
+
+## Saralash va sahifalash
+
+```sql
+SELECT id, name, price FROM drinks
+ORDER BY price DESC, name ASC
+LIMIT 20 OFFSET 40;          -- page 3, simple but slow on huge tables
+
+SELECT id, created_at FROM orders
+WHERE (created_at, id) < ('2026-12-07 09:20', 102)   -- keyset: continue after the last row seen
+ORDER BY created_at DESC, id DESC
+LIMIT 20;
+```
+
+## Yangilash va oʻchirish
+
+```sql
+UPDATE drinks SET price = price * 1.05 WHERE 'milk' = ANY(tags) RETURNING id, price;
+
+UPDATE orders SET status = 'ready' WHERE id = 101 AND status = 'brewing';
+
+DELETE FROM orders WHERE status = 'done' AND created_at < now() - interval '1 year';
+```
+
+Odat: avval `SELECT * FROM … WHERE …` ni yozing, satrlarni tekshiring, keyin `SELECT *` ni `UPDATE`/`DELETE` ga almashtiring.
+
+Koʻp ilovalar **yumshoq oʻchirish** dan foydalanadi — satrni olib tashlash oʻrniga `deleted_at timestamptz` belgilanadi, shunda xatolarni bekor qilish mumkin va tarix saqlanadi.
+
+<Warning>Production psql sessiyasida `BEGIN;` dan boshlang, UPDATE/DELETE ni bajaring, natijani tekshiring, keyin `COMMIT;` yoki `ROLLBACK;`. Tranzaksiya ichida unutilgan WHERE — uyat; tashqarisida — avariya.</Warning>

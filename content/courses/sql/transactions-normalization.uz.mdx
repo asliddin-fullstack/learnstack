@@ -1,0 +1,113 @@
+---
+title: "Tranzaksiyalar, indekslar va normallashtirish"
+summary: "Oʻyinchoq bazani production bazasidan ajratib turadigan uchta gʻoya. Tranzaksiyalar bir nechta oʻzgarishni “hammasi yoki hech biri” qiladi. Indekslar qidiruvni tezlashtiradi — EXPLAIN esa ular ishlatilayotganini koʻrsatadi. Normallashtirish jadvallarni har bir fakt bir marta saqlanadigan qilib loyihalaydi, denormallashtirish esa faqat ongli ravishda qilinadi."
+takeaways:
+  - "BEGIN … COMMIT oʻzgarishlarni atomar qiladi; ROLLBACK ularni bekor qiladi. ACID: atomar, izchil, izolyatsiyalangan, barqaror. Ikki soʻrov bir-birini qayta yozmasligi uchun SELECT … FOR UPDATE yoki shartli UPDATE ishlating."
+  - "Indeks (odatda B-tree) Postgresʼga jadvalni toʻliq koʻrmasdan satrlarni topish imkonini beradi. Tashqi kalitlarni va filtrlaydigan yoki saralaydigan ustunlarni indekslang; EXPLAIN ANALYZE bilan tekshiring. Har bir indeks yozishni biroz sekinlashtiradi."
+  - "Normallashtiring: bitta fakt bitta joyda (mijoz emaili faqat customers da). Oʻqish talab qilganda ongli ravishda denormallashtiring (keshlangan jamilar, materiallashtirilgan koʻrinishlar) — va ularni sinxron saqlang."
+quiz:
+  - q: "Pul A hamyondan B hamyonga ikkita UPDATE bilan oʻtkaziladi va server ular orasida yiqiladi. Toʻlov yoʻqolishining oldini nima oladi?"
+    options: ["Tezroq disklar", "Ikkala UPDATE ni bitta tranzaksiyada bajarish, shunda ular birga commit boʻladi yoki umuman boʻlmaydi", "wallets ga indeks", "Kattaroq server"]
+  - q: "customer_id boʻyicha filtrlaydigan soʻrov sekin va EXPLAIN 'Seq Scan on orders' ni koʻrsatadi. Ehtimoliy yechim?"
+    options: ["Kamroq ustun tanlash", "CREATE INDEX ON orders (customer_id)", "Operativ xotira qoʻshish", "LIMIT 1000000 ishlatish"]
+  - q: "Mijoz emaili har bir buyurtma satriga koʻchirilgan. Muammo nimada?"
+    options: ["Hech narsada", "Email oʻzgarganda koʻp satrni yangilash kerak va baʼzilari qolib ketadi — maʼlumot ziddiyatli boʻladi", "Emaillar juda uzun", "Bu JOINʼni imkonsiz qiladi"]
+cards:
+  - q: "EXPLAIN ANALYZE nimani koʻrsatadi?"
+    a: "Postgres tanlagan rejani (seq scan, index scan, ulanish turi) va har bir qadam uchun haqiqiy vaqt hamda satrlar sonini."
+  - q: "Yoʻqolgan yangilanish nima?"
+    a: "Ikki tranzaksiya bir xil qiymatni oʻqiydi, ikkalasi uni oʻzgartiradi va ikkinchi yozuv birinchisini jimgina ustidan yozadi; satr qulflari yoki atomar yangilashlar (SET stock = stock - 1) bilan tuzatiladi."
+---
+
+Oʻrgangan SQLʼingiz noutbukda ishlaydi. Bu uchta gʻoya uni haqiqiy foydalanuvchilar va haqiqiy maʼlumotlar bilan toʻgʻri va tez saqlaydi.
+
+<Analogy title="bank, kitob koʻrsatkichi va bitta manzillar daftari">
+
+Tranzaksiya — bank oʻtkazmasi: pul bir hisobdan chiqib, boshqasiga tushadi yoki hech narsa boʻlmaydi. Indeks — kitob oxiridagi koʻrsatkich: hammasini oʻqish oʻrniga toʻgʻri 214-sahifaga oʻtasiz. Normallashtirish — butun oila uchun bitta manzillar daftari: buvi koʻchib oʻtganda, oʻn ikki muzlatgichdagi oʻn ikki nusxani emas, bitta yozuvni oʻzgartirasiz.
+
+</Analogy>
+
+## Tranzaksiyalar
+
+```sql
+BEGIN;
+UPDATE wallets SET balance = balance - 5.00 WHERE id = 1 AND balance >= 5.00;
+UPDATE wallets SET balance = balance + 5.00 WHERE id = 2;
+COMMIT;      -- or ROLLBACK; if anything looked wrong
+```
+
+**ACID**: **A**tomic — atomarlik (hammasi yoki hech biri), **C**onsistent — izchillik (cheklovlar saqlanadi), **I**solated — izolyatsiya (parallel tranzaksiyalar bir-birining chala ishini koʻrmaydi), **D**urable — barqarorlik (commit qilingan maʼlumot nosozlikdan omon qoladi).
+
+### Bir vaqtda kirish
+
+Ikki barista oxirgi kruassanni bir vaqtda sotmoqda:
+
+```sql
+-- ❌ read, then write: both read stock = 1, both write 0, two croissants sold
+-- ✅ atomic conditional update
+UPDATE products SET stock = stock - 1 WHERE id = 'croissant' AND stock > 0 RETURNING stock;
+-- 0 rows returned → sold out
+
+-- ✅ or lock the row for the rest of the transaction
+BEGIN;
+SELECT stock FROM products WHERE id = 'croissant' FOR UPDATE;
+-- … check and update …
+COMMIT;
+```
+
+Tranzaksiyalarni **qisqa** saqlang — ular ichida hech qachon HTTP chaqiruv yoki foydalanuvchi kiritishini kutmang.
+
+## Indekslar
+
+```sql
+CREATE INDEX orders_customer_idx ON orders (customer_id);
+CREATE INDEX orders_status_created_idx ON orders (status, created_at DESC);
+CREATE UNIQUE INDEX customers_email_lower_idx ON customers (lower(email));
+CREATE INDEX orders_open_idx ON orders (created_at) WHERE status <> 'done';   -- partial index
+
+EXPLAIN ANALYZE
+SELECT id, created_at FROM orders
+WHERE status = 'new' ORDER BY created_at DESC LIMIT 20;
+```
+
+Rejani oʻqing: tanlab filtrlashda katta jadvaldagi `Seq Scan` — ehtimol indeks yetishmaydi; `Index Scan` / `Index Only Scan` — yaxshi.
+
+- Birlamchi kalitlar va UNIQUE cheklovlar indekslarni avtomatik yaratadi. **Tashqi kalitlar yaratmaydi** — ularni oʻzingiz indekslang.
+- Koʻp ustunli indekslar chapdan oʻngga ishlaydi: `(status, created_at)` `WHERE status = …` ga yordam beradi, lekin yolgʻiz `WHERE created_at > …` ga emas.
+- Indekslar disk egallaydi va qoʻshish/yangilashni sekinlashtiradi. Ularni EXPLAIN bilan oʻlchab, haqiqiy soʻrovlar uchun qoʻshing.
+- Jonli jadvalda `CREATE INDEX CONCURRENTLY` yozuvlarni bloklamaydi.
+
+## Normallashtirish
+
+| Normal shakl | Qoida |
+|---|---|
+| 1NF | katakchada bitta qiymat — vergul bilan ajratilgan idʼlar roʻyxati yoʻq |
+| 2NF | har bir ustun butun kalitga bogʻliq (`order_items` da `drink_name` faqat `drink_id` ga bogʻliq → `drinks` ga koʻchiring) |
+| 3NF | hech bir ustun boshqa kalit boʻlmagan ustunga bogʻliq emas (`city` → `country` shaharlar jadvalida boʻlishi kerak) |
+
+```sql
+-- ❌ denormalized: customer data repeated on every order
+orders(id, customer_name, customer_email, drink_names, total)
+
+-- ✅ normalized
+customers(id, name, email)
+orders(id, customer_id → customers, created_at)
+order_items(order_id → orders, drink_id → drinks, qty, unit_price)
+```
+
+`order_items` dagi `unit_price` ga eʼtibor bering: **buyurtma vaqtidagi** narx `drinks` dagi bugungi narxdan alohida fakt — uni saqlash takrorlash emas.
+
+### Ongli denormallashtirish
+
+Millionlab satrlarni yigʻadigan dashboardlar oldindan hisoblangan jadval yoki **materiallashtirilgan koʻrinish** dan oʻqishi mumkin:
+
+```sql
+CREATE MATERIALIZED VIEW daily_revenue AS
+SELECT date_trunc('day', o.created_at) AS day, sum(oi.qty * oi.unit_price) AS revenue
+FROM orders o JOIN order_items oi ON oi.order_id = o.id
+GROUP BY day;
+
+REFRESH MATERIALIZED VIEW daily_revenue;   -- e.g. from a nightly job
+```
+
+<Note>Supabase, Neon va Render sekin soʻrovlarni koʻrsatadi. Productionʼda ularni haftada bir tekshiring: bitta yetishmayotgan indeks — ilovaning “toʻsatdan sekinlashib qolishi”ning eng koʻp uchraydigan sababi.</Note>

@@ -1,0 +1,109 @@
+---
+title: "Yaratish va qoʻshish"
+summary: "CREATE TABLE ustunlar, turlar va cheklovlarni taʼriflaydi; INSERT satr qoʻshadi; SELECT ularni qaytarib oʻqiydi. Boshidanoq yaxshi turlar va cheklovlarni — NOT NULL, UNIQUE, CHECK, tashqi kalitlar, standart qiymatlar — tanlash bazaga yomon maʼlumotni oʻzi rad etishga imkon beradi."
+takeaways:
+  - "Postgresʼning keng tarqalgan turlari: integer/bigint, pul uchun numeric(10,2), text, boolean, timestamptz, uuid, jsonb. Birlamchi kalitlar uchun identity yoki uuid ishlating."
+  - "Cheklovlar — bepul tekshiruv: NOT NULL, UNIQUE, CHECK (price > 0), REFERENCES other_table(id), DEFAULT now()."
+  - "INSERT … VALUES (…) RETURNING * yangi satrni qaytaradi. SELECT ustunlar_roʻyxati FROM jadval maʼlumotni oʻqiydi — ilova kodida SELECT * dan qoching."
+quiz:
+  - q: "3.40 kabi narxni qaysi turda saqlash kerak?"
+    options: ["real (float)", "numeric(10,2)", "text", "integer"]
+  - q: "INSERTʼdagi RETURNING id nima qiladi?"
+    options: ["Qoʻshishni bekor qiladi", "Qoʻshilgan satrning yaratilgan idʼsini (yoki boshqa ustunlarini) qaytaradi", "Barcha satrlarni qaytaradi", "Qoʻshishni takrorlaydi"]
+  - q: "Ikki mijozning email bir xil boʻlmasligini qanday taʼminlaysiz?"
+    options: ["Faqat JavaScriptʼda tekshirish", "email ustuniga UNIQUE cheklovini qoʻshish", "Ustunni uzunroq qilish", "name ustunini indekslash"]
+cards:
+  - q: "timestamp yoki timestamptz?"
+    a: "timestamptz mutlaq vaqt nuqtasini saqlaydi (UTCʼga oʻgiriladi); timestampʼda vaqt zonasi yoʻq. Hodisalar uchun timestamptz ishlating."
+  - q: "Nega pul uchun float emas?"
+    a: "Suzuvchi nuqtali sonlar ikkilik yaqinlashuvlar (0.1 + 0.2 ≠ 0.3); numeric aniq oʻnli sonlarni saqlaydi. Yoki butun tiyinlarda saqlang."
+---
+
+Jadval taʼrifi — shartnoma. U qanchalik qatʼiy boʻlsa, ilovangizga shunchalik kam yomon maʼlumot yetib boradi.
+
+<Analogy title="bosma buyurtma blanki">
+
+Yaxshi qogʻoz blankda har bir maydon uchun katakcha bor, qaysilari majburiyligi koʻrsatilgan (*), miqdor katakchasiga faqat 1–20, sana katakchasiga esa faqat sana yoziladi. CREATE TABLE — shu blankni loyihalash. INSERT — uni toʻldirish, baza esa boʻsh yoki imkonsiz qiymatli blanklarni qabul qilmaydigan xodim.
+
+</Analogy>
+
+## Jadvallar yaratish
+
+```sql
+CREATE TABLE customers (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  name        text NOT NULL,
+  email       text NOT NULL UNIQUE,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE drinks (
+  id      text PRIMARY KEY,                       -- 'latte', 'flat-white'
+  name    text NOT NULL,
+  price   numeric(6,2) NOT NULL CHECK (price > 0),
+  tags    text[] NOT NULL DEFAULT '{}',
+  active  boolean NOT NULL DEFAULT true
+);
+
+CREATE TABLE orders (
+  id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  customer_id  bigint NOT NULL REFERENCES customers(id),
+  status       text NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'brewing', 'ready', 'done')),
+  created_at   timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE order_items (
+  order_id  bigint NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  drink_id  text   NOT NULL REFERENCES drinks(id),
+  qty       int    NOT NULL CHECK (qty BETWEEN 1 AND 20),
+  PRIMARY KEY (order_id, drink_id)
+);
+```
+
+| Ehtiyoj | Tur |
+|---|---|
+| idʼlar | `bigint GENERATED ALWAYS AS IDENTITY` yoki `uuid DEFAULT gen_random_uuid()` |
+| pul | `numeric(10,2)` (yoki butun tiyinlar) |
+| istalgan uzunlikdagi matn | `text` |
+| vaqt nuqtalari | `timestamptz` |
+| ha/yoʻq | `boolean` |
+| moslashuvchan maʼlumot | `jsonb` |
+
+## Qoʻshish
+
+```sql
+INSERT INTO customers (name, email) VALUES
+  ('Aziz', 'aziz@example.com'),
+  ('Malika', 'malika@example.com');
+
+INSERT INTO drinks (id, name, price, tags) VALUES
+  ('latte', 'Latte', 3.40, '{milk,hot}'),
+  ('espresso', 'Espresso', 2.20, '{hot}');
+
+INSERT INTO orders (customer_id) VALUES (1) RETURNING id, status, created_at;
+```
+
+Upsert — qoʻshish yoki allaqachon mavjud boʻlsa yangilash:
+
+```sql
+INSERT INTO drinks (id, name, price) VALUES ('latte', 'Latte', 3.60)
+ON CONFLICT (id) DO UPDATE SET price = EXCLUDED.price;
+```
+
+## Oʻqish
+
+```sql
+SELECT id, name, price FROM drinks;
+SELECT name AS drink, price * 1.12 AS price_with_vat FROM drinks;
+```
+
+## Tuzilmani oʻzgartirish
+
+```sql
+ALTER TABLE drinks ADD COLUMN calories int;
+ALTER TABLE drinks ALTER COLUMN calories SET DEFAULT 0;
+```
+
+Haqiqiy loyihalarda tuzilma oʻzgarishlari **migratsiyalar** orqali oʻtadi (tartib bilan bajariladigan va bazada hisobga olinadigan fayllar) — Prisma darsi buni koʻrsatadi.
+
+<Warning>Ataylab yomon maʼlumot qoʻshib koʻring: manfiy narx, boʻsh nom, 999-mijoz uchun buyurtma. Bazaning rad etishini koʻrish — cheklovlar ishlashining eng yaxshi isboti; ular kodingizga xato kirib qolganda ham sizni himoya qiladi.</Warning>

@@ -1,0 +1,90 @@
+---
+title: "JOINʼlar"
+summary: "JOIN bogʻliq jadvallardagi satrlarni ularning kalitlari orqali birlashtiradi. INNER JOIN faqat ikkala tomonda mosligi bor satrlarni qoldiradi; LEFT JOIN chap jadvalning barcha satrlarini qoldiradi va yoʻq mosliklarni NULL bilan toʻldiradi. Subsoʻrovlar va EXISTS “hech qachon buyurtma bermagan mijozlar” kabi savollarga javob beradi."
+takeaways:
+  - "SELECT … FROM orders o JOIN customers c ON c.id = o.customer_id — jadvallarga taxallus bering va tashqi kalit boʻyicha ulang."
+  - "INNER JOIN = faqat mosliklar. LEFT JOIN = barcha chap satrlar, moslik yoʻq joyda NULL (“yetishmayotgan” narsalarni WHERE right.id IS NULL bilan toping)."
+  - "Koʻpga-koʻp bogʻlovchi jadval orqali: orders → order_items → drinks. Subsoʻrovlar, IN va EXISTS boshqa soʻrov natijalari boʻyicha filtrlaydi."
+quiz:
+  - q: "Barcha mijozlar, jumladan buyurtmasi yoʻqlari ham kerak. Qaysi JOIN?"
+    options: ["INNER JOIN orders", "customers LEFT JOIN orders", "CROSS JOIN", "orders INNER JOIN customers"]
+  - q: "Hech qachon buyurtma qilinmagan ichimliklarni qanday topasiz?"
+    options: ["INNER JOIN order_items va NULLʼni tekshirish", "drinks LEFT JOIN order_items … WHERE order_items.drink_id IS NULL (yoki NOT EXISTS)", "SELECT * FROM drinks", "Buyurtma qilinganlarini olib tashlash"]
+  - q: "Buyurtmada 3 ta pozitsiya bor. orders ni order_items bilan ulaysiz. Bu buyurtma nechta satr beradi?"
+    options: ["1", "3", "0", "Mijozga bogʻliq"]
+cards:
+  - q: "INNER yoki LEFT JOIN?"
+    a: "INNER faqat ikkala jadvalda mos kelgan satrlarni qaytaradi; LEFT chap jadvalning barcha satrlarini va mosliklarni qaytaradi (yoʻq boʻlsa NULL)."
+  - q: "EXISTS yoki IN?"
+    a: "Ikkalasi ham boshqa soʻrov boʻyicha filtrlaydi; EXISTS birinchi moslikda toʻxtaydi va NULLʼlar bilan xavfsiz ishlaydi, shuning uchun “bogʻliq satr bormi” uchun odatda u tanlanadi."
+---
+
+Normallashtirilgan maʼlumot bir nechta jadvalda yashaydi. JOIN savolga javob berish uchun uni qayta yigʻadi.
+
+<Analogy title="cheklarni mijozlar bilan moslashtirish">
+
+Sizda mijoz raqamlari yozilgan cheklar dastasi va mijozlar kartotekasi bor. INNER JOIN: har bir chekni mijoz kartasiga qistiring va juftsizlarini tashlang. Mijozlar boʻyicha LEFT JOIN: har bir mijoz kartasini qoldiring, cheklarni bor joyda qistiring — hech narsa qistirilmagan kartalar hech narsa sotib olmagan mijozlardir.
+
+</Analogy>
+
+## INNER JOIN
+
+```sql
+SELECT o.id, c.name, o.status, o.created_at
+FROM orders o
+JOIN customers c ON c.id = o.customer_id
+WHERE o.status <> 'done'
+ORDER BY o.created_at;
+```
+
+## Bogʻlovchi jadval orqali
+
+```sql
+SELECT o.id AS order_id, d.name, oi.qty, d.price * oi.qty AS line_total
+FROM orders o
+JOIN order_items oi ON oi.order_id = o.id
+JOIN drinks d       ON d.id = oi.drink_id
+WHERE o.id = 101;
+```
+
+## LEFT JOIN
+
+```sql
+-- every customer, with their last order date (NULL if none)
+SELECT c.name, max(o.created_at) AS last_order
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.id
+GROUP BY c.id, c.name;
+
+-- drinks never ordered
+SELECT d.id, d.name
+FROM drinks d
+LEFT JOIN order_items oi ON oi.drink_id = d.id
+WHERE oi.drink_id IS NULL;
+```
+
+Oʻng jadvalga oid shartlarni `WHERE` ga emas, `ON` ga yozing — LEFT JOIN dan keyingi `WHERE o.status = 'done'` uni sezdirmasdan yana INNER JOIN ga aylantiradi.
+
+## Subsoʻrovlar va EXISTS
+
+```sql
+-- customers who ordered a latte
+SELECT name FROM customers c
+WHERE EXISTS (
+  SELECT 1 FROM orders o
+  JOIN order_items oi ON oi.order_id = o.id
+  WHERE o.customer_id = c.id AND oi.drink_id = 'latte'
+);
+
+-- drinks more expensive than average
+SELECT name, price FROM drinks WHERE price > (SELECT avg(price) FROM drinks);
+```
+
+## Boshqa JOINʼlar
+
+- `RIGHT JOIN` — LEFT ning koʻzgu aksi (kam ishlatiladi; jadvallarni almashtirgan maʼqul).
+- `FULL JOIN` — ikkala tomonning barcha satrlari.
+- `CROSS JOIN` — barcha kombinatsiyalar (narxlar jadvali uchun oʻlchamlar × ichimliklar).
+- Self-join — jadvalning oʻzi bilan ulanishi (xodim va uning rahbari).
+
+<Note>JOIN satrlarni koʻpaytiradi: 3 pozitsiyali buyurtma 3 marta chiqadi. Keyin orders jadvalidagi biror maydonni `sum()` qilsangiz, u 3 marta hisoblanadi — avval subsoʻrovda agregatlang yoki `DISTINCT` sanang.</Note>

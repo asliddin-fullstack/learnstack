@@ -1,0 +1,109 @@
+---
+title: "GROUP BY va JSON"
+summary: "Agregat funksiyalar koʻp satrlarni javobga aylantiradi: COUNT, SUM, AVG, MIN, MAX. GROUP BY ularni guruhlar boʻyicha hisoblaydi, HAVING guruhlarni filtrlaydi, oyna funksiyalari esa satrlarni birlashtirmasdan yigʻma jami va reytinglarni qoʻshadi. Postgres JSONʼni jsonb ustunlarida saqlaydi va soʻraydi ham."
+takeaways:
+  - "SELECT status, count(*) FROM orders GROUP BY status. Har bir tanlangan ustun guruhlanishi yoki agregatlanishi kerak. WHERE guruhlashdan oldin satrlarni, HAVING esa keyin guruhlarni filtrlaydi."
+  - "Oyna funksiyalari — sum(x) OVER (…), row_number() OVER (PARTITION BY … ORDER BY …) — har bir satrni saqlagan holda jami va reytinglarni qoʻshadi. CTEʼlar (WITH … AS) oʻqilishi uchun oraliq qadamlarga nom beradi."
+  - "jsonb moslashuvchan maʼlumotni saqlaydi: data->'key' JSON qaytaradi, data->>'key' matn qaytaradi, @> oʻz ichiga olishini tekshiradi. Uni jadval loyihalashdan qochish uchun emas, haqiqatan oʻzgaruvchan maʼlumot uchun ishlating."
+quiz:
+  - q: "Qaysi soʻrov har bir status boʻyicha buyurtmalar sonini beradi?"
+    options: ["SELECT status, count(*) FROM orders", "SELECT status, count(*) FROM orders GROUP BY status", "SELECT count(status) FROM orders", "SELECT DISTINCT count(*) FROM orders"]
+  - q: "Faqat 5 tadan koʻp buyurtmasi bor mijozlarni koʻrsatish. Shart qayerga yoziladi?"
+    options: ["WHERE count(*) > 5", "GROUP BY dan keyin HAVING count(*) > 5", "ORDER BY count(*) > 5", "LIMIT 5"]
+  - q: "jsonb ustunida data->'size' va data->>'size' ning farqi nima?"
+    options: ["Farqi yoʻq", "-> jsonb qiymat qaytaradi; ->> matn qaytaradi", "->> doim tezroq", "-> faqat massivlarda ishlaydi"]
+cards:
+  - q: "CTE nima?"
+    a: "Common Table Expression: WITH name AS (SELECT …) SELECT … FROM name — uzun soʻrovlarni oʻqiladigan qiladigan nomlangan subsoʻrov."
+  - q: "GROUP BY yoki oyna funksiyasi?"
+    a: "GROUP BY satrlarni har bir guruhga bittaga birlashtiradi; oyna funksiyasi guruh boʻyicha hisoblaydi, lekin har bir satrni saqlaydi."
+---
+
+Kafe egasiga 10 000 ta buyurtma satri kerak emas. Unga “har kuni qancha sotdik va eng yaxshi ichimligimiz qaysi?” kerak.
+
+<Analogy title="cheklarni dastalarga ajratish">
+
+GROUP BY — kunning cheklarini dastalarga ajratish, har bir ichimlikka bittadan, va har bir dasta ustiga jamini yozish. HAVING — “faqat 20 tadan baland dastalarni koʻrsat”. Oyna funksiyasi — umuman dasta qilmasdan, *har bir* chekka yigʻma jamini yozish.
+
+</Analogy>
+
+## Agregatlar va GROUP BY
+
+```sql
+SELECT count(*) AS orders, min(created_at), max(created_at) FROM orders;
+
+SELECT d.name, sum(oi.qty) AS cups, sum(oi.qty * d.price) AS revenue
+FROM order_items oi
+JOIN drinks d ON d.id = oi.drink_id
+GROUP BY d.name
+ORDER BY revenue DESC
+LIMIT 5;
+
+SELECT date_trunc('day', created_at) AS day, count(*) AS orders
+FROM orders
+WHERE created_at >= now() - interval '30 days'
+GROUP BY day
+ORDER BY day;
+```
+
+## HAVING
+
+```sql
+SELECT customer_id, count(*) AS orders
+FROM orders
+GROUP BY customer_id
+HAVING count(*) > 5;
+```
+
+## CTE va oyna funksiyalari
+
+```sql
+WITH daily AS (
+  SELECT date_trunc('day', o.created_at) AS day, sum(oi.qty * d.price) AS revenue
+  FROM orders o
+  JOIN order_items oi ON oi.order_id = o.id
+  JOIN drinks d ON d.id = oi.drink_id
+  GROUP BY day
+)
+SELECT day,
+       revenue,
+       sum(revenue) OVER (ORDER BY day) AS running_total,
+       avg(revenue) OVER (ORDER BY day ROWS 6 PRECEDING) AS avg_7_days
+FROM daily
+ORDER BY day;
+
+-- each customer's most recent order
+SELECT * FROM (
+  SELECT o.*, row_number() OVER (PARTITION BY customer_id ORDER BY created_at DESC) AS rn
+  FROM orders o
+) t WHERE rn = 1;
+```
+
+## Postgresʼda JSON
+
+```sql
+ALTER TABLE order_items ADD COLUMN options jsonb NOT NULL DEFAULT '{}';
+
+INSERT INTO order_items (order_id, drink_id, qty, options)
+VALUES (101, 'latte', 1, '{"milk": "oat", "size": "L", "extras": ["vanilla"]}');
+
+SELECT options->>'milk' AS milk, count(*)
+FROM order_items
+WHERE options @> '{"size": "L"}'
+GROUP BY milk;
+
+SELECT jsonb_build_object('id', id, 'name', name, 'price', price) FROM drinks;
+SELECT json_agg(d) FROM drinks d WHERE active;   -- a whole result as one JSON array
+```
+
+| Operator | Maʼnosi |
+|---|---|
+| `->` | maydonni jsonb sifatida olish |
+| `->>` | maydonni matn sifatida olish |
+| `#>> '{a,b}'` | ichki yoʻlni matn sifatida olish |
+| `@>` | oʻz ichiga oladi |
+| `?` | kalit bor |
+
+GIN indeksi (`CREATE INDEX ON order_items USING gin (options)`) `@>` soʻrovlarini tezlashtiradi.
+
+<Note>jsonbʼni shakli haqiqatan oʻzgaradigan maʼlumot uchun ishlating (ichimlik opsiyalari, webhook payloadlari, sozlamalar). Agar biror maydon boʻyicha doim filtrlasangiz yoki ulasangiz, u, ehtimol, alohida ustunga loyiq.</Note>
