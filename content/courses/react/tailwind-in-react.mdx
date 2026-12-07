@@ -1,15 +1,129 @@
 ---
 title: Tailwind in React
-summary: 'Install, configure, style with className utilities'
-stub: true
-minutes: 6
-xp: 20
+summary: "Tailwind and React fit together naturally: utilities go in className, conditional classes come from state, and repeated class lists live inside components instead of being copied around."
+minutes: 12
+xp: 50
+takeaways:
+  - "className={`rounded-lg px-4 py-2 ${active ? 'bg-indigo-600 text-white' : 'bg-white text-gray-700'}`} — switch classes with state."
+  - "Keep full class names in your code (bg-red-500, not 'bg-' + color + '-500'): Tailwind only generates classes it can see as whole words."
+  - "Libraries like clsx (or cn in shadcn/ui) make conditional class lists readable."
+tasks:
+  - id: tabs
+    title: Tabs with an active style
+    prompt: "Make the tabs work: state tab starts as 'Coffee'. Clicking a tab selects it. The active tab gets bg-indigo-600 and text-white; the others get bg-white and text-gray-700. Show the selected tab's name in the <p>."
+    focus: js
+    react: true
+    tailwind: true
+    html: |
+      <div id="root"></div>
+    js: |
+      import { useState } from 'react';
+      import { createRoot } from 'react-dom/client';
+
+      const tabs = ['Coffee', 'Tea', 'Cakes'];
+
+      function Tabs() {
+        return (
+          <div className="p-6">
+            <div className="flex gap-2">
+              {tabs.map((t) => (
+                <button key={t} className="rounded-lg border px-4 py-2">{t}</button>
+              ))}
+            </div>
+            <p className="mt-4">Coffee</p>
+          </div>
+        );
+      }
+
+      createRoot(document.getElementById('root')).render(<Tabs />);
+    solution:
+      js: |
+        import { useState } from 'react';
+        import { createRoot } from 'react-dom/client';
+
+        const tabs = ['Coffee', 'Tea', 'Cakes'];
+
+        function Tabs() {
+          const [tab, setTab] = useState('Coffee');
+          return (
+            <div className="p-6">
+              <div className="flex gap-2">
+                {tabs.map((t) => (
+                  <button key={t} onClick={() => setTab(t)}
+                    className={`rounded-lg border px-4 py-2 ${t === tab ? 'bg-indigo-600 text-white' : 'bg-white text-gray-700'}`}>
+                    {t}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-4">{tab}</p>
+            </div>
+          );
+        }
+
+        createRoot(document.getElementById('root')).render(<Tabs />);
+    tests:
+      - name: Coffee starts active
+        code: "const b = $$('button'); return has(b[0], /^bg-indigo-600$/) && has(b[0], /^text-white$/) && has(b[1], /^bg-white$/)"
+      - name: Clicking Tea makes it active and shows it
+        code: "$$('button')[1].click(); await tick(); const b = $$('button'); return has(b[1], /^bg-indigo-600$/) && !has(b[0], /^bg-indigo-600$/) && $('p').textContent.trim() === 'Tea'"
+quiz:
+  - q: Why is 'bg-' + color + '-500' a problem in Tailwind?
+    options: ["It's a syntax error", "Tailwind only generates classes it finds as complete words in your files", "React strips it", "It's slower"]
+    answer: 1
+  - q: How do you switch classes based on state?
+    options: ["document.querySelector in render", "A template string or clsx with a condition in className", "A second CSS file", "You can't"]
+    answer: 1
+  - q: Where should a long, repeated Tailwind class list live?
+    options: ["Copied into every screen", "Inside one component (or a variants map)", "In localStorage", "In index.html"]
+    answer: 1
 cards:
-  - q: Where do Tailwind classes go in React?
-    a: In className strings.
+  - q: Conditional Tailwind classes in React?
+    a: "className={`px-4 py-2 ${active ? 'bg-indigo-600 text-white' : 'bg-white'}`} — or clsx('px-4 py-2', active && 'bg-indigo-600')."
+  - q: Why write full class names?
+    a: "Tailwind scans files for complete class names; built-up strings like 'bg-' + c are never generated."
 ---
-<Draft />
 
-## What you'll learn
+You already know both halves: Tailwind utilities and React components. Together, the class list moves into JSX, and **state decides which classes apply**.
 
-- Install, configure, style with className utilities
+<Analogy title="a light switch with labels">
+
+A switch with "on" and "off" printed on it shows its state at a glance. Conditional classes do that for the UI: the state flips, and the button's colours follow, without you touching the DOM.
+
+</Analogy>
+
+## Utilities in className
+
+Setting up is the same as in the Tailwind course (`@tailwindcss/vite` and `@import "tailwindcss"`), then:
+
+```jsx
+function Badge({ children }) {
+  return <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs text-emerald-700">{children}</span>;
+}
+```
+
+## Conditional classes
+
+```jsx
+<button
+  onClick={() => setTab(t)}
+  className={`rounded-lg px-4 py-2 ${t === tab ? 'bg-indigo-600 text-white' : 'bg-white text-gray-700'}`}
+>
+  {t}
+</button>
+```
+
+With many conditions, **clsx** keeps it readable:
+
+```jsx
+import clsx from 'clsx';
+
+className={clsx('rounded-lg px-4 py-2', active && 'bg-indigo-600 text-white', disabled && 'opacity-50')}
+```
+
+<Warning>Never build class names from pieces: `'bg-' + color + '-500'`. Tailwind looks for complete class names in your code and won't generate `bg-red-500` if it never appears whole. Map values to full names instead: `const colors = { red: 'bg-red-500', green: 'bg-green-500' }`.</Warning>
+
+## Where the classes live
+
+Long class lists are fine *inside a component* — that's the point. `<Button variant="primary">` hides them; screens never copy them. For one-off overrides, accept a `className` prop and append it.
+
+<Note>`tailwind-merge` (used by shadcn/ui's `cn` helper) resolves conflicts like `px-2 px-4` so an override from outside reliably wins.</Note>

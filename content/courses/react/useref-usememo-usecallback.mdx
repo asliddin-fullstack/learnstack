@@ -1,17 +1,117 @@
 ---
-title: 'useRef, useMemo, useCallback'
-summary: 'useRef: DOM access or a mutable value'
-stub: true
-minutes: 6
-xp: 20
+title: useRef, useMemo & useCallback
+summary: "useRef holds a value that survives renders without causing them — most often a DOM element to focus or measure. useMemo caches an expensive calculation; useCallback keeps a function the same between renders. Use the last two only when you measure a need."
+minutes: 14
+xp: 50
+takeaways:
+  - "const inputRef = useRef(null); <input ref={inputRef} /> then inputRef.current.focus(). Changing ref.current doesn't re-render."
+  - "useMemo(() => expensive(a, b), [a, b]) recalculates only when a or b change."
+  - "useCallback(fn, deps) returns the same function between renders — useful for memoized children and effect dependencies. Don't sprinkle them everywhere."
+tasks:
+  - id: focus
+    title: Focus the search box
+    prompt: "Use useRef so clicking the Search button moves keyboard focus into the input (inputRef.current.focus())."
+    focus: js
+    react: true
+    html: |
+      <div id="root"></div>
+    js: |
+      import { useRef } from 'react';
+      import { createRoot } from 'react-dom/client';
+
+      function SearchBar() {
+        return (
+          <div>
+            <input placeholder="Search the menu" />
+            <button>Search</button>
+          </div>
+        );
+      }
+
+      createRoot(document.getElementById('root')).render(<SearchBar />);
+    solution:
+      js: |
+        import { useRef } from 'react';
+        import { createRoot } from 'react-dom/client';
+
+        function SearchBar() {
+          const inputRef = useRef(null);
+          return (
+            <div>
+              <input ref={inputRef} placeholder="Search the menu" />
+              <button onClick={() => inputRef.current.focus()}>Search</button>
+            </div>
+          );
+        }
+
+        createRoot(document.getElementById('root')).render(<SearchBar />);
+    tests:
+      - name: Clicking Search focuses the input
+        code: "$('button').focus(); $('button').click(); await tick(); return document.activeElement === $('input')"
+      - name: It uses a ref
+        code: "return /useRef\\(/.test($('#rm-src').textContent.replace(/import[^;]*;/g, '')) && /ref=\\{/.test($('#rm-src').textContent)"
+quiz:
+  - q: Does changing ref.current re-render the component?
+    options: ["Yes", "No — refs are for values React doesn't need to draw", "Only for numbers", "Only in development"]
+    answer: 1
+  - q: What is useMemo for?
+    options: ["Storing DOM nodes", "Caching the result of an expensive calculation between renders", "Fetching data", "Replacing useState"]
+    answer: 1
+  - q: Should you wrap every function in useCallback?
+    options: ["Yes, always", "No — only when a stable identity matters (memoized children, effect deps) and you've seen a real problem", "Only arrow functions", "Only in classes"]
+    answer: 1
 cards:
-  - q: Does changing a ref re-render?
-    a: No.
+  - q: How do you focus an input in React?
+    a: "const ref = useRef(null); <input ref={ref} />; ref.current.focus();"
+  - q: useMemo vs useCallback?
+    a: "useMemo caches a value; useCallback caches a function (useCallback(fn, deps) = useMemo(() => fn, deps))."
 ---
-<Draft />
 
-## What you'll learn
+Three hooks that solve narrower problems than `useState` and `useEffect`. One you'll use often (`useRef`), two you'll use carefully (`useMemo`, `useCallback`).
 
-- useRef: DOM access or a mutable value
-- useMemo caches values
-- useCallback caches functions
+<Analogy title="a sticky note on your monitor">
+
+State is the whiteboard everyone looks at — change it and the room reacts. A ref is a sticky note only you read: you can scribble on it any time and nobody else is disturbed. Perfect for "which input is this?" or "the timer id".
+
+</Analogy>
+
+## useRef: reach a DOM element
+
+```jsx
+const inputRef = useRef(null);
+
+<input ref={inputRef} />
+<button onClick={() => inputRef.current.focus()}>Search</button>
+```
+
+After render, `inputRef.current` is the real `<input>`. Use it to focus, scroll into view, measure size, or control a `<video>`.
+
+## useRef: remember without re-rendering
+
+```jsx
+const timerId = useRef(null);
+function start() { timerId.current = setInterval(tick, 1000); }
+function stop() { clearInterval(timerId.current); }
+```
+
+Values that the screen doesn't show (timer ids, previous values, "has this run?") belong in a ref.
+
+## useMemo: skip expensive work
+
+```jsx
+const visible = useMemo(
+  () => products.filter((p) => p.name.includes(query)).sort(byPrice),
+  [products, query],
+);
+```
+
+Recalculated only when `products` or `query` change. For small arrays the plain calculation is fast enough — measure first (React DevTools Profiler).
+
+## useCallback: a stable function
+
+```jsx
+const handleAdd = useCallback((id) => setCart((c) => [...c, id]), []);
+<ProductList onAdd={handleAdd} />   // ProductList wrapped in React.memo won't re-render needlessly
+```
+
+<Note>The React Compiler (React 19) can add this memoization automatically. Write clear code first; reach for `useMemo`/`useCallback` when a profiler shows a slow component.</Note>

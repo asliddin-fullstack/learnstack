@@ -1,18 +1,132 @@
 ---
-title: "Animation with Framer Motion"
-summary: "motion components, initial / animate / exit"
-stub: true
-minutes: 8
-xp: 20
+title: Animation & Framer Motion
+summary: "Animate with purpose: CSS transitions driven by state for simple cases, and the Motion library (formerly Framer Motion) for enter/exit animations, gestures and layout changes. Always respect reduced motion."
+minutes: 14
+xp: 50
+takeaways:
+  - "Simple: toggle a class from state and let a CSS transition animate it (opacity, transform)."
+  - "Motion: <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} />; wrap conditional elements in <AnimatePresence> to animate them out."
+  - "Animate transform and opacity (cheap), keep it short (150–300 ms), and honour prefers-reduced-motion."
+tasks:
+  - id: drawer
+    title: A sliding panel
+    prompt: "Make the Details button toggle state open. When open, the .panel gets the class open (CSS already animates it) and the button gets aria-expanded=\"true\"; when closed, no open class and aria-expanded=\"false\"."
+    focus: js
+    react: true
+    html: |
+      <div id="root"></div>
+    css: |
+      .panel { overflow: hidden; max-height: 0; opacity: 0; transform: translateY(-6px); transition: max-height .25s ease, opacity .25s ease, transform .25s ease; }
+      .panel.open { max-height: 200px; opacity: 1; transform: none; }
+      @media (prefers-reduced-motion: reduce) { .panel { transition: none; } }
+    js: |
+      import { useState } from 'react';
+      import { createRoot } from 'react-dom/client';
+
+      function Card() {
+        return (
+          <article>
+            <h2>Cold brew</h2>
+            <button>Details</button>
+            <div className="panel">
+              <p>Steeped for 16 hours, served over ice.</p>
+            </div>
+          </article>
+        );
+      }
+
+      createRoot(document.getElementById('root')).render(<Card />);
+    solution:
+      js: |
+        import { useState } from 'react';
+        import { createRoot } from 'react-dom/client';
+
+        function Card() {
+          const [open, setOpen] = useState(false);
+          return (
+            <article>
+              <h2>Cold brew</h2>
+              <button aria-expanded={open} onClick={() => setOpen((o) => !o)}>Details</button>
+              <div className={open ? 'panel open' : 'panel'}>
+                <p>Steeped for 16 hours, served over ice.</p>
+              </div>
+            </article>
+          );
+        }
+
+        createRoot(document.getElementById('root')).render(<Card />);
+    tests:
+      - name: Opening adds the open class and aria-expanded
+        code: "if ($('.panel').classList.contains('open')) return false; $('button').click(); await tick(); return $('.panel').classList.contains('open') && $('button').getAttribute('aria-expanded') === 'true'"
+      - name: Closing removes them again
+        code: "$('button').click(); await tick(); return !$('.panel').classList.contains('open') && $('button').getAttribute('aria-expanded') === 'false'"
+quiz:
+  - q: Which properties are cheapest to animate?
+    options: ["width and height", "transform and opacity", "margin and padding", "font-size"]
+    answer: 1
+  - q: What is AnimatePresence for?
+    options: ["Preloading images", "Animating elements as they leave the page (unmount)", "Detecting the user", "Server rendering"]
+    answer: 1
+  - q: What should happen when a user prefers reduced motion?
+    options: ["Nothing", "Shorten or remove non-essential animation", "Play animations twice", "Show a warning"]
+    answer: 1
 cards:
-  - q: "How do you animate a component leaving the page?"
-    a: "Wrap it in <AnimatePresence> and give the motion element an exit prop."
+  - q: Simplest React animation?
+    a: "Toggle a class from state; a CSS transition on transform/opacity does the animation."
+  - q: Motion enter + exit?
+    a: "<AnimatePresence>{open && <motion.div initial={{opacity:0}} animate={{opacity:1}} exit={{opacity:0}} />}</AnimatePresence>"
 ---
-<Draft />
 
-## What you'll learn
+Good animation explains what's happening: a panel slides out of the button that opened it, a removed item fades instead of vanishing. Bad animation is slow and everywhere. In React you have two levels of tools.
 
-- motion components, initial / animate / exit
-- transitions, variants and stagger
-- layout animations and AnimatePresence
-- respect prefers-reduced-motion
+<Analogy title="stage curtains">
+
+A curtain doesn't just disappear — it slides, so the audience understands the scene is changing. Animation does the same for UI changes. But a play where the curtains move every ten seconds is exhausting: animate the moments that need explaining.
+
+</Analogy>
+
+## Level 1: CSS transitions from state
+
+```jsx
+<button aria-expanded={open} onClick={() => setOpen(!open)}>Details</button>
+<div className={open ? 'panel open' : 'panel'}>…</div>
+```
+
+```css
+.panel { opacity: 0; transform: translateY(-6px); transition: opacity .2s, transform .2s; }
+.panel.open { opacity: 1; transform: none; }
+```
+
+React flips the class; the browser animates. Enough for hovers, toggles, drawers and tabs. With Tailwind: `transition`, `duration-200`, `data-[open=true]:opacity-100` and similar.
+
+## Level 2: Motion
+
+```bash
+npm install motion
+```
+
+```jsx
+import { motion, AnimatePresence } from 'motion/react';
+
+<motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2 }} />
+
+<AnimatePresence>
+  {open && (
+    <motion.div key="panel" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+      …
+    </motion.div>
+  )}
+</AnimatePresence>
+```
+
+- **exit** animations need `AnimatePresence` — normally a removed element is gone instantly.
+- `layout` animates position changes when a list reorders.
+- `whileHover`, `whileTap` and `drag` add gestures.
+
+<Note>Framer Motion was renamed **Motion**; old code imports from `framer-motion`, new code from `motion/react`. Same ideas.</Note>
+
+## Animate responsibly
+
+- Animate `transform` and `opacity`; avoid animating `width`, `height` or `top` (they make the browser recalculate layout).
+- Keep UI animations short: 150–300 ms.
+- Respect **reduced motion**: `@media (prefers-reduced-motion: reduce)` in CSS, or Motion's `useReducedMotion()`.
