@@ -1,0 +1,154 @@
+---
+title: "Pydantic modellari va validatsiya"
+summary: "Soʻrov va javob tanalarini Pydantic modellari bilan tasvirlang: majburiy va ixtiyoriy maydonlar, Field bilan cheklovlar, ichma-ich modellar va roʻyxatlar, maxsus validatorlar, ichki maydonlar hech qachon sizib chiqmasligi uchun alohida kirish va chiqish sxemalari, filtrlash uchun response_model va mijozlar oladigan 422 xato formati."
+takeaways:
+  - "BaseModel vorisi tipidagi parametr JSON tanadan oʻqiladi: async def create_order(order: OrderIn). Field(ge=1, le=20), min_length, pattern va Literal qoidalarni ifodalaydi; ichma-ich modellar va list[Item] butun daraxtlarni tekshiradi."
+  - "Alohida sxemalardan foydalaning: OrderIn — mijozlar yuboradigan narsa, OrderOut — siz qaytaradigan narsa. response_model=OrderOut (yoki qaytish izohi) javobni filtrlaydi, shuning uchun tannarx yoki parol hashlari kabi ichki maydonlar hech qachon sizib chiqmaydi."
+  - "Notoʻgʻri kiritishga 422 Unprocessable Entity xatolar roʻyxati bilan keladi — har bir maydon uchun joy, xabar va tip. Bir nechta maydonga oid qoidalar uchun @field_validator / @model_validator, from_attributes kabi sozlamalar uchun model_config qoʻshing."
+quiz:
+  - q: "Notoʻgʻri kiritishga FastAPI qaysi statusni qaytaradi?"
+    options: ["Oddiy xabarli 400 Bad Request", "Har bir notoʻgʻri maydon tafsilotlari bilan 422 Unprocessable Entity", "500 Internal Server Error", "Xato bayrogʻi bilan 200"]
+  - q: "Nega UserIn ham, UserOut ham kerak?"
+    options: ["FastAPI har bir marshrutga ikkita model talab qiladi", "Kirishda parol kabi narsalar boʻlishi mumkin, chiqish esa uni (va ichki maydonlarni) hech qachon koʻrsatmasligi uchun", "Tezlik uchun", "XMLʼni qoʻllab-quvvatlash uchun"]
+  - q: "“qty 1 dan 20 gacha boʻlishi kerak” qaysi biri bilan eʼlon qilinadi?"
+    options: ["qty: int  # 1-20", "qty: int = Field(ge=1, le=20)", "qty: range(1, 20)", "@validate(qty=1..20)"]
+cards:
+  - q: "Notoʻgʻri kiritishga FastAPI qaysi statusni qaytaradi?"
+    a: "Har bir notoʻgʻri maydon tafsilotlari bilan 422 Unprocessable Entity."
+  - q: "from_attributes=True nima qiladi?"
+    a: "Pydantic modelini obyekt atributlaridan (masalan, SQLAlchemy satridan) qurish imkonini beradi — OrderOut.model_validate(order_row)."
+---
+
+Soʻrov parametrlari filtrlar uchun yaxshi, lekin buyurtmalar, roʻyxatdan oʻtishlar va yangilanishlar JSON tanalar sifatida keladi. Pydantic modellari bu tanalarni bir marta tasvirlaydi, qolganini FastAPI qiladi.
+
+<Analogy title="bojxona deklaratsiyasi">
+
+Pydantic modeli — kiruvchi maʼlumotlar uchun bojxona deklaratsiyasi: har bir katakning tipi va qoidasi bor (“ogʻirlik: son, 20 kg dan kam”). Xodimlar (FastAPI) har bir posilkani u bilan solishtiradi va muammolarning aniq roʻyxatini qaytaradi (“3-katak: 20 dan kam boʻlishi kerak”). Chiquvchi posilkalarning oʻz deklaratsiyasi bor, shuning uchun hech qanday shaxsiy narsa xato bilan joʻnatilmaydi.
+
+</Analogy>
+
+## Soʻrov tanalari
+
+```python
+from typing import Literal
+from pydantic import BaseModel, Field
+
+class OrderItemIn(BaseModel):
+    drink_id: str = Field(min_length=2, max_length=40)
+    qty: int = Field(ge=1, le=20)
+    size: Literal["S", "M", "L"] = "M"
+    milk: Literal["whole", "oat", "soy"] | None = None
+
+class OrderIn(BaseModel):
+    items: list[OrderItemIn] = Field(min_length=1, max_length=10)
+    pickup: bool = True
+    note: str | None = Field(default=None, max_length=200)
+
+@app.post("/orders", status_code=201)
+async def create_order(order: OrderIn):
+    return {"items": len(order.items), "pickup": order.pickup}
+```
+
+```json
+{ "items": [{ "drink_id": "latte", "qty": 2, "milk": "oat" }], "note": "extra hot" }
+```
+
+## 422 javobi
+
+```json
+{
+  "detail": [
+    {
+      "type": "less_than_equal",
+      "loc": ["body", "items", 0, "qty"],
+      "msg": "Input should be less than or equal to 20",
+      "input": 50,
+      "ctx": { "le": 20 }
+    }
+  ]
+}
+```
+
+`loc` aynan yomon maydonni koʻrsatadi — frontend uni formada ajratib koʻrsatishi mumkin.
+
+## Kirish va chiqish sxemalari
+
+```python
+from datetime import datetime
+from decimal import Decimal
+
+class OrderOut(BaseModel):
+    id: str
+    status: Literal["new", "brewing", "ready", "done", "cancelled"]
+    total: Decimal
+    created_at: datetime
+    items: list[OrderItemIn]
+
+class OrderRecord(OrderOut):
+    user_id: str
+    cost_price: Decimal                     # internal — never returned
+
+@app.get("/orders/{order_id}", response_model=OrderOut)
+async def get_order(order_id: str):
+    record: OrderRecord = await load_order(order_id)
+    return record                            # filtered down to OrderOut's fields
+```
+
+Qaytish izohi (`-> OrderOut`) ham xuddi shunday ishlaydi. Javob modellari `/docs` da ham koʻrinadi, shuning uchun mijozlar aynan nima olishini biladi.
+
+## Validatorlar
+
+```python
+from pydantic import field_validator, model_validator
+
+class SignUp(BaseModel):
+    email: str
+    password: str = Field(min_length=10)
+    password_again: str
+    phone: str | None = None
+
+    @field_validator("email")
+    @classmethod
+    def normalise_email(cls, v: str) -> str:
+        v = v.strip().lower()
+        if "@" not in v:
+            raise ValueError("not a valid email")
+        return v
+
+    @model_validator(mode="after")
+    def passwords_match(self):
+        if self.password != self.password_again:
+            raise ValueError("passwords do not match")
+        return self
+```
+
+Haqiqiy emaillar uchun `pydantic[email]` `EmailStr` tipini beradi.
+
+## Qisman yangilanishlar
+
+```python
+class OrderPatch(BaseModel):
+    status: Literal["brewing", "ready", "done", "cancelled"] | None = None
+    note: str | None = None
+
+@app.patch("/orders/{order_id}", response_model=OrderOut)
+async def patch_order(order_id: str, patch: OrderPatch):
+    changes = patch.model_dump(exclude_unset=True)     # only fields the client sent
+    return await update_order(order_id, changes)
+```
+
+## ORM obyektlaridan modellar
+
+```python
+from pydantic import ConfigDict
+
+class DrinkOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    name: str
+    price: Decimal
+
+DrinkOut.model_validate(drink_row)       # works with SQLAlchemy objects (next lessons)
+```
+
+<Warning>Endpointdan hech qachon baza obyektlarini yoki “hamma narsa” lugʻatlarini toʻgʻridan-toʻgʻri qaytarmang. Doim javob modelini eʼlon qiling — aynan shu bitta qator parol hashlari, ichki eslatmalar va tannarxlarning API javoblariga sizib chiqishini toʻxtatadi.</Warning>

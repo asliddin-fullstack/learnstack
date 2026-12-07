@@ -1,0 +1,141 @@
+---
+title: "FastAPIʼni deploy qilish"
+summary: "Kafe APIʼsini ishga tushiring: pydantic-settings bilan production sozlamalari, uv bilan ixcham Dockerfile, Uvicornʼni workerlar bilan ishga tushirish, relizda baza migratsiyalari, health checklar, CORS, tuzilmali loglar, HTTPS ortida Renderʼga (yoki istalgan konteyner xostingiga) deploy va ishga tushirish roʻyxati."
+takeaways:
+  - "Productionda kichik Docker obrazi ichida fastapi run / uvicorn app.main:app --host 0.0.0.0 --port $PORT ishlaydi (bir nechta worker yoki konteynerga bittadan va konteynerlarni masshtablash) — hech qachon --reload li dev server emas."
+  - "Konfiguratsiya faqat Settings klassi tekshirgan muhit oʻzgaruvchilaridan olinadi; migratsiyalar (alembic upgrade head) yangi kod trafik olishidan oldin reliz qadami sifatida bajariladi; /health platformaning health checki uchun ilova va bazani tekshiradi."
+  - "Productionga kerak boʻlmagan narsalarni oʻchiring (debug, ochiq CORS, ichki API uchun ommaviy /docs), JSON loglarni stdoutʼga yozing, taymaut va limitlarni belgilang, ogʻir ishni esa platformaning HTTPS, avtomasshtablash va log vositalariga qoldiring."
+quiz:
+  - q: "Productionda FastAPI qanday ishga tushiriladi?"
+    options: ["--reload bilan fastapi dev main.py", "Konteyner ichida, HTTPS ortida Uvicorn workerlari (koʻpincha gunicorn ostida)", "Noutbukda python main.py", "Jupyter ichida"]
+  - q: "alembic upgrade head qachon bajarilishi kerak?"
+    options: ["Kimdir eslaganda qoʻlda", "Yangi versiya trafik olishidan oldin reliz / pre-deploy qadami sifatida", "Har bir soʻrovda", "Productionda hech qachon"]
+  - q: "https://cafe.example ishlatadigan production API uchun qaysi CORS sozlamasi mos?"
+    options: ["credentials bilan allow_origins=['*']", "allow_origins=['https://cafe.example'] (kerak boʻlsa preview URLʼlar bilan)", "Hech qanday mijoz uchun CORS middleware yoʻq", "Faqat allow_origins=['http://localhost:3000']"]
+cards:
+  - q: "Productionda FastAPI qanday ishga tushiriladi?"
+    a: "Konteyner ichida, HTTPS ortida Uvicorn workerlari (koʻpincha gunicorn ostida)."
+  - q: "Nega koʻp bosqichli Dockerfile?"
+    a: "Qurish vositalari va keshlar qurish bosqichida qoladi; yakuniy obrazda faqat virtual muhit va ilova kodi boʻladi — kichikroq, tezroq va hujum qilinadigan narsa kamroq."
+---
+
+API noutbukingizda ishlaydi. Uni deploy qilish NestJS kursidagi rejaga amal qiladi: konteyner, muhit oʻzgaruvchilari, migratsiyalar, health checklar — Python xususiyatlari bilan.
+
+<Analogy title="ikkinchi kafeni ochish">
+
+Har kuni ertalab oshxonani shahar boʻylab koʻchirib yurolmaysiz. Aniq jihozlanishni yozib qoʻyasiz (Dockerfile), roʻyxat boʻyicha taʼminlaysiz (muhit oʻzgaruvchilari), ochilish kunidan oldin joylashuvni taʼmirlaysiz (migratsiyalar) va menejer har necha daqiqada chiroqlar va kofe mashinasini tekshiradi (health checklar). Shundan keyin istalgan filial bir xilda ochiladi.
+
+</Analogy>
+
+## Production sozlamalari
+
+```python
+# app/settings.py
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    env: str = "development"
+    database_url: str
+    jwt_secret: str
+    redis_url: str | None = None
+    cors_origins: list[str] = ["http://localhost:3000"]
+    docs_enabled: bool = True
+```
+
+`DATABASE_URL` yoki `JWT_SECRET` yoʻqligi ilovani ishga tushishda aniq xato bilan toʻxtatadi — birinchi soʻrovdagi 500 dan ancha yaxshi.
+
+```python
+# app/main.py
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+settings = get_settings()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # startup: warm connections, start background relays
+    yield
+    # shutdown: close pools, cancel tasks
+
+app = FastAPI(lifespan=lifespan, docs_url="/docs" if settings.docs_enabled else None, redoc_url=None)
+app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins,
+                   allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+
+@app.get("/health")
+def health(session: SessionDep):
+    session.execute(text("select 1"))
+    return {"status": "ok"}
+```
+
+## uv bilan Dockerfile
+
+```dockerfile
+FROM python:3.13-slim AS build
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+COPY . .
+RUN uv sync --frozen --no-dev
+
+FROM python:3.13-slim
+WORKDIR /app
+RUN useradd --create-home app
+COPY --from=build --chown=app /app /app
+ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
+USER app
+EXPOSE 8000
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 2 --proxy-headers"]
+```
+
+`.venv`, `.env`, `__pycache__`, `.git` va test maʼlumotlari bilan `.dockerignore` qoʻshing.
+
+```bash
+docker build -t cafe-api .
+docker run --env-file .env -p 8000:8000 cafe-api
+```
+
+## Workerlar
+
+- Har bir Uvicorn worker — oʻz hodisalar sikliga ega alohida jarayon; tajribaviy qoida — sinxron kodi koʻp ilovalar uchun `2 × CPU yadrolari`, asinxronlar uchun kamroq.
+- Konteynerlarni masshtablaydigan platformalarda (Render, Fly, Cloud Run, Kubernetes) har bir konteynerda 1–2 worker ishga tushiring va uning oʻrniga nusxalar qoʻshing.
+- `--proxy-headers` platformaning yuk muvozanatlagichi ortida `request.url` va mijoz IPʼlarini toʻgʻri qiladi.
+
+## Renderʼga deploy
+
+1. GitHubʼga push qiling. Render → **New Web Service** → Docker muhiti (yoki `uv sync --frozen` qurish va `uvicorn …` ishga tushirish bilan Python muhiti).
+2. Muhit: `DATABASE_URL` (Render Postgres yoki Supabase), `JWT_SECRET`, `REDIS_URL`, `CORS_ORIGINS='["https://cafe.example"]'`, `ENV=production`.
+3. **Pre-Deploy Command**: `alembic upgrade head` — trafik yangi versiyaga oʻtishidan oldin bajariladi.
+4. **Health Check Path**: `/health`.
+5. Frontendni servis URLʼiga yoʻnaltiring va bu URL originini CORSʼga qoʻshing.
+
+## Loglash
+
+```python
+import logging, sys, json
+
+class JsonFormatter(logging.Formatter):
+    def format(self, record):
+        return json.dumps({"level": record.levelname, "msg": record.getMessage(),
+                           "logger": record.name, "time": self.formatTime(record)})
+
+handler = logging.StreamHandler(sys.stdout)
+handler.setFormatter(JsonFormatter())
+logging.basicConfig(level=logging.INFO, handlers=[handler])
+```
+
+stdoutʼga yozing; platforma loglarni yigʻadi. Soʻrov idʼlarini qoʻshing va ogohlantirishlar uchun xatolarni Sentryʼga yuboring.
+
+## Ishga tushirish roʻyxati
+
+- [ ] Sirlar faqat muhit oʻzgaruvchilarida; `.env` na obrazda, na repozitoriyda.
+- [ ] Migratsiyalar deploydan oldin avtomatik bajariladi; bazada zaxira nusxalar yoqilgan.
+- [ ] CORS haqiqiy originlar bilan cheklangan; API ichki boʻlsa, `/docs` oʻchirilgan yoki himoyalangan.
+- [ ] Health check, taymautlar, soʻrov hajmi limitlari, autentifikatsiya marshrutlarida chastota cheklovi.
+- [ ] CI deploydan oldin ruff, mypy va pytestʼni ishga tushiradi; deploylar `main` dan avtomatik.
+- [ ] Xatolarni kuzatish va ishlash monitoringi sozlangan.
+
+<Warning>Productionga hech qachon `fastapi dev` yoki `uvicorn --reload` ni chiqarmang — qayta yuklagich fayllarni kuzatadi, koʻproq xotira ishlatadi va haqiqiy trafik uchun moʻljallanmagan. Va hech qachon `.env` ni obrazga joylamang: obrazni yuklab ola oladigan har kim undagi barcha sirlarni oʻqiy oladi.</Warning>

@@ -1,0 +1,135 @@
+---
+title: "FastAPI: birinchi API"
+summary: "FastAPI bilan birinchi Python APIʼingizni quring: uni oʻrnating, dekoratorlar bilan yoʻl operatsiyalarini yozing, yoʻl va soʻrov parametrlarini tip izohlari orqali oʻqing, JSON qaytaring, fastapi dev serverida ishga tushiring va /docs dagi avtomatik interaktiv hujjatlarni koʻrib chiqing. U Express va NestJS bilan qanday solishtirilishini va butun sir nega tip izohlarida ekanini koʻring."
+takeaways:
+  - "app = FastAPI(); @app.get('/drinks/{drink_id}') async def get_drink(drink_id: str): … — dekorator marshrutni roʻyxatdan oʻtkazadi, funksiyaning tip izohlari yoʻl va soʻrov parametrlarini belgilaydi, qaytarilgan qiymat esa JSONʼga aylanadi."
+  - "FastAPI kiritishlarni tip izohlari boʻyicha tekshiradi va oʻzgartiradi: signaturadagi qty: int = 1 ?qty=2 ni int ga aylantiradi, yomon kiritishga esa tafsilotlar bilan 422 qaytaradi — qoʻlda tahlil kerak emas."
+  - "fastapi dev main.py qayta yuklanadigan dev serverni ishga tushiradi; /docs (Swagger UI) va /redoc kodingizdan yaratiladi va doim u bilan mos turadi. Xatolar uchun HTTPException(status_code=404, detail=…) chiqaring."
+quiz:
+  - q: "FastAPI hujjatlari qayerda?"
+    options: ["Ularni README.md da oʻzingiz yozasiz", "/docs (Swagger UI) va /redoc da avtomatik yaratiladi", "Faqat pullik tarifda", "Siz yuritadigan alohida OpenAPI faylida"]
+  - q: "def list_drinks(max_price: float | None = None) — max_price qanday beriladi?"
+    options: ["Yoʻl parametri sifatida", "Ixtiyoriy soʻrov parametri sifatida: /drinks?max_price=3.5", "JSON tanada", "Sarlavha sifatida"]
+  - q: "Yoʻl operatsiyasidan 404 ni qanday qaytarasiz?"
+    options: ["return 404", "raise HTTPException(status_code=404, detail='Drink not found')", "res.status(404)", "print('404')"]
+cards:
+  - q: "FastAPI hujjatlari qayerda?"
+    a: "/docs (Swagger) va /redoc da avtomatik yaratiladi."
+  - q: "FastAPIʼda yoʻl parametri va soʻrov parametri?"
+    a: "Yoʻlda nomi keltirilgan parametr ('/drinks/{drink_id}') — yoʻl parametri; oddiy tipdagi boshqa har qanday parametr — soʻrov parametri."
+---
+
+Siz Express va NestJS bilan API qurgansiz. FastAPI — Pythonʼning javobi: Express kabi tez boshlanadi, Nest kabi tuzilmali va Python kursida oʻrgangan tip izohlaringizdan kiritishni tekshirish va hujjatlarni tekinga yaratish uchun foydalanadi.
+
+<Analogy title="buyurtma blankasi ham boʻlgan menyu">
+
+Koʻp kafelarda menyu ichimliklarni tasvirlaydi, alohida varaq esa buyurtmangizni yozadi — va ular vaqt oʻtib bir-biridan farqlanib qoladi. FastAPIʼda funksiya signaturasi ikkalasi ham: u endpoint nimani qabul qilishini tasvirlaydi (hujjatlar uchun) va har bir kelgan buyurtmani u bilan solishtiradi (validatsiya). Signaturani oʻzgartirsangiz, hujjatlar va tekshiruvlar ham u bilan birga oʻzgaradi.
+
+</Analogy>
+
+## Oʻrnatish va ishga tushirish
+
+```bash
+uv init cafe-api && cd cafe-api
+uv add "fastapi[standard]"        # FastAPI + Uvicorn + useful extras
+```
+
+```python
+# main.py
+from fastapi import FastAPI
+
+app = FastAPI(title="Route Café API", version="1.0.0")
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+```
+
+```bash
+uv run fastapi dev main.py        # http://127.0.0.1:8000, auto-reload
+```
+
+`http://127.0.0.1:8000/docs` ni oching — har bir endpointni chaqirish mumkin boʻlgan interaktiv sahifa.
+
+## Yoʻl va soʻrov parametrlari
+
+```python
+from fastapi import FastAPI, HTTPException
+
+app = FastAPI()
+
+DRINKS = {
+    "latte": {"id": "latte", "name": "Latte", "price": 3.5},
+    "tea": {"id": "tea", "name": "Tea", "price": 2.0},
+}
+
+@app.get("/drinks")
+async def list_drinks(max_price: float | None = None, limit: int = 20):
+    drinks = list(DRINKS.values())
+    if max_price is not None:
+        drinks = [d for d in drinks if d["price"] <= max_price]
+    return drinks[:limit]
+
+@app.get("/drinks/{drink_id}")
+async def get_drink(drink_id: str):
+    drink = DRINKS.get(drink_id)
+    if drink is None:
+        raise HTTPException(status_code=404, detail="Drink not found")
+    return drink
+```
+
+| Soʻrov | Natija |
+|---|---|
+| `GET /drinks?max_price=3` | `[{"id": "tea", …}]` |
+| `GET /drinks?limit=abc` | `422` — "Input should be a valid integer" |
+| `GET /drinks/mocha` | `404` — `{"detail": "Drink not found"}` |
+
+## Express, Nest, FastAPI
+
+| | Express | NestJS | FastAPI |
+|---|---|---|---|
+| Marshrut | `app.get('/x', handler)` | kontrollerdagi `@Get()` | funksiya ustidagi `@app.get("/x")` |
+| Parametrlar | `req.params`, `req.query` (satrlar) | `@Param()`, `@Query()` + pipeʼlar | tiplangan funksiya parametrlari |
+| Validatsiya | zod qoʻshing | class-validator DTOʼlari | Pydantic, oʻrnatilgan |
+| Hujjatlar | swagger-jsdoc qoʻshing | `@nestjs/swagger` | avtomatik |
+| DI | yoʻq | modullar va provayderlar | `Depends` |
+
+## Status kodlari va javoblar
+
+```python
+from fastapi import status
+
+@app.post("/orders", status_code=status.HTTP_201_CREATED)
+async def create_order(drink_id: str, qty: int = 1):
+    return {"id": "o81", "drink_id": drink_id, "qty": qty}
+```
+
+Lugʻatlar, roʻyxatlar, Pydantic modellari yoki dataclasslarni qaytaring — FastAPI ularni JSONʼga seriyalaydi. Keyingi dars buyurtmani toʻliq JSON tanaga koʻchiradi.
+
+## Marshrutlarni tartiblash
+
+```python
+# app/routers/drinks.py
+from fastapi import APIRouter
+router = APIRouter(prefix="/drinks", tags=["drinks"])
+
+@router.get("")
+async def list_drinks(): ...
+
+# app/main.py
+from fastapi import FastAPI
+from app.routers import drinks, orders
+
+app = FastAPI()
+app.include_router(drinks.router)
+app.include_router(orders.router)
+```
+
+Routerlar — Express routerlari va Nest kontrollerlarining FastAPI versiyasi; `tags` hujjatlarda endpointlarni guruhlaydi.
+
+## async def yoki def?
+
+- Funksiya asinxron kutubxonalarni (httpx.AsyncClient, asinxron baza drayverlari) kutsa — `async def`.
+- Bloklovchi kutubxonalarni chaqirsa — oddiy `def`: FastAPI uni oqimlar pulida bajaradi, shunda hodisalar sikli bloklanmaydi.
+
+<Note>`/docs` dagi hujjatlar `/openapi.json` dagi OpenAPI sxemasidan yaratiladi. Frontend jamoalari xuddi shu fayldan tiplangan TypeScript mijozini yaratishi mumkin — shunday qilib Python tiplaringiz Reactʼgacha yetib boradi.</Note>

@@ -1,0 +1,154 @@
+---
+title: "Bogʻliqliklarni kiritish"
+summary: "FastAPIʼdagi Depends yoʻl operatsiyasiga nima kerakligini — sozlamalar, baza sessiyasi, joriy foydalanuvchi, sahifalash — eʼlon qiladi va FastAPI uni har bir soʻrov uchun quradi. Funksiya va klass bogʻliqliklarini, ichki bogʻliqliklarni, tozalash uchun yield bogʻliqliklarini, Annotated taxalluslarini, router va ilova darajasidagi bogʻliqliklarni, soʻrov doirasida keshlashni va testlarda bogʻliqliklarni almashtirishni oʻrganing."
+takeaways:
+  - "def get_settings() -> Settings va def route(settings: Annotated[Settings, Depends(get_settings)]) — FastAPI bogʻliqlikni chaqiradi, natijani uzatadi va uning parametrlarini hujjatlarda koʻrsatadi. Bogʻliqliklar boshqa bogʻliqliklarga bogʻliq boʻlishi mumkin."
+  - "yield qiladigan bogʻliqlik (yield session, keyin close) soʻrovdan oldin tayyorgarlikni, javobdan keyin tozalashni bajaradi — har bir soʻrovga baza sessiyasi yoki tranzaksiya berishning standart usuli."
+  - "Signaturalar qisqa boʻlishi uchun SessionDep = Annotated[Session, Depends(get_session)] kabi taxalluslar yarating; routerdagi dependencies=[Depends(require_staff)] undagi barcha marshrutlarni himoya qiladi; testlarda istalgan bogʻliqlikni app.dependency_overrides bilan almashtiring."
+quiz:
+  - q: "Depends nima uchun kerak?"
+    options: ["Paketlarni oʻrnatish uchun", "Marshrutga nima kerakligini (baza sessiyasi, foydalanuvchi, sozlamalar) eʼlon qilish uchun, shunda FastAPI ularni taqdim etadi", "Modullarni import qilish uchun", "Fon vazifalarini bajarish uchun"]
+  - q: "Bogʻliqlik yield ishlatadi. yield dan keyingi kod qachon bajariladi?"
+    options: ["Hech qachon", "Javob tayyor boʻlgandan keyin — sessiyalarni yopish yoki commit qilish uchun ideal", "Marshrut funksiyasidan oldin", "Faqat xatolarda"]
+  - q: "admin routeridagi barcha marshrutlarni qanday himoya qilasiz?"
+    options: ["Tekshiruvni har bir funksiyaga nusxalash", "APIRouter(prefix='/admin', dependencies=[Depends(require_admin)])", "Marshrutlarni qayta nomlash", "Global oʻzgaruvchidan foydalanish"]
+cards:
+  - q: "Depends nima uchun kerak?"
+    a: "Marshrutga nima kerakligini (baza sessiyasi, foydalanuvchi, sozlamalar) eʼlon qilish uchun, shunda FastAPI ularni taqdim etadi."
+  - q: "Bogʻliqlik soʻrov davomida bir marta chaqiriladimi yoki koʻp marta?"
+    a: "Bir marta — agar get_session bir nechta bogʻliqlikka kerak boʻlsa, FastAPI natijani shu soʻrov uchun keshlaydi (standart holatda use_cache=True)."
+---
+
+NestJSʼda provayderlar va konstruktor orqali kiritish bilan tanishgansiz. FastAPI xuddi shu ishni oddiy funksiyalar bilan qiladi: marshrut nima kerakligini sanab oʻtadi, FastAPI esa uni har bir soʻrov uchun yigʻadi.
+
+<Analogy title="mizanplas">
+
+Xizmatdan oldin oshpaz mijoz kutib turganda sut, stakan va don olib kelishga yugurmaydi — stansiya shunday tayyorlanganki, har bir buyurtma kerakli hamma narsa bilan keladi. `Depends` — mana shu mizanplas: marshrut “menga baza sessiyasi va joriy foydalanuvchi kerak” deydi va soʻrov kelganda ular allaqachon peshtaxtada turadi — keyin esa yigʻishtiriladi.
+
+</Analogy>
+
+## Birinchi bogʻliqlik
+
+```python
+from functools import lru_cache
+from typing import Annotated
+from fastapi import Depends, FastAPI
+from pydantic_settings import BaseSettings
+
+class Settings(BaseSettings):
+    database_url: str
+    jwt_secret: str
+    open_hour: int = 7
+
+@lru_cache                                 # read env vars once
+def get_settings() -> Settings:
+    return Settings()
+
+SettingsDep = Annotated[Settings, Depends(get_settings)]
+
+app = FastAPI()
+
+@app.get("/info")
+async def info(settings: SettingsDep):
+    return {"opens_at": settings.open_hour}
+```
+
+## Parametrli bogʻliqliklar
+
+```python
+from fastapi import Query
+
+class Page:
+    def __init__(self, limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0)):
+        self.limit = limit
+        self.offset = offset
+
+PageDep = Annotated[Page, Depends()]       # class used as a dependency
+
+@app.get("/orders")
+async def list_orders(page: PageDep):
+    return await repo.list(limit=page.limit, offset=page.offset)
+```
+
+`limit` va `offset` `/docs` da soʻrov parametrlari sifatida koʻrinadi — har bir roʻyxat endpointi ularni qayta ishlatadi.
+
+## yield: tayyorgarlik va tozalash
+
+```python
+from sqlalchemy.orm import Session
+
+def get_session():
+    session = SessionLocal()
+    try:
+        yield session                      # the route runs here
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+SessionDep = Annotated[Session, Depends(get_session)]
+```
+
+Har bir soʻrov oʻz sessiyasini oladi: muvaffaqiyatda commit qilinadi, xatoda orqaga qaytariladi.
+
+## Ichki bogʻliqliklar: joriy foydalanuvchi
+
+```python
+from fastapi import Header, HTTPException
+
+def get_current_user(session: SessionDep, authorization: str = Header()) -> User:
+    user = users_from_token(session, authorization)      # details in the JWT lesson
+    if user is None:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return user
+
+CurrentUser = Annotated[User, Depends(get_current_user)]
+
+def require_staff(user: CurrentUser) -> User:
+    if user.role not in ("barista", "admin"):
+        raise HTTPException(status_code=403, detail="Staff only")
+    return user
+
+@app.get("/me/orders")
+async def my_orders(user: CurrentUser, session: SessionDep):   # same session as get_current_user
+    return orders_for(session, user.id)
+```
+
+## Router va ilova darajasidagi bogʻliqliklar
+
+```python
+from fastapi import APIRouter
+
+staff = APIRouter(prefix="/staff", tags=["staff"], dependencies=[Depends(require_staff)])
+
+@staff.post("/orders/{order_id}/ready")
+async def mark_ready(order_id: str, session: SessionDep): ...
+
+app.include_router(staff)
+# app = FastAPI(dependencies=[Depends(verify_api_version)])  # for every route
+```
+
+## Testlarda almashtirish
+
+```python
+from fastapi.testclient import TestClient
+
+def fake_user():
+    return User(id="u1", role="barista")
+
+app.dependency_overrides[get_current_user] = fake_user
+client = TestClient(app)
+assert client.post("/staff/orders/o81/ready").status_code == 200
+app.dependency_overrides.clear()
+```
+
+| NestJS | FastAPI |
+|---|---|
+| `@Injectable()` provayder | funksiya yoki klass |
+| konstruktor orqali kiritish | `Annotated[T, Depends(fn)]` parametrlari |
+| guardʼlar | 401/403 chiqaradigan bogʻliqliklar |
+| testlardagi `overrideProvider` | `app.dependency_overrides` |
+
+<Note>Bogʻliqliklarni kichik va aniq saqlang — sozlamalar, sessiya, foydalanuvchi, ruxsatlar, sahifalash. Biznes mantiq bu qiymatlarni oladigan servis funksiyalarida turadi — shunda uni HTTPʼsiz test qilish mumkin.</Note>

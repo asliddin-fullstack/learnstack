@@ -1,0 +1,160 @@
+---
+title: "FastAPIʼni testlash"
+summary: "Kafe APIʼsini pytest bilan test qiling: serversiz soʻrovlar uchun TestClient, ilova, mijoz va autentifikatsiyadan oʻtgan foydalanuvchi uchun fixturelar, har bir test orqaga qaytariladigan tranzaksiya ichida ishlaydigan haqiqiy PostgreSQL test bazasi, autentifikatsiya va tashqi servislar uchun bogʻliqliklarni almashtirish, httpx.AsyncClient bilan asinxron testlar va har bir darajada nimani qamrash kerakligi."
+takeaways:
+  - "TestClient(app) ilovangizni jarayon ichida chaqiradi: client.post('/orders', json=…, headers=…) status_code va json() li javob qaytaradi. Server ham, portlar ham kerak emas; kontekst menejeri sifatida ishlatilganda lifespan hodisalari bajariladi."
+  - "Har bir testda bogʻliqliklarni almashtiring: app.dependency_overrides[get_session] = lambda: test_session va [get_current_user] = lambda: a_barista. Tashqi servislarni (toʻlovlar, pochta) ham shunday soxtalashtiring."
+  - "Integratsion testlar uchun haqiqiy Postgresʼdan (Docker yoki CI servisi) foydalaning, jadvallarni sessiyada bir marta yarating va har bir testni orqaga qaytariladigan tranzaksiyaga oʻrang — tez va ajratilgan. Servis funksiyalarini toʻgʻridan-toʻgʻri unit-test qiling; HTTP testlarini marshrutlash, validatsiya, autentifikatsiya va status kodlari uchun qoldiring."
+quiz:
+  - q: "Testlarda bazani qanday almashtirasiz?"
+    options: ["Testlardan oldin main.py ni tahrirlash", "app.dependency_overrides[get_db] = test sessiyasini qaytaradigan funksiya", "DATABASE_URL ni productionga yoʻnaltirish", "Iloji yoʻq"]
+  - q: "Nega har bir testdan keyin tranzaksiyani orqaga qaytarish kerak?"
+    options: ["Testlarni sekinlashtirish uchun", "Har bir test jadvallarni qayta qurmasdan bir xil toza maʼlumotlardan boshlaydi", "Postgres buni talab qiladi", "Disk joyini tejash uchun"]
+  - q: "Qaysi test unit test emas, HTTP darajasiga tegishli?"
+    options: ["Buyurtma summasini hisoblash", "qty=50 bilan POST /orders 422 qaytaradi, autentifikatsiyasiz chaqiruv esa 401", "Chek satrini formatlash", "CSV qatorini tahlil qilish"]
+cards:
+  - q: "Testlarda bazani qanday almashtirasiz?"
+    a: "app.dependency_overrides[get_db] = test sessiyasini qaytaradigan funksiya."
+  - q: "TestClient yoki httpx.AsyncClient?"
+    a: "Sinxron testlar uchun TestClient (koʻp hollarda); testning oʻzi async kodni await qilishi kerak boʻlganda — masalan pytest-asyncio yoki anyio bilan — ASGITransport bilan httpx.AsyncClient."
+---
+
+APIs & testing va NestJS kurslaridagi test gʻoyalari oʻzgarishsiz oʻtadi: mantiq uchun tez unit testlar, ulanishlar uchun kamroq HTTP testlar, haqiqiy test bazasi, chegaralarda soxtalar. FastAPIʼning bogʻliqliklar tizimi almashtirishni osonlashtiradi.
+
+<Analogy title="repetitsiya oshxonasi">
+
+Yangi retseptlarni tushlik vaqtidagi tirbandlikda sinab koʻrmaysiz. Repetitsiya oshxonasida xuddi shu jihozlar (haqiqiy Postgres), yetkazib beruvchi oʻrniga dubler (soxta toʻlov servisi) bor va har bir urinishdan keyin stollar aynan avvalgi holatiga artiladi (tranzaksiyani orqaga qaytarish). Bogʻliqliklarni almashtirish — bosh oshpazning “bugun yetkazib beruvchi — qoʻshni uydagi Bob” deyishi.
+
+</Analogy>
+
+## Sozlash
+
+```bash
+uv add --dev pytest httpx pytest-cov
+```
+
+```python
+# tests/conftest.py
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from app.main import app
+from app.db import Base, get_session
+from app.security import get_current_user
+
+TEST_DB = "postgresql+psycopg://postgres:postgres@localhost:5433/cafe_test"
+engine = create_engine(TEST_DB)
+
+@pytest.fixture(scope="session", autouse=True)
+def schema():
+    Base.metadata.create_all(engine)          # or run Alembic migrations once
+    yield
+
+@pytest.fixture
+def session():
+    conn = engine.connect()
+    tx = conn.begin()
+    s = Session(bind=conn, join_transaction_mode="create_savepoint")   # app commits become savepoints
+    yield s
+    s.close()
+    tx.rollback()                             # everything this test wrote disappears
+    conn.close()
+
+@pytest.fixture
+def client(session):
+    app.dependency_overrides[get_session] = lambda: session
+    with TestClient(app) as c:                # runs lifespan startup/shutdown
+        yield c
+    app.dependency_overrides.clear()
+
+@pytest.fixture
+def as_customer(session):
+    user = make_user(session, role="customer")
+    app.dependency_overrides[get_current_user] = lambda: user
+    return user
+```
+
+Test bazasini ishga tushiring: `docker run -d -p 5433:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=cafe_test postgres:17`.
+
+## HTTP testlar
+
+```python
+def test_menu_is_public(client, session):
+    seed_drinks(session, [("latte", "3.50"), ("tea", "2.00")])
+    res = client.get("/drinks")
+    assert res.status_code == 200
+    assert [d["id"] for d in res.json()] == ["latte", "tea"]
+
+def test_order_requires_login(client):
+    res = client.post("/orders", json={"items": [{"drink_id": "latte", "qty": 1}]})
+    assert res.status_code == 401
+
+def test_place_order_uses_db_prices(client, session, as_customer):
+    seed_drinks(session, [("latte", "3.50")])
+    res = client.post("/orders", json={"items": [{"drink_id": "latte", "qty": 2}]})
+    assert res.status_code == 201
+    body = res.json()
+    assert body["status"] == "new"
+    assert body["items"][0]["price"] == "3.50"
+
+@pytest.mark.parametrize("qty", [0, 21, "two"])
+def test_rejects_bad_qty(client, as_customer, qty):
+    res = client.post("/orders", json={"items": [{"drink_id": "latte", "qty": qty}]})
+    assert res.status_code == 422
+    assert res.json()["detail"][0]["loc"][-1] == "qty"
+```
+
+## Haqiqiy autentifikatsiyani bir marta test qilish
+
+`get_current_user` ni almashtirish testlarning aksariyatini qisqa qiladi, lekin bitta test haqiqiy oqimdan oʻtishi kerak:
+
+```python
+def test_signup_login_and_me(client):
+    client.post("/auth/signup", json={"email": "aziz@example.com", "password": "long-enough-pass",
+                                      "password_again": "long-enough-pass"})
+    token = client.post("/auth/token", data={"username": "aziz@example.com",
+                                             "password": "long-enough-pass"}).json()["access_token"]
+    res = client.get("/me", headers={"Authorization": f"Bearer {token}"})
+    assert res.status_code == 200 and res.json()["email"] == "aziz@example.com"
+```
+
+## Tashqi servislarni soxtalashtirish
+
+```python
+class FakePayments:
+    def __init__(self): self.charges = []
+    def charge(self, order_id, amount): self.charges.append((order_id, amount)); return "ch_test"
+
+def test_checkout_charges_once(client, session, as_customer):
+    fake = FakePayments()
+    app.dependency_overrides[get_payments] = lambda: fake
+    order_id = make_order(session, as_customer, total="7.00")
+    assert client.post(f"/orders/{order_id}/pay").status_code == 200
+    assert fake.charges == [(order_id, Decimal("7.00"))]
+```
+
+## Asinxron testlar
+
+```python
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+@pytest.mark.anyio
+async def test_health_async():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.get("/health")
+    assert res.json() == {"status": "ok"}
+```
+
+## Nimani qayerda testlash
+
+| Unit testlar (koʻpchilik) | HTTP testlar (kamroq) |
+|---|---|
+| buyurtma summalari, status oʻtishlari, ruxsat qoidalari | marshrutlar mavjud, status kodlari, javob shakllari |
+| Pydantic validatorlari | 401/403 xulq-atvori, 422 tafsilotlari |
+| sessiyali servis funksiyalari | toʻliq oqimlar: roʻyxatdan oʻtish → buyurtma → toʻlov |
+
+CIʼda `uv run pytest --cov=app` ni Postgres servis konteyneri bilan, `ruff` va `mypy` bilan birga ishga tushiring.
+
+<Note>Har bir testdan keyin `app.dependency_overrides` ni doim tozalang (yuqoridagi fixturelar shunday qiladi), aks holda bir testdagi almashtirish jimgina keyingisiga oʻtib, haqiqiy nosozliklarni yashiradi.</Note>

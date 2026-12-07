@@ -1,0 +1,151 @@
+---
+title: "Fon vazifalari va WebSocketʼlar"
+summary: "Ishni javobdan keyin bajaring va yangilanishlarni jonli yuboring. Kichik “ishga tushir va unut” vazifalari uchun FastAPIʼning BackgroundTasks dan foydalaning, haqiqiy navbatga (Celery, arq, RQ) qachon oʻtishni biling, jarayonni Server-Sent Events bilan oqim qilib yuboring va autentifikatsiya, ulanishlar menejeri, har bir buyurtma uchun xonalar hamda bir nechta nusxa ishlaganda Redis pub/sub bilan WebSocket endpointlarini quring."
+takeaways:
+  - "background_tasks.add_task(send_receipt, order.id) javob yuborilgandan keyin, oʻsha jarayonning oʻzida bajariladi — tezkor xatlar yoki loglar uchun yaxshi. Sekin, muhim yoki qayta urinishli har qanday ish qayta ishga tushirishlardan omon qoladigan alohida workerlarga ega navbatni talab qiladi."
+  - "await websocket.accept(), receive_text/json va send_json bilan @app.websocket('/ws/orders/{order_id}') jonli kanal beradi. Qoʻl berishish paytida autentifikatsiya qiling (token soʻrov parametrida yoki cookieʼda), WebSocketDisconnect ni qayta ishlang va ulanishlarni menejerda saqlang."
+  - "Jarayon faqat oʻz soketlariga yeta oladi: bir nechta nusxa boʻlganda hodisalarni Redis pub/subʼga eʼlon qiling, har bir nusxa esa ularni oʻziga ulangan mijozlarga uzatsin. Bir tomonlama yangilanishlar uchun SSE (text/event-stream bilan StreamingResponse) soddaroq."
+quiz:
+  - q: "BackgroundTasks yoki navbat?"
+    options: ["Ular bir xil", "BackgroundTasks javobdan keyin oʻsha jarayonda bajariladi; navbat qayta ishga tushirishlardan omon qoladi va workerlarni masshtablaydi", "Navbat doim tezroq", "BackgroundTasks boshqa serverda bajariladi"]
+  - q: "Uchta API nusxasini ishga tushirdingiz. Barista buyurtmani A nusxada tayyor deb belgilaydi, lekin mijozning soketi C nusxada. Xabar u yerga qanday yetadi?"
+    options: ["Yetmaydi", "Hodisani Redis pub/subʼga eʼlon qilish; har bir nusxa obuna boʻlgan va uni oʻz soketlariga uzatadi", "Mijozni A ga qayta ulanishga majburlash", "Global oʻzgaruvchida saqlash"]
+  - q: "WebSocket endpointi foydalanuvchi kimligini qayerda tekshirishi kerak?"
+    options: ["Birinchi chat xabaridan keyin", "Qoʻl berishish paytida, accept() dan oldin — token notoʻgʻri boʻlsa, yopish kodi bilan rad etish", "Autentifikatsiya kerak emas", "Faqat frontendda"]
+cards:
+  - q: "BackgroundTasks yoki navbat?"
+    a: "BackgroundTasks javobdan keyin oʻsha jarayonda bajariladi; navbat qayta ishga tushirishlardan omon qoladi va workerlarni masshtablaydi."
+  - q: "SSE yoki WebSocket?"
+    a: "SSE — oddiy HTTP orqali server → mijoz yangilanishlari uchun (avtomatik qayta ulanish, oddiy); WebSocket — mijoz ham real vaqtda xabar yuborganda."
+---
+
+Real-time kursi Nodeʼda soʻrab turish, SSE va WebSocketʼlarni koʻrib chiqqan edi. FastAPI xuddi shu usullarni tabiiy qoʻllab-quvvatlaydi, ustiga “buni javobdan keyin qil” uchun kichik oʻrnatilgan vosita ham bor.
+
+<Analogy title="peshtaxta ustidagi buyurtmalar ekrani">
+
+Fon vazifasi — barista stakanni uzatgandan keyin “chekingizni birozdan soʻng emailga yuboraman” deyishi: tez, oʻsha odam bajaradi. Navbat — oʻz vazifalar roʻyxatiga ega alohida bek-ofis jamoasi: barista uyga ketsa ham cheklar yuboriladi. WebSocketʼlar — peshtaxta ustidagi buyurtmalar ekrani: status oʻzgargan zahoti u shu buyurtmani kuzatayotgan hamma uchun oʻzgaradi.
+
+</Analogy>
+
+## BackgroundTasks
+
+```python
+from fastapi import BackgroundTasks
+
+def send_receipt(order_id: str, email: str) -> None:
+    ...   # render and send — runs after the response
+
+@app.post("/orders", status_code=201, response_model=OrderOut)
+def create_order(body: OrderIn, user: CurrentUser, session: SessionDep, tasks: BackgroundTasks):
+    order = place_order(session, user, body)
+    tasks.add_task(send_receipt, order.id, user.email)
+    return order
+```
+
+Mijoz 201 ni darhol oladi. Lekin jarayon qayta ishga tushsa, kutilayotgan vazifalar yoʻqoladi va qayta urinishlar yoʻq.
+
+## Navbat qachon kerak
+
+| BackgroundTasks | Navbat (Celery, arq, RQ, Dramatiq) |
+|---|---|
+| bir necha ms dan bir soniyagacha | soniyalardan soatlargacha |
+| bittasini yoʻqotish mumkin | albatta bajarilishi kerak, qayta urinishlar bilan |
+| oʻsha jarayon | alohida workerlar, mustaqil masshtablanadi |
+| jadvalsiz | jadval boʻyicha / davriy vazifalar |
+
+```python
+# arq (asyncio + Redis) — enqueue from the API
+await redis_pool.enqueue_job("generate_invoice", order.id)
+```
+
+## Server-Sent Events
+
+```python
+import asyncio, json
+from fastapi.responses import StreamingResponse
+
+@app.get("/orders/{order_id}/events")
+async def order_events(order_id: str, user: CurrentUser):
+    async def stream():
+        last = None
+        while True:
+            status = await get_status(order_id, user.id)
+            if status != last:
+                yield f"event: status\ndata: {json.dumps({'status': status})}\n\n"
+                last = status
+            if status in ("done", "cancelled"):
+                break
+            await asyncio.sleep(2)
+    return StreamingResponse(stream(), media_type="text/event-stream")
+```
+
+Brauzerdagi `EventSource` avtomatik qayta ulanadi.
+
+## WebSocketʼlar
+
+```python
+from fastapi import WebSocket, WebSocketDisconnect, status
+from collections import defaultdict
+
+class ConnectionManager:
+    def __init__(self):
+        self.rooms: dict[str, set[WebSocket]] = defaultdict(set)
+
+    async def join(self, room: str, ws: WebSocket):
+        await ws.accept()
+        self.rooms[room].add(ws)
+
+    def leave(self, room: str, ws: WebSocket):
+        self.rooms[room].discard(ws)
+
+    async def broadcast(self, room: str, message: dict):
+        for ws in list(self.rooms[room]):
+            try:
+                await ws.send_json(message)
+            except Exception:
+                self.leave(room, ws)
+
+manager = ConnectionManager()
+
+@app.websocket("/ws/orders/{order_id}")
+async def order_socket(ws: WebSocket, order_id: str, token: str):
+    user = user_from_token(token)                         # handshake auth
+    if user is None or not can_see_order(user, order_id):
+        await ws.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+    room = f"order:{order_id}"
+    await manager.join(room, ws)
+    try:
+        while True:
+            msg = await ws.receive_json()                  # e.g. {"type": "typing"}
+            await manager.broadcast(room, {"type": msg.get("type"), "from": user.id})
+    except WebSocketDisconnect:
+        manager.leave(room, ws)
+```
+
+Barista buyurtmani tayyor deb belgilaganda (oddiy HTTP marshrut), `await manager.broadcast(f"order:{order_id}", {"type": "status", "status": "ready"})` ni chaqiring.
+
+Brauzerlar WebSocket soʻrovlariga sarlavha qoʻya olmaydi, shuning uchun qisqa muddatli tokenni soʻrov satrida bering yoki sessiya cookieʼsiga tayaning — va `Origin` sarlavhasini tekshiring.
+
+## Bir nechta nusxa: Redis pub/sub
+
+```python
+import redis.asyncio as redis
+
+r = redis.from_url(settings.redis_url)
+
+async def publish_status(order_id: str, status: str):
+    await r.publish("order-events", json.dumps({"order_id": order_id, "status": status}))
+
+async def relay():                                   # start in the app's lifespan
+    pubsub = r.pubsub()
+    await pubsub.subscribe("order-events")
+    async for msg in pubsub.listen():
+        if msg["type"] == "message":
+            event = json.loads(msg["data"])
+            await manager.broadcast(f"order:{event['order_id']}", {"type": "status", **event})
+```
+
+Har bir nusxa har bir hodisani oʻzidagi soketlarga uzatadi, shuning uchun mijoz qaysi nusxaga ulanganining ahamiyati yoʻq.
+
+<Note>`relay()` kabi uzoq yashaydigan vazifalarni FastAPIʼning `lifespan` kontekst menejeridan ishga tushiring — ishga tushishda boshlang va toʻxtashda toza bekor qiling, shunda deploylar yetim ulanishlarni qoldirmaydi.</Note>

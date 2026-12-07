@@ -1,0 +1,164 @@
+---
+title: "SQLAlchemy bilan bazalar"
+summary: "FastAPIʼni SQLAlchemy 2.0 orqali PostgreSQLʼga ulang: Mapped va mapped_column bilan tiplangan modellar, bogʻlanishlar, sessiyalar va tranzaksiyalar, select soʻrovlari, selectinload bilan N+1 dan qochish, Alembic bilan migratsiyalar, satrlarni Pydantic javob modellariga aylantirish va asinxron dvigatel qachon kerakligi."
+takeaways:
+  - "Jadvallarni klasslar sifatida eʼlon qiling: id: Mapped[str] = mapped_column(primary_key=True) va items: Mapped[list['OrderItem']] = relationship() bilan class Order(Base). Ilovaga bitta dvigatel va har bir soʻrovga bitta sessiya (yield bogʻliqligi) ishlating."
+  - "Soʻrovlar: session.scalars(select(Order).where(Order.user_id == uid).order_by(Order.created_at.desc())).all(); N+1 soʻrovlardan qochish uchun bogʻlanishlarni options(selectinload(Order.items)) bilan oldindan yuklang. Yozish — session.add(obj), keyin commit."
+  - "Alembic model oʻzgarishlaridan migratsiyalar yaratadi va qoʻllaydi (alembic revision --autogenerate, alembic upgrade head) — har bir yaratilgan faylni koʻrib chiqing. Satrlarni from_attributes=True bilan Pydantic modellari orqali javoblarga aylantiring."
+quiz:
+  - q: "Alembic nima qiladi?"
+    options: ["Soʻrovlarni keshlaydi", "SQLAlchemy modellari uchun baza migratsiyalarini yaratadi va qoʻllaydi", "Parollarni hashlaydi", "Statik fayllarni beradi"]
+  - q: "50 ta buyurtmani chiqarish 51 ta SQL soʻrovini keltirib chiqaradi. Qanday tuzatiladi?"
+    options: ["Bazaga koʻproq RAM qoʻshish", "Bogʻlanishni oldindan yuklash: select(Order).options(selectinload(Order.items))", "Kattaroq sessiya olish", "MongoDBʼga oʻtish"]
+  - q: "Sessiya qayerda yaratilishi va yopilishi kerak?"
+    options: ["Butun ilova uchun bitta global sessiya", "Har bir soʻrovda, commit yoki rollback qilib keyin yopadigan yield bogʻliqligida", "Har bir yordamchi funksiya ichida", "Pydantic modelida"]
+cards:
+  - q: "Alembic nima qiladi?"
+    a: "SQLAlchemy modellari uchun baza migratsiyalarini yaratadi va qoʻllaydi."
+  - q: "session.get yoki select?"
+    a: "session.get(Order, id) birlamchi kalit boʻyicha yuklaydi (identity map orqali); select() istalgan soʻrovni quradi — filtrlar, joinʼlar, saralash, sahifalash."
+---
+
+Prisma Nodeʼda tiplangan modellar va migratsiyalarni bergan edi. Pythonʼda standart — SQLAlchemy (ORM va SQL vositalari) va Alembic (migratsiyalar). 2.0 versiyasi toʻliq tiplangan va SQLʼga juda oʻxshab oʻqiladi.
+
+<Analogy title="kafe daftari va uning kotibi">
+
+Baza — daftar. SQLAlchemy modellari — bosilgan ustun sarlavhalari, sessiya — oʻzgarishlaringizni qabul qilib, bloknotda saqlaydigan va commit da daftarga birdaniga yozadigan — yoki rollback da sahifani yirtib tashlaydigan kotib. Alembic — daftar tuzilishining oʻzgarishlar jurnali: “7-dekabrda milk ustuni qoʻshildi”.
+
+</Analogy>
+
+## Sozlash
+
+```bash
+uv add sqlalchemy "psycopg[binary]" alembic
+```
+
+```python
+# app/db.py
+from sqlalchemy import create_engine
+from sqlalchemy.orm import DeclarativeBase, sessionmaker
+
+engine = create_engine(settings.database_url, pool_pre_ping=True)   # postgresql+psycopg://…
+SessionLocal = sessionmaker(engine, expire_on_commit=False)
+
+class Base(DeclarativeBase):
+    pass
+```
+
+## Modellar
+
+```python
+# app/models.py
+from datetime import datetime
+from decimal import Decimal
+from uuid import uuid4
+from sqlalchemy import ForeignKey, Numeric, String, func
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+from app.db import Base
+
+class Drink(Base):
+    __tablename__ = "drinks"
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    name: Mapped[str]
+    price: Mapped[Decimal] = mapped_column(Numeric(6, 2))
+    active: Mapped[bool] = mapped_column(default=True)
+
+class Order(Base):
+    __tablename__ = "orders"
+    id: Mapped[str] = mapped_column(primary_key=True, default=lambda: uuid4().hex)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="new")
+    note: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    items: Mapped[list["OrderItem"]] = relationship(back_populates="order", cascade="all, delete-orphan")
+
+class OrderItem(Base):
+    __tablename__ = "order_items"
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"), primary_key=True)
+    drink_id: Mapped[str] = mapped_column(ForeignKey("drinks.id"), primary_key=True)
+    qty: Mapped[int]
+    price: Mapped[Decimal] = mapped_column(Numeric(6, 2))
+    order: Mapped[Order] = relationship(back_populates="items")
+    drink: Mapped[Drink] = relationship()
+```
+
+`Mapped[str | None]` — nullable ustun; `Mapped[str]` — `NOT NULL`.
+
+## Alembic bilan migratsiyalar
+
+```bash
+uv run alembic init migrations
+# in migrations/env.py: target_metadata = Base.metadata, and read the URL from settings
+uv run alembic revision --autogenerate -m "create drinks and orders"
+uv run alembic upgrade head
+```
+
+Autogenerate modellarni baza bilan solishtiradi; qoʻllashdan oldin yaratilgan faylni doim ochib tekshiring — masalan, qayta nomlashlar vositaga “oʻchirish va qoʻshish” boʻlib koʻrinadi.
+
+## Endpointlardagi soʻrovlar
+
+```python
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+
+@app.get("/me/orders", response_model=list[OrderOut])
+def my_orders(user: CurrentUser, session: SessionDep, page: PageDep):
+    stmt = (
+        select(Order)
+        .where(Order.user_id == user.id)
+        .options(selectinload(Order.items).selectinload(OrderItem.drink))   # 3 queries total, not N+1
+        .order_by(Order.created_at.desc())
+        .limit(page.limit)
+        .offset(page.offset)
+    )
+    return session.scalars(stmt).all()
+```
+
+```python
+@app.post("/orders", response_model=OrderOut, status_code=201)
+def create_order(body: OrderIn, user: CurrentUser, session: SessionDep):
+    ids = [i.drink_id for i in body.items]
+    drinks = {d.id: d for d in session.scalars(select(Drink).where(Drink.id.in_(ids), Drink.active))}
+    missing = set(ids) - drinks.keys()
+    if missing:
+        raise HTTPException(422, detail=f"Unknown drinks: {sorted(missing)}")
+
+    order = Order(user_id=user.id, note=body.note)
+    order.items = [OrderItem(drink_id=i.drink_id, qty=i.qty, price=drinks[i.drink_id].price) for i in body.items]
+    session.add(order)
+    session.flush()               # assigns defaults; the dependency commits after the route
+    return order
+```
+
+Narxlar mijozdan emas, bazadan olinadi. yield bogʻliqligi oxirida bir marta commit qiladi, shuning uchun buyurtma va uning pozitsiyalari birga saqlanadi yoki umuman saqlanmaydi.
+
+## Satrlardan javoblarga
+
+```python
+class OrderItemOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    drink_id: str
+    qty: int
+    price: Decimal
+
+class OrderOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    status: str
+    created_at: datetime
+    items: list[OrderItemOut]
+```
+
+`response_model=OrderOut` SQLAlchemy obyektining atributlarini oʻqiydi va qolgan hamma narsani tashlab yuboradi.
+
+## Sinxron yoki asinxron dvigatel?
+
+| Sinxron (`create_engine`, `def` marshrutlar) | Asinxron (`create_async_engine`, `async def` marshrutlar) |
+|---|---|
+| soddaroq, har qanday kutubxona bilan ishlaydi | asinxron `asyncpg`/`psycopg` va `AsyncSession` kerak |
+| FastAPI marshrutlarni oqimlar pulida bajaradi | juda yuqori parallellik uchun eng yaxshisi |
+| dangasa yuklash ishlaydi | dangasa yuklash xato beradi — hammasini oldindan yuklang |
+
+Ikkalasi ham yaxshi; asinxron kerakligini aniq bilmasangiz, sinxrondan boshlang.
+
+<Warning>Hech qachon SQLʼni foydalanuvchi kiritishi bilan satrlarni formatlab qurmang. SQLAlchemyʼdagi `select().where(...)` va `text("... :id").bindparams(id=x)` parametrlarni alohida yuboradi — SQL inyeksiyasidan aynan shu himoya qiladi.</Warning>
