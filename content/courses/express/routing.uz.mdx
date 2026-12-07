@@ -1,0 +1,84 @@
+---
+title: "Marshrutlash"
+summary: "Marshrut — metod, yoʻl va ishlovchi: app.get('/drinks/:id', handler). Marshrut parametrlari URL qismlarini req.params ga oladi, query satri req.query ga tushadi, Express esa birinchi mos marshrutni tanlaydi — shuning uchun tartib muhim."
+takeaways:
+  - "app.get / post / put / patch / delete(path, handler). Yoʻldagi :name req.params.name ga aylanadi; ?sort=price req.query.sort ga aylanadi (doim satr)."
+  - "Express marshrutlarni eʼlon qilingan tartibda tekshiradi va birinchi mosini bajaradi. Aniq yoʻllarni (/drinks/popular) parametrli yoʻllardan (/drinks/:id) oldin qoʻying."
+  - "Express 5 yoʻl sintaksisi: ixtiyoriy qismlar jingalak qavsda /drinks{/:id}, wildcardʼlar nomlangan boʻlishi kerak /*splat. Yoʻldagi regexʼga tayanmasdan parametrlarni tekshiring."
+quiz:
+  - q: "/orders/:orderId/items/:itemId marshruti va /orders/42/items/7 URL uchun req.params nima?"
+    options: ["{ orderId: 42, itemId: 7 }", "{ orderId: '42', itemId: '7' }", "['42', '7']", "undefined"]
+  - q: "app.get('/drinks/:id') ni app.get('/drinks/popular') dan oldin eʼlon qildingiz. GET /drinks/popular da nima boʻladi?"
+    options: ["popular marshruti ishlaydi", ":id marshruti id = 'popular' bilan ishlaydi", "Express xato tashlaydi", "Ikkalasi ham ishlaydi"]
+  - q: "?page=2 qayerga tushadi?"
+    options: ["req.params.page", "req.query.page ('2' satri sifatida)", "req.body.page", "req.page"]
+cards:
+  - q: "Qaysi metodlar CRUD ga mos keladi?"
+    a: "Create → POST, Read → GET, Update → PUT (almashtirish) yoki PATCH (qisman), Delete → DELETE."
+  - q: "Nega query qiymatlarini oʻgirish kerak?"
+    a: "req.query qiymatlari satrlar (yoki massivlar); ulardan foydalanishdan oldin son/boolean ga aylantiring va tekshiring."
+---
+
+Marshrutlash — APIʼngiz xaritasi: qaysi URL va metod qaysi kodni ishga tushiradi.
+
+<Analogy title="binodagi koʻrsatkichlar">
+
+Har bir marshrut — koʻrsatkich: “Buyurtmalar — 2-qavat, :raqam-xona”. Tashrif buyuruvchi koʻrsatkichlarni yuqoridan oʻqiydi va birinchi mosiga boradi. “201-xona — Menejer” koʻrsatkichini “:raqam-xona” dan *pastga* osib qoʻysangiz, menejerga hech kim yetib bormaydi.
+
+</Analogy>
+
+## Metodlar va yoʻllar
+
+```js
+app.get('/drinks', listDrinks);
+app.post('/drinks', createDrink);
+app.get('/drinks/:id', getDrink);
+app.patch('/drinks/:id', updateDrink);
+app.delete('/drinks/:id', deleteDrink);
+```
+
+## Parametrlar va query
+
+```js
+// GET /shops/tashkent-1/drinks?max=4&sort=price
+app.get('/shops/:shopId/drinks', (req, res) => {
+  const { shopId } = req.params;                 // 'tashkent-1'
+  const max = Number(req.query.max ?? Infinity); // '4' → 4
+  const sort = req.query.sort === 'price' ? 'price' : 'name';
+  res.json({ shopId, max, sort });
+});
+```
+
+URLʼdagi hamma narsa **satr** — uni oʻgiring va tekshiring (keyingi darslardan birida buning uchun zod ishlatiladi).
+
+## Tartib muhim
+
+```js
+app.get('/drinks/popular', listPopular);   // ✅ specific first
+app.get('/drinks/:id', getDrink);          // then the general one
+```
+
+## Express 5 yoʻl sintaksisi
+
+```js
+app.get('/files/*filepath', (req, res) => res.json(req.params.filepath)); // named wildcard → array of segments
+app.get('/drinks{/:id}', handler);   // optional segment
+```
+
+Express 4 dagi `/:id?` va yalangʻoch `*` Express 5 da endi ishlamaydi — ularni eski qoʻllanmalarda koʻrasiz.
+
+## Qolgan hammasi uchun 404
+
+Uni barcha marshrutlardan **keyin** qoʻshing:
+
+```js
+app.use((req, res) => res.status(404).json({ error: `No route for ${req.method} ${req.path}` }));
+```
+
+## REST nomlash boʻyicha maslahatlar
+
+- Koʻplikdagi otlar: `/drinks`, `/orders/:id/items`.
+- Harakatni metod aytadi — `/getDrinks` yoki `/deleteDrink/:id` emas.
+- Ommaviy APIʼlarga versiya bering: `/api/v1/...`.
+
+<Note>`app.all('/admin/*splat', …)` har qanday metodga mos keladi — butun boʻlim uchun tekshiruvga qulay, lekin routerʼdagi middleware afzal (keyingi dars).</Note>

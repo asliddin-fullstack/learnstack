@@ -1,0 +1,92 @@
+---
+title: "Soʻrov va javob"
+summary: "Ishlovchingizga kerak boʻlgan hamma narsa req da: params, query, body, sarlavhalar, cookieʼlar, ip. U qila oladigan hamma narsa res da: statusni belgilash, JSON yoki matn yuborish, sarlavha va cookieʼlarni oʻrnatish, yoʻnaltirish, faylni yuklab olishga berish. Har bir kiritilgan maʼlumotni ishlatishdan oldin sxema bilan tekshiring."
+takeaways:
+  - "req.params (yoʻl), req.query (query satri), req.body (express.json() kerak), req.get('header'), req.ip, req.path, req.originalUrl. Hammasi foydalanuvchi kiritgan maʼlumot — tekshiring."
+  - "res.status(code).json(data), res.send(text), res.set(header, value), res.cookie / clearCookie, res.redirect(url), res.download(file), res.sendStatus(204). Har bir soʻrovga aynan bitta javob yuboring."
+  - "Sxema (zod) bilan tekshiring: body va query ni safeParse qiling, muvaffaqiyatsiz boʻlsa muammolar bilan 400 qaytaring va tahlil qilingan, tiplangan natijadan foydalaning."
+quiz:
+  - q: "POST ishlovchisida req.body undefined. Eng ehtimoliy sabab?"
+    options: ["Mijoz juda koʻp maʼlumot yubordi", "express.json() roʻyxatdan oʻtmagan (yoki mijoz content-type: application/json yubormagan)", "POSTʼda tana boʻlmaydi", "Marshrut notoʻgʻri"]
+  - q: "Ishlovchi res.json() ni ikki marta chaqirsa nima boʻladi?"
+    options: ["Ikkalasi ham yuboriladi", "Xato: headers already sent — har bir soʻrovga bitta javob", "Ikkinchisi birinchisini almashtiradi", "Hech narsa"]
+  - q: "Nega req.body ni sxema bilan tekshirish kerak?"
+    options: ["Tezroq", "Uni mijoz boshqaradi: tiplar, yetishmayotgan va ortiqcha maydonlar ishlatishdan oldin tekshirilishi kerak", "Express buni talab qiladi", "Uni siqish uchun"]
+cards:
+  - q: "res.send yoki res.json?"
+    a: "res.json doim JSON content-type bilan JSONʼga seriyalaydi; res.send turini qiymatdan tanlaydi (satr → HTML/matn, obyekt → JSON, Buffer → binar)."
+  - q: "res.locals nima uchun?"
+    a: "Faqat joriy soʻrov uchun maʼlumot, middleware va ishlovchilar oʻrtasida umumiy (masalan, kirgan foydalanuvchi)."
+---
+
+Express xom oqimlarni yashiradi, lekin soʻrov va javob obyektlari hali ham har bir ishlovchining yuragi.
+
+<Analogy title="buyurtma varaqasi va patnis">
+
+`req` — buyurtma varaqasi: stol raqami (params), hoshiyadagi eslatmalar (query), buyurtmaning oʻzi (body) va kim soʻrayapti (sarlavhalar, cookieʼlar, ip). `res` — qaytarib yuboradigan patnisingiz: unga nima qoʻyishni tanlaysiz, yorliq yopishtirasiz (status, sarlavhalar) va har bir varaqaga aynan bitta patnis yuborasiz.
+
+</Analogy>
+
+## Soʻrovni oʻqish
+
+```js
+// POST /api/shops/tashkent-1/orders?notify=true
+app.post('/api/shops/:shopId/orders', (req, res) => {
+  req.params.shopId;            // 'tashkent-1'
+  req.query.notify;             // 'true' (string!)
+  req.body;                     // { items: [...] } — needs express.json()
+  req.get('authorization');     // header value
+  req.ip;                       // client IP (set 'trust proxy' behind a proxy)
+  req.path;                     // '/api/shops/tashkent-1/orders'
+  req.originalUrl;              // includes the query string
+  req.cookies?.sid;             // with cookie-parser
+});
+```
+
+## zod bilan tekshirish
+
+```js
+import { z } from 'zod';
+
+const OrderSchema = z.object({
+  items: z.array(z.object({
+    drinkId: z.string().min(1),
+    qty: z.number().int().min(1).max(20),
+  })).min(1),
+  note: z.string().max(200).optional(),
+});
+
+app.post('/api/orders', async (req, res) => {
+  const parsed = OrderSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid order', issues: parsed.error.issues });
+  }
+  const order = await orders.create(parsed.data);     // typed, trimmed of unknown keys
+  res.status(201).location(`/api/orders/${order.id}`).json(order);
+});
+```
+
+Kichik qayta ishlatiladigan middleware: `req.body` ni tahlil qilib, natijani `res.locals.body` ga qoʻyadigan `validate(schema)`.
+
+## Javob yuborish
+
+```js
+res.status(201).json(order);              // JSON
+res.send('<h1>Hi</h1>');                  // HTML/text
+res.sendStatus(204);                      // status with no body
+res.set('Cache-Control', 'no-store');     // header
+res.cookie('sid', id, { httpOnly: true, secure: true, sameSite: 'lax' });
+res.clearCookie('sid');
+res.redirect(303, '/orders/42');          // after a form POST
+res.download('reports/may.csv');          // file as attachment
+res.sendFile(path.resolve('public/index.html'));
+res.locals.user = user;                   // pass data to later middleware
+```
+
+Har bir soʻrovga faqat bitta javob — `res.json()` dan keyin hech bir kod ikkinchisini yuborishga urinmasligi uchun `return` qiling.
+
+## Fayl yuklash
+
+`multipart/form-data` (fayl yuklash) `express.json()` bilan tahlil qilinmaydi. **multer** dan foydalaning — u saqlash va cheklovlar bilan *Fayl yuklash va email* darsida koʻrib chiqiladi.
+
+<Warning>`req.body` ni hech qachon toʻgʻridan-toʻgʻri maʼlumotlar bazasi yangilanishiga bermang (`db.user.update({ data: req.body })`). Mijoz `"role": "admin"` qoʻshishi mumkin. Sxema bilan tahlil qiling va ruxsat etilgan maydonlarni tanlang.</Warning>

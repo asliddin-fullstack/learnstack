@@ -1,0 +1,115 @@
+---
+title: "Deploy: serverlar va serverless"
+summary: "Express APIʼni ishga tushirishning ikkita keng tarqalgan usuli bor: doimiy ishlaydigan server (Render, Railway, Fly.io, VPS) yoki har bir soʻrovda ishga tushadigan serverless funksiyalar (Vercel, Netlify, AWS Lambda). Afzallik va kamchiliklarni oʻrganing, ikkala usulda deploy qiling va ilovani productionʼga tayyorlang: muhit oʻzgaruvchilari, health check, loglar va toʻgʻri yakunlash."
+takeaways:
+  - "Doimiy server: Express uchun eng sodda, ulanishlarni (WebSocket, DB pullari, workerlar) saqlaydi, boʻsh turganda ham pul turadi. Serverless: avtomatik nolgacha va yuqoriga masshtablanadi, lekin sovuq start, vaqt cheklovlari bor va soʻrovlar orasida xotirada holat saqlanmaydi."
+  - "Expressʼni serverlessʼda ishga tushirish uchun listen() chaqirish oʻrniga appʼni eksport qiling: Vercel eksport qilingan ilovani qabul qiladi; boshqa joylarda uni serverless-http bilan oʻrang."
+  - "Production nazorat roʻyxati: PORT va sirlar muhitdan, NODE_ENV=production, trust proxy, /health endpointi, tuzilmali loglar, SIGTERM da toʻgʻri yakunlash va deployda migratsiyalar."
+quiz:
+  - q: "Ilovangizda WebSocket chat va xotiradagi kesh bor. Qaysi hosting mosroq?"
+    options: ["Serverless funksiyalar", "Doimiy ishlaydigan server (Render, Railway, Fly.io, VPS)", "Statik hosting", "Istalgani, farqi yoʻq"]
+  - q: "Sovuq start nima?"
+    options: ["Sovuq xonadagi server", "Serverless platforma soʻrovni qayta ishlashdan oldin yangi nusxani ishga tushirishi kerak boʻlganda yuzaga keladigan kechikish", "Muvaffaqiyatsiz deploy", "Maʼlumotlar bazasini qayta ishga tushirish"]
+  - q: "Nega ilova PORTʼni muhitdan oʻqishi kerak?"
+    options: ["Qisqaroq", "Trafikni qaysi portga yoʻnaltirishni platforma hal qiladi va uni PORTʼda uzatadi", "Portlar har soniyada oʻzgaradi", "Faqat xavfsizlik uchun"]
+cards:
+  - q: "Health check endpointi nima qiladi?"
+    a: "Ilova tayyor boʻlganda (ixtiyoriy ravishda DBʼni tekshirib) tezda 200 qaytaradi, shunda platforma qachon trafik yoʻnaltirish va qachon qayta ishga tushirishni biladi."
+  - q: "Nega serverless funksiyalarga maʼlumotlar bazasi ulanishlari uchun pooling kerak?"
+    a: "Har bir nusxa oʻz ulanishlarini ochadi; koʻp nusxalar bazaning ulanishlar limitini tugatishi mumkin — pooler (PgBouncer, Supabase/Neon pooleri) yoki HTTP drayveridan foydalaning."
+---
+
+“Mening kompyuterimda ishlaydi” — birinchi qadam. Bu dars APIʼngizni internetga chiqaradi — va u yerda ushlab turadi.
+
+<Analogy title="kafe va fudtraklar parki">
+
+Doimiy server — kafe: kun boʻyi ochiq, qahva mashinasi doim issiq, doimiy mijozlar soatlab oʻtiradi (WebSocket) va boʻsh boʻlganda ham ijara toʻlaysiz. Serverless — mijozlar paydo boʻlganda keladigan fudtraklar parki: tinch paytda ijara yoʻq, festivalda yuzta mashina — lekin har bir yangi mashinaga isishi uchun bir daqiqa kerak (sovuq start) va kechasi ichida hech narsa qolmaydi.
+
+</Analogy>
+
+## Ilovani productionʼga tayyorlash
+
+```js
+// src/server.js
+import { app } from './app.js';
+
+const port = Number(process.env.PORT ?? 3000);
+const server = app.listen(port, () => console.log(`listening on ${port}`));
+
+function shutdown() {
+  console.log('shutting down');
+  server.close(async () => { await db.$disconnect?.(); process.exit(0); });
+  setTimeout(() => process.exit(1), 10_000).unref();   // force after 10 s
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+```
+
+```js
+// src/app.js
+app.set('trust proxy', 1);
+app.get('/health', (req, res) => res.json({ ok: true }));
+```
+
+- Konfiguratsiya va sirlar faqat muhit oʻzgaruvchilaridan — ularni ishga tushishda tekshiring (masalan, `process.env` uchun zod sxemasi).
+- Loglar stdoutʼga JSON koʻrinishida (pino) — platforma ularni yigʻadi.
+- Maʼlumotlar bazasi migratsiyalarini har bir soʻrovda emas, deploy qadami sifatida ishga tushiring (`prisma migrate deploy`).
+
+## A varianti — doimiy server (Render)
+
+1. GitHubʼga push qiling.
+2. Yangi **Web Service** → repozitoriyani tanlang → Build `npm ci && npm run build`, Start `npm start`.
+3. Muhit oʻzgaruvchilarini (`DATABASE_URL`, `REDIS_URL`, …) panelda qoʻshing — hech qachon repozitoriyada emas.
+4. Health check yoʻlini `/health` qilib belgilang.
+5. Navbatlar uchun `node src/worker.js` bilan **Background Worker** qoʻshing.
+
+Railway, Fly.io va systemd + nginx li VPS (CLI kursi) ham xuddi shunday ishlaydi.
+
+## B varianti — serverless (Vercel)
+
+```js
+// api/index.js
+import { app } from '../src/app.js';
+export default app;          // Vercel runs the Express app as a function
+```
+
+```json
+// vercel.json
+{ "rewrites": [{ "source": "/(.*)", "destination": "/api" }] }
+```
+
+Netlify yoki AWS Lambdaʼda uni oʻrang:
+
+```js
+import serverless from 'serverless-http';
+import { app } from '../../src/app.js';
+export const handler = serverless(app);
+```
+
+```toml
+# netlify.toml
+[build]
+  functions = "netlify/functions"
+[[redirects]]
+  from = "/api/*"
+  to = "/.netlify/functions/api/:splat"
+  status = 200
+```
+
+## Serverless tuzoqlari
+
+- Funksiya kirish nuqtasida **`listen()` yoʻq**; javobdan keyin fon ishi yoʻq.
+- **Vaqt cheklovlari** (soniyalardan daqiqalargacha) — uzoq vazifalar boshqa joydagi navbat/workerʼga ketadi.
+- **Umumiy xotira yoʻq** — keshlar, sessiyalar, rate limitlar Redisʼga ketadi.
+- **Maʼlumotlar bazasi ulanishlari** — pooling URL yoki HTTP asosidagi drayverdan foydalaning.
+- **WebSocket** — boshqariladigan servis (Ably, Pusher, Supabase Realtime) yoki doimiy serverdan foydalaning.
+
+## Qaysi birini tanlash?
+
+| Ehtiyoj | Tanlov |
+|---|---|
+| Oddiy JSON API, oʻzgaruvchan trafik, loyiha allaqachon Vercelʼda | serverless |
+| WebSocket, workerlar, uzoq soʻrovlar, barqaror trafik | doimiy server |
+| Toʻliq nazorat, masshtabda eng arzon narx | VPS / konteynerlar (keyingi trek) |
+
+<Note>Nimani tanlasangiz ham, Gitʼdan tekshiruvlar bilan deploy qiling: CIʼda testlar va lint, pull requestʼlar uchun preview deploylar va oldingi versiyaga bir bosishda qaytish.</Note>

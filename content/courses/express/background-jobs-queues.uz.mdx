@@ -1,0 +1,109 @@
+---
+title: "Fon vazifalari va xabar navbatlari"
+summary: "Soʻrov millisekundlarda javob berishi kerak. Email yuborish, rasmlarni qayta ishlash, hisobot yaratish va sekin APIʼlarni chaqirish — fon vazifalari: API vazifani navbatga qoʻyadi, alohida worker jarayoni uni qayta urinishlar bilan bajaradi. BullMQ (Redis ustida) aksariyat Node ilovalarini qamrab oladi; RabbitMQ va Kafka katta tizimlarda uchraydi."
+takeaways:
+  - "Naqsh: marshrut tekshiradi, saqlaydi, vazifani navbatga qoʻyadi va javob beradi (koʻpincha 202 Accepted). Worker vazifalarni oladi, sekin ishni bajaradi va muvaffaqiyatsizliklarni backoff bilan qayta uradi."
+  - "BullMQ: new Queue('emails').add(name, data, { attempts, backoff }); new Worker('emails', handler). Vazifalar idempotent — ikki marta bajarilsa ham xavfsiz — boʻlishi kerak, chunki qayta urinishlar boʻladi."
+  - "Takrorlanuvchi/rejalashtirilgan vazifalar ilova vazifalari uchun cronʼni almashtiradi. RabbitMQ xabarlarni navbatlarga yoʻnaltiradi (vazifa taqsimlash); Kafka — ishonchli, qayta oʻqiladigan hodisalar jurnali (koʻp servislar orasidagi oqimlar)."
+quiz:
+  - q: "Roʻyxatdan oʻtish soʻrovi xush kelibsiz xatini toʻgʻridan-toʻgʻri yuboradi va email provayderi 8 soniya oladi. Qanday tuzatiladi?"
+    options: ["Tezroq noutbuk", "Email yuborish vazifasini navbatga qoʻyib, darhol javob berish; xatni worker yuboradi", "Soʻrov kutish vaqtini oshirish", "Xatni yubormaslik"]
+  - q: "Nega vazifalar idempotent boʻlishi kerak?"
+    options: ["Tezlik uchun", "Vazifa bir martadan koʻp bajarilishi mumkin (yiqilishdan keyin qayta urinish, timeout) va ikkinchi marta bajarilishi pulni ikki marta yechmasligi yoki xatni ikki marta yubormasligi kerak", "BullMQ qisqa nomlarni talab qiladi", "Xotirani tejash uchun"]
+  - q: "Qachon Kafka oddiy vazifa navbatidan yaxshiroq?"
+    options: ["Bitta email yuborishda", "Koʻp servislar bir xil hodisalar oqimini isteʼmol qilishi, tarixni qayta oʻqishi va juda katta hajmni qayta ishlashi kerak boʻlganda", "Vazifalar roʻyxati ilovasida", "Hech qachon"]
+cards:
+  - q: "202 Accepted nimani anglatadi?"
+    a: "Soʻrov qayta ishlashga qabul qilindi, lekin ish hali tugamagan (masalan, hisobot yaratilmoqda)."
+  - q: "Eksponensial backoff nima?"
+    a: "Har bir qayta urinish orasida tobora uzoqroq kutish (1 s, 2 s, 4 s, 8 s…), shunda qiynalayotgan servisga tiklanish uchun vaqt beriladi."
+---
+
+Foydalanuvchilar xatlaringizni emas, javobingizni kutadi. Sekin, ishonchsiz yoki ogʻir boʻlgan hamma narsa javobdan keyin — ishonchli tarzda — sodir boʻlishi kerak.
+
+<Analogy title="buyurtma cheklari ilgagi">
+
+Kassir qahva tayyorlamaydi. U buyurtmani oladi, chekni ilgakka (navbat) ilib qoʻyadi va keyingi mijozga xizmat qiladi. Baristalar (workerlar) cheklarni birma-bir oladi. Sut tugasa, chek keyinroq qayta urinish uchun ilgakka qaytadi (retry). Mijozlar koʻpaydimi? Kassir emas, barista qoʻshing.
+
+</Analogy>
+
+## BullMQ asoslari
+
+```bash
+npm install bullmq ioredis
+```
+
+```js
+// src/queues.js
+import { Queue } from 'bullmq';
+export const connection = { url: process.env.REDIS_URL };
+export const emailQueue = new Queue('emails', { connection });
+```
+
+```js
+// in a route
+app.post('/api/signup', async (req, res) => {
+  const user = await users.create(res.locals.body);
+  await emailQueue.add('welcome', { userId: user.id }, {
+    attempts: 5,
+    backoff: { type: 'exponential', delay: 2000 },
+    jobId: `welcome:${user.id}`,          // dedupe: the same job won't be added twice
+    removeOnComplete: 1000,
+  });
+  res.status(201).json(user);
+});
+```
+
+```js
+// src/worker.js — a separate process: node src/worker.js
+import { Worker } from 'bullmq';
+import { connection } from './queues.js';
+
+const worker = new Worker('emails', async (job) => {
+  if (job.name === 'welcome') {
+    const user = await users.get(job.data.userId);   // load fresh data; pass ids, not whole objects
+    await sendWelcomeEmail(user);
+  }
+}, { connection, concurrency: 5 });
+
+worker.on('failed', (job, err) => console.error(`Job ${job?.id} failed:`, err.message));
+```
+
+Workerʼni alohida servis sifatida deploy qiling (Renderʼda Background Worker, ikkinchi konteyner), shunda u APIʼdan mustaqil masshtablanadi va qayta ishga tushadi.
+
+## Uzoq vazifalar va jarayon
+
+```js
+app.post('/api/reports', async (req, res) => {
+  const job = await reportQueue.add('monthly', { month: req.body.month, userId: req.user.id });
+  res.status(202).json({ jobId: job.id, statusUrl: `/api/reports/${job.id}` });
+});
+// the worker calls job.updateProgress(40); the client polls statusUrl or gets a WebSocket update
+```
+
+## Rejalashtirilgan va takrorlanuvchi vazifalar
+
+```js
+await reportQueue.upsertJobScheduler('nightly-cleanup', { pattern: '0 3 * * *' }, { name: 'cleanup' });
+```
+
+## Idempotentlik
+
+Qayta urinishlar baʼzan vazifani ikki marta bajaradi. Buni zararsiz qiling:
+
+- Tabiiy kalitdan foydalaning: “42-buyurtma uchun pul yechish” 42-buyurtma allaqachon toʻlanganini tekshiradi.
+- “Bajarildi” belgilarini saqlang (`jobs_done` jadvali yoki unique cheklov).
+- Toʻlov provayderlari **idempotency key** qabul qiladi — vazifa idʼsini uzating.
+
+## RabbitMQ va Kafka
+
+| | BullMQ | RabbitMQ | Kafka |
+|---|---|---|---|
+| Model | Redis ustidagi vazifa navbati | exchange → navbatlar bilan xabar brokeri | faqat qoʻshiladigan, boʻlimlarga ajratilgan hodisalar jurnali |
+| Isteʼmoldan keyin xabar | oʻchiriladi | oʻchiriladi (ack) | saqlanadi; isteʼmolchilar oʻz offsetʼini kuzatadi |
+| Odatiy qoʻllanish | Node ilovasi fon vazifalari | istalgan tildagi servislar oʻrtasida vazifa taqsimlash | hodisalar oqimi, analitika, koʻp isteʼmolchi, qayta oʻqish |
+| Ekspluatatsiya ogʻirligi | yengil | oʻrtacha | ogʻir (boshqariladigan servislar yordam beradi) |
+
+BullMQ bilan boshlang. RabbitMQ — turli tillardagi bir nechta servis ishni boʻlishganda; Kafka — hodisalar koʻp tizimlarning asosiga aylanganda.
+
+<Warning>Vazifani hech qachon orqaga qaytarilishi mumkin boʻlgan tranzaksiya ichida yoki unga kerakli maʼlumot commit qilinishidan oldin navbatga qoʻymang — worker qator paydo boʻlishidan oldin ishga tushishi mumkin. Avval commit, keyin navbat (yoki kafolatlar uchun “outbox” naqshi).</Warning>

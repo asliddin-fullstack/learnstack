@@ -1,0 +1,95 @@
+---
+title: "CORS, cookieʼlar va HTTP keshlash"
+summary: "Har bir veb-API duch keladigan HTTPʼning uchta qismi: CORS qaysi boshqa saytlar APIʼngizni brauzerdan chaqira olishini hal qiladi; cookieʼlar sessiya idʼsi kabi kichik qiymatlarni mijozda bayroqlar bilan himoyalangan holda saqlaydi; keshlash sarlavhalari esa brauzerlar va CDNʼlarga qayta soʻramasdan javoblarni qayta ishlatish imkonini beradi."
+takeaways:
+  - "Agar B API Access-Control-Allow-Origin bilan javob bermasa, brauzer A saytidagi JavaScriptʼga uning javoblarini oʻqishga ruxsat bermaydi. Ruxsat etilgan originʼlarning aniq roʻyxati bilan cors middlewareʼdan foydalaning — CORS autentifikatsiya emas, brauzer qoidasi."
+  - "Sessiya cookieʼlarini HttpOnly (JSʼdan kirish yoʻq), Secure (faqat HTTPS) va SameSite=Lax yoki Strict (saytlararo soʻrovlarda kamroq yuboriladi) bilan oʻrnating. Saytlararo cookieʼlarga SameSite=None; Secure va ikkala tomonda credentials kerak."
+  - "Cache-Control qayta ishlatishni boshqaradi (public, private, max-age, no-store); ETag mijozga qayta tekshirib, 304 Not Modified olish imkonini beradi. Shaxsiy maʼlumotlarni hech qachon ommaviy keshlamang."
+quiz:
+  - q: "localhost:5173 dagi React ilovangiz localhost:3000 dagi APIʼni chaqiradi va brauzer CORS xatosini koʻrsatadi. Tuzatish qayerda?"
+    options: ["Faqat Reactʼdagi fetch chaqiruvida", "APIʼda: http://localhost:5173 originʼiga ruxsat berish (masalan, cors({ origin: [...] }))", "Maʼlumotlar bazasida", "Brauzerni oʻchirish"]
+  - q: "Qaysi cookie bayrogʻi JavaScriptʼga (va XSS hujumlariga) sessiya cookieʼsini oʻqishga yoʻl qoʻymaydi?"
+    options: ["Secure", "HttpOnly", "SameSite", "Path"]
+  - q: "Foydalanuvchining shaxsiy dashboard maʼlumotlariga qaysi sarlavha mos?"
+    options: ["Cache-Control: public, max-age=86400", "Cache-Control: private, no-store", "Umuman sarlavhasiz", "Expires: 2030"]
+cards:
+  - q: "CORS preflight nima?"
+    a: "Brauzer “oddiy boʻlmagan” soʻrovlardan (masalan, maxsus sarlavhali JSON) oldin qaysi metodlar va sarlavhalarga ruxsat borligini soʻrash uchun yuboradigan OPTIONS soʻrovi."
+  - q: "304 Not Modified nimani anglatadi?"
+    a: "Mijozning keshlangan nusxasi (ETag yoki Last-Modified bilan aniqlanadi) hali ham amal qiladi; server tana yubormaydi."
+---
+
+Bu uchta mavzu “Postmanʼda ishlaydi, brauzerda ishlamaydi” holatlarining eng koʻpiga sabab boʻladi. Uchalasi ham shunchaki HTTP sarlavhalari.
+
+<Analogy title="mehmonlar roʻyxati, bilakuzuklar va eʼlonlar taxtasi bor bino">
+
+**CORS** — eshikdagi mehmonlar roʻyxati: brauzer boshqa saytdagi sahifani faqat serveringiz roʻyxatida boʻlsa kiritadi. **Cookieʼlar** — server tashrif buyuruvchiga taqadigan bilakuzuklar; `HttpOnly` olomondagi hech kim uni yecha olmaydi degani. **Keshlash** — eʼlonlar taxtasi: menyu oʻzgarmagan boʻlsa, odamlar baristadan qayta soʻramasdan taxtani oʻqiydi.
+
+</Analogy>
+
+## CORS
+
+**Origin** — sxema + xost + port: `https://beanthere.cafe` va `https://api.beanthere.cafe` — turli originʼlar.
+
+```js
+import cors from 'cors';
+
+app.use(cors({
+  origin: ['http://localhost:5173', 'https://beanthere.cafe'],
+  credentials: true,            // allow cookies
+}));
+```
+
+- `origin: '*'` haqiqatan ommaviy, faqat oʻqish uchun APIʼlarga mos — va credentials bilan birga ishlatib boʻlmaydi.
+- credentials yoqilganda istalgan originʼni koʻr-koʻrona qaytarmang.
+- CORS faqat **brauzerlarni** cheklaydi. curl, serverlar va hujumchilar skriptlari unga eʼtibor bermaydi — autentifikatsiya baribir kerak.
+
+## Cookieʼlar
+
+```js
+res.cookie('sid', sessionId, {
+  httpOnly: true,
+  secure: true,               // HTTPS only (localhost is treated as secure in modern browsers)
+  sameSite: 'lax',            // 'strict' | 'lax' | 'none'
+  maxAge: 7 * 24 * 60 * 60 * 1000,
+  path: '/',
+});
+res.clearCookie('sid');
+```
+
+Ularni `cookie-parser` bilan (`req.cookies.sid`) yoki sir bilan imzolangan holda (`req.signedCookies`) oʻqing.
+
+| SameSite | Saytlararo soʻrovlarda yuboriladimi? |
+|---|---|
+| Strict | hech qachon |
+| Lax (standart) | faqat yuqori darajadagi oʻtishlarda (havolani bosish) |
+| None | doim — `Secure` talab qiladi |
+
+Boshqa saytdagi frontend APIʼngizni cookieʼlar bilan chaqirishi uchun `SameSite=None; Secure`, CORSʼda `credentials: true` va `fetch(url, { credentials: 'include' })` kerak. Soddaroq yoʻl: frontend va APIʼni bitta saytdan bering (`app.cafe` + `api.cafe`).
+
+## HTTP keshlash
+
+```js
+app.get('/api/menu', async (req, res) => {
+  res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+  res.json(await menu.list());
+});
+
+app.get('/api/me', requireUser, (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  res.json(req.user);
+});
+```
+
+| Direktiva | Maʼnosi |
+|---|---|
+| `public` | CDN va brauzerlar keshlay oladi |
+| `private` | faqat foydalanuvchi brauzeri keshlay oladi |
+| `max-age=60` | 60 soniya yangi |
+| `no-cache` | saqlash mumkin, lekin avval qayta tekshirish kerak |
+| `no-store` | hech qachon saqlamaslik |
+| `stale-while-revalidate=300` | yangisi yuklanayotganda eskisini berish |
+
+Express `res.send`/`res.json` ga avtomatik ravishda kuchsiz **ETag** qoʻshadi; brauzer `If-None-Match` yuborsa va hech narsa oʻzgarmagan boʻlsa, u tanasiz `304` bilan javob beradi. Statik fayllar ham `ETag` va `Last-Modified` oladi.
+
+<Warning>Shaxsiylashtirilgan endpointdagi notoʻgʻri `public` kesh CDN orqali bir foydalanuvchi maʼlumotini boshqasiga koʻrsatishi mumkin. Login ortidagi hamma narsa uchun standart sifatida `private, no-store` qoʻying.</Warning>

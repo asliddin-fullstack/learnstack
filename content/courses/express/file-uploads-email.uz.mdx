@@ -1,0 +1,105 @@
+---
+title: "Fayl yuklash va email"
+summary: "Yuklamalarni multer va qatʼiy cheklovlar bilan xavfsiz qabul qiling, fayllarni server diskida emas, S3 bilan mos obyekt omborida saqlang (yoki brauzerga presigned URL orqali toʻgʻridan-toʻgʻri yuklashga ruxsat bering) va tranzaksion xatlarni provayder orqali shablonlar va navbat bilan yuboring."
+takeaways:
+  - "multer multipart/form-data ni tahlil qiladi. Doim cheklovlar qoʻying (fileSize, files) va haqiqiy turini fayl baytlaridan tekshiring — fayl nomiga yoki brauzer bergan MIME turiga hech qachon ishonmang."
+  - "Yuklamalarni ilova serveri diskida saqlamang: qayta deployda yoʻqoladi va masshtablanmaydi. Ularni obyekt omboriga (S3, R2, Supabase Storage) tasodifiy kalit bilan qoʻying; katta fayllar uchun mijozga qisqa muddatli presigned URL bering."
+  - "Xatlarni tasdiqlangan domenli (SPF, DKIM) provayder (Resend, Postmark, SES) orqali yuboring. Fon vazifasidan yuboring, shablonlarni kodda saqlang va xatlarga hech qachon sirlar yoki toʻliq shaxsiy maʼlumot qoʻymang."
+quiz:
+  - q: "Foydalanuvchi cat.jpg deb qayta nomlangan evil.php ni yukladi. Sizni nima himoya qiladi?"
+    options: [".jpg kengaytmasini tekshirish", "Faylning haqiqiy baytlarini (magic number) tekshirish, hajm cheklovi, veb-ildizdan tashqarida / obyekt omborida tasodifiy nom bilan saqlash", "req.file.mimetype ga ishonish", "Hech narsa kerak emas"]
+  - q: "Katta yuklamalar uchun nega presigned URL ishlatiladi?"
+    options: ["Ular chiroyliroq", "Brauzer toʻgʻridan-toʻgʻri omborga yuklaydi, katta fayllar API serveringizdan oʻtmaydi va uni bloklamaydi", "Ular fayllarni abadiy ommaviy qiladi", "Email ularni talab qiladi"]
+  - q: "Parolni tiklash xatlaringiz spamga tushyapti. Birinchi navbatda nimani tekshirasiz?"
+    options: ["Shriftni", "Yuboruvchi domen pochta provayderida SPF va DKIM yozuvlari bilan tasdiqlanganini", "Server operativ xotirasini", "Faqat mavzu uzunligini"]
+cards:
+  - q: "Presigned URL nima?"
+    a: "Ombor kalitlaringiz bilan imzolangan, vaqt bilan cheklangan havola; u orqali kalitlarga ega boʻlmasdan bitta aniq obyektni yuklash yoki yuklab olish mumkin."
+  - q: "Tranzaksion xat nima?"
+    a: "Foydalanuvchi harakati bilan yuboriladigan xatlar: roʻyxatdan oʻtishni tasdiqlash, parolni tiklash, chek — marketing rassilkalaridan farqli."
+---
+
+Profil rasmlari, cheklar, CSV import, “emailingizni tasdiqlang” — deyarli har bir mahsulotga fayl va email kerak. Ikkalasi ham xavfsizlik teshiklari uchun klassik joy.
+
+<Analogy title="pochta boʻlimi">
+
+Yuklamalar — peshtaxtaga kelgan posilkalar: ularni tortasiz (hajm cheklovi), rentgendan oʻtkazasiz (baytlarni tekshirasiz) va trek raqami bilan omborga (obyekt ombori) yuborasiz — xodimning stoli ostiga (server diski) emas. Email — chiquvchi pochta: u roʻyxatdan oʻtgan qaytish manzili (SPF/DKIM) bilan haqiqiy kuryer (provayder) orqali ketadi, aks holda axlat sifatida tashlab yuboriladi.
+
+</Analogy>
+
+## multer bilan yuklash
+
+```js
+import multer from 'multer';
+import { fileTypeFromBuffer } from 'file-type';
+
+const upload = multer({
+  storage: multer.memoryStorage(),               // keep in memory, we'll send it to S3
+  limits: { fileSize: 2 * 1024 * 1024, files: 1 }, // 2 MB, one file
+});
+
+const ALLOWED = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+app.post('/api/me/avatar', requireUser, upload.single('avatar'), async (req, res) => {
+  if (!req.file) throw new HttpError(400, 'No file');
+  const type = await fileTypeFromBuffer(req.file.buffer);   // real type from the bytes
+  if (!type || !ALLOWED.has(type.mime)) throw new HttpError(415, 'Only JPEG, PNG or WebP');
+
+  const key = `avatars/${req.user.id}/${crypto.randomUUID()}.${type.ext}`;
+  await storage.put(key, req.file.buffer, type.mime);
+  await users.update(req.user.id, { avatarKey: key });
+  res.status(201).json({ key });
+});
+```
+
+Brauzer uni `FormData` bilan yuboradi:
+
+```js
+const body = new FormData();
+body.append('avatar', fileInput.files[0]);
+await fetch('/api/me/avatar', { method: 'POST', body, credentials: 'include' });
+```
+
+multer xatolari (juda katta fayl) xato ishlovchingizga `MulterError` sifatida keladi — `LIMIT_FILE_SIZE` ni `413` ga moslang.
+
+## Obyekt ombori
+
+```js
+import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+
+const s3 = new S3Client({ region: 'auto', endpoint: process.env.S3_ENDPOINT });   // works with R2, MinIO, etc.
+
+export const storage = {
+  put: (Key, Body, ContentType) =>
+    s3.send(new PutObjectCommand({ Bucket: process.env.S3_BUCKET, Key, Body, ContentType })),
+  downloadUrl: (Key) =>
+    getSignedUrl(s3, new GetObjectCommand({ Bucket: process.env.S3_BUCKET, Key }), { expiresIn: 300 }),
+};
+```
+
+Katta fayllar (video, import) uchun serveringizni butunlay chetlab oʻting: API presigned **PUT** URL qaytaradi, brauzer toʻgʻridan-toʻgʻri bucketʼga yuklaydi, keyin APIʼga “tayyor, kalit = …” deydi. Bucketʼlarni standart holatda yopiq saqlang; fayllarni imzolangan havolalar yoki CDN orqali bering.
+
+## Email
+
+```js
+import { Resend } from 'resend';
+const resend = new Resend(process.env.RESEND_API_KEY);
+
+export async function sendOrderReady({ to, name, orderId }) {
+  await resend.emails.send({
+    from: 'Bean There <orders@mail.beanthere.cafe>',
+    to,
+    subject: `Order #${orderId} is ready ☕`,
+    html: `<p>Hi ${escapeHtml(name)}, your order #${orderId} is ready for pickup.</p>`,
+    text: `Hi ${name}, your order #${orderId} is ready for pickup.`,
+  });
+}
+```
+
+- **Domeningizni** SPF, DKIM (va iloji boʻlsa DMARC) DNS yozuvlari bilan **tasdiqlang**, aks holda xatlar spamga tushadi.
+- **Fon vazifasidan yuboring** (keyingi darslar) — sekin provayder soʻrovni sekinlashtirmasligi, muvaffaqiyatsiz yuborishlar esa qayta urinilishi uchun.
+- **Shablonlar** kodda (React Email, MJML yoki oddiy funksiyalar), doim oddiy matn versiyasi bilan.
+- Ishlab chiqishda sandbox (provayderning test rejimi, Mailpit) ishlating, shunda haqiqiy odamlarga hech qachon xat yubormaysiz.
+
+<Warning>HTML xatlarda foydalanuvchi kontentini ekranlang, hech qachon parollar yoki toʻliq karta/hujjat raqamlarini yubormang, tiklash havolalarini bir martalik va qisqa muddatli qiling. “Menga kod yuboring” endpointlariga cheklov qoʻying, shunda ulardan kimgadir spam yuborish uchun foydalanib boʻlmaydi.</Warning>

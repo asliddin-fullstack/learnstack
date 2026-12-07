@@ -1,0 +1,93 @@
+---
+title: "Middleware va statik fayllar"
+summary: "Middleware — marshrutlaringizga yoʻlda bajariladigan funksiyalar: tanani tahlil qiladi, log yozadi, xavfsizlik sarlavhalarini qoʻshadi, avtorizatsiyani tekshiradi, fayllarni beradi. app.use ularni roʻyxatdan oʻtkazadi, roʻyxatdan oʻtkazish tartibi — bajarilish tartibi, maxsus toʻrt argumentli middleware esa xatolarni qayta ishlaydi."
+takeaways:
+  - "Middleware imzosi — (req, res, next). app.use(fn) uni har bir soʻrovda bajaradi; app.use('/api', fn) — faqat shu prefiks uchun. app.use chaqiruvlari tartibi = bajarilish tartibi."
+  - "Ichki: express.json(), express.urlencoded(), express.static('public'). Mashhurlari: helmet (xavfsizlik sarlavhalari), morgan yoki pino-http (loglash), express-rate-limit."
+  - "Xato ishlovchisi toʻrt argumentli (err, req, res, next) va oxirida roʻyxatdan oʻtkaziladi. U xatolarni bir xil JSON javobga aylantiradi va log qiladi."
+quiz:
+  - q: "app.use(express.json()) ni marshrutlardan keyin roʻyxatdan oʻtkazdingiz. Nima boʻladi?"
+    options: ["Hech narsa oʻzgarmaydi", "Tahlil juda kech bajarilgani uchun bu marshrutlarda req.body undefined boʻladi", "Express oʻzi tartiblaydi", "JSON ikki marta tahlil qilinadi"]
+  - q: "Express xatolarni qayta ishlovchi middlewareʼni qanday taniydi?"
+    options: ["Nomi error bilan boshlanadi", "Uning toʻrtta parametri bor (err, req, res, next)", "U app.error() bilan roʻyxatdan oʻtadi", "U false qaytaradi"]
+  - q: "express.static('public') nima qiladi?"
+    options: ["Reactʼni kompilyatsiya qiladi", "public papkasidagi fayllarni oʻz holicha beradi (rasmlar, CSS, HTML)", "Maʼlumotlar bazasini keshlaydi", "Marshrutlarni statik qiladi"]
+cards:
+  - q: "helmet nima qiladi?"
+    a: "Xavfsizlikka oid HTTP sarlavhalarini (Content-Security-Policy, X-Content-Type-Options va h.k.) oqilona standart qiymatlar bilan oʻrnatadi."
+  - q: "app.set yoki app.use?"
+    a: "app.set sozlamalarni saqlaydi (masalan, app.set('trust proxy', 1)); app.use middlewareʼni roʻyxatdan oʻtkazadi."
+---
+
+Umumiy ishlarning koʻpini — loglash, tahlil, xavfsizlik, avtorizatsiya — har bir marshrutda takrorlash kerak emas. Middleware buni bir marta, bitta joyda bajaradi.
+
+<Analogy title="konveyer">
+
+Soʻrov konveyer lentasi boʻylab harakatlanadi. Har bir post bitta ishni bajaradi — posilkani ochadi (JSONʼni tahlil qiladi), muhr bosadi (log), yorliqni tekshiradi (avtorizatsiya) — va uzatadi. Postlar tartibi muhim: ochmasdan ichini tekshira olmaysiz. Liniya oxirida yoʻlda buzilgan hamma narsa uchun sifat nazorati stoli bor (xato ishlovchisi).
+
+</Analogy>
+
+## Middleware yozish
+
+```js
+function requestTimer(req, res, next) {
+  const start = performance.now();
+  res.on('finish', () => {
+    console.log(`${req.method} ${req.originalUrl} ${res.statusCode} ${Math.round(performance.now() - start)}ms`);
+  });
+  next();
+}
+```
+
+## Odatiy app.js, tartib bilan
+
+```js
+import express from 'express';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+
+export const app = express();
+
+app.set('trust proxy', 1);                       // behind Render/Vercel/nginx: real client IP
+app.use(helmet());                               // security headers
+app.use(requestTimer);                           // logging
+app.use(express.json({ limit: '100kb' }));       // JSON bodies
+app.use('/api', rateLimit({ windowMs: 60_000, limit: 100 }));
+app.use(express.static('public', { maxAge: '1d' }));  // /logo.png → public/logo.png
+
+app.use('/api/drinks', drinksRouter);            // routes
+
+app.use((req, res) => res.status(404).json({ error: 'Not found' }));   // 404
+app.use(errorHandler);                           // errors — always last
+```
+
+## Xato ishlovchisi
+
+```js
+export class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+export function errorHandler(err, req, res, next) {
+  const status = err.status ?? 500;
+  if (status >= 500) console.error(err);         // log real bugs with stack
+  res.status(status).json({
+    error: status >= 500 ? 'Something went wrong' : err.message,
+  });
+}
+
+// in a route
+throw new HttpError(404, 'Drink not found');     // Express 5 catches it, even in async handlers
+```
+
+Mijozlarga hech qachon stack trace yoki maʼlumotlar bazasi xabarlarini yubormang.
+
+## Boshqa app yordamchilari
+
+- `app.use(path, fn)` — prefiks uchun middleware.
+- `app.all(path, fn)` — har qanday metod uchun marshrut.
+- `app.param('id', fn)` — marshrutda `:id` boʻlganda bajariladi.
+- `app.set(name, value)` / `app.enable(name)` — `'trust proxy'`, `'json spaces'` kabi sozlamalar.
+- `app.locals` / `res.locals` — butun ilova / bitta soʻrov uchun umumiy qiymatlar (masalan, `res.locals.user`).
+
+<Warning>Middleware tartibi — xatolarning klassik manbai: routerʼdan keyin roʻyxatdan oʻtkazilgan avtorizatsiya uni himoya qilmaydi; marshrutlardan keyingi `express.json()` `req.body` ni boʻsh qoldiradi; marshrutlardan oldingi xato ishlovchisi ularning xatolarini hech qachon koʻrmaydi.</Warning>

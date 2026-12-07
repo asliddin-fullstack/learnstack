@@ -1,0 +1,99 @@
+---
+title: "Marshrut ishlovchilari va Router"
+summary: "Marshrut ketma-ket bir nechta ishlovchini bajara oladi, har biri boshqaruvni uzatish uchun next() ni chaqiradi — “kirgan boʻlishi shart” kabi tekshiruvlar shunday qayta ishlatiladi. express.Router bogʻliq marshrutlarni oʻz middlewareʼi bilan alohida modulga guruhlaydi, shunda oʻsib borayotgan API tartibli qoladi."
+takeaways:
+  - "app.get(path, check, handler): har bir funksiya (req, res, next) oladi; davom etish uchun next() ni chaqiring yoki toʻxtatish uchun javob yuboring. next(err) xato ishlovchisiga oʻtadi."
+  - "app.route('/drinks').get(list).post(create) bitta yoʻldagi metodlarni zanjir qiladi."
+  - "const router = express.Router(); marshrutlarni unda eʼlon qiling; app.use('/drinks', router) bilan ulang. Resurslar boʻyicha boʻling: routes/drinks.js, routes/orders.js."
+quiz:
+  - q: "Middleware next() ni ham chaqirmaydi, javob ham yubormaydi. Nima boʻladi?"
+    options: ["Express baribir davom etadi", "Soʻrov mijozning kutish vaqti tugaguncha osilib qoladi", "Express 404 yuboradi", "Server yiqiladi"]
+  - q: "app.use('/api/drinks', router) va router.get('/:id', …) bilan qaysi URL ishlovchiga yetadi?"
+    options: ["/:id", "/api/drinks/42", "/drinks/42", "/api/42"]
+  - q: "next(err) nima qiladi?"
+    options: ["Ishlovchini qayta urinadi", "Qolgan oddiy ishlovchilarni oʻtkazib yuborib, xatolarni qayta ishlovchi middlewareʼga oʻtadi", "Faqat xatoni log qiladi", "Soʻrovni 200 bilan tugatadi"]
+cards:
+  - q: "express.Router() nima?"
+    a: "Oʻz marshrutlari va middlewareʼi boʻlgan mini-ilova; uni app.use() bilan yoʻlga ulaysiz."
+  - q: "Nega tekshiruvni alohida ishlovchiga chiqarish kerak?"
+    a: "Uni turli marshrutlarda qayta ishlatish va asosiy ishlovchi faqat toʻgʻri maʼlumot bilan ishlashi uchun."
+---
+
+API oʻsgani sari `app.js` 600 qatorlik faylga aylanadi. Ishlovchi zanjirlari va routerlar uni oʻqiladigan holda saqlaydi.
+
+<Analogy title="aeroport">
+
+Reys eshigigacha ketma-ket bir nechta tekshiruvdan oʻtasiz: chipta, pasport, xavfsizlik. Har bir xodim yo sizni oʻtkazib yuboradi (`next()`), yo shu yerda toʻxtatadi (javob). Routerlar — terminallar: ichki va xalqaro reyslarning oʻz tekshiruvlari va eshiklari bor, lekin aeroport bitta.
+
+</Analogy>
+
+## Har bir marshrutga bir nechta ishlovchi
+
+```js
+function requireApiKey(req, res, next) {
+  if (req.get('x-api-key') !== process.env.ADMIN_KEY) {
+    return res.status(401).json({ error: 'Missing or wrong API key' });
+  }
+  next();
+}
+
+function validateDrink(req, res, next) {
+  const { name, price } = req.body ?? {};
+  if (!name || typeof price !== 'number' || price <= 0) {
+    return res.status(400).json({ error: 'name and a positive price are required' });
+  }
+  next();
+}
+
+app.post('/drinks', requireApiKey, validateDrink, createDrink);
+```
+
+## app.route
+
+```js
+app.route('/drinks/:id')
+  .get(getDrink)
+  .patch(requireApiKey, updateDrink)
+  .delete(requireApiKey, deleteDrink);
+```
+
+## Modul sifatida routerlar
+
+```js
+// src/routes/drinks.js
+import { Router } from 'express';
+import * as drinks from '../services/drinks.js';
+
+export const drinksRouter = Router();
+
+drinksRouter.get('/', async (req, res) => res.json(await drinks.list()));
+drinksRouter.get('/:id', async (req, res) => {
+  const drink = await drinks.get(req.params.id);
+  if (!drink) return res.status(404).json({ error: 'Not found' });
+  res.json(drink);
+});
+drinksRouter.post('/', requireApiKey, validateDrink, async (req, res) => {
+  res.status(201).json(await drinks.create(req.body));
+});
+```
+
+```js
+// src/app.js
+app.use('/api/drinks', drinksRouter);
+app.use('/api/orders', ordersRouter);
+```
+
+## Odatiy tuzilma
+
+```
+src/
+├─ app.js            # express(), global middleware, mount routers, error handler
+├─ server.js         # listen()
+├─ routes/           # HTTP layer: params, status codes
+├─ services/         # business logic, no req/res
+└─ db/               # database access
+```
+
+`req`/`res` ni marshrutlarda saqlang; servislar HTTPʼsiz sinash mumkin boʻlgan oddiy funksiyalar boʻlsin.
+
+<Note>`router.param('id', fn)` shu routerdagi marshrutda `:id` boʻlganda `fn` ni ishga tushiradi — yozuvni bir marta yuklab, `req` ga qoʻyish uchun qulay.</Note>

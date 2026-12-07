@@ -1,0 +1,99 @@
+---
+title: "Redis va keshlash"
+summary: "Redis — millisekunddan tez javob beradigan xotiradagi maʼlumotlar ombori. Backendlar undan sekin maʼlumotlar bazasi oʻqishlarini keshlash, sessiyalarni saqlash, rate limiting uchun soʻrovlarni sanash va vazifalarni muvofiqlashtirish uchun foydalanadi. Keshlashning qiyin qismi maʼlumotni saqlash emas — uni qachon tashlab yuborishni bilish."
+takeaways:
+  - "Redis kalitlari satrlar, xeshlar, roʻyxatlar, toʻplamlar va saralangan toʻplamlarni saqlaydi, har birining ixtiyoriy yashash muddati (TTL) bor. Buyruqlar atomar: INCR, SET key value EX 60 NX."
+  - "Cache-aside: keshni oʻqing; topilmasa, maʼlumotlar bazasini oʻqing, natijani TTL bilan saqlang va qaytaring. Yozishda taʼsirlangan kalitlarni oʻchiring (invalidatsiya)."
+  - "Redis shuningdek sessiyalar, rate limit hisoblagichlari, qulflar va vazifa navbatlari uchun standart joy — APIʼngizning barcha nusxalari uchun umumiy."
+quiz:
+  - q: "Cache-aside naqshida kesh topilmasa nima boʻladi?"
+    options: ["Xato qaytarish", "Maʼlumotlar bazasidan oʻqish, qiymatni Redisʼda TTL bilan saqlash va qaytarish", "Keshni kutish", "Redisʼni qayta ishga tushirish"]
+  - q: "Admin ichimlik narxini oʻzgartirdi, lekin menyu yana 10 daqiqa eski narxni koʻrsatyapti. Nima yetishmayapti?"
+    options: ["Tezroq maʼlumotlar bazasi", "Ichimlik yangilanganda keshlangan menyu kalitini invalidatsiya qilish (oʻchirish)", "Kattaroq TTL", "Koʻproq Redis xotirasi"]
+  - q: "Nega rate limit hisoblagichlari JavaScript obyektida emas, Redisʼda saqlanadi?"
+    options: ["Obyektlar sekin", "Bir nechta server nusxasida har birining oʻz hisoblagichi boʻlardi; Redis bitta umumiy va atomar hisoblagich beradi", "Redis bepul", "JavaScript sanay olmaydi"]
+cards:
+  - q: "TTL nima?"
+    a: "Time to live: Redis kalitni avtomatik oʻchirishidan oldin u qancha vaqt mavjud boʻlishi (EX — soniyalar / PX — millisekundlar)."
+  - q: "Cache stampede nima?"
+    a: "Koʻp soʻrovlar bir vaqtda keshdan topa olmaydi (masalan, mashhur kalit muddati tugadi) va birgalikda maʼlumotlar bazasiga uriladi; qulflar, turlicha TTLʼlar yoki stale-while-revalidate yordam beradi."
+---
+
+“Tezroq qiling” odatda “sekin ishni ikki marta qilmang” degani. Redis — natijani eslab qoladigan joy.
+
+<Analogy title="baristaning yon daftari">
+
+Har bir mijoz “bugun qanday pirog?” deb soʻraydi. Barista har safar oshxonaga (maʼlumotlar bazasi) borishi yoki javobni daftarga (kesh) yozib, avval unga qarashi mumkin. Daftar tez — lekin oshxona pirogni almashtirsa va hech kim daftarni yangilamasa, mijozlar notoʻgʻri javob oladi. Shuning uchun: “… gacha amal qiladi” vaqti bilan yozing (TTL) va narsalar oʻzgarganda ustidan chizing (invalidatsiya).
+
+</Analogy>
+
+## Redisʼni ishga tushirish
+
+```bash
+docker run -d --name redis -p 6379:6379 redis:7
+```
+
+Bulutli variantlar: Upstash, Redis Cloud, Render Key Value. `REDIS_URL` bilan ulaning.
+
+```js
+import { createClient } from 'redis';
+export const redis = createClient({ url: process.env.REDIS_URL });
+await redis.connect();
+```
+
+## Bir daqiqada maʼlumot turlari
+
+```js
+await redis.set('menu:today', JSON.stringify(menu), { EX: 300 });  // string with 5-min TTL
+await redis.get('menu:today');
+await redis.incr('visits:2026-12-07');                             // atomic counter
+await redis.hSet('order:42', { status: 'brewing', table: '7' });   // hash = small object
+await redis.sAdd('order:42:tags', ['takeaway', 'oat-milk']);       // set = unique values
+await redis.zIncrBy('popular:drinks', 1, 'latte');                 // sorted set = leaderboard
+await redis.zRangeWithScores('popular:drinks', 0, 4, { REV: true });
+```
+
+Kalitlarni ikki nuqta bilan nomlang: `resource:id:field`.
+
+## Cache-aside
+
+```js
+async function cached(key, ttlSeconds, load) {
+  const hit = await redis.get(key);
+  if (hit) return JSON.parse(hit);
+  const value = await load();
+  await redis.set(key, JSON.stringify(value), { EX: ttlSeconds });
+  return value;
+}
+
+app.get('/api/menu', async (req, res) => {
+  res.json(await cached('menu:v1', 300, () => db.drink.findMany({ where: { active: true } })));
+});
+
+app.patch('/api/drinks/:id', requireAdmin, async (req, res) => {
+  const drink = await db.drink.update({ where: { id: req.params.id }, data: res.locals.body });
+  await redis.del('menu:v1');                    // invalidate
+  res.json(drink);
+});
+```
+
+- TTLʼni maʼlumot qanchalik eskirishi mumkinligiga qarab tanlang: menyu — 5 daqiqa, valyuta kurslari — 1 daqiqa, foydalanuvchi profili — ehtimol umuman keshlamang.
+- Yozishda invalidatsiya qiling; biror joyni unutsangiz, TTL — xavfsizlik toʻri.
+- **Hisoblanadigan** yoki **sekin** narsalarni keshlang. 2 ms lik birlamchi kalit soʻrovini keshlash bekorga murakkablik qoʻshadi.
+
+## Sessiyalar va rate limit
+
+```js
+// sliding-window-ish rate limit: 100 requests per minute per IP
+async function rateLimit(req, res, next) {
+  const key = `rl:${req.ip}:${Math.floor(Date.now() / 60_000)}`;
+  const count = await redis.incr(key);
+  if (count === 1) await redis.expire(key, 60);
+  if (count > 100) return res.status(429).set('Retry-After', '60').json({ error: 'Too many requests' });
+  next();
+}
+```
+
+Amalda `express-rate-limit` ni `rate-limit-redis` bilan, sessiyalar uchun esa `express-session` ni `connect-redis` bilan ishlating — ikkalasi ham maʼlumotni Redisʼda saqlaydi, shunda serverning barcha nusxalari bir xil holatni koʻradi.
+
+<Warning>Redis maʼlumotni xotirada saqlaydi va koʻpincha toʻlganda kalitlarni chiqarib tashlashga sozlangan boʻladi. Unga muhim maʼlumotning yagona nusxasi sifatida emas, kesh sifatida qarang — haqiqat manbai maʼlumotlar bazangizda qoladi. Redisʼni hech qachon parolsiz va TLSʼsiz internetga ochmang.</Warning>
