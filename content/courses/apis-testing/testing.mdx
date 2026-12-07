@@ -1,15 +1,186 @@
 ---
-title: Testing
-summary: 'Unit (Jest/Vitest), integration (Supertest), the test pyramid'
-stub: true
-minutes: 6
-xp: 20
+title: Unit & integration tests
+summary: "Tests let you change code without fear. Write fast unit tests for pure logic with Vitest (or Jest), integration tests that hit your Express routes through Supertest with a real test database, and keep the test pyramid in shape: many unit tests, fewer integration tests, a handful of end-to-end tests."
+minutes: 18
+xp: 60
+takeaways:
+  - "Unit tests check one function in isolation, run in milliseconds and need no network or database. Integration tests run several parts together — route + validation + database — through HTTP with Supertest."
+  - "Export the Express app without calling listen(), so tests can do request(app).post('/v1/orders').send({...}).expect(201). Use a separate test database and reset it between tests."
+  - "Test behaviour, not implementation: inputs and outputs, status codes and response bodies. Mock only what you don't own or can't run (payment providers, email), and run the suite in CI on every push."
+quiz:
+  - q: "Which is a unit test?"
+    options: ["Clicking through checkout in a real browser", "Calling calculateTotal(items) and checking it returns 7.2", "Sending POST /v1/orders to the running server with a database", "Load-testing with 1,000 users"]
+    answer: 1
+  - q: "Why export app separately from app.listen()?"
+    options: ["It's faster", "Supertest can call the app in-process without opening a port, and tests don't clash over port 3000", "Express requires it", "To hide the port"]
+    answer: 1
+  - q: "Tests pass alone but fail when run together. What's the most likely cause?"
+    options: ["The CPU is slow", "Shared state — data left in the database or a module-level variable by an earlier test", "Vitest is broken", "Too many assertions"]
+    answer: 1
 cards:
-  - q: What does Supertest test?
-    a: HTTP endpoints of an Express app.
+  - q: "What is the test pyramid?"
+    a: "Many fast unit tests at the bottom, fewer integration tests in the middle, a few slow end-to-end tests on top."
+  - q: "What does a mock replace?"
+    a: "A real dependency (HTTP client, email sender, clock) with a fake you control, so the test is fast, deterministic and doesn't call the outside world."
 ---
-<Draft />
 
-## What you'll learn
+Without tests, every change is a gamble: did fixing the discount break checkout? With tests, you find out in seconds.
 
-- Unit (Jest/Vitest), integration (Supertest), the test pyramid
+<Analogy title="checking a car">
+
+A unit test is testing each part on the bench: does the brake pad grip, does the bulb light. An integration test is putting the car together in the garage and pressing the brake pedal: does the car stop. An end-to-end test is a test drive on a real road. You run bench tests constantly, garage tests often, and test drives before handing over the keys.
+
+</Analogy>
+
+## The pyramid
+
+```
+        ▲  E2E (Playwright)          few, slow, most realistic
+       ▲▲▲ Integration (Supertest)   some: routes + db
+     ▲▲▲▲▲▲ Unit (Vitest)           many, milliseconds
+```
+
+## Setup
+
+```bash
+npm install -D vitest supertest
+```
+
+```json
+// package.json
+{ "scripts": { "test": "vitest run", "test:watch": "vitest" } }
+```
+
+## Unit tests
+
+```js
+// src/lib/pricing.js
+export function orderTotal(items, { discountPercent = 0 } = {}) {
+  const cents = items.reduce((sum, i) => sum + i.qty * Math.round(i.price * 100), 0);
+  return Math.round(cents * (1 - discountPercent / 100)) / 100;
+}
+```
+
+```js
+// src/lib/pricing.test.js
+import { describe, it, expect } from 'vitest';
+import { orderTotal } from './pricing.js';
+
+describe('orderTotal', () => {
+  it('adds up qty × price', () => {
+    expect(orderTotal([{ qty: 2, price: 3.4 }, { qty: 1, price: 0.4 }])).toBe(7.2);
+  });
+
+  it('applies a percentage discount', () => {
+    expect(orderTotal([{ qty: 1, price: 10 }], { discountPercent: 15 })).toBe(8.5);
+  });
+
+  it('is zero for an empty order', () => {
+    expect(orderTotal([])).toBe(0);
+  });
+});
+```
+
+Each test: **arrange** inputs, **act** (call the function), **assert** the result. Name tests by behaviour, so a failure reads like a bug report.
+
+## Integration tests with Supertest
+
+Split the app from the server:
+
+```js
+// src/app.js
+export const app = express();
+// … middleware and routes …
+
+// src/server.js
+import { app } from './app.js';
+app.listen(process.env.PORT ?? 3000);
+```
+
+```js
+// test/orders.test.js
+import { describe, it, expect, beforeEach } from 'vitest';
+import request from 'supertest';
+import { app } from '../src/app.js';
+import { resetDb, createUser, loginCookie } from './helpers.js';
+
+describe('POST /v1/orders', () => {
+  let cookie;
+
+  beforeEach(async () => {
+    await resetDb();                               // clean test database for every test
+    const user = await createUser({ email: 'aziz@example.com' });
+    cookie = await loginCookie(user);
+  });
+
+  it('creates an order', async () => {
+    const res = await request(app)
+      .post('/v1/orders')
+      .set('Cookie', cookie)
+      .send({ items: [{ drinkId: 'latte', qty: 2 }] })
+      .expect(201);
+
+    expect(res.body).toMatchObject({ status: 'new', total: 6.8 });
+    expect(res.headers.location).toBe(`/v1/orders/${res.body.id}`);
+  });
+
+  it('rejects an empty order', async () => {
+    const res = await request(app).post('/v1/orders').set('Cookie', cookie).send({ items: [] }).expect(400);
+    expect(res.body.error.code).toBe('validation_failed');
+  });
+
+  it('requires login', async () => {
+    await request(app).post('/v1/orders').send({ items: [{ drinkId: 'latte', qty: 1 }] }).expect(401);
+  });
+
+  it("doesn't show other users' orders", async () => {
+    const other = await createUser({ email: 'malika@example.com' });
+    const order = await placeOrderFor(other);
+    await request(app).get(`/v1/orders/${order.id}`).set('Cookie', cookie).expect(404);
+  });
+});
+```
+
+## The test database
+
+- Point `DATABASE_URL` / `MONGODB_URI` at a **separate** test database via `.env.test` — never your real one.
+- Reset between tests: truncate tables or empty collections in `beforeEach`.
+- Locally, run it in Docker; in CI, a service container or `mongodb-memory-server`.
+
+## Mocks, only at the edges
+
+```js
+import { vi } from 'vitest';
+import * as email from '../src/services/email.js';
+
+vi.spyOn(email, 'sendReceipt').mockResolvedValue({ id: 'test' });
+// … place an order …
+expect(email.sendReceipt).toHaveBeenCalledWith(expect.objectContaining({ to: 'aziz@example.com' }));
+```
+
+Mock payment providers, email, the clock (`vi.useFakeTimers()`) and third-party APIs. Don't mock your own database queries in integration tests — that's the part you want to check.
+
+## In CI
+
+```yaml
+# .github/workflows/test.yml
+name: test
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: test }
+        ports: ["5432:5432"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm test
+        env: { DATABASE_URL: postgres://postgres:test@localhost:5432/postgres }
+```
+
+<Note>Coverage (`vitest run --coverage`) shows which lines ran, not whether they're correct. Aim for tests on the parts that would hurt to break — money, permissions, validation — rather than a coverage number.</Note>

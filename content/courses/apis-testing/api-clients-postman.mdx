@@ -1,18 +1,120 @@
 ---
 title: "API clients: Postman & friends"
-summary: "Send requests"
-stub: true
-minutes: 6
-xp: 20
+summary: "An API client lets you send any HTTP request — method, URL, headers, body — and inspect the response without writing a front end. Use Postman, Insomnia, Bruno, the VS Code REST Client or curl to explore and debug APIs, organise requests into collections, switch between local and production with environments and variables, and add simple test scripts."
+minutes: 12
+xp: 40
+takeaways:
+  - "A request is method + URL + headers + body. Set Content-Type: application/json for JSON bodies, and Authorization: Bearer <token> or cookies for auth."
+  - "Collections group requests by feature; environments hold variables like {{baseUrl}} and {{token}}, so the same request runs against localhost or production."
+  - "Scripts can save values from a response (the token after login) and assert results (status is 201). File-based clients (Bruno, .http files) keep requests in Git next to the code — without secrets."
+quiz:
+  - q: "Your POST returns 400 'body is undefined' although you typed JSON. What's the likely fix?"
+    options: ["Use GET", "Set the Content-Type: application/json header (choose 'raw → JSON' in Postman)", "Restart the computer", "Add a trailing slash"]
+    answer: 1
+  - q: "What does {{baseUrl}}/v1/orders do in a collection?"
+    options: ["Nothing", "Replaces {{baseUrl}} with the value from the active environment, e.g. http://localhost:3000 or the production URL", "Calls all environments at once", "It's a syntax error"]
+    answer: 1
+  - q: "Where should real API keys for environments be kept?"
+    options: ["Committed in the collection file", "In local/secret environment values that aren't exported or committed", "In the request URL", "In the README"]
+    answer: 1
 cards:
-  - q: "What does Postman test?"
-    a: "HTTP APIs without a frontend."
+  - q: "Name three API clients."
+    a: "Postman, Insomnia, Bruno (file-based, Git-friendly), Hoppscotch (web), VS Code REST Client / JetBrains HTTP client (.http files), and curl/HTTPie in the terminal."
+  - q: "How do you share a request with a developer who uses the terminal?"
+    a: "Most clients can export a request as a curl command (Postman: Code → cURL)."
 ---
-<Draft />
 
-## What you'll learn
+Before a front end exists — and whenever something breaks — you need to talk to the API directly.
 
-- Send requests
-- set method, headers, body
-- collections
-- collections, environments and variables
+<Analogy title="a universal remote">
+
+Your app's front end is a remote with a few fixed buttons. An API client is a universal remote where you can press any combination: any channel, any volume, any setting. Perfect for finding out what the TV actually does before you design the simple remote.
+
+</Analogy>
+
+## Anatomy of a request
+
+```
+POST http://localhost:3000/v1/orders
+Content-Type: application/json
+Authorization: Bearer eyJhbGciOi…
+
+{ "items": [{ "drinkId": "latte", "qty": 2 }] }
+```
+
+The response has a status, headers and a body. Check all three — `Set-Cookie`, `Location` and `Retry-After` live in the headers.
+
+## curl first
+
+```bash
+curl -i http://localhost:3000/v1/drinks
+
+curl -i -X POST http://localhost:3000/v1/orders \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"items":[{"drinkId":"latte","qty":2}]}'
+
+# cookies: save on login, send afterwards
+curl -c cookies.txt -X POST localhost:3000/login -H "Content-Type: application/json" \
+  -d '{"email":"aziz@example.com","password":"qwerty123"}'
+curl -b cookies.txt localhost:3000/v1/orders
+```
+
+`-i` shows headers, `-X` the method, `-H` a header, `-d` the body. HTTPie (`http POST :3000/v1/orders items:='[...]'`) is a friendlier alternative.
+
+## Postman (or Insomnia, Bruno)
+
+1. **New request** → pick the method, paste the URL.
+2. **Body → raw → JSON** → paste the JSON (this sets `Content-Type` for you).
+3. **Authorization** tab → Bearer Token, or let cookies flow automatically.
+4. **Save** into a **collection** — e.g. `Cafe API` with folders `Auth`, `Drinks`, `Orders`.
+
+## Environments and variables
+
+| Variable | Local | Production |
+|---|---|---|
+| `baseUrl` | `http://localhost:3000` | `https://api.cafe.example` |
+| `token` | (set by login script) | (set by login script) |
+
+Requests use `{{baseUrl}}/v1/orders` and `Bearer {{token}}`. Switch the environment in the top-right corner — same requests, different server.
+
+Mark secrets as **secret**/"current value only" so they aren't synced or exported.
+
+## Scripts and tests
+
+After the login request (Postman **Scripts → Post-response**):
+
+```js
+const data = pm.response.json();
+pm.environment.set('token', data.token);
+
+pm.test('logged in', () => {
+  pm.response.to.have.status(200);
+  pm.expect(data.token).to.be.a('string');
+});
+```
+
+Run a whole collection with the **Runner** (or `newman` / `postman collection run` in CI) as a quick smoke test after each deploy.
+
+## Requests in your repo
+
+File-based clients keep requests next to the code, reviewed in pull requests:
+
+```http
+### api.http (VS Code REST Client / JetBrains)
+@baseUrl = http://localhost:3000
+
+### List drinks
+GET {{baseUrl}}/v1/drinks
+
+### Place an order
+POST {{baseUrl}}/v1/orders
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{ "items": [{ "drinkId": "latte", "qty": 2 }] }
+```
+
+Bruno stores each request as a small `.bru` file in a folder you commit.
+
+<Warning>Exported collections and environments often contain tokens and API keys. Check before sharing or committing them, and rotate any key that leaks — the same rule as `.env` files.</Warning>

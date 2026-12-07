@@ -1,16 +1,135 @@
 ---
 title: Input validation
-summary: Validate at the boundary with zod or joi
-stub: true
-minutes: 6
-xp: 20
+summary: "Everything that reaches your server — body, query, params, headers, uploaded files — is untrusted. Validate it once, at the boundary, with a schema library like zod: check types, sizes and formats, strip unknown fields, coerce query strings, and turn failures into a clear 400. Then your handlers work with data that's guaranteed to be the right shape."
+minutes: 14
+xp: 50
+takeaways:
+  - "Never trust the client: front-end checks are for convenience. Anyone can send any request with curl, so the server validates every input."
+  - "Define a schema per route (z.object({ … }).strict()), parse req.body/req.query/req.params in a validate middleware, and replace them with the parsed result. Unknown fields are rejected or stripped."
+  - "Validate shape at the edge (types, lengths, enums, ranges); check business rules (stock, ownership, unique email) in services and the database. Also limit body size, array lengths and string lengths."
+quiz:
+  - q: "Your form limits qty to 1–20 with an <input max='20'>. Is server validation still needed?"
+    options: ["No", "Yes — a request can be sent without the form, with qty: 100000 or qty: 'lots'", "Only on mobile", "Only for admins"]
+    answer: 1
+  - q: "Why use z.coerce.number() for ?limit=20?"
+    options: ["Query strings are always strings; coerce converts '20' to 20 before checking min/max", "It's faster", "zod can't read numbers", "To allow negative numbers"]
+    answer: 0
+  - q: "A PATCH /users/me body contains { \"role\": \"admin\" }. What should a .strict() schema without a role field do?"
+    options: ["Save it", "Reject the request (or strip the field) so users can't set fields you didn't allow — mass assignment", "Ignore the whole body silently", "Log the user out"]
+    answer: 1
 cards:
-  - q: Where must validation happen?
-    a: 'On the server, even if the client validates too.'
+  - q: "What is mass assignment?"
+    a: "Passing a request body straight into a create/update, letting users set fields they shouldn't (role, balance, ownerId). Prevented by whitelisting fields with a schema."
+  - q: "Validation vs sanitization?"
+    a: "Validation rejects bad input; sanitization transforms it (trim, lowercase, strip HTML). Do both where it makes sense — and escape on output."
 ---
-<Draft />
 
-## What you'll learn
+Most security bugs and many crashes come from one assumption: "the request will look like what my front end sends".
 
-- Validate at the boundary with zod or joi
-- never trust the client
+<Analogy title="airport security">
+
+You don't let passengers board because their ticket *looks* fine from across the hall. Every bag goes through the scanner at one checkpoint, sizes are measured, forbidden items are taken out. After that point, everyone inside the terminal is known to be checked — the gates don't have to repeat it.
+
+</Analogy>
+
+## What to validate
+
+| Input | Typical checks |
+|---|---|
+| `req.body` | types, required fields, string lengths, number ranges, enums, array sizes |
+| `req.query` | coerce to numbers/booleans, defaults, max `limit` |
+| `req.params` | id format (uuid, ObjectId, slug) |
+| headers | content type, auth token format |
+| files | size, MIME type, count (multer limits) |
+
+## Schemas with zod
+
+```js
+import { z } from 'zod';
+
+export const placeOrder = {
+  body: z.object({
+    items: z.array(z.object({
+      drinkId: z.string().regex(/^[a-z0-9-]{2,40}$/),
+      qty: z.number().int().min(1).max(20),
+    })).min(1).max(30),
+    note: z.string().trim().max(200).optional(),
+  }).strict(),
+};
+
+export const listOrders = {
+  query: z.object({
+    status: z.enum(['new', 'brewing', 'ready', 'done']).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+    cursor: z.string().max(200).optional(),
+  }),
+};
+
+export const orderId = {
+  params: z.object({ id: z.string().uuid() }),
+};
+```
+
+## One validate middleware
+
+```js
+// middleware/validate.js
+export const validate = (schemas) => (req, res, next) => {
+  const issues = [];
+  for (const part of ['params', 'query', 'body']) {
+    if (!schemas[part]) continue;
+    const result = schemas[part].safeParse(req[part]);
+    if (result.success) {
+      // Express 5: req.query is a getter, so store parsed values on req.valid
+      req.valid = { ...req.valid, [part]: result.data };
+    } else {
+      issues.push(...result.error.issues.map((i) => ({ path: [part, ...i.path].join('.'), message: i.message })));
+    }
+  }
+  if (issues.length) {
+    return res.status(400).json({ error: { code: 'validation_failed', message: 'Invalid input', details: issues } });
+  }
+  next();
+};
+```
+
+```js
+router.post('/v1/orders', requireAuth, validate(placeOrder), async (req, res) => {
+  const order = await orders.place(req.userId, req.valid.body);
+  res.status(201).location(`/v1/orders/${order.id}`).json(order);
+});
+
+router.get('/v1/orders', requireAuth, validate(listOrders), async (req, res) => {
+  res.json(await orders.list(req.userId, req.valid.query));
+});
+```
+
+Handlers only read `req.valid`, so unvalidated data can't sneak in.
+
+## Types for free
+
+```ts
+type PlaceOrderInput = z.infer<typeof placeOrder.body>;
+// { items: { drinkId: string; qty: number }[]; note?: string }
+```
+
+Share schemas with the front end (a `shared/` package or the same Next.js repo) and the form uses the exact same rules.
+
+## Edge vs business rules
+
+- **Edge (schema)**: is `qty` an integer between 1 and 20? Is `email` an email?
+- **Service / database**: is the drink active? Is there stock? Does this order belong to the user? Is the email already taken (unique index)?
+
+Both layers return 4xx with useful messages; only unexpected errors become 500.
+
+## Limits that prevent abuse
+
+```js
+app.use(express.json({ limit: '100kb' }));       // huge bodies rejected with 413
+```
+
+- Cap string lengths and array sizes in every schema.
+- Bound pagination (`max(100)`).
+- Validate regexes you accept from users — or don't accept regexes at all.
+
+<Warning>Validation doesn't replace escaping. Store the user's text as typed (after validating length), and escape it when you output it: parameterised SQL, `<%= %>` in EJS, React's `{text}`. Never build HTML, SQL or shell commands by string concatenation with user input.</Warning>

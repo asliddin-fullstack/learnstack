@@ -1,17 +1,108 @@
 ---
 title: REST design
-summary: >-
-  Nouns in URLs, HTTP verbs, status codes 200/201/204/400/401/403/404/500,
-  pagination
-stub: true
-minutes: 6
-xp: 20
+summary: "A well-designed REST API is predictable: nouns in URLs, HTTP methods for actions, honest status codes, consistent JSON for data and errors, and pagination for lists. Learn the conventions that let someone use your API without reading your code — and the small decisions (ids, versioning, filtering) that are painful to change later."
+minutes: 14
+xp: 50
+takeaways:
+  - "Resources are nouns, methods are verbs: GET /orders, POST /orders, GET /orders/42, PATCH /orders/42, DELETE /orders/42. Nest only one level: /orders/42/items."
+  - "Status codes carry meaning: 200 OK, 201 Created (+ Location), 204 No Content, 400 bad input, 401 not logged in, 403 not allowed, 404 not found, 409 conflict, 422 validation, 429 rate limited, 500 our bug."
+  - "Be consistent: one error shape ({ error: { code, message, details } }), camelCase JSON, ISO dates, cursor pagination with a limit, and a version in the path (/v1) or header from day one."
+quiz:
+  - q: "Which URL best fits REST conventions for cancelling order 42?"
+    options: ["POST /cancelOrder?id=42", "PATCH /orders/42 with { \"status\": \"cancelled\" } (or POST /orders/42/cancel for a real action)", "GET /orders/42/cancel", "DELETE /cancel/42"]
+    answer: 1
+  - q: "A POST successfully creates a drink. Which response is best?"
+    options: ["200 with an empty body", "201 Created with the new drink in the body and a Location: /drinks/latte header", "204 No Content", "302 redirect"]
+    answer: 1
+  - q: "Why is GET /orders?limit=20&cursor=… better than returning all orders?"
+    options: ["It isn't", "Lists grow without limit; pagination keeps responses fast and memory use bounded", "GET can't return arrays", "Cursors are required by HTTP"]
+    answer: 1
 cards:
-  - q: 401 vs 403?
-    a: '401: not logged in. 403: logged in but not allowed.'
+  - q: "Which HTTP methods are idempotent?"
+    a: "GET, PUT, DELETE (and HEAD, OPTIONS): repeating the same request leaves the same state. POST isn't; PATCH may not be."
+  - q: "PUT vs PATCH?"
+    a: "PUT replaces the whole resource with the body; PATCH changes only the fields sent."
 ---
-<Draft />
 
-## What you'll learn
+You built an API in the Express course. This lesson is about making APIs other people enjoy using — and that you won't regret in a year.
 
-- Nouns in URLs, HTTP verbs, status codes 200/201/204/400/401/403/404/500, pagination
+<Analogy title="a well-run library">
+
+Every library works the same way: books are on shelves by number (URLs), and you can borrow, return or reserve (methods). The desk answers clearly — "here it is", "it's out", "you need a card" (status codes). You don't need a guide for each library because they all follow the same rules. A REST API is that kind of building.
+
+</Analogy>
+
+## Resources and methods
+
+| Method | URL | Does | Success |
+|---|---|---|---|
+| GET | `/v1/drinks` | list | 200 |
+| GET | `/v1/drinks/latte` | one item | 200 |
+| POST | `/v1/drinks` | create | 201 + `Location` |
+| PATCH | `/v1/drinks/latte` | change some fields | 200 (or 204) |
+| PUT | `/v1/drinks/latte` | replace entirely | 200 |
+| DELETE | `/v1/drinks/latte` | remove | 204 |
+
+- Plural nouns: `/orders`, not `/order` or `/getOrders`.
+- Nest one level for ownership: `/orders/42/items`. Deeper (`/customers/1/orders/42/items/3`) gets awkward — use `/items/3`.
+- Actions that aren't plain field changes can be sub-resources: `POST /orders/42/refunds`, `POST /orders/42/cancel`.
+
+## Status codes
+
+| Code | When |
+|---|---|
+| 200 OK | read or update succeeded |
+| 201 Created | something new exists — return it |
+| 204 No Content | success, nothing to return |
+| 400 Bad Request | malformed JSON, wrong types |
+| 401 Unauthorized | no or invalid credentials |
+| 403 Forbidden | logged in, not allowed |
+| 404 Not Found | no such resource (or hidden from you) |
+| 409 Conflict | duplicate, or state doesn't allow it |
+| 422 Unprocessable | valid JSON, fails business rules |
+| 429 Too Many Requests | rate limited — send `Retry-After` |
+| 500 / 503 | our failure / temporarily down |
+
+Never return 200 with `{ "success": false }` — clients, proxies and monitoring all rely on the code.
+
+## One error shape
+
+```json
+{
+  "error": {
+    "code": "validation_failed",
+    "message": "Some fields are invalid",
+    "details": [{ "path": "price", "message": "Must be greater than 0" }]
+  }
+}
+```
+
+A stable machine-readable `code` lets front ends translate messages and react ("email_taken" → show a link to log in).
+
+## Lists: filter, sort, paginate
+
+```
+GET /v1/orders?status=new&sort=-createdAt&limit=20
+GET /v1/orders?status=new&sort=-createdAt&limit=20&cursor=eyJpZCI6...
+```
+
+```json
+{
+  "items": [{ "id": "ord_9f2", "status": "new", "createdAt": "2026-12-07T09:14:00Z" }],
+  "nextCursor": "eyJpZCI6Im9yZF85ZjIifQ"
+}
+```
+
+- Cap `limit` (e.g. max 100) on the server.
+- Cursor pagination stays correct when new rows arrive; page numbers skip or repeat items.
+- `sort=-createdAt` (minus = descending) and simple filters cover most needs.
+
+## Conventions worth fixing early
+
+- **JSON**: camelCase keys, ISO 8601 UTC dates, money as integer cents or a decimal string, never floats.
+- **IDs**: opaque strings (`ord_9f2…`, UUIDs) — sequential numbers leak how many orders you have and invite guessing.
+- **Versioning**: `/v1/…` in the path; add fields freely, but removing or renaming one means `/v2`.
+- **Idempotency**: accept an `Idempotency-Key` header on POSTs that charge money, so a retried request doesn't charge twice.
+- **Caching**: `ETag` / `Cache-Control` on GETs that rarely change.
+
+<Note>REST isn't the only style. GraphQL (next lesson) lets clients ask for exactly the fields they need, and RPC styles like tRPC or gRPC call functions directly. The design habits — clear names, honest errors, pagination — apply to all of them.</Note>

@@ -1,18 +1,170 @@
 ---
-title: "GraphQL"
-summary: "schema and types"
-stub: true
-minutes: 8
-xp: 20
+title: GraphQL
+summary: "GraphQL exposes one endpoint and a typed schema; clients send queries asking for exactly the fields they need, and mutations to change data. Resolvers fetch each field. Learn schema types, queries, mutations, resolvers with Apollo Server, the N+1 problem and DataLoader — and when GraphQL beats REST, and when it doesn't."
+minutes: 16
+xp: 50
+takeaways:
+  - "The schema (SDL) defines types (type Order { id: ID!, items: [Item!]! }), Query for reads and Mutation for writes. ! means non-null. The schema is the contract and the documentation."
+  - "Clients pick fields: query { order(id: \"42\") { status customer { name } } } — no over- or under-fetching. Resolvers are functions per field that return the data."
+  - "Nested resolvers can cause N+1 queries (one per order to load its customer). DataLoader batches them into one query per request. Add depth/complexity limits so one query can't overload the server."
+quiz:
+  - q: "How many HTTP endpoints does a typical GraphQL API expose?"
+    options: ["One per type", "Usually one (POST /graphql)", "One per field", "Four, like CRUD"]
+    answer: 1
+  - q: "A query loads 50 orders, and each order's customer resolver runs its own database query. What's this called?"
+    options: ["Over-fetching", "The N+1 problem — fix with DataLoader batching", "A mutation", "Schema stitching"]
+    answer: 1
+  - q: "When is plain REST usually the simpler choice?"
+    options: ["Never", "For simple CRUD, public APIs that benefit from HTTP caching, and file uploads", "For mobile apps with many screens", "When clients need different shapes of data"]
+    answer: 1
 cards:
-  - q: "Main advantage of GraphQL for clients?"
-    a: "They ask for exactly the fields they need in one request."
+  - q: "Query vs mutation?"
+    a: "Queries read data and can run fields in parallel; mutations change data and run top-level fields in order."
+  - q: "What does a resolver receive?"
+    a: "(parent, args, context, info): the parent object, field arguments, per-request context (user, loaders, db) and query metadata."
 ---
-<Draft />
 
-## What you'll learn
+REST gives every resource its own URL and a fixed response shape. GraphQL gives clients one door and a menu to order from.
 
-- schema and types
-- queries, mutations and resolvers
-- N+1 problem and DataLoader
-- GraphQL vs REST
+<Analogy title="à la carte vs set menu">
+
+A REST endpoint is a set menu: `GET /orders/42` brings the starter, main and dessert whether you wanted them or not, and if you also want the customer you order a second set menu. GraphQL is à la carte: "order 42 — just the status, and the customer's name". One trip, exactly what you asked for. The kitchen (resolvers) prepares each dish you named.
+
+</Analogy>
+
+## Schema
+
+```graphql
+type Drink {
+  id: ID!
+  name: String!
+  price: Float!
+}
+
+type Customer {
+  id: ID!
+  name: String!
+  orders(limit: Int = 10): [Order!]!
+}
+
+type Item {
+  drink: Drink!
+  qty: Int!
+}
+
+enum OrderStatus { NEW BREWING READY DONE }
+
+type Order {
+  id: ID!
+  status: OrderStatus!
+  customer: Customer!
+  items: [Item!]!
+  total: Float!
+}
+
+type Query {
+  drinks: [Drink!]!
+  order(id: ID!): Order
+}
+
+input ItemInput { drinkId: ID!, qty: Int! }
+
+type Mutation {
+  placeOrder(items: [ItemInput!]!): Order!
+  updateOrderStatus(id: ID!, status: OrderStatus!): Order!
+}
+```
+
+## Queries and mutations
+
+```graphql
+query OrderScreen($id: ID!) {
+  order(id: $id) {
+    status
+    total
+    customer { name }
+    items { qty drink { name } }
+  }
+}
+
+mutation {
+  placeOrder(items: [{ drinkId: "latte", qty: 2 }]) { id status total }
+}
+```
+
+Everything is sent as `POST /graphql` with `{ "query": "...", "variables": { "id": "42" } }`.
+
+## Resolvers with Apollo Server
+
+```bash
+npm install @apollo/server graphql dataloader
+```
+
+```js
+import { ApolloServer } from '@apollo/server';
+import { startStandaloneServer } from '@apollo/server/standalone';
+import DataLoader from 'dataloader';
+
+const resolvers = {
+  Query: {
+    drinks: (_, __, { db }) => db.drinks.findAll(),
+    order: (_, { id }, { db, user }) => db.orders.findForUser(id, user.id),
+  },
+  Mutation: {
+    placeOrder: (_, { items }, { db, user }) => {
+      if (!user) throw new Error('Not logged in');
+      return db.orders.create(user.id, items);
+    },
+  },
+  Order: {
+    customer: (order, _, { loaders }) => loaders.customer.load(order.customerId),
+    total: (order) => order.items.reduce((s, i) => s + i.qty * i.price, 0),
+  },
+  Item: {
+    drink: (item, _, { loaders }) => loaders.drink.load(item.drinkId),
+  },
+};
+
+const server = new ApolloServer({ typeDefs, resolvers });
+await startStandaloneServer(server, {
+  context: async ({ req }) => ({
+    db,
+    user: await userFromRequest(req),
+    loaders: {
+      customer: new DataLoader((ids) => db.customers.findByIds(ids)),   // one query for all ids
+      drink: new DataLoader((ids) => db.drinks.findByIds(ids)),
+    },
+  }),
+});
+```
+
+## The N+1 problem
+
+Without DataLoader, `orders { customer { name } }` for 50 orders runs 1 query for the orders + 50 for customers. DataLoader collects every `.load(id)` made during one tick and calls your batch function once with all ids. Create loaders **per request** (in `context`) so caches never leak between users.
+
+The batch function must return results in the same order as the ids:
+
+```js
+async function findByIds(ids) {
+  const rows = await Customer.find({ _id: { $in: ids } }).lean();
+  const byId = new Map(rows.map((r) => [String(r._id), r]));
+  return ids.map((id) => byId.get(String(id)) ?? null);
+}
+```
+
+## Protecting a GraphQL server
+
+- Authorization lives in resolvers (or a shared service layer) — the same ownership checks as REST.
+- Limit query depth and complexity (`graphql-depth-limit`, Apollo's plugins) so `customer { orders { customer { orders … } } }` can't explode.
+- Disable introspection in production if the API is private, and log slow operations.
+
+## GraphQL or REST?
+
+| Pick GraphQL when | Pick REST when |
+|---|---|
+| many screens need different shapes of the same data | resources are simple CRUD |
+| mobile clients want fewer round trips | you want HTTP caching and CDNs for free |
+| several teams share one typed contract | it's a public API for many unknown clients |
+| you'd otherwise build many "BFF" endpoints | you upload and stream files |
+
+<Note>On the client, Apollo Client, urql or TanStack Query with `graphql-request` handle caching. With codegen (`graphql-codegen`) your TypeScript types come straight from the schema.</Note>

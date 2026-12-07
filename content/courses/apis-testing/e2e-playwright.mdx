@@ -1,17 +1,146 @@
 ---
 title: "End-to-end tests with Playwright"
-summary: "testing the app through a real browser"
-stub: true
-minutes: 8
-xp: 20
+summary: "End-to-end tests drive your real app in a real browser, the way a user would: open the page, fill the form, click, and check what appears. Playwright gives you user-facing locators, assertions that wait automatically, codegen to record tests, traces to debug failures, and an easy way to run everything in CI."
+minutes: 16
+xp: 50
+takeaways:
+  - "page.getByRole('button', { name: 'Place order' }).click() — locate elements the way users and screen readers see them (role, label, text), not by CSS classes that change."
+  - "await expect(locator).toBeVisible() / toHaveText() retry until the condition is met or the timeout passes — no manual sleeps. Every action also auto-waits for the element to be ready."
+  - "Keep e2e tests few and focused on critical journeys (sign up, checkout). Seed data through the API, reuse login state with storageState, and upload traces from CI to debug failures."
+quiz:
+  - q: "Which locator is most robust?"
+    options: ["page.locator('.btn-primary-2')", "page.getByRole('button', { name: 'Log in' })", "page.locator('div > div:nth-child(3) button')", "page.locator('#__next button')"]
+    answer: 1
+  - q: "A test fails randomly because the list loads a bit late. What's the Playwright fix?"
+    options: ["Add page.waitForTimeout(3000)", "Use a web-first assertion like await expect(page.getByRole('listitem')).toHaveCount(3), which retries", "Run the test twice", "Remove the test"]
+    answer: 1
+  - q: "How should tests that need a logged-in user usually log in?"
+    options: ["Through the UI in every single test", "Once in a setup project, saving storageState, which other tests reuse", "By editing the database by hand", "They can't"]
+    answer: 1
 cards:
-  - q: "What does an e2e test check that a unit test can't?"
-    a: "That the whole app works together, as a user would use it."
+  - q: "What does npx playwright codegen do?"
+    a: "Opens a browser and records your clicks and typing as test code with suggested locators."
+  - q: "What is a Playwright trace?"
+    a: "A recording of a test run — DOM snapshots, network, console, actions — that you open with npx playwright show-trace to see exactly why it failed."
 ---
-<Draft />
 
-## What you'll learn
+Unit and integration tests prove the parts work. One test of the real thing — browser, front end, API, database — proves they work together.
 
-- testing the app through a real browser
-- locators, assertions, auto-waiting
-- running e2e tests in CI
+<Analogy title="a mystery shopper">
+
+A mystery shopper doesn't inspect the kitchen equipment. They walk in the front door, order a latte, pay, and check that the right drink arrives at the right table. If anything along the way breaks — the door, the till, the barista's screen — they notice. That's an end-to-end test.
+
+</Analogy>
+
+## Setup
+
+```bash
+npm init playwright@latest
+# creates playwright.config.ts, tests/, and installs browsers
+```
+
+```ts
+// playwright.config.ts
+import { defineConfig, devices } from '@playwright/test';
+
+export default defineConfig({
+  testDir: './e2e',
+  use: {
+    baseURL: 'http://localhost:3000',
+    trace: 'on-first-retry',
+  },
+  retries: process.env.CI ? 2 : 0,
+  projects: [
+    { name: 'setup', testMatch: /auth\.setup\.ts/ },
+    { name: 'chromium', use: { ...devices['Desktop Chrome'], storageState: 'e2e/.auth/user.json' }, dependencies: ['setup'] },
+    { name: 'mobile', use: { ...devices['Pixel 7'], storageState: 'e2e/.auth/user.json' }, dependencies: ['setup'] },
+  ],
+  webServer: {
+    command: 'npm run start:test',          // app + test database
+    url: 'http://localhost:3000',
+    reuseExistingServer: !process.env.CI,
+  },
+});
+```
+
+## A first test
+
+```ts
+// e2e/order.spec.ts
+import { test, expect } from '@playwright/test';
+
+test('a customer can order a latte', async ({ page }) => {
+  await page.goto('/menu');
+
+  await page.getByRole('button', { name: 'Add Latte' }).click();
+  await page.getByLabel('Quantity').fill('2');
+  await page.getByRole('link', { name: /cart/i }).click();
+
+  await expect(page.getByText('Total: $6.80')).toBeVisible();
+  await page.getByRole('button', { name: 'Place order' }).click();
+
+  await expect(page).toHaveURL(/\/orders\/[\w-]+$/);
+  await expect(page.getByRole('status')).toHaveText('New');
+});
+```
+
+## Locators
+
+| Prefer | Example |
+|---|---|
+| `getByRole` | `getByRole('button', { name: 'Save' })`, `getByRole('heading', { level: 1 })` |
+| `getByLabel` | form inputs by their `<label>` |
+| `getByPlaceholder`, `getByText` | when there's no label or role |
+| `getByTestId` | last resort: `data-testid="order-total"` |
+
+Role-based locators double as an accessibility check — if Playwright can't find "the Save button", a screen reader user can't either.
+
+## Auto-waiting and assertions
+
+- Actions (`click`, `fill`) wait until the element is attached, visible, enabled and stable.
+- `expect(locator).toBeVisible()`, `toHaveText()`, `toHaveCount()`, `toHaveURL()` retry until true (default 5 s).
+- Never use `waitForTimeout` to "fix" flakiness — wait for the thing you need.
+
+## Logging in once
+
+```ts
+// e2e/auth.setup.ts
+import { test as setup, expect } from '@playwright/test';
+
+setup('log in', async ({ page }) => {
+  await page.goto('/login');
+  await page.getByLabel('Email').fill('e2e@example.com');
+  await page.getByLabel('Password').fill(process.env.E2E_PASSWORD!);
+  await page.getByRole('button', { name: 'Log in' }).click();
+  await expect(page.getByText('Hello')).toBeVisible();
+  await page.context().storageState({ path: 'e2e/.auth/user.json' });   // cookies + localStorage
+});
+```
+
+Add `e2e/.auth/` to `.gitignore`. Seed users and data through your API or a seed script, not through the UI.
+
+## Tools
+
+```bash
+npx playwright test                 # run everything headless
+npx playwright test --ui            # watch mode with a timeline
+npx playwright test --debug         # step through with the inspector
+npx playwright codegen localhost:3000
+npx playwright show-report
+```
+
+## In CI
+
+```yaml
+- run: npm ci
+- run: npx playwright install --with-deps chromium
+- run: npx playwright test
+  env: { E2E_PASSWORD: ${{ secrets.E2E_PASSWORD }} }
+- uses: actions/upload-artifact@v4
+  if: failure()
+  with: { name: playwright-report, path: playwright-report/ }
+```
+
+When a CI run fails, download the report and open the trace: you see the page at every step.
+
+<Note>Keep e2e tests to the journeys that make money or lose users: sign up, log in, checkout, the main create flow. Everything else is cheaper and more reliable to cover with unit and integration tests.</Note>

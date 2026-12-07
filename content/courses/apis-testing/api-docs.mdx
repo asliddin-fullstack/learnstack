@@ -1,15 +1,168 @@
 ---
 title: API docs
-summary: OpenAPI/Swagger with examples for every endpoint
-stub: true
-minutes: 6
-xp: 20
+summary: "An API without docs is a puzzle. Describe every endpoint in an OpenAPI document — paths, parameters, request bodies, responses, auth and examples — then serve interactive docs with Swagger UI or Scalar, generate client types from it, and keep it honest by generating it from your zod schemas and checking it in CI."
+minutes: 14
+xp: 50
+takeaways:
+  - "OpenAPI (formerly Swagger) is a YAML/JSON description of your HTTP API: paths, methods, parameters, schemas, security and examples. Tools turn it into docs, mocks, clients and tests."
+  - "Every endpoint needs: a summary, request schema, each response code with a schema, auth requirements and at least one realistic example. Errors deserve examples too."
+  - "Avoid drift: generate the spec from code (zod-to-openapi, NestJS decorators, FastAPI) or validate requests against the spec, and lint it in CI. Generate typed clients with openapi-typescript."
+quiz:
+  - q: "What's the relationship between Swagger and OpenAPI?"
+    options: ["They compete", "OpenAPI is the specification (formerly called Swagger); Swagger UI and Swagger Editor are tools for it", "Swagger is for GraphQL", "OpenAPI is a programming language"]
+    answer: 1
+  - q: "The docs say POST /orders returns 200, but the code returns 201. How do you stop this happening again?"
+    options: ["Write docs more carefully", "Generate the spec from the same schemas the code uses, and test responses against it in CI", "Remove the docs", "Return 200"]
+    answer: 1
+  - q: "Why include examples for every endpoint?"
+    options: ["They're required by HTTP", "Developers copy examples first — they show real values, formats and edge cases faster than a schema", "To make the file bigger", "Swagger UI won't load without them"]
+    answer: 1
 cards:
-  - q: Why OpenAPI?
-    a: 'One spec drives docs, clients and tests.'
+  - q: "Where are reusable schemas defined in OpenAPI?"
+    a: "Under components/schemas, referenced with $ref: '#/components/schemas/Order'."
+  - q: "What does openapi-typescript do?"
+    a: "Generates TypeScript types from an OpenAPI file, so a front end's fetch calls are typed against the real API."
 ---
-<Draft />
 
-## What you'll learn
+The best API is the one people can use correctly on their first try. That needs documentation that's complete, interactive and true.
 
-- OpenAPI/Swagger with examples for every endpoint
+<Analogy title="a restaurant menu">
+
+The kitchen can cook brilliantly, but if the menu is missing, out of date or says "soup" with no details, customers order the wrong thing or leave. OpenAPI is a menu written in a standard format: every dish (endpoint), its ingredients (parameters), what arrives on the plate (responses), allergens (auth) and a photo (examples). Printers (tools) can then make the wall menu, the app menu and the waiter's notepad from the same source.
+
+</Analogy>
+
+## An OpenAPI document
+
+```yaml
+openapi: 3.1.0
+info:
+  title: Cafe API
+  version: 1.0.0
+servers:
+  - url: https://api.cafe.example/v1
+  - url: http://localhost:3000/v1
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: access }
+  schemas:
+    Item:
+      type: object
+      required: [drinkId, qty]
+      properties:
+        drinkId: { type: string, example: latte }
+        qty: { type: integer, minimum: 1, maximum: 20, example: 2 }
+    Order:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [new, brewing, ready, done] }
+        items: { type: array, items: { $ref: '#/components/schemas/Item' } }
+        total: { type: number, example: 6.8 }
+        createdAt: { type: string, format: date-time }
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string, example: validation_failed }
+            message: { type: string }
+            details: { type: array, items: { type: object } }
+paths:
+  /orders:
+    post:
+      summary: Place an order
+      tags: [Orders]
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Item' } }
+            example: { items: [{ drinkId: latte, qty: 2 }] }
+      responses:
+        '201':
+          description: Created
+          headers:
+            Location: { schema: { type: string }, example: /v1/orders/3f1c… }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '400':
+          description: Invalid input
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { code: validation_failed, message: Invalid input, details: [{ path: body.items, message: Array must contain at least 1 element(s) }] } }
+        '401': { description: Not logged in }
+```
+
+## Serving interactive docs
+
+```bash
+npm install swagger-ui-express yaml
+```
+
+```js
+import swaggerUi from 'swagger-ui-express';
+import { parse } from 'yaml';
+import { readFileSync } from 'node:fs';
+
+const spec = parse(readFileSync('openapi.yaml', 'utf8'));
+app.get('/openapi.json', (req, res) => res.json(spec));
+app.use('/docs', swaggerUi.serve, swaggerUi.setup(spec));
+```
+
+Open `/docs` and use **Try it out** to send real requests. Scalar and Redoc are popular, nicer-looking alternatives that read the same file.
+
+## One source of truth
+
+Hand-written YAML drifts from the code. Generate it from the schemas you already validate with:
+
+```js
+import { z } from 'zod';
+import { extendZodWithOpenApi, OpenAPIRegistry, OpenApiGeneratorV31 } from '@asteasolutions/zod-to-openapi';
+
+extendZodWithOpenApi(z);
+const registry = new OpenAPIRegistry();
+
+const Item = registry.register('Item', z.object({
+  drinkId: z.string().openapi({ example: 'latte' }),
+  qty: z.number().int().min(1).max(20).openapi({ example: 2 }),
+}));
+
+registry.registerPath({
+  method: 'post',
+  path: '/orders',
+  summary: 'Place an order',
+  request: { body: { content: { 'application/json': { schema: z.object({ items: z.array(Item).min(1) }) } } } },
+  responses: { 201: { description: 'Created' }, 400: { description: 'Invalid input' } },
+});
+
+export const spec = new OpenApiGeneratorV31(registry.definitions).generateDocument({
+  openapi: '3.1.0',
+  info: { title: 'Cafe API', version: '1.0.0' },
+});
+```
+
+NestJS (`@nestjs/swagger`) and FastAPI generate OpenAPI from your code automatically — you'll see both later in the route.
+
+## Using the spec
+
+- **Typed clients**: `npx openapi-typescript openapi.yaml -o src/api-types.ts`, then `openapi-fetch` for fully typed calls.
+- **Mock servers**: Prism (`prism mock openapi.yaml`) lets the front end start before the backend is done.
+- **Linting**: Spectral or Redocly CLI in CI catches missing descriptions, examples and inconsistent naming.
+- **Contract tests**: validate real responses against the spec in your Supertest suite.
+
+## What good docs add beyond the spec
+
+- A **getting started** page: base URL, how to authenticate, a first curl request.
+- **Errors**: the error shape and the list of `code` values.
+- **Pagination, rate limits, versioning** and a **changelog**.
+
+<Note>Treat the spec like code: review changes in pull requests, version it with the API, and announce breaking changes before they ship.</Note>
