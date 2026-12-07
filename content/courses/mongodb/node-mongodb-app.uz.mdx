@@ -1,0 +1,139 @@
+---
+title: "Node + MongoDB ilovasi"
+summary: "Nodeʼdan rasmiy mongodb drayveridan foydalaning: bitta MongoClient yarating, ishga tushishda bir marta ulaning va kolleksiyalarni Express marshrutlariga uzating. idʼlarni ObjectId bilan oʻgiring, kiritilgan maʼlumotni soʻrovga yetib bormasdan tekshiring va takroriy kalit xatolarini 409 ga moslang. Keyin vazifalar APIʼsidagi xotiradagi saqlovchini MongoDBʼga almashtiring."
+takeaways:
+  - "const client = new MongoClient(process.env.MONGODB_URI); await client.connect(); const db = client.db('cafe') — har bir ilovaga bitta mijoz; u ulanishlar poolini oʻzi boshqaradi."
+  - "Marshrutdagi idʼlar satr boʻlib keladi: ObjectId.isValid(id) ni tekshiring va filtrlarda new ObjectId(id) ishlating, aks holda hech narsa topilmaydi (yoki chaqiruv xato beradi)."
+  - "req.body ni hech qachon toʻgʻridan-toʻgʻri filtrga bermang: foydalanuvchidan kelgan { email: { $ne: null } } — operator inyeksiyasi. zod bilan tekshiring va filtrni oʻzingiz tuzing."
+quiz:
+  - q: "MongoClient qayerda yaratilishi kerak?"
+    options: ["Har bir marshrut ishlovchisi ichida", "Ishga tushishda bir marta, butun ilova uchun umumiy", "Brauzerda", "Cron vazifada"]
+  - q: "db.collection('todos').findOne({ _id: req.params.id }) hech qachon hech narsa topmaydi. Nega?"
+    options: ["MongoDB katta-kichik harfni farqlaydi", "_id — ObjectId, req.params.id esa satr; new ObjectId(id) bilan oʻgiring", "findOne ga proyeksiya kerak", "Express idʼlarni kesib tashlaydi"]
+  - q: "Kirish marshruti users.findOne({ email: req.body.email, password: req.body.password }) qiladi. Xavf nimada?"
+    options: ["Hech narsada", "{ \"password\": { \"$ne\": null } } kabi tana operatorga aylanadi va tekshiruvni chetlab oʻtishi mumkin (NoSQL inyeksiyasi)", "Bu sekin", "Parollar juda uzun"]
+cards:
+  - q: "MongoDBʼda qaysi xato kodi takroriy kalitni bildiradi?"
+    a: "11000 — noyob indeks buzildi. Uni HTTP 409 Conflict ga moslang."
+  - q: "MONGODB_URI qayerda saqlanishi kerak?"
+    a: "Muhit oʻzgaruvchilarida (lokal .env, productionʼda platforma sozlamalari) — hech qachon repozitoriyada emas."
+---
+
+Express kursidagi vazifalar APIʼsiga haqiqiy baza berish vaqti keldi — bu safar hujjatli bazani.
+
+<Analogy title="bosh ofisga bitta telefon liniyasi">
+
+Bazaga ulanish ochish — bosh ofisga telefon liniyasi tortishga oʻxshaydi. Har bir xaridor savoli uchun yangi liniya tortmaysiz — doʻkon ochilganda bitta kommutator (MongoClient) oʻrnatasiz va har bir soʻrov undan foydalanadi.
+
+</Analogy>
+
+## Sozlash
+
+```bash
+npm install mongodb zod
+```
+
+```js
+// src/db/mongo.js
+import { MongoClient } from 'mongodb';
+
+export const client = new MongoClient(process.env.MONGODB_URI ?? 'mongodb://localhost:27017');
+export const db = client.db('cafe');
+export const todos = db.collection('todos');
+
+export async function connectMongo() {
+  await client.connect();
+  await todos.createIndex({ createdAt: -1, _id: -1 });
+}
+```
+
+```js
+// src/server.js
+import { app } from './app.js';
+import { connectMongo, client } from './db/mongo.js';
+
+await connectMongo();
+const server = app.listen(process.env.PORT ?? 3000, () => console.log('API ready'));
+
+process.on('SIGTERM', async () => {
+  server.close();
+  await client.close();
+});
+```
+
+## MongoDB saqlovchisi
+
+```js
+// src/store/mongo.js
+import { ObjectId } from 'mongodb';
+import { todos } from '../db/mongo.js';
+
+const toApi = ({ _id, ...rest }) => ({ id: _id.toString(), ...rest });
+
+export const mongoStore = {
+  async list({ done, limit, cursor }) {
+    const filter = {};
+    if (done !== undefined) filter.done = done;
+    if (cursor && ObjectId.isValid(cursor)) filter._id = { $lt: new ObjectId(cursor) };
+    const docs = await todos.find(filter).sort({ _id: -1 }).limit(limit + 1).toArray();
+    const items = docs.slice(0, limit).map(toApi);
+    return { items, nextCursor: docs.length > limit ? items.at(-1).id : null };
+  },
+
+  async get(id) {
+    if (!ObjectId.isValid(id)) return null;
+    const doc = await todos.findOne({ _id: new ObjectId(id) });
+    return doc && toApi(doc);
+  },
+
+  async insert({ title }) {
+    const doc = { title, done: false, createdAt: new Date() };
+    const { insertedId } = await todos.insertOne(doc);
+    return toApi({ _id: insertedId, ...doc });
+  },
+
+  async update(id, changes) {
+    if (!ObjectId.isValid(id)) return null;
+    const doc = await todos.findOneAndUpdate(
+      { _id: new ObjectId(id) },
+      { $set: changes },
+      { returnDocument: 'after' },
+    );
+    return doc && toApi(doc);
+  },
+};
+```
+
+ObjectIdʼlar vaqt oʻtishi bilan oʻsadi, shuning uchun `_id` boʻyicha saralash bir vaqtda “avval yangilari” degani ham boʻladi va oddiy kursor beradi.
+
+## Soʻrovdan oldin tekshiring
+
+```js
+import { z } from 'zod';
+
+const updateTodo = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  done: z.boolean().optional(),
+}).strict();
+
+router.patch('/:id', async (req, res) => {
+  const changes = updateTodo.parse(req.body);     // rejects { "done": { "$ne": … } }
+  const todo = await mongoStore.update(req.params.id, changes);
+  if (!todo) throw new HttpError(404, 'Todo not found');
+  res.json(todo);
+});
+```
+
+MongoDB filtrlari obyekt boʻlgani uchun `{ "email": { "$gt": "" } }` kabi soʻrov tanasi soʻrovga operatorlarni olib kirishi mumkin. Turlarni tekshirish (satr satr boʻlishi kerak) bu teshikni yopadi. `express-mongo-sanitize` kabi kutubxonalar `$` bilan boshlanadigan kalitlarni olib tashlab, ikkinchi qatlam qoʻshadi.
+
+## Xatolar
+
+```js
+export function errorHandler(err, req, res, next) {
+  if (err.code === 11000) return res.status(409).json({ error: 'Already exists' });
+  if (err.name === 'ZodError') return res.status(400).json({ error: 'Invalid input', issues: err.issues });
+  // … HttpError and 500 as before
+}
+```
+
+<Warning>Har bir ishlovchi ichida ulanmang — har safar yangi pool ochasiz va ulanishlar tezda tugaydi. Bir marta ulaning, mijozni qayta ishlating, toʻxtatishda yoping.</Warning>

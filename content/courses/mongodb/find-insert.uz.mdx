@@ -1,0 +1,98 @@
+---
+title: "Qidirish va qoʻshish"
+summary: "insertOne va insertMany hujjat qoʻshadi; find va findOne ularni filtr obyekti boʻyicha oʻqiydi. $gt, $in, $and, $or, $exists kabi soʻrov operatorlari shart tuzadi; proyeksiya maydonlarni tanlaydi; sort, limit va skip natijani shakllantiradi. Nuqtali yozuv ichki obyektlar va massivlarga yetib boradi."
+takeaways:
+  - "db.drinks.insertMany([...]) hujjatlar qoʻshadi; db.drinks.find({ price: { $lt: 4 } }) mosliklar boʻyicha kursor qaytaradi, findOne — birinchisini yoki null."
+  - "Operatorlar: $eq $ne $gt $gte $lt $lte $in $nin, mantiq uchun $and/$or/$not, yoʻq maydonlar uchun $exists, shablonlar uchun $regex. Bitta filtrdagi maydonlar VA bilan birlashadi."
+  - "Proyeksiya { name: 1, price: 1, _id: 0 } maydonlarni tanlaydi; .sort({ price: -1 }).limit(10) natijani tartiblaydi va cheklaydi. 'items.drink': 'latte' obyektlar massivi ichidan qidiradi."
+quiz:
+  - q: "Qaysi filtr narxi kamida 3 boʻlgan va 'hot' tegli ichimliklarni topadi?"
+    options: ["{ price: 3, tags: 'hot' }", "{ price: { $gte: 3 }, tags: 'hot' }", "{ $gte: { price: 3 } }", "{ price: '>= 3', tags: ['hot'] }"]
+  - q: "Buyurtmalarda { drink, qty } lardan iborat items massivi bor. Latte bor buyurtmalarni qanday topasiz?"
+    options: ["{ items: 'latte' }", "{ 'items.drink': 'latte' }", "{ items: { drink: 'latte' } } doim ishlaydi", "Buning uchun SQL kerak"]
+  - q: "Node va mongoshʼda find() nima qaytaradi?"
+    options: ["Darhol barcha hujjatlar massivini", "Aylanib chiqiladigan (yoki .toArray() chaqiriladigan) kursorni; u natijalarni qismlab oladi", "Bitta hujjatni", "Sonni"]
+cards:
+  - q: "$in nima qiladi?"
+    a: "Maydon roʻyxatdagi istalgan qiymatga teng boʻlsa mos keladi: { status: { $in: ['new', 'brewing'] } }."
+  - q: "find yoki findOne?"
+    a: "find barcha mosliklar boʻyicha kursor qaytaradi; findOne birinchi mos hujjatni yoki yoʻq boʻlsa null qaytaradi."
+---
+
+MongoDBʼda soʻrov — kerakli hujjatlarni boshqa hujjat bilan tasvirlash.
+
+<Analogy title="qidirayotgan narsangiz surati">
+
+Gap (SQL) oʻrniga kutubxonachiga baʼzi kataklari toʻldirilgan namuna kartani berasiz: “status: brewing, price: 4 dan kam”. U toʻldirilgan kataklar boʻyicha mos keladigan barcha kartalarni olib keladi.
+
+</Analogy>
+
+## Qoʻshish
+
+```js
+use cafe
+
+db.drinks.insertMany([
+  { _id: "latte", name: "Latte", price: 3.4, tags: ["milk", "hot"], active: true },
+  { _id: "espresso", name: "Espresso", price: 2.2, tags: ["hot"], active: true },
+  { _id: "iced-tea", name: "Iced tea", price: 2.8, tags: ["cold"], active: false }
+])
+
+db.orders.insertOne({
+  customer: { name: "Aziz" },
+  status: "new",
+  items: [{ drink: "latte", qty: 2 }, { drink: "espresso", qty: 1 }],
+  createdAt: new Date()
+})
+// { acknowledged: true, insertedId: ObjectId("...") }
+```
+
+## Qidirish
+
+```js
+db.drinks.find()                                   // everything
+db.drinks.find({ active: true })                   // equality
+db.drinks.find({ price: { $lt: 3 } })              // comparison
+db.drinks.find({ tags: "hot" })                    // array contains a value
+db.drinks.find({ tags: { $all: ["milk", "hot"] } })
+db.drinks.find({ _id: { $in: ["latte", "espresso"] } })
+db.drinks.find({ $or: [{ price: { $lt: 2.5 } }, { tags: "cold" }] })
+db.drinks.find({ calories: { $exists: false } })
+db.drinks.find({ name: { $regex: "^fla", $options: "i" } })
+
+db.drinks.findOne({ _id: "latte" })
+```
+
+| Operator | Maʼnosi |
+|---|---|
+| `$eq`, `$ne` | teng, teng emas |
+| `$gt`, `$gte`, `$lt`, `$lte` | taqqoslashlar |
+| `$in`, `$nin` | roʻyxatda bor / yoʻq |
+| `$and`, `$or`, `$nor`, `$not` | mantiq |
+| `$exists` | maydon bor yoki yoʻq |
+| `$all`, `$size`, `$elemMatch` | massivlar |
+
+## Ichki maydonlar va massivlar
+
+```js
+db.orders.find({ "customer.name": "Aziz" })
+db.orders.find({ "items.drink": "latte" })
+db.orders.find({ items: { $elemMatch: { drink: "latte", qty: { $gte: 2 } } } })
+```
+
+`$elemMatch` ikkala shartni massivning **bitta** elementiga qoʻllaydi; usiz bir element ichimlik boʻyicha, boshqasi esa miqdor boʻyicha mos kelishi mumkin edi.
+
+## Proyeksiya, saralash, limit
+
+```js
+db.drinks.find({ active: true }, { name: 1, price: 1, _id: 0 })
+  .sort({ price: -1, name: 1 })
+  .limit(10)
+
+db.orders.countDocuments({ status: "new" })
+db.drinks.distinct("tags")
+```
+
+Sahifalash uchun katta `.skip()` oʻrniga saralangan, indekslangan maydon boʻyicha oraliqdan (`{ createdAt: { $lt: lastSeen } }`) foydalangan maʼqul — SQLʼdagi kalit boʻyicha sahifalash kabi.
+
+<Note>Turlar muhim: `{ price: "3.4" }` (satr) `3.4` (son) bilan mos kelmaydi, sanalar esa toʻgʻri taqqoslanishi uchun haqiqiy `Date` obyektlari boʻlishi kerak. Boshidanoq izchil turlarni saqlang.</Note>

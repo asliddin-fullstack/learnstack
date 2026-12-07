@@ -1,0 +1,108 @@
+---
+title: "Agregatsiya"
+summary: "Agregatsiya konveyeri — MongoDBʼning GROUP BY, JOIN va hisobotlarga javobi. Hujjatlar bosqichlardan — $match, $group, $sort, $project, $unwind, $lookup — oʻtadi va har biri oqimni oʻzgartiradi. Konveyerlarni qadamma-qadam quring va indekslar yordam berishi uchun $match ni birinchi qoʻying."
+takeaways:
+  - "db.orders.aggregate([ { $match }, { $group }, { $sort } ]) — har bir bosqich oldingisining natijasini oladi. Tartib muhim."
+  - "$group: { _id: '$status', count: { $sum: 1 }, revenue: { $sum: '$total' } } — bu GROUP BY. $unwind massivni har bir element uchun alohida hujjatga aylantiradi, shunda pozitsiyalar boʻyicha guruhlash mumkin."
+  - "$lookup boshqa kolleksiya bilan ulaydi, $project/$addFields hujjat shaklini oʻzgartiradi, $facet bir nechta konveyerni birga ishlatadi. Boshidagi $match va $sort indekslardan foydalanadi; keyingi bosqichlar — yoʻq."
+quiz:
+  - q: "Qaysi bosqich SQLʼdagi WHERE kabi ishlaydi?"
+    options: ["$group", "$match", "$project", "$lookup"]
+  - q: "Buyurtmalarda items massivi bor. Har bir ichimlik boʻyicha sotilgan finjonlarni sanash uchun $group dan oldin nima kerak?"
+    options: ["$lookup", "Har bir pozitsiya alohida hujjat boʻlishi uchun $unwind: '$items'", "$sort", "$limit"]
+  - q: "$group dagi _id: null nimani anglatadi?"
+    options: ["_id maydonini oʻchirish", "Barcha hujjatlarni bitta guruhga yigʻish (butun kolleksiya boʻyicha jamilar)", "Faqat boʻsh qiymatlar boʻyicha guruhlash", "Bu xato"]
+cards:
+  - q: "$lookup nima qiladi?"
+    a: "Chap tashqi ulanish: har bir hujjat uchun boshqa kolleksiyadan mos hujjatlarni topadi va ularni massiv maydon sifatida qoʻshadi."
+  - q: "Nega $match ni birinchi qoʻyish kerak?"
+    a: "U maʼlumot hajmini erta kamaytiradi va indeksdan foydalana oladi; $group yoki $project dan keyingi bosqichlar hisoblangan hujjatlar bilan ishlaydi va indeks ishlata olmaydi."
+---
+
+`find()` “qaysi hujjatlar?” degan savolga javob beradi. Agregatsiya konveyeri esa “bu hujjatlardan nima chiqadi?” degan savolga.
+
+<Analogy title="yigʻuv liniyasi">
+
+Hujjatlar konveyerda ishchilar yonidan oʻtadi. Birinchisi bugungi boʻlmagan buyurtmalarni chiqarib tashlaydi ($match). Keyingisi har bir buyurtmaning pozitsiyalarini lentaga bittalab qoʻyadi ($unwind). Yana biri ularni ichimlik boʻyicha savatlarga ajratib sanaydi ($group). Oxirgisi savatlarni kattasidan kichigiga tizadi ($sort). Siz faqat oxirida chiqqan narsani koʻrasiz.
+
+</Analogy>
+
+## Birinchi konveyer
+
+```js
+db.orders.aggregate([
+  { $match: { createdAt: { $gte: ISODate("2026-12-01") } } },
+  { $group: { _id: "$status", count: { $sum: 1 } } },
+  { $sort: { count: -1 } }
+])
+// [ { _id: "done", count: 412 }, { _id: "new", count: 9 }, ... ]
+```
+
+Maydon qiymatlariga `$` orqali murojaat qilinadi: `"$status"`, `"$customer.name"`, `"$items.qty"`.
+
+## Massiv elementlari boʻyicha guruhlash
+
+```js
+db.orders.aggregate([
+  { $match: { status: "done" } },
+  { $unwind: "$items" },
+  { $group: {
+      _id: "$items.drink",
+      cups: { $sum: "$items.qty" },
+      revenue: { $sum: { $multiply: ["$items.qty", "$items.price"] } }
+  } },
+  { $sort: { revenue: -1 } },
+  { $limit: 5 }
+])
+```
+
+| Akkumulyator | Nima qiladi |
+|---|---|
+| `$sum`, `$avg` | jami, oʻrtacha |
+| `$min`, `$max` | eng kichik, eng katta |
+| `$first`, `$last` | guruhdagi birinchi/oxirgi ($sort dan keyin) |
+| `$push`, `$addToSet` | qiymatlarni massivga yigʻish |
+
+## Kunlik tushum
+
+```js
+db.orders.aggregate([
+  { $match: { status: "done" } },
+  { $unwind: "$items" },
+  { $group: {
+      _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } },
+      revenue: { $sum: { $multiply: ["$items.qty", "$items.price"] } },
+      orders: { $addToSet: "$_id" }
+  } },
+  { $project: { _id: 0, day: "$_id", revenue: { $round: ["$revenue", 2] }, orders: { $size: "$orders" } } },
+  { $sort: { day: 1 } }
+])
+```
+
+## $lookup bilan ulash
+
+```js
+db.orders.aggregate([
+  { $match: { status: "new" } },
+  { $lookup: {
+      from: "customers",
+      localField: "customerId",
+      foreignField: "_id",
+      as: "customer"
+  } },
+  { $unwind: "$customer" },                // one customer per order
+  { $project: { status: 1, "customer.name": 1, "customer.email": 1, items: 1 } }
+])
+```
+
+Agar deyarli har bir soʻrovda `$lookup` kerak boʻlsa, bu maʼlumotni ichiga joylash yaxshiroqdir — yoki loyihaga Postgres koʻproq mos keladi.
+
+## Boshqa foydali bosqichlar
+
+- `$addFields` / `$set` — qolganini saqlab, hisoblangan maydonlar qoʻshish.
+- `$count` — shu nuqtadagi hujjatlarni sanash.
+- `$facet` — bir xil kirish maʼlumotida bir nechta ichki konveyer (masalan, sahifa uchun natijalar + umumiy son).
+- `$bucket` — oraliqlar boʻyicha guruhlash (narx toifalari).
+- `$out` / `$merge` — natijani kolleksiyaga yozish (oldindan hisoblangan hisobot).
+
+<Note>Konveyerni bittadan bosqich bilan quring: faqat `$match` ni ishga tushiring, natijaga qarang, keyingi bosqichni qoʻshing. Compassʼda har bir bosqichdan keyingi natijani koʻrsatadigan vizual agregatsiya quruvchisi bor.</Note>

@@ -1,0 +1,92 @@
+---
+title: "Dockerʼda Mongo"
+summary: "MongoDBʼni nomlangan volume bilan Docker konteynerida lokal ishga tushiring, mongosh bilan ulaning va shell asoslarini oʻrganing: use bilan bazani almashtirish, kolleksiyalar roʻyxati, birinchi hujjatlarni qoʻshish va oʻqish. Baza va kolleksiyalar birinchi yozuv paytida yaratiladi."
+takeaways:
+  - "docker run -d --name cafe-mongo -p 27017:27017 -v cafe-mongo-data:/data/db mongo:8 maʼlumotlari nomlangan volumeʼda saqlanadigan MongoDBʼni ishga tushiradi."
+  - "mongosh — bu shell: use cafe bazani almashtiradi, show collections kolleksiyalarni koʻrsatadi, db.drinks.insertOne({…}) va db.drinks.find() yozadi va oʻqiydi."
+  - "CREATE TABLE yoʻq: baza va kolleksiya birinchi qoʻshishda paydo boʻladi. Ulanish satri — mongodb://localhost:27017/cafe."
+quiz:
+  - q: "-v cafe-mongo-data:/data/db qismi nima qiladi?"
+    options: ["Versiyani belgilaydi", "Baza fayllarini nomlangan Docker volumeʼda saqlaydi, shunda ular konteyner olib tashlanganda ham qoladi", "Batafsil loglarni yoqadi", "27017 portini ochadi"]
+  - q: "mongoshʼda use shop deb yozdingiz, lekin baza show dbs roʻyxatida chiqmayapti. Nega?"
+    options: ["Buyruq ishlamadi", "Baza unga birinchi marta maʼlumot yozilgandagina yaratiladi", "show dbs buzilgan", "CREATE DATABASE kerak"]
+  - q: "MongoDB standart boʻyicha qaysi portni tinglaydi?"
+    options: ["5432", "27017", "3306", "6379"]
+cards:
+  - q: "mongosh nima?"
+    a: "MongoDB Shell — serverga ulanish, soʻrovlar va boshqaruv buyruqlarini bajarish uchun JavaScript REPL."
+  - q: "Lokal MongoDB ulanish satri qanday koʻrinadi?"
+    a: "mongodb://localhost:27017/cafe — protokol, xost, port va (ixtiyoriy) baza nomi. Autentifikatsiya bilan: mongodb://user:pass@host:27017/cafe?authSource=admin."
+---
+
+Noutbukda haqiqiy MongoDBʼga ega boʻlishning eng tez yoʻli — konteyner: oʻrnatuvchisiz va oʻchirilgandan keyin iz qoldirmasdan.
+
+<Analogy title="ijaraga olingan saqlash xonasi">
+
+Konteyner — istalgan vaqtda buzib, qayta qurish mumkin boʻlgan ombor binosi. Volume — uning ichidagi qulflangan shaxsiy xonangiz: binoni buzing, yangisini quring — qutilaringiz joyida.
+
+</Analogy>
+
+## Serverni ishga tushirish
+
+```bash
+docker run -d --name cafe-mongo \
+  -p 27017:27017 \
+  -v cafe-mongo-data:/data/db \
+  mongo:8
+
+docker ps                      # is it running?
+docker logs cafe-mongo --tail 20
+```
+
+Login va parol bilan (productionʼga yaqinroq):
+
+```bash
+docker run -d --name cafe-mongo -p 27017:27017 \
+  -e MONGO_INITDB_ROOT_USERNAME=admin \
+  -e MONGO_INITDB_ROOT_PASSWORD=devpass \
+  -v cafe-mongo-data:/data/db mongo:8
+```
+
+Yoki loyihangizning `docker-compose.yml` faylining bir qismi sifatida:
+
+```yaml
+services:
+  mongo:
+    image: mongo:8
+    ports: ["27017:27017"]
+    volumes: [mongo-data:/data/db]
+volumes:
+  mongo-data:
+```
+
+## mongosh bilan ulanish
+
+```bash
+docker exec -it cafe-mongo mongosh
+# or, if mongosh is installed locally:
+mongosh "mongodb://localhost:27017"
+```
+
+```js
+show dbs                    // list databases
+use cafe                    // switch (created on first write)
+db.drinks.insertOne({ _id: "latte", name: "Latte", price: 3.4, tags: ["milk", "hot"] })
+show collections            // drinks
+db.drinks.find()
+db.drinks.countDocuments()
+```
+
+Shell — bu JavaScript, shuning uchun oʻzgaruvchilar va sikllar ishlaydi:
+
+```js
+const names = ["Espresso", "Flat white", "Cappuccino"]
+names.forEach((name, i) => db.drinks.insertOne({ name, price: 2.2 + i * 0.6 }))
+```
+
+## GUIʼlar
+
+- **MongoDB Compass** — rasmiy GUI: hujjatlarni koʻrish, soʻrov va agregatsiyalar quruvchi, indekslardan foydalanish.
+- **VS Code uchun MongoDB kengaytmasi** — playground fayllarini toʻgʻridan-toʻgʻri muharrirda ishga tushirish.
+
+<Note>Har bir hujjatda `_id` bor. Uni oʻzingiz bermasangiz, MongoDB `ObjectId` yaratadi — 12 bayt, ichida yaratilgan vaqt ham bor (`ObjectId(...).getTimestamp()`).</Note>

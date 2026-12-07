@@ -1,0 +1,131 @@
+---
+title: "Mongoose sxemalari va modellari"
+summary: "Mongoose MongoDBʼda yoʻq narsalarni qoʻshadi: har bir kolleksiya uchun sxema, turlarni oʻgirish, validatsiya, standart qiymatlar, populate bilan havolalar, vaqt belgilari va hooklar. Sxemani tasvirlang, uni modelga kompilyatsiya qiling va Order.find().populate('customer') kabi soʻrovlar yuboring."
+takeaways:
+  - "new Schema({ name: { type: String, required: true }, price: { type: Number, min: 0 } }, { timestamps: true }); const Drink = model('Drink', schema) — model qoidalari bor kolleksiyangizdir."
+  - "Validatsiya save va create paytida (va runValidators: true bilan yangilashlarda) ishlaydi. Oʻrnatilganlari: required, min/max, enum, match, unique (bu validator emas, indeks)."
+  - "Boshqa hujjatlarga { type: Schema.Types.ObjectId, ref: 'Customer' } bilan havola qiling va ularni .populate('customer') bilan yuklang. Faqat oʻqish soʻrovlarida oddiy obyektlar olish uchun .lean() qoʻshing."
+quiz:
+  - q: "Sxemadagi { timestamps: true } nimani qoʻshadi?"
+    options: ["TTL indeksini", "Avtomatik yangilanadigan createdAt va updatedAt maydonlarini", "Versiya raqamini", "MongoDB 8 da hech narsa"]
+  - q: "Mongooseʼda unique: true validatormi?"
+    options: ["Ha, saqlashdan oldin tekshiradi", "Yoʻq — u noyob indeks yaratadi; takrorlarni MongoDB 11000 xatosi bilan rad etadi", "Faqat satrlar uchun", "Faqat populate bilan"]
+  - q: ".populate('customer') nima qiladi?"
+    options: ["Mijoz yaratadi", "Saqlangan mijoz ObjectIdʼsini qoʻshimcha soʻrov orqali mijoz hujjatining oʻzi bilan almashtiradi", "Mijozni abadiy ichiga joylaydi", "Mijozni tekshiradi"]
+cards:
+  - q: "Nega .lean() ishlatiladi?"
+    a: "U toʻliq Mongoose hujjatlari oʻrniga oddiy JavaScript obyektlarini qaytaradi — faqat oʻqib JSON yuborganda tezroq va yengilroq."
+  - q: "Mongoose middleware (hook) nima?"
+    a: "Amaldan oldin yoki keyin ishlaydigan funksiya, masalan parolni saqlashdan oldin xeshlash uchun schema.pre('save', …)."
+---
+
+Oddiy drayver sizga toʻliq ishonadi. Mongoose — blankni tikishdan oldin tekshiradigan hamkasb.
+
+<Analogy title="qoidalari bosilgan blank">
+
+MongoDB oʻzi istalgan qogʻozni qabul qiladi. Mongoose sxemasi — bosma blank: “nomi — majburiy”, “narxi — son, manfiy emas”, “status — quyidagilardan biri: new, brewing, ready, done”. Nomi yoʻq blank javonga yetib bormasdan qaytariladi.
+
+</Analogy>
+
+## Sxema va model
+
+```bash
+npm install mongoose
+```
+
+```js
+// src/models/drink.js
+import { Schema, model } from 'mongoose';
+
+const drinkSchema = new Schema(
+  {
+    _id: { type: String, lowercase: true, trim: true },         // 'latte'
+    name: { type: String, required: true, trim: true, maxlength: 60 },
+    price: { type: Number, required: true, min: 0.5 },
+    tags: { type: [String], default: [] },
+    active: { type: Boolean, default: true },
+  },
+  { timestamps: true },
+);
+
+export const Drink = model('Drink', drinkSchema);   // collection: "drinks"
+```
+
+```js
+// src/models/order.js
+import { Schema, model } from 'mongoose';
+
+const itemSchema = new Schema(
+  {
+    drink: { type: String, ref: 'Drink', required: true },
+    qty: { type: Number, required: true, min: 1, max: 20 },
+    price: { type: Number, required: true },        // price at the time of the order
+  },
+  { _id: false },
+);
+
+const orderSchema = new Schema(
+  {
+    customer: { type: Schema.Types.ObjectId, ref: 'Customer', required: true, index: true },
+    status: { type: String, enum: ['new', 'brewing', 'ready', 'done'], default: 'new' },
+    items: { type: [itemSchema], validate: (v) => v.length > 0 },
+  },
+  { timestamps: true },
+);
+
+orderSchema.virtual('total').get(function () {
+  return this.items.reduce((sum, i) => sum + i.qty * i.price, 0);
+});
+
+export const Order = model('Order', orderSchema);
+```
+
+## Ulanish va soʻrovlar
+
+```js
+import mongoose from 'mongoose';
+await mongoose.connect(process.env.MONGODB_URI);
+
+const drinks = await Drink.find({ active: true }).sort({ price: 1 }).select('name price').lean();
+
+const order = await Order.create({
+  customer: customerId,
+  items: [{ drink: 'latte', qty: 2, price: 3.4 }],
+});
+
+const recent = await Order.find({ status: { $ne: 'done' } })
+  .populate('customer', 'name email')
+  .sort({ createdAt: -1 })
+  .limit(20);
+
+await Order.updateOne({ _id: id }, { status: 'ready' }, { runValidators: true });
+```
+
+## Validatsiya xatolari
+
+```js
+try {
+  await Drink.create({ _id: 'mystery', price: -1 });
+} catch (err) {
+  if (err.name === 'ValidationError') {
+    // err.errors.name.message → "Path `name` is required."
+    // err.errors.price.message → "Path `price` (-1) is less than minimum allowed value (0.5)."
+  }
+}
+```
+
+`ValidationError` va `CastError` (notoʻgʻri ObjectId) ni 400 ga, `11000` xato kodini esa 409 ga moslang.
+
+## Hooklar
+
+```js
+import bcrypt from 'bcrypt';
+
+userSchema.pre('save', async function () {
+  if (this.isModified('password')) this.password = await bcrypt.hash(this.password, 12);
+});
+```
+
+Autentifikatsiya kursi aynan shu usulga asoslanadi.
+
+<Note>Mongoose yoki oddiy drayver? Mongoose aniq shaklga ega ilova maʼlumotlari uchun tuzilma va validatsiya beradi. Drayver yengilroq va MongoDB hujjatlariga bir-birga mos keladi. Har qanday holatda kiruvchi maʼlumotni API chegarasida (zod) tekshiring — sxema validatsiyasi birinchi emas, ikkinchi himoya chizigʻi.</Note>

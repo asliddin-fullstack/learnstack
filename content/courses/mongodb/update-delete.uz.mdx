@@ -1,0 +1,114 @@
+---
+title: "Yangilash va oʻchirish"
+summary: "updateOne va updateMany hujjatlarni butunlay almashtirmasdan, yangilash operatorlari — $set, $unset, $inc, $push, $pull, $addToSet — bilan oʻzgartiradi. Upsert hech narsa topilmasa hujjat qoʻshadi; findOneAndUpdate hujjatning oʻzini qaytaradi. deleteOne va deleteMany hujjatlarni oʻchiradi, shuning uchun filtr SQLʼdagi WHERE kabi muhim."
+takeaways:
+  - "db.orders.updateOne({ _id }, { $set: { status: 'ready' } }) faqat sanab oʻtilgan maydonlarni oʻzgartiradi. Operatorsiz replaceOne butun hujjatni almashtiradi."
+  - "$inc sonlarga atomar qoʻshadi, $push/$addToSet/$pull massivlarni tahrirlaydi, $unset maydonni olib tashlaydi. { upsert: true } mos hujjat boʻlmasa yangisini qoʻshadi."
+  - "deleteOne / deleteMany filtr oladi — boʻsh filtr {} hammasiga mos keladi. Avval find() bilan tekshiring, tarix muhim boʻlsa yumshoq oʻchirishni (deletedAt) tanlang."
+quiz:
+  - q: "updateOne({ _id: 'latte' }, { $inc: { stock: -1 } }) nima qiladi?"
+    options: ["stock ni -1 ga tenglaydi", "stock ni atomar ravishda 1 ga kamaytiradi", "stock maydonini olib tashlaydi", "-1 manfiy boʻlgani uchun xato beradi"]
+  - q: "Ichimlikka 'seasonal' tegini faqat u hali yoʻq boʻlsa qoʻshmoqchisiz. Qaysi operator?"
+    options: ["$push", "$addToSet", "$set", "$inc"]
+  - q: "deleteMany({}) da nima boʻladi?"
+    options: ["Hech narsa — filtr boʻsh", "Kolleksiyadagi barcha hujjatlar oʻchiriladi", "Faqat birinchi hujjat oʻchiriladi", "Xato beradi"]
+cards:
+  - q: "Upsert nima?"
+    a: "{ upsert: true } bilan yangilash: filtrga mos hujjat boʻlsa u yangilanadi, aks holda filtr va yangilanishdan yangi hujjat qoʻshiladi."
+  - q: "updateOne yoki findOneAndUpdate?"
+    a: "updateOne hisoblagichlarni (matchedCount, modifiedCount) qaytaradi; findOneAndUpdate hujjatning oʻzini — oʻzgarishdan oldin yoki keyin (returnDocument: 'after') — qaytaradi."
+---
+
+MongoDBʼda maʼlumotni oʻzgartirish — operatorlar bilan **nimani** oʻzgartirishni tasvirlash. Shunda bitta hujjatning turli maydonlarini tahrirlayotgan ikki kishi bir-birining ishini ustidan yozib yubormaydi.
+
+<Analogy title="qayta yozish oʻrniga stikerlar">
+
+`$set` — blankning bitta qatoriga stiker yopishtirish: “status → ready”. `replaceOne` — blankni tashlab, yangisini yozish: koʻchirishni unutgan narsangiz yoʻqoladi. Deyarli har doim sizga stiker kerak.
+
+</Analogy>
+
+## Maydonlarni yangilash
+
+```js
+db.orders.updateOne(
+  { _id: ObjectId("675419a2c1e4f8b2a1d3e901") },
+  { $set: { status: "ready", readyAt: new Date() } }
+)
+// { matchedCount: 1, modifiedCount: 1 }
+
+db.drinks.updateMany(
+  { tags: "milk" },
+  { $mul: { price: 1.05 } }               // +5% for all milk drinks
+)
+
+db.drinks.updateOne({ _id: "latte" }, { $unset: { calories: "" } })
+```
+
+| Operator | Nima qiladi |
+|---|---|
+| `$set`, `$unset` | maydonni oʻrnatish / olib tashlash |
+| `$inc`, `$mul` | songa qoʻshish / koʻpaytirish |
+| `$min`, `$max` | faqat kichikroq / kattaroq boʻlsa yangilash |
+| `$push`, `$addToSet` | massivga qoʻshish (doim / yoʻq boʻlsa) |
+| `$pull`, `$pop` | massivdan olib tashlash |
+| `$currentDate` | hozirgi vaqtni yozish |
+
+## Massivlar
+
+```js
+db.drinks.updateOne({ _id: "latte" }, { $addToSet: { tags: "seasonal" } })
+db.drinks.updateOne({ _id: "latte" }, { $pull: { tags: "seasonal" } })
+
+db.orders.updateOne(
+  { _id: orderId },
+  { $push: { items: { drink: "cookie", qty: 1 } } }
+)
+
+// change the qty of the latte line only ($ = the matched element)
+db.orders.updateOne(
+  { _id: orderId, "items.drink": "latte" },
+  { $inc: { "items.$.qty": 1 } }
+)
+```
+
+## Atomar shartlar
+
+Bitta hujjatni har bir yangilash atomar, shuning uchun tekshiruvni filtrga qoʻying:
+
+```js
+// sell one croissant only if there's stock — no race between two baristas
+db.products.updateOne(
+  { _id: "croissant", stock: { $gt: 0 } },
+  { $inc: { stock: -1 } }
+)
+// matchedCount: 0 → sold out
+```
+
+## Upsert va findOneAndUpdate
+
+```js
+db.dailyStats.updateOne(
+  { day: "2026-12-07" },
+  { $inc: { orders: 1, revenue: 7.2 } },
+  { upsert: true }                        // creates the day's document on first order
+)
+
+const order = db.orders.findOneAndUpdate(
+  { status: "new" },
+  { $set: { status: "brewing", barista: "Malika" } },
+  { sort: { createdAt: 1 }, returnDocument: "after" }   // take the oldest new order
+)
+```
+
+## Oʻchirish
+
+```js
+db.orders.deleteOne({ _id: orderId })
+db.orders.deleteMany({ status: "done", createdAt: { $lt: new Date("2025-12-07") } })
+```
+
+Odat: avval xuddi shu filtrni `find()` yoki `countDocuments()` bilan ishga tushiring, keyin `deleteMany` ni qoʻying.
+
+Koʻp ilovalar buyurtmalarni umuman oʻchirmaydi — ular `deletedAt: new Date()` belgilaydi (yumshoq oʻchirish) va soʻrovlarda bunday hujjatlarni chiqarib tashlaydi, shunda xatolarni bekor qilish mumkin va hisobotlar toʻgʻri qoladi. Oʻz-oʻzidan muddati tugashi kerak boʻlgan maʼlumotlar (sessiyalar, bir martalik kodlar) uchun **TTL indeksi** hujjatlarni avtomatik oʻchiradi — Indekslar darsiga qarang.
+
+<Warning>`updateMany({}, …)` va `deleteMany({})` barcha hujjatlarga mos keladi. Production shellʼda Enter bosishdan oldin filtrni va ulangan bazangizni (`db.getName()`) qayta tekshiring.</Warning>

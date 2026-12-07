@@ -1,0 +1,98 @@
+---
+title: "Indekslar"
+summary: "Indekssiz MongoDB soʻrovga javob berish uchun kolleksiyadagi har bir hujjatni oʻqiydi (COLLSCAN). Filtrlaydigan va saralaydigan maydonlarga indeks yarating, rejani explain('executionStats') bilan tekshiring hamda koʻp maydonli indekslar va ESR qoidasini, noyob, qisman, TTL va matnli indekslarni oʻrganing."
+takeaways:
+  - "db.orders.createIndex({ customerId: 1, createdAt: -1 }) — shundan keyin explain('executionStats') IXSCAN ni koʻrsatishi, totalDocsExamined esa nReturned ga yaqin boʻlishi kerak."
+  - "Koʻp maydonli indeksda tartib ESR boʻyicha: avval tenglik (Equality), keyin saralash (Sort), keyin oraliq (Range) maydonlari. { status: 1, createdAt: -1 } “status = new, avval yangilari” soʻroviga xizmat qiladi."
+  - "Maxsus indekslar: unique (takrorlarsiz), partial (hujjatlarning bir qismi), TTL (hujjatlar muddat oʻtgach oʻchadi), text (soʻz boʻyicha qidiruv). Har bir indeks xotira talab qiladi va yozishni biroz sekinlashtiradi — faqat haqiqiy soʻrovlarni indekslang."
+quiz:
+  - q: "explain() totalDocsExamined: 500000 va nReturned: 12 bilan COLLSCAN ni koʻrsatyapti. Bu nimani anglatadi?"
+    options: ["Soʻrov optimal", "12 ta hujjatni topish uchun MongoDB butun kolleksiyani koʻrib chiqdi — indeks yetishmaydi", "Kolleksiya buzilgan", "12 ta indeks ishlatildi"]
+  - q: "Soʻrov — find({ status: 'new' }).sort({ createdAt: -1 }). Qaysi indeks eng mos?"
+    options: ["{ createdAt: -1, status: 1 }", "{ status: 1, createdAt: -1 }", "{ _id: 1 }", "Ikkita alohida indeks doim yaxshiroq"]
+  - q: "Kirish kodlari yaratilganidan 10 daqiqa oʻtib yoʻqolishi uchun nima qilasiz?"
+    options: ["Har daqiqada tekshiradigan cron vazifa", "TTL indeksi: createIndex({ createdAt: 1 }, { expireAfterSeconds: 600 })", "Noyob indeks", "Matnli indeks"]
+cards:
+  - q: "Qoplangan soʻrov (covered query) nima?"
+    a: "Butunlay indeksdan javob beriladigan soʻrov (filtr va qaytariladigan maydonlar hammasi unda), shuning uchun MongoDB hujjatlarni umuman oʻqimaydi — totalDocsExamined: 0 boʻlib koʻrinadi."
+  - q: "ESR qoidasi nima?"
+    a: "Koʻp maydonli indeks maydonlarini u xizmat qiladigan soʻrov uchun tenglik (Equality), keyin saralash (Sort), keyin oraliq (Range) tartibida joylashtirish."
+---
+
+Bir xil soʻrov 2 ms ham, 2 soniya ham davom etishi mumkin. Farq deyarli har doim indeksda.
+
+<Analogy title="telefon maʼlumotnomasi">
+
+Familiya boʻyicha saralangan maʼlumotnoma “Karimov” ni bir necha soniyada topadi. Undan Navoiy koʻchasida yashovchilarning hammasini soʻrasangiz, har bir sahifani oʻqish kerak — u bunday saralanmagan. Indeks — bitta (yoki bir nechta) maydonning qoʻshimcha saralangan roʻyxati, sahifa raqamlari toʻliq hujjatlarga ishora qiladi.
+
+</Analogy>
+
+## Yaratish va koʻrish
+
+```js
+db.orders.createIndex({ customerId: 1 })
+db.orders.createIndex({ status: 1, createdAt: -1 })
+db.customers.createIndex({ email: 1 }, { unique: true })
+
+db.orders.getIndexes()
+```
+
+`_id` doim indekslangan. `1` va `-1` — oʻsish va kamayish tartibi; bu turli yoʻnalishdagi saralashli koʻp maydonli indekslar uchun muhim.
+
+## explain() ni oʻqish
+
+```js
+db.orders.find({ status: "new" }).sort({ createdAt: -1 }).explain("executionStats")
+```
+
+Quyidagilarga qarang:
+
+| Maydon | Yaxshi belgi |
+|---|---|
+| `winningPlan.stage` | `IXSCAN` (`COLLSCAN` emas), xotirada `SORT` yoʻq |
+| `totalDocsExamined` | `nReturned` ga yaqin |
+| `totalKeysExamined` | `nReturned` ga yaqin |
+| `executionTimeMillis` | kichik va barqaror |
+
+## Koʻp maydonli indekslar va ESR
+
+Bitta koʻp maydonli indeks odatda bir nechta yakka indeksdan yaxshiroq. Maydonlarni quyidagicha joylang:
+
+1. **E**quality — aniq mos keladigan maydonlar (`status: "new"`, `customerId: …`)
+2. **S**ort — saralanadigan maydonlar (`createdAt: -1`)
+3. **R**ange — `$gt`, `$lt`, koʻp qiymatli `$in` (`total: { $gte: 10 }`)
+
+```js
+// query: this customer's orders over $10, newest first
+db.orders.find({ customerId: id, total: { $gte: 10 } }).sort({ createdAt: -1 })
+db.orders.createIndex({ customerId: 1, createdAt: -1, total: 1 })   // E, S, R
+```
+
+`{ a: 1, b: 1, c: 1 }` indeksi `a` va `a, b` boʻyicha soʻrovlarga ham (uning prefikslari) xizmat qiladi, lekin yolgʻiz `b` ga emas.
+
+## Maxsus indekslar
+
+```js
+// only index open orders — smaller and faster
+db.orders.createIndex({ createdAt: -1 }, { partialFilterExpression: { status: { $ne: "done" } } })
+
+// expire documents automatically
+db.loginCodes.createIndex({ createdAt: 1 }, { expireAfterSeconds: 600 })
+
+// word search on names and descriptions
+db.drinks.createIndex({ name: "text", description: "text" })
+db.drinks.find({ $text: { $search: "oat vanilla" } })
+
+// unique per pair
+db.reviews.createIndex({ drinkId: 1, userId: 1 }, { unique: true })
+```
+
+Mongooseʼda ularni sxemada eʼlon qiling: `orderSchema.index({ status: 1, createdAt: -1 })` yoki `email: { type: String, unique: true }`.
+
+## Narxi
+
+- Har bir qoʻshish va yangilash har bir indeksni ham yangilaydi — oʻnlab indekslar yozishni sekinlashtiradi.
+- Tezlik uchun indekslar operativ xotirada turadi; ular juda koʻp boʻlsa, maʼlumot xotiradan siqib chiqariladi.
+- Hech narsa ishlatmaydigan indekslarni olib tashlang: `db.orders.aggregate([{ $indexStats: {} }])` har biri qanchalik tez-tez ishlatilishini koʻrsatadi.
+
+<Note>Atlasʼdagi Performance Advisor haqiqiy sekin soʻrovlarni kuzatadi va aniq indeksni taklif qiladi. Ishga tushirgandan keyin unga qarab turing: bitta yetishmayotgan indeks — maʼlumot oʻsgani sari ilovaning “toʻsatdan sekinlashib qolishi”ning eng koʻp uchraydigan sababi.</Note>

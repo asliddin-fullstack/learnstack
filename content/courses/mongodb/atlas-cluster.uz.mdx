@@ -1,0 +1,77 @@
+---
+title: "Atlas klasteri"
+summary: "MongoDB Atlas MongoDBʼni siz uchun joylashtiradi: bepul M0 klaster — monitoring va veb-interfeysga ega uch tugunli replika toʻplami. Klaster yarating, bazaga kerakli minimal huquqli foydalanuvchi qoʻshing, tarmoq kirishiga ruxsat bering va ilovangizni muhit oʻzgaruvchisidagi SRV satri bilan ulang."
+takeaways:
+  - "Atlas → Create cluster (M0 free) → Database Access: bazangizga readWrite huquqli foydalanuvchi → Network Access: IP manzillaringiz (yoki 0.0.0.0/0 — faqat kuchli parol bilan, IP oʻzgarib turadigan platformalar uchun)."
+  - "Ulanish satri mongodb+srv://user:pass@cluster0.abcde.mongodb.net/cafe?retryWrites=true&w=majority koʻrinishida — uni hostingdagi MONGODB_URI da saqlang, hech qachon Gitʼda emas."
+  - "Klaster — replika toʻplami: bitta primary yozuvlarni qabul qiladi, secondaryʼlar undan nusxa oladi va nosozlikda ishni oʻz zimmasiga oladi. Tranzaksiyalar va yuqori mavjudlikni aynan shu taʼminlaydi."
+quiz:
+  - q: "Render yoki Vercelʼdagi ilovangiz Atlasʼga ulana olmayapti, noutbukingiz esa ulanadi. Ehtimoliy sabab?"
+    options: ["Atlas ishlamayapti", "Network Access faqat uy IP manzilingizga ruxsat beradi; platforma serverlari bloklangan", "Node juda eski", "Baza toʻlib qolgan"]
+  - q: "Ilovaning baza foydalanuvchisi odatda qaysi rolga ega boʻlishi kerak?"
+    options: ["atlasAdmin", "Faqat ilovaning oʻz bazasiga readWrite", "Hech qanday", "root"]
+  - q: "mongodb+srv:// dagi +srv nimani anglatadi?"
+    options: ["Xavfsiz server", "Drayver klaster xostlari va sozlamalarini DNS orqali topadi, shuning uchun barcha tugunlarni sanab oʻtish shart emas", "Server tomonida render", "Pullik tarif"]
+cards:
+  - q: "Replika toʻplami (replica set) nima?"
+    a: "Bir xil maʼlumotga ega MongoDB serverlari guruhi: primary yozuvlarni qabul qiladi, secondaryʼlar ularni nusxalaydi va nosozlikda ulardan biri yangi primary etib saylanadi."
+  - q: "Atlasʼda sekin soʻrovlarni qayerda koʻrasiz?"
+    a: "Klasterning Performance Advisor va Query Profiler boʻlimlarida — ular indekslarni ham taklif qiladi."
+---
+
+Productionʼda oʻz baza serveringizni yuritish — bu zaxira nusxalar, yangilanishlar, monitoring va tungi soat 3 dagi ogohlantirishlar. Atlas bu qismni oʻz zimmasiga oladi.
+
+<Analogy title="bank seyfi va karavot ostidagi seyf">
+
+Noutbukdagi konteyner — karavot ostidagi seyf: mashq uchun yetarli. Atlas — bank seyfi: qoʻriqchilar (tarmoq qoidalari), nomli kalitlar (baza foydalanuvchilari), boshqa xonalardagi nusxalar (replikalar) va kim nimani ochganining jurnali. Kalitni kimga berishni esa siz hal qilasiz.
+
+</Analogy>
+
+## Klaster yaratish
+
+1. cloud.mongodb.com da roʻyxatdan oʻting va loyiha yarating (masalan, `cafe`).
+2. **Create** → **M0 Free** → bulut provayderini va API serveringizga eng yaqin hududni tanlang.
+3. Uch tugunli replika toʻplami ishga tushguncha bir-ikki daqiqa kuting.
+
+## Baza foydalanuvchilari
+
+**Security → Database Access → Add New Database User**
+
+- Autentifikatsiya: parol (uzun tasodifiy parol yarating).
+- Huquqlar: **Specific privileges** → `cafe` bazasiga `readWrite`. `atlasAdmin` emas.
+- Ishlab chiqish va production uchun turli foydalanuvchilar oching, shunda birining parolini almashtirganda ikkinchisi buzilmaydi.
+
+## Tarmoq kirishi
+
+**Security → Network Access → Add IP Address**
+
+- Ishlab chiqish uchun joriy IP manzilingizni qoʻshing.
+- Chiquvchi IP manzillari doimiy boʻlgan hostinglar uchun ularni qoʻshing.
+- Serverless platformalarda IP manzillar koʻpincha oʻzgaradi; `0.0.0.0/0` (istalgan joydan) ishlaydi, lekin unda yagona qulf — parol: uni uzun, foydalanuvchi huquqlarini esa tor qiling.
+
+## Ulanish
+
+**Connect → Drivers** sizga satr beradi:
+
+```bash
+# .env (not committed)
+MONGODB_URI="mongodb+srv://cafe_app:<password>@cluster0.abcde.mongodb.net/cafe?retryWrites=true&w=majority"
+```
+
+```bash
+mongosh "$MONGODB_URI"      # quick test from the terminal
+```
+
+Kodingiz oʻzgarmaydi — oʻsha `MongoClient` yoki `mongoose.connect(process.env.MONGODB_URI)` lokal ham, Atlas bilan ham ishlaydi. Render, Vercel yoki Railwayʼda `MONGODB_URI` ni servisning muhit sozlamalariga qoʻshing.
+
+Parolda `@`, `:` yoki `/` kabi belgilar boʻlsa, ularni URL uchun kodlang (`encodeURIComponent`) yoki ularsiz parol yarating.
+
+## Nimalarga ega boʻlasiz
+
+- **Data Explorer** — hujjatlarni brauzerda koʻrish va tahrirlash.
+- **Metrics** — ulanishlar, soniyadagi amallar, disk.
+- **Performance Advisor** — sekin soʻrovlar uchun indekslar taklif qiladi.
+- **Backups** — pullik tariflarda snapshotlar; M0 da muhim maʼlumotni oʻzingiz eksport qiling (`mongodump`).
+- **Atlas Search** va **Vector Search** — oʻsha klasterda toʻliq matnli va vektorli qidiruv (sunʼiy intellekt yoʻnalishida ishlatiladi).
+
+<Warning>Sizib chiqqan ulanish satrlari — buzilishlarning eng koʻp uchraydigan sabablaridan biri. Agar satr commit, skrinshot yoki chatga tushib qolsa, Database Access boʻlimida oʻsha foydalanuvchi parolini darhol almashtiring — commitni oʻchirish yetarli emas.</Warning>
