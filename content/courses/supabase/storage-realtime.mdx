@@ -1,17 +1,148 @@
 ---
 title: "Storage & realtime"
-summary: "buckets and file uploads"
-stub: true
-minutes: 8
-xp: 20
+summary: "Store files in Supabase Storage buckets — public for menu photos, private for receipts and avatars — with upload policies, size and type limits, signed URLs for temporary access and on-the-fly image transforms. Then make the app live with Supabase Realtime: subscribe to Postgres changes on a table, broadcast ephemeral messages and track presence, all filtered by RLS."
+minutes: 15
+xp: 50
+takeaways:
+  - "Buckets hold files; access is controlled by RLS policies on storage.objects (often by folder: user-id/filename). Public buckets give permanent URLs via getPublicUrl; private buckets need createSignedUrl with an expiry."
+  - "Upload with supabase.storage.from('avatars').upload(path, file, { upsert, contentType }), set allowed MIME types and a file size limit on the bucket, and store only the path in your table. Image transforms resize on request."
+  - "Realtime: supabase.channel('orders').on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'orders', filter: 'id=eq.…' }, cb).subscribe(). Add the table to the supabase_realtime publication; RLS decides who receives which rows. Use broadcast and presence for chat-like, ephemeral events."
+quiz:
+  - q: "Customers upload receipts that only they and staff may see. Which setup fits?"
+    options: ["A public bucket", "A private bucket with RLS on storage.objects and signed URLs that expire", "Store the files in a text column", "Put them in /public of the Next.js app"]
+    answer: 1
+  - q: "Your realtime subscription to orders never fires. A likely cause?"
+    options: ["Realtime needs WebSocket on port 25", "The table isn't added to the supabase_realtime publication (or RLS blocks the user from reading those rows)", "You must poll first", "Storage is disabled"]
+    answer: 1
+  - q: "What should the orders table store for an uploaded receipt?"
+    options: ["The file bytes", "The storage path, e.g. user-id/order-id.pdf — generate URLs when needed", "A signed URL that expires in an hour", "The service_role key"]
+    answer: 1
 cards:
-  - q: "How do you share a private file for a short time?"
-    a: "Create a signed URL."
+  - q: "Postgres changes vs broadcast?"
+    a: "Postgres changes stream committed inserts/updates/deletes from the database (respecting RLS); broadcast sends ephemeral messages between clients through the channel without touching the database."
+  - q: "What does a signed URL do?"
+    a: "Grants time-limited access to a private file to whoever holds the link — good for downloads and previews."
 ---
-<Draft />
 
-## What you'll learn
+The last two pieces of the serviced office: a post room for files and an intercom for live updates.
 
-- buckets and file uploads
-- signed URLs
-- listening to database changes
+<Analogy title="lockers and a tannoy">
+
+Storage is a wall of lockers: some glass-fronted for everyone to look into (public buckets — menu photos), some locked with your personal key (private buckets — receipts), and a temporary ticket you can hand a friend to open your locker for an hour (signed URL). Realtime is the café's tannoy: when your order's status changes in the book, the announcement plays only in the rooms that are allowed to hear it.
+
+</Analogy>
+
+## Buckets
+
+Create them in the dashboard (**Storage → New bucket**) or in a migration:
+
+```sql
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values
+  ('menu', 'menu', true, 5242880, array['image/jpeg','image/png','image/webp']),
+  ('avatars', 'avatars', false, 2097152, array['image/jpeg','image/png','image/webp']);
+```
+
+## Storage policies
+
+Files are rows in `storage.objects`, so access is RLS again. Convention: put each user's files in a folder named after their id.
+
+```sql
+create policy "users upload own avatar" on storage.objects for insert to authenticated
+  with check ( bucket_id = 'avatars' and (storage.foldername(name))[1] = (select auth.uid())::text );
+
+create policy "users read own avatar" on storage.objects for select to authenticated
+  using ( bucket_id = 'avatars' and (storage.foldername(name))[1] = (select auth.uid())::text );
+
+create policy "staff manage menu photos" on storage.objects for all to authenticated
+  using ( bucket_id = 'menu' and (select public.is_staff()) )
+  with check ( bucket_id = 'menu' and (select public.is_staff()) );
+```
+
+## Uploading and serving
+
+```ts
+async function uploadAvatar(file: File, userId: string) {
+  if (file.size > 2 * 1024 * 1024) throw new Error('Max 2 MB');
+  const path = `${userId}/avatar.${file.name.split('.').pop()}`;
+
+  const { error } = await supabase.storage
+    .from('avatars')
+    .upload(path, file, { upsert: true, contentType: file.type, cacheControl: '3600' });
+  if (error) throw error;
+
+  await supabase.from('profiles').update({ avatar_url: path }).eq('id', userId);   // store the path
+}
+
+// public bucket: a permanent URL, with an optional image transform
+const { data } = supabase.storage.from('menu').getPublicUrl('latte.webp', {
+  transform: { width: 400, height: 400, resize: 'cover' },
+});
+
+// private bucket: a URL that works for 10 minutes
+const { data: signed } = await supabase.storage.from('avatars').createSignedUrl(path, 600);
+```
+
+For big files use `createSignedUploadUrl` on the server and let the browser upload straight to it, or resumable (TUS) uploads.
+
+## Realtime: database changes
+
+Enable it per table:
+
+```sql
+alter publication supabase_realtime add table orders;
+```
+
+```ts
+// customer: watch one order
+const channel = supabase
+  .channel(`order-${orderId}`)
+  .on(
+    'postgres_changes',
+    { event: 'UPDATE', schema: 'public', table: 'orders', filter: `id=eq.${orderId}` },
+    (payload) => setStatus(payload.new.status),
+  )
+  .subscribe();
+
+// later (component unmount)
+supabase.removeChannel(channel);
+```
+
+```ts
+// barista screen: every new order
+supabase
+  .channel('barista-queue')
+  .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'orders' }, (p) => addToQueue(p.new))
+  .subscribe();
+```
+
+RLS applies: a customer only receives events for rows their select policy allows. When the page loads, fetch the current state first, then subscribe for changes.
+
+## Broadcast and presence
+
+For things that shouldn't be stored — typing indicators, "barista is preparing your drink", cursors:
+
+```ts
+const room = supabase.channel(`order-chat-${orderId}`, { config: { presence: { key: user.id } } });
+
+room
+  .on('broadcast', { event: 'typing' }, ({ payload }) => showTyping(payload.userId))
+  .on('presence', { event: 'sync' }, () => setOnline(Object.keys(room.presenceState())))
+  .subscribe(async (status) => {
+    if (status === 'SUBSCRIBED') await room.track({ name: profile.full_name });
+  });
+
+room.send({ type: 'broadcast', event: 'typing', payload: { userId: user.id } });
+```
+
+Use private channels (`config: { private: true }`) with policies on `realtime.messages` when broadcasts must be restricted to members.
+
+## Supabase Realtime or your own sockets?
+
+| Supabase Realtime | Your own Socket.IO server |
+|---|---|
+| no server to run, scales for you | full control over events and logic |
+| changes come straight from the database, filtered by RLS | can combine many sources, custom auth |
+| great for status updates, feeds, simple chat | complex games, heavy fan-out logic, custom protocols |
+
+<Note>Realtime has per-project limits on connections and messages per second. Subscribe to narrow filters (one order, one room) rather than whole tables, and unsubscribe when components unmount.</Note>

@@ -1,17 +1,178 @@
 ---
 title: "Database & CRUD"
-summary: "tables in the dashboard and SQL editor"
-stub: true
-minutes: 8
-xp: 20
+summary: "Create tables in the dashboard or as SQL migrations, then read and write them from your app with supabase-js: select with filters, ordering and pagination, insert, update, upsert and delete, nested selects across foreign keys, counts, and calling Postgres functions with rpc. Learn to handle { data, error } properly and keep queries typed."
+minutes: 15
+xp: 50
+takeaways:
+  - "Tables are plain Postgres: create them in the Table Editor while exploring, but keep the real schema in SQL migrations (supabase/migrations) so every environment matches. Always enable Row Level Security on new tables."
+  - "supabase.from('orders').select('id, status, items:order_items(qty, drink:drinks(name))') follows foreign keys like a JOIN; filters (.eq, .in, .gte, .ilike), .order, .range and .limit shape the result. Every call returns { data, error } — check error."
+  - "insert/update/upsert/delete need .select() to return rows. Updates and deletes must always have a filter. Put multi-step logic (place an order with items atomically) in a Postgres function and call it with supabase.rpc()."
+quiz:
+  - q: "How do you load orders together with each item's drink name in one request?"
+    options: ["Three separate queries joined in JavaScript", "select('id, status, order_items(qty, drinks(name))') — nested select through foreign keys", "A GraphQL server", "It's impossible with supabase-js"]
+    answer: 1
+  - q: "supabase.from('drinks').insert({ … }) succeeds but data is null. Why?"
+    options: ["The insert failed silently", "Writes don't return rows unless you chain .select()", "RLS hid the table", "Inserts always return null"]
+    answer: 1
+  - q: "Placing an order must insert the order and its items together or not at all. Where should that logic live?"
+    options: ["Two inserts from the browser and hope", "A Postgres function (transaction) called with supabase.rpc('place_order', …)", "localStorage", "A cron job"]
+    answer: 1
 cards:
-  - q: "How do you read rows with supabase-js?"
-    a: "supabase.from('table').select()"
+  - q: "How do you paginate with supabase-js?"
+    a: ".range(from, to) for offset pages (0–19, 20–39…), or keyset: .lt('created_at', lastSeen).order('created_at', { ascending: false }).limit(20)."
+  - q: "How do you get a total count?"
+    a: "select('*', { count: 'exact', head: true }) returns only the count; without head it returns rows plus count."
 ---
-<Draft />
 
-## What you'll learn
+Supabase's database is just Postgres, so everything from the SQL course still applies. supabase-js adds a friendly, typed query builder on top.
 
-- tables in the dashboard and SQL editor
-- select / insert / update / delete with supabase-js
-- filters and relations
+<Analogy title="a waiter who speaks SQL">
+
+You could walk into the kitchen and cook yourself (raw SQL). Or you can tell a waiter "two lattes, oat milk, and bring the pastries menu too" (`select` with filters and nested relations) — the waiter translates it into exact kitchen orders and comes back with the plates, or with a note explaining what went wrong (`error`).
+
+</Analogy>
+
+## Schema as a migration
+
+```sql
+-- supabase/migrations/20261207090000_cafe.sql
+create table drinks (
+  id      text primary key,                 -- 'latte'
+  name    text not null,
+  price   numeric(6,2) not null check (price > 0),
+  active  boolean not null default true
+);
+
+create table orders (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null references auth.users (id) on delete cascade,
+  status      text not null default 'new' check (status in ('new','brewing','ready','done','cancelled')),
+  created_at  timestamptz not null default now()
+);
+
+create table order_items (
+  order_id  uuid references orders (id) on delete cascade,
+  drink_id  text references drinks (id),
+  qty       int not null check (qty between 1 and 20),
+  price     numeric(6,2) not null,
+  primary key (order_id, drink_id)
+);
+
+create index on orders (user_id, created_at desc);
+
+alter table drinks enable row level security;
+alter table orders enable row level security;
+alter table order_items enable row level security;
+-- policies come in the Row Level Security lesson
+```
+
+Then regenerate types: `npx supabase gen types typescript --local > lib/database.types.ts`.
+
+## Reading
+
+```ts
+// a filtered, sorted, paginated list
+const { data: drinks, error } = await supabase
+  .from('drinks')
+  .select('id, name, price')
+  .eq('active', true)
+  .lte('price', 4)
+  .ilike('name', '%latte%')
+  .order('price', { ascending: true })
+  .range(0, 19);                                   // first 20 rows
+
+if (error) throw error;
+
+// one row
+const { data: latte } = await supabase.from('drinks').select('*').eq('id', 'latte').single();
+
+// nested select through foreign keys
+const { data: orders } = await supabase
+  .from('orders')
+  .select('id, status, created_at, items:order_items(qty, price, drink:drinks(name))')
+  .order('created_at', { ascending: false })
+  .limit(10);
+
+// count only
+const { count } = await supabase.from('orders').select('*', { count: 'exact', head: true }).eq('status', 'new');
+```
+
+| Filter | SQL |
+|---|---|
+| `.eq('status', 'new')` / `.neq` | `=` / `<>` |
+| `.gt`, `.gte`, `.lt`, `.lte` | `>`, `>=`, `<`, `<=` |
+| `.in('status', ['new', 'brewing'])` | `IN (…)` |
+| `.ilike('name', '%oat%')` | `ILIKE` |
+| `.is('deleted_at', null)` | `IS NULL` |
+| `.or('price.lt.3,active.eq.false')` | `… OR …` |
+
+## Writing
+
+```ts
+// insert and return the new row
+const { data: drink, error } = await supabase
+  .from('drinks')
+  .insert({ id: 'flat-white', name: 'Flat white', price: 3.6 })
+  .select()
+  .single();
+if (error?.code === '23505') console.log('A drink with this id already exists');   // unique violation
+
+// update with a filter
+await supabase.from('orders').update({ status: 'ready' }).eq('id', orderId).eq('status', 'brewing');
+
+// upsert by primary key
+await supabase.from('drinks').upsert([{ id: 'latte', name: 'Latte', price: 3.5 }]);
+
+// delete with a filter
+await supabase.from('orders').delete().eq('id', orderId).eq('status', 'new');
+```
+
+Writes only return rows when you add `.select()`. An `update` or `delete` without a filter is refused by default — keep it that way.
+
+## Transactions with rpc
+
+supabase-js sends each call as a separate request, so "insert an order and its items" from the browser can half-succeed. Do it in one Postgres function:
+
+```sql
+create function place_order(items jsonb)
+returns uuid
+language plpgsql
+security invoker                       -- runs with the caller's permissions, so RLS still applies
+as $$
+declare
+  new_id uuid;
+begin
+  insert into orders (user_id) values (auth.uid()) returning id into new_id;
+
+  insert into order_items (order_id, drink_id, qty, price)
+  select new_id, d.id, (i->>'qty')::int, d.price
+  from jsonb_array_elements(items) as i
+  join drinks d on d.id = i->>'drinkId' and d.active;
+
+  if not found then raise exception 'No valid items'; end if;
+  return new_id;
+end;
+$$;
+```
+
+```ts
+const { data: orderId, error } = await supabase.rpc('place_order', {
+  items: [{ drinkId: 'latte', qty: 2 }],
+});
+```
+
+The price comes from the database, not the client — clients can't change what they pay.
+
+## Errors
+
+`error` has `message`, `code` (the Postgres error code), `details` and `hint`. Common ones:
+
+| Code | Meaning |
+|---|---|
+| `23505` | unique violation |
+| `23503` | foreign key violation |
+| `23514` | check constraint failed |
+| `42501` | permission denied — usually an RLS policy is missing |
+| `PGRST116` | `.single()` got zero or several rows |
+
+<Note>Empty results with no error usually mean RLS filtered every row out — not that the table is empty. If a query works in the SQL editor (which runs as an admin) but returns nothing from the app, check your policies first.</Note>

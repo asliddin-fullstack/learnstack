@@ -1,17 +1,141 @@
 ---
 title: "Row Level Security"
-summary: "why the anon key is safe only with RLS"
-stub: true
-minutes: 8
-xp: 20
+summary: "Because the browser talks to your database directly with the public anon key, Row Level Security is what actually protects your data. Learn how RLS works, write policies for select, insert, update and delete using auth.uid() and roles, keep admin checks in helper functions, avoid the common holes, index for policy performance, and test policies so you know they hold."
+minutes: 18
+xp: 60
+takeaways:
+  - "With RLS enabled and no policies, a table returns nothing to anon/authenticated users. Each policy adds access: for select/insert/update/delete, to which roles, using (which existing rows) and with check (which new/changed rows are allowed)."
+  - "The classic owner policy: using (user_id = (select auth.uid())) for reading and changing your own rows, with check (user_id = (select auth.uid())) so nobody can create rows for someone else. Public read: using (true) on select only."
+  - "Keep role logic in a security definer function like is_staff(), never trust user-editable columns or user_metadata for permissions, index the columns policies filter on, and test as anon, as a customer and as staff."
+quiz:
+  - q: "A table has RLS enabled but no policies. What does the anon key get from select?"
+    options: ["Every row", "No rows (and inserts fail)", "Only public columns", "An error that RLS is misconfigured"]
+    answer: 1
+  - q: "What's the difference between using and with check?"
+    options: ["None", "using filters which existing rows the user can see/affect; with check validates the new values being inserted or updated", "using is for admins, with check for users", "with check runs only in the SQL editor"]
+    answer: 1
+  - q: "Your admin policy reads the role from auth.jwt() -> 'user_metadata'. Why is that a hole?"
+    options: ["It's slow", "Users can edit their own user_metadata, so anyone could make themselves admin", "JWTs don't contain metadata", "It only works on Mondays"]
+    answer: 1
 cards:
-  - q: "What does RLS do?"
-    a: "Postgres checks a policy for every row a user tries to read or write."
+  - q: "Why write (select auth.uid()) instead of auth.uid() in policies?"
+    a: "Wrapping it in a subquery lets Postgres evaluate it once per query instead of once per row — a big speed-up on large tables."
+  - q: "Does the service_role key respect RLS?"
+    a: "No — it bypasses RLS completely, which is why it must stay on the server."
 ---
-<Draft />
 
-## What you'll learn
+In a classic API, your server stands between users and the database and decides who sees what. With Supabase, the browser queries the database itself. Row Level Security moves the bouncer into the database.
 
-- why the anon key is safe only with RLS
-- policies with auth.uid()
-- testing policies
+<Analogy title="safe-deposit boxes">
+
+The bank lets everyone into the vault (the anon key reaches your tables). That's safe only because every box has its own lock that opens for its owner's key (policies with auth.uid()). Staff have a special badge that opens the boxes they manage (an is_staff() check). Forget to put a lock on one box — a table without RLS — and anyone walking through the vault can open it.
+
+</Analogy>
+
+## Turning it on
+
+```sql
+alter table orders enable row level security;
+```
+
+From now on, for the `anon` and `authenticated` roles, every query is silently filtered by your policies. No policy = no access.
+
+## Policy anatomy
+
+```sql
+create policy "customers read own orders"
+on orders
+for select                       -- select | insert | update | delete | all
+to authenticated                 -- which database roles
+using ( user_id = (select auth.uid()) );   -- which existing rows are visible / affected
+```
+
+| Command | `using` | `with check` |
+|---|---|---|
+| select | rows you can read | — |
+| insert | — | rows you may create |
+| update | rows you may change | what they may become |
+| delete | rows you may remove | — |
+
+## Policies for the café
+
+```sql
+-- drinks: everyone can read active drinks; only staff manage them
+create policy "menu is public" on drinks for select to anon, authenticated using ( active );
+create policy "staff manage drinks" on drinks for all to authenticated
+  using ( (select public.is_staff()) ) with check ( (select public.is_staff()) );
+
+-- orders: customers see and create their own; staff see all and change status
+create policy "read own orders" on orders for select to authenticated
+  using ( user_id = (select auth.uid()) or (select public.is_staff()) );
+
+create policy "create own orders" on orders for insert to authenticated
+  with check ( user_id = (select auth.uid()) );
+
+create policy "customers cancel new orders" on orders for update to authenticated
+  using ( user_id = (select auth.uid()) and status = 'new' )
+  with check ( user_id = (select auth.uid()) and status = 'cancelled' );
+
+create policy "staff update orders" on orders for update to authenticated
+  using ( (select public.is_staff()) ) with check ( (select public.is_staff()) );
+
+-- order_items: visible if the parent order is visible
+create policy "items of visible orders" on order_items for select to authenticated
+  using ( exists (select 1 from orders o where o.id = order_id) );   -- the orders policy applies inside
+
+-- profiles: read and edit only yourself, but never your role
+create policy "own profile" on profiles for select to authenticated using ( id = (select auth.uid()) );
+create policy "edit own profile" on profiles for update to authenticated
+  using ( id = (select auth.uid()) )
+  with check ( id = (select auth.uid()) and role = (select p.role from profiles p where p.id = auth.uid()) );
+```
+
+## Role checks in one place
+
+```sql
+create function public.is_staff() returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (
+    select 1 from public.profiles
+    where id = auth.uid() and role in ('barista', 'admin')
+  );
+$$;
+```
+
+`security definer` lets the function read `profiles` even though RLS hides other rows; `set search_path = ''` prevents tricks with look-alike tables. Alternatively, put the role in the JWT with a custom access token hook and read `auth.jwt() ->> 'user_role'`.
+
+## Common holes
+
+- **A table without RLS** in the `public` schema — the dashboard's Security Advisor flags these. Enable RLS on every table, even "harmless" ones.
+- **Permissions from `user_metadata`** — users can edit it with `auth.updateUser`. Use `app_metadata` (only the server can set it) or your own table.
+- **`insert` without `with check`** — users could create rows owned by someone else.
+- **Views** — run with the creator's rights by default; use `with (security_invoker = true)`.
+- **`security definer` functions** callable by anyone — revoke execute from `anon` or check `auth.uid()` inside.
+
+## Performance
+
+Policies run for every row the query touches:
+
+```sql
+create index on orders (user_id);                     -- the column the policy filters on
+```
+
+- Wrap function calls: `(select auth.uid())`, `(select public.is_staff())`.
+- Add the same filter in the query (`.eq('user_id', user.id)`) so Postgres can use the index plan.
+- Specify roles with `to authenticated` so policies don't run for `anon` needlessly.
+
+## Testing policies
+
+```sql
+-- in the SQL editor, impersonate a user inside a transaction
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-000000000001","role":"authenticated"}';
+select count(*) from orders;                  -- only this user's orders?
+insert into orders (user_id) values ('00000000-0000-0000-0000-000000000002');   -- must fail
+rollback;
+```
+
+Also test from the app with two real accounts, and automate it: pgTAP tests in `supabase/tests` run with `npx supabase test db` in CI.
+
+<Warning>The SQL editor and the `service_role` key bypass RLS, so "it works in the dashboard" proves nothing about security. Always test policies as `anon` and as a normal logged-in user before shipping.</Warning>

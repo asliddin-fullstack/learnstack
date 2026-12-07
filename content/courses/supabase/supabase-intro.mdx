@@ -1,17 +1,110 @@
 ---
 title: "Supabase: Postgres as a service"
-summary: "what Supabase gives you: Postgres, auth, storage, realtime"
-stub: true
-minutes: 8
-xp: 20
+summary: "Supabase gives you a hosted Postgres database plus the pieces most apps need around it: auth, file storage, realtime subscriptions, edge functions and an auto-generated API — all managed from one dashboard. Learn what's in the box, how projects and API keys work (publishable/anon vs secret/service role), and how to set up the supabase-js client in the browser, on the server and locally with the Supabase CLI."
+minutes: 12
+xp: 40
+takeaways:
+  - "Supabase = real Postgres + Auth + Storage + Realtime + Edge Functions + an instant REST API (PostgREST). It's open source, so you can run it locally with the CLI and you can always connect with plain SQL, Prisma or psql."
+  - "Two kinds of keys: the publishable (anon) key is meant for browsers and is safe only because Row Level Security limits what it can do; the secret (service_role) key bypasses RLS and must only live on servers — never in frontend code or a public repo."
+  - "createClient(url, publishableKey) gives you supabase.from('drinks').select(), supabase.auth, supabase.storage and supabase.channel(). Generate TypeScript types from your schema so queries are typed."
+quiz:
+  - q: "Which key may appear in your Next.js client components?"
+    options: ["The service_role (secret) key", "The anon/publishable key — with Row Level Security enabled on every table", "The database password", "Both keys"]
+    answer: 1
+  - q: "What is Supabase's database under the hood?"
+    options: ["A proprietary NoSQL store", "PostgreSQL", "MongoDB", "SQLite"]
+    answer: 1
+  - q: "How do you develop against Supabase without touching the production project?"
+    options: ["You can't", "Run a local stack with supabase start (Docker) and use migrations to move changes to production", "Share one project for everyone", "Edit production directly and be careful"]
+    answer: 1
 cards:
-  - q: "Which Supabase key can go in the browser?"
-    a: "The anon (publishable) key — never the service role key."
+  - q: "What is PostgREST?"
+    a: "A server that turns a Postgres schema into a REST API automatically; supabase-js builds its queries on top of it."
+  - q: "Supabase vs writing your own Express/Nest API?"
+    a: "Supabase covers CRUD, auth and storage with almost no backend code; your own API gives full control over business logic. Many apps combine them: Supabase for data and auth, functions or a server for complex workflows."
 ---
-<Draft />
 
-## What you'll learn
+You've built APIs with Express and Nest, connected Postgres with Prisma, written auth and uploads by hand. Supabase gives you all of that as a service — so a small team can ship a full product with mostly frontend code.
 
-- what Supabase gives you: Postgres, auth, storage, realtime
-- project, keys (anon vs service role)
-- supabase-js client
+<Analogy title="a serviced office">
+
+Building your own backend is like building an office: you lay cables, hire security, install a post room. Supabase is a serviced office: the building (Postgres), reception and keycards (Auth), the post room (Storage) and the intercom (Realtime) are already there. You still decide who's allowed into which room — those are the Row Level Security rules.
+
+</Analogy>
+
+## What's in the box
+
+| Feature | What it is | Replaces |
+|---|---|---|
+| Database | a full Postgres instance, SQL editor, table editor, backups | your own Postgres server |
+| Auto API | REST (PostgREST) and GraphQL generated from your tables | hand-written CRUD routes |
+| Auth | email/password, magic links, OAuth (Google, GitHub…), phone | your signup/login/JWT code |
+| Storage | buckets for files with access rules and image transforms | S3 + upload routes |
+| Realtime | subscribe to table changes, broadcast, presence | your own WebSocket server |
+| Edge Functions | TypeScript functions (Deno) running near users | small serverless endpoints |
+
+## Create a project
+
+1. Sign in at supabase.com → **New project** → choose a region close to your users, set a strong database password (store it in a password manager).
+2. **Project Settings → API** shows the project URL and keys.
+
+| Key | Where it may live | Power |
+|---|---|---|
+| publishable / `anon` | browser, mobile app, public repo | whatever your RLS policies allow |
+| secret / `service_role` | server, CI secrets only | everything — bypasses RLS |
+
+```bash
+# .env.local (Next.js)
+NEXT_PUBLIC_SUPABASE_URL=https://xyzcompany.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJhbGciOi...        # publishable: fine in the browser
+SUPABASE_SERVICE_ROLE_KEY=eyJhbGciOi...            # secret: server only, never NEXT_PUBLIC_
+```
+
+## The client
+
+```bash
+npm i @supabase/supabase-js
+```
+
+```ts
+// lib/supabase.ts
+import { createClient } from '@supabase/supabase-js';
+import type { Database } from './database.types';
+
+export const supabase = createClient<Database>(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+);
+
+const { data: drinks, error } = await supabase
+  .from('drinks')
+  .select('id, name, price')
+  .eq('active', true)
+  .order('price');
+```
+
+Every call returns `{ data, error }` instead of throwing — always check `error`.
+
+## Local development with the CLI
+
+```bash
+npm i -D supabase
+npx supabase init                     # creates supabase/ with config and migrations
+npx supabase start                    # local Postgres, Auth, Storage, Studio in Docker
+npx supabase migration new drinks     # write SQL in supabase/migrations/…_drinks.sql
+npx supabase db reset                 # local only: rebuild from migrations + seed.sql
+npx supabase gen types typescript --local > lib/database.types.ts
+npx supabase link --project-ref <ref> && npx supabase db push   # apply migrations to the cloud project
+```
+
+`supabase start` prints local URLs and keys; your app uses those in development and the cloud ones in production.
+
+## When Supabase fits
+
+| Good fit | Think twice |
+|---|---|
+| CRUD apps, dashboards, SaaS MVPs, mobile backends | heavy custom business workflows in one place |
+| teams strong on frontend | strict on-premise or data-residency rules the regions don't meet |
+| you want Postgres, not a proprietary database | you need a database other than Postgres |
+
+<Warning>The `service_role` key is a master key. If it ever lands in client code, a `NEXT_PUBLIC_` variable, a screenshot or a public repo, rotate it immediately in the dashboard. Anything sensitive done with it belongs in a server route, a Server Action or an Edge Function.</Warning>
