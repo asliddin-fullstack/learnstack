@@ -1,16 +1,148 @@
 ---
 title: Zustand
-summary: Global store with create()
-stub: true
-minutes: 6
-xp: 20
+summary: "Zustand is a tiny global store: create(...) returns a hook, any component reads exactly the piece it needs with a selector, and actions inside the store update it. No providers, no prop drilling."
+minutes: 12
+xp: 50
+takeaways:
+  - "const useCart = create((set) => ({ items: [], add: (item) => set((s) => ({ items: [...s.items, item] })) }))."
+  - "Read with a selector: const count = useCart((s) => s.items.length). The component re-renders only when that value changes."
+  - "Use a store for state many distant components share (cart, user, theme); keep local UI state in useState."
+tasks:
+  - id: cart
+    title: A shared cart
+    prompt: "Create a Zustand store useCart with items (an array) and add(name). Each MenuItem's Add button calls add with its name, and CartBadge (far away in the header) shows the number of items. No props between them."
+    focus: js
+    react: true
+    html: |
+      <div id="root"></div>
+    js: |
+      import { createRoot } from 'react-dom/client';
+      import { create } from 'zustand';
+
+      // Create useCart here
+
+      function CartBadge() {
+        return <span className="badge">0</span>;
+      }
+
+      function MenuItem({ name }) {
+        return <li>{name} <button>Add</button></li>;
+      }
+
+      function App() {
+        return (
+          <div>
+            <header>Bean There · Cart: <CartBadge /></header>
+            <ul>
+              <MenuItem name="Latte" />
+              <MenuItem name="Tea" />
+            </ul>
+          </div>
+        );
+      }
+
+      createRoot(document.getElementById('root')).render(<App />);
+    solution:
+      js: |
+        import { createRoot } from 'react-dom/client';
+        import { create } from 'zustand';
+
+        const useCart = create((set) => ({
+          items: [],
+          add: (name) => set((s) => ({ items: [...s.items, name] })),
+        }));
+
+        function CartBadge() {
+          const count = useCart((s) => s.items.length);
+          return <span className="badge">{count}</span>;
+        }
+
+        function MenuItem({ name }) {
+          const add = useCart((s) => s.add);
+          return <li>{name} <button onClick={() => add(name)}>Add</button></li>;
+        }
+
+        function App() {
+          return (
+            <div>
+              <header>Bean There · Cart: <CartBadge /></header>
+              <ul>
+                <MenuItem name="Latte" />
+                <MenuItem name="Tea" />
+              </ul>
+            </div>
+          );
+        }
+
+        createRoot(document.getElementById('root')).render(<App />);
+    tests:
+      - name: Adding items updates the badge
+        code: "const b = $$('li button'); b[0].click(); await tick(); b[1].click(); await tick(); b[0].click(); await tick(); return $('.badge').textContent.trim() === '3'"
+      - name: It uses a Zustand store
+        code: "return /create\\(/.test($('#rm-src').textContent.replace(/import[^;]*;/g, ''))"
+quiz:
+  - q: What does create(...) from Zustand return?
+    options: ["A component", "A hook you call to read the store", "A reducer", "A context provider"]
+    answer: 1
+  - q: Why read with a selector like useCart((s) => s.items.length)?
+    options: ["It's required syntax", "The component re-renders only when that selected value changes", "To make the store private", "To avoid imports"]
+    answer: 1
+  - q: Do you need a Provider around the app for Zustand?
+    options: ["Yes, always", "No — the store is a module-level hook", "Only for React 19", "Only with TypeScript"]
+    answer: 1
 cards:
-  - q: What problem does a global store solve?
-    a: Props drilling through many layers.
+  - q: Minimal Zustand store?
+    a: "const useStore = create((set) => ({ count: 0, inc: () => set((s) => ({ count: s.count + 1 })) }));"
+  - q: When to use a global store?
+    a: "For state many distant components share — cart, current user, settings. Local UI state stays in useState."
 ---
-<Draft />
 
-## What you'll learn
+Lifting state works until the "common parent" is the whole app and you pass the cart through five components that don't care about it. A **store** holds shared state outside the component tree, and any component can read or change it directly. **Zustand** is the simplest popular one.
 
-- Global store with create()
-- avoids props drilling
+<Analogy title="a noticeboard in the hallway">
+
+Instead of passing a note from office to office, you pin it on the hallway noticeboard. Anyone who needs it reads it there, and anyone allowed can update it. Each person only looks at the line they care about (a selector), so changes to other lines don't disturb them.
+
+</Analogy>
+
+## Create a store
+
+```bash
+npm install zustand
+```
+
+```jsx
+import { create } from 'zustand';
+
+const useCart = create((set) => ({
+  items: [],
+  add: (item) => set((state) => ({ items: [...state.items, item] })),
+  clear: () => set({ items: [] }),
+}));
+```
+
+`set` merges the object you return into the store — the same "make new arrays" rule as useState.
+
+## Use it anywhere
+
+```jsx
+function CartBadge() {
+  const count = useCart((s) => s.items.length);    // re-renders only when the count changes
+  return <span>{count}</span>;
+}
+
+function AddButton({ item }) {
+  const add = useCart((s) => s.add);
+  return <button onClick={() => add(item)}>Add</button>;
+}
+```
+
+No provider, no props in between. Each component subscribes to the slice it selects.
+
+## Extras you'll use
+
+- **Persist** to `localStorage` with the built-in middleware: `create(persist((set) => ({…}), { name: 'cart' }))`.
+- Read outside React: `useCart.getState().items`.
+- TypeScript: `create<CartState>()((set) => ({…}))`.
+
+<Note>Not everything belongs in a store. A dropdown's open/closed flag or a form's input value is local — keep it in `useState`. Data from the server usually belongs in React Query (a later lesson), not in Zustand.</Note>

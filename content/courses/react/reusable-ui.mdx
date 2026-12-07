@@ -1,15 +1,149 @@
 ---
-title: Reusable UI
-summary: Generic Button/Card/Input with props for variants
-stub: true
-minutes: 6
-xp: 20
+title: Reusable UI components
+summary: "Build a small set of components — Button, Card, Input, Badge — with clear props (variant, size), sensible defaults, children, and the rest of the props passed through. Then every screen looks consistent."
+minutes: 12
+xp: 50
+takeaways:
+  - "Design the props: variant='primary' | 'ghost', size='sm' | 'md', with defaults so <Button>Save</Button> just works."
+  - "Pass through everything else with ...rest so onClick, type, disabled and aria-* keep working."
+  - "Map props to classes in one place; screens use the component, never copy its classes."
+tasks:
+  - id: button
+    title: A Button component
+    prompt: "Write Button({ variant = 'primary', size = 'md', children, ...rest }) that renders a <button> with className \"btn btn-{variant} btn-{size}\", the children inside, and all other props passed through. The three buttons below already use it."
+    focus: js
+    react: true
+    html: |
+      <div id="root"></div>
+    css: |
+      .btn { border: 0; border-radius: 8px; cursor: pointer; margin: 4px; }
+      .btn-primary { background: #4f46e5; color: #fff; }
+      .btn-ghost { background: transparent; border: 1px solid #ccc; }
+      .btn-sm { padding: 4px 10px; font-size: 13px; }
+      .btn-md { padding: 8px 16px; font-size: 15px; }
+    js: |
+      import { createRoot } from 'react-dom/client';
+
+      function Button(props) {
+        return <button>{props.children}</button>;
+      }
+
+      function App() {
+        return (
+          <div>
+            <Button onClick={() => console.log('saved')}>Save</Button>
+            <Button variant="ghost">Cancel</Button>
+            <Button size="sm" disabled>Later</Button>
+          </div>
+        );
+      }
+
+      createRoot(document.getElementById('root')).render(<App />);
+    solution:
+      js: |
+        import { createRoot } from 'react-dom/client';
+
+        function Button({ variant = 'primary', size = 'md', children, ...rest }) {
+          return (
+            <button className={`btn btn-${variant} btn-${size}`} {...rest}>
+              {children}
+            </button>
+          );
+        }
+
+        function App() {
+          return (
+            <div>
+              <Button onClick={() => console.log('saved')}>Save</Button>
+              <Button variant="ghost">Cancel</Button>
+              <Button size="sm" disabled>Later</Button>
+            </div>
+          );
+        }
+
+        createRoot(document.getElementById('root')).render(<App />);
+    tests:
+      - name: The defaults are primary and md
+        code: "return $$('button')[0].className === 'btn btn-primary btn-md'"
+      - name: variant and size props change the classes
+        code: "const b = $$('button'); return b[1].className === 'btn btn-ghost btn-md' && b[2].className === 'btn btn-primary btn-sm'"
+      - name: Other props pass through (onClick, disabled)
+        code: "$$('button')[0].click(); await tick(); return logs.includes('saved') && $$('button')[2].disabled === true"
+quiz:
+  - q: Why give props defaults like variant = 'primary'?
+    options: ["React requires it", "So the common case needs no props: <Button>Save</Button>", "To hide the props", "For speed"]
+    answer: 1
+  - q: What does ...rest do in function Button({ variant, ...rest })?
+    options: ["Deletes extra props", "Collects every other prop so you can spread it onto the <button>", "Makes props optional", "Copies the state"]
+    answer: 1
+  - q: Where should a button's classes be decided?
+    options: ["On every screen that uses it", "Once, inside the Button component", "In index.html", "In a global variable"]
+    answer: 1
 cards:
-  - q: What makes a component reusable?
-    a: 'It takes data and behaviour via props, no hard-coded content.'
+  - q: Pattern for a reusable component?
+    a: "Clear props with defaults, children for content, ...rest passed to the underlying element."
+  - q: What are component libraries like shadcn/ui?
+    a: "Collections of accessible, reusable components (often Tailwind-styled) you copy into your project and adapt."
 ---
-<Draft />
 
-## What you'll learn
+By the tenth screen you've written forty buttons, each with slightly different classes. Change the brand colour and you're hunting through every file. The fix is a small **component library** of your own: one `Button`, one `Card`, one `Input`, used everywhere.
 
-- Generic Button/Card/Input with props for variants
+<Analogy title="a stamp set for a classroom">
+
+A teacher with a set of stamps — "Well done", "See me", "Late" — marks a hundred notebooks consistently and fast. Each stamp has a few options (colour, size), but the design is decided once. Your reusable components are those stamps.
+
+</Analogy>
+
+## Design the props
+
+```jsx
+function Button({ variant = 'primary', size = 'md', children, ...rest }) {
+  return (
+    <button className={`btn btn-${variant} btn-${size}`} {...rest}>
+      {children}
+    </button>
+  );
+}
+
+<Button>Save</Button>
+<Button variant="ghost" onClick={close}>Cancel</Button>
+<Button size="sm" type="submit" disabled={saving}>Send</Button>
+```
+
+- **Variants** are a small, named set — not free-form colours.
+- **Defaults** make the common case short.
+- **`...rest`** passes everything else through: `onClick`, `type`, `disabled`, `aria-label`. Without it, your component silently swallows props.
+
+## With Tailwind
+
+Map variants to classes in one object:
+
+```jsx
+const variants = {
+  primary: 'bg-indigo-600 text-white hover:bg-indigo-700',
+  ghost: 'border border-gray-300 hover:bg-gray-50',
+};
+const sizes = { sm: 'px-3 py-1 text-sm', md: 'px-4 py-2' };
+
+function Button({ variant = 'primary', size = 'md', className = '', ...rest }) {
+  return <button className={`rounded-lg ${variants[variant]} ${sizes[size]} ${className}`} {...rest} />;
+}
+```
+
+Allowing an extra `className` lets a screen add spacing (`mt-4`) without changing the component.
+
+## Compose bigger pieces
+
+```jsx
+function Card({ title, children, footer }) {
+  return (
+    <section className="rounded-xl bg-white p-6 shadow">
+      {title && <h2 className="font-semibold">{title}</h2>}
+      <div className="mt-2">{children}</div>
+      {footer && <div className="mt-4 border-t pt-4">{footer}</div>}
+    </section>
+  );
+}
+```
+
+<Note>Don't build everything from scratch: **shadcn/ui** gives you well-built, accessible components (dialogs, dropdowns, tabs) as code you own and adapt. Reading its source is a great way to learn these patterns.</Note>

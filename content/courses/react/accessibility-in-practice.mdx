@@ -1,17 +1,132 @@
 ---
-title: "Accessibility in practice"
-summary: "keyboard navigation and focus management"
-stub: true
-minutes: 8
-xp: 20
+title: Accessibility in practice
+summary: "Make React apps work for everyone: real buttons and labels, names for icon buttons, state exposed with aria-pressed / aria-expanded, visible focus, and managing focus when content appears."
+minutes: 14
+xp: 50
+takeaways:
+  - "Use the right element first: <button> for actions, <a> for navigation, <label> for inputs. Native elements bring keyboard and screen-reader support for free."
+  - "Icon-only buttons need a name (aria-label). Toggles say their state with aria-pressed; disclosure buttons with aria-expanded."
+  - "Check with the keyboard alone (Tab, Enter, Space, Escape) and an automated tool like axe — then fix what they find."
+tasks:
+  - id: a11y
+    title: Fix the accessibility bugs
+    prompt: "Three fixes: give the icon-only ♥ button aria-label=\"Add to favourites\" and make it a toggle with aria-pressed that follows the favourite state; connect the label to the input with htmlFor/id (use id \"qty\"); give the image a meaningful alt."
+    focus: js
+    react: true
+    html: |
+      <div id="root"></div>
+    js: |
+      import { useState } from 'react';
+      import { createRoot } from 'react-dom/client';
+
+      function Product() {
+        const [fav, setFav] = useState(false);
+        return (
+          <article>
+            <img src="https://picsum.photos/seed/latte/160/100" />
+            <h2>Latte</h2>
+            <button onClick={() => setFav(!fav)}>{fav ? '♥' : '♡'}</button>
+            <label>Quantity</label>
+            <input type="number" defaultValue="1" />
+          </article>
+        );
+      }
+
+      createRoot(document.getElementById('root')).render(<Product />);
+    solution:
+      js: |
+        import { useState } from 'react';
+        import { createRoot } from 'react-dom/client';
+
+        function Product() {
+          const [fav, setFav] = useState(false);
+          return (
+            <article>
+              <img src="https://picsum.photos/seed/latte/160/100" alt="A latte with leaf-shaped latte art" />
+              <h2>Latte</h2>
+              <button aria-label="Add to favourites" aria-pressed={fav} onClick={() => setFav(!fav)}>{fav ? '♥' : '♡'}</button>
+              <label htmlFor="qty">Quantity</label>
+              <input id="qty" type="number" defaultValue="1" />
+            </article>
+          );
+        }
+
+        createRoot(document.getElementById('root')).render(<Product />);
+    tests:
+      - name: The icon button has an accessible name
+        code: "return $('button').getAttribute('aria-label') === 'Add to favourites'"
+      - name: aria-pressed follows the favourite state
+        code: "if ($('button').getAttribute('aria-pressed') !== 'false') return false; $('button').click(); await tick(); return $('button').getAttribute('aria-pressed') === 'true'"
+      - name: The label is connected to the input
+        code: "return $('label').htmlFor === 'qty' && $('input').id === 'qty'"
+      - name: The image has a meaningful alt
+        code: "return ($('img').getAttribute('alt') || '').trim().length > 3"
+quiz:
+  - q: "Why is <div onClick={…}> a poor button?"
+    options: ["It's slower", "It can't be reached or pressed with the keyboard and isn't announced as a button", "divs can't be styled", "React forbids it"]
+    answer: 1
+  - q: An icon-only button (just an ✕). What does it need?
+    options: ["A title only", "An accessible name, e.g. aria-label=\"Close\"", "A tabIndex of -1", "Nothing"]
+    answer: 1
+  - q: Which attribute tells assistive tech a toggle button is on?
+    options: ["aria-hidden", "aria-pressed", "role=\"switchy\"", "data-on"]
+    answer: 1
 cards:
-  - q: "First rule of ARIA?"
-    a: "Use a native HTML element if one exists instead of adding ARIA."
+  - q: aria-pressed vs aria-expanded?
+    a: "aria-pressed for on/off toggle buttons; aria-expanded for buttons that open or close a section or menu."
+  - q: How do you link a label to an input in JSX?
+    a: "<label htmlFor=\"qty\">Quantity</label> <input id=\"qty\" />"
+  - q: Two quick a11y checks?
+    a: "Use the page with only the keyboard, and run axe DevTools / Lighthouse accessibility."
 ---
-<Draft />
 
-## What you'll learn
+About one in six people lives with a disability, and everyone is sometimes in a situation that's similar: a broken trackpad, bright sunlight, a baby in one arm. Accessible React apps aren't a separate project — they're mostly the right elements plus a few attributes.
 
-- keyboard navigation and focus management
-- ARIA roles and labels: when and when not
-- testing with a screen reader and axe
+<Analogy title="ramps and signs in a building">
+
+A building with a ramp, clear signs and a working lift isn't "special" — it's just a building everyone can use, including people with prams and suitcases. Semantic elements, labels and focus styles are your app's ramps and signs.
+
+</Analogy>
+
+## Start with the right element
+
+```jsx
+<button onClick={addToCart}>Add</button>          // ✅ focusable, Enter/Space, announced as a button
+<div onClick={addToCart}>Add</div>                // ❌ mouse only, invisible to screen readers
+<a href="/menu">Menu</a>                         // navigation → link
+<label htmlFor="email">Email</label><input id="email" />   // clicking the label focuses the input
+```
+
+## Names and states
+
+```jsx
+<button aria-label="Close dialog" onClick={close}>✕</button>        {/* icon-only: needs a name */}
+
+<button aria-pressed={fav} onClick={() => setFav(!fav)}>♥</button>  {/* toggle: on/off */}
+
+<button aria-expanded={open} aria-controls="faq-1" onClick={() => setOpen(!open)}>
+  Opening hours
+</button>
+<div id="faq-1" hidden={!open}>Mon–Fri 8–20</div>                 {/* disclosure */}
+
+<img src={photo} alt="A latte with leaf-shaped latte art" />       {/* meaningful image */}
+<img src={divider} alt="" />                                      {/* decorative: empty alt */}
+```
+
+Messages that appear after an action should be announced: put them in an element with `role="status"` (polite) or `role="alert"` (urgent).
+
+## Focus
+
+- Never remove focus outlines without a visible replacement (`focus-visible:ring-2`).
+- When a dialog opens, move focus into it; when it closes, move focus back to the button that opened it (`ref.current.focus()`).
+- Escape should close dialogs and menus.
+
+<Warning>`aria-*` can't fix the wrong element. A `div` with `role="button"` still needs `tabIndex={0}` and key handlers for Enter and Space — just use `<button>`. The first rule of ARIA: don't use ARIA if a native element does the job.</Warning>
+
+## Test it
+
+1. **Keyboard only**: unplug the mouse mentally — can you reach and use everything with Tab, Shift+Tab, Enter, Space and Escape? Can you always see where focus is?
+2. **Automated**: the axe DevTools extension or Lighthouse's accessibility audit catch missing labels, alt texts and low contrast.
+3. **Screen reader**: NVDA (Windows) or VoiceOver (Mac) for a few minutes is eye-opening.
+
+<Note>Libraries like Radix UI and shadcn/ui ship dialogs, menus and tabs with focus management and ARIA already done — a good reason to use them for complex widgets.</Note>

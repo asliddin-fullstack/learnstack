@@ -1,17 +1,156 @@
 ---
-title: "Redux Toolkit"
-summary: "store, slices and actions"
-stub: true
-minutes: 8
-xp: 20
+title: Redux Toolkit
+summary: "Redux keeps app state in one store changed only by actions. Redux Toolkit makes it short: createSlice defines state and reducers, configureStore builds the store, and useSelector / useDispatch connect components."
+minutes: 14
+xp: 50
+takeaways:
+  - "createSlice({ name, initialState, reducers }) generates action creators and a reducer. In reducers you may 'mutate' — Immer turns it into an immutable update."
+  - "configureStore({ reducer: { cart: cartSlice.reducer } }) and <Provider store={store}> around the app."
+  - "Read with useSelector((s) => s.cart.items), change with dispatch(cartSlice.actions.add(x)). Worth it in big apps with complex shared state and strict conventions."
+tasks:
+  - id: slice
+    title: A cart slice
+    prompt: "Finish the cart slice: an add reducer that pushes action.payload into state.items and a clear reducer that empties it. Wire the buttons with dispatch, and show the item count with useSelector in .badge."
+    focus: js
+    react: true
+    html: |
+      <div id="root"></div>
+    js: |
+      import { createRoot } from 'react-dom/client';
+      import { configureStore, createSlice } from '@reduxjs/toolkit';
+      import { Provider, useSelector, useDispatch } from 'react-redux';
+
+      const cartSlice = createSlice({
+        name: 'cart',
+        initialState: { items: [] },
+        reducers: {
+          // add and clear here
+        },
+      });
+
+      const store = configureStore({ reducer: { cart: cartSlice.reducer } });
+
+      function Cart() {
+        return (
+          <div>
+            <span className="badge">0</span>
+            <button className="add">Add latte</button>
+            <button className="clear">Clear</button>
+          </div>
+        );
+      }
+
+      createRoot(document.getElementById('root')).render(<Provider store={store}><Cart /></Provider>);
+    solution:
+      js: |
+        import { createRoot } from 'react-dom/client';
+        import { configureStore, createSlice } from '@reduxjs/toolkit';
+        import { Provider, useSelector, useDispatch } from 'react-redux';
+
+        const cartSlice = createSlice({
+          name: 'cart',
+          initialState: { items: [] },
+          reducers: {
+            add(state, action) { state.items.push(action.payload); },
+            clear(state) { state.items = []; },
+          },
+        });
+        const { add, clear } = cartSlice.actions;
+
+        const store = configureStore({ reducer: { cart: cartSlice.reducer } });
+
+        function Cart() {
+          const count = useSelector((s) => s.cart.items.length);
+          const dispatch = useDispatch();
+          return (
+            <div>
+              <span className="badge">{count}</span>
+              <button className="add" onClick={() => dispatch(add('Latte'))}>Add latte</button>
+              <button className="clear" onClick={() => dispatch(clear())}>Clear</button>
+            </div>
+          );
+        }
+
+        createRoot(document.getElementById('root')).render(<Provider store={store}><Cart /></Provider>);
+    tests:
+      - name: Add increases the count
+        code: "$('.add').click(); await tick(); $('.add').click(); await tick(); return $('.badge').textContent.trim() === '2'"
+      - name: Clear empties the cart
+        code: "$('.clear').click(); await tick(); return $('.badge').textContent.trim() === '0'"
+      - name: It reads with useSelector and changes with dispatch
+        code: "const src = $('#rm-src').textContent.replace(/import[^;]*;/g, ''); return /useSelector\\(/.test(src) && /dispatch\\(/.test(src)"
+quiz:
+  - q: How is Redux state changed?
+    options: ["Components edit it directly", "By dispatching actions handled by reducers", "With setState", "By editing localStorage"]
+    answer: 1
+  - q: "Why is state.items.push(x) allowed inside createSlice reducers?"
+    options: ["Redux allows mutation everywhere", "Immer turns the 'mutation' into a new immutable state", "It isn't allowed", "Only in development"]
+    answer: 1
+  - q: When is Redux a better choice than Zustand?
+    options: ["Always", "Large apps that benefit from strict structure, devtools time-travel and many developers following one pattern", "Tiny apps", "Never"]
+    answer: 1
 cards:
-  - q: "What is a slice in Redux Toolkit?"
-    a: "A piece of state with its reducers and generated actions."
+  - q: The Redux Toolkit pieces?
+    a: "createSlice (state + reducers + actions), configureStore, <Provider store>, useSelector, useDispatch."
+  - q: What does RTK Query do?
+    a: "Fetching and caching server data inside Redux Toolkit — similar to React Query."
 ---
-<Draft />
 
-## What you'll learn
+**Redux** was React's most popular state library for years, and you'll meet it in many existing codebases. Modern Redux is written with **Redux Toolkit (RTK)**, which removed most of the old boilerplate. The idea: one store, changed only by **actions**, through **reducers**.
 
-- store, slices and actions
-- RTK Query for server data
-- when Redux is worth it
+<Analogy title="a bank ledger">
+
+You never rub out a bank balance. Every change is a written transaction — "deposit 20", "withdraw 5" — and the balance follows from them. Redux actions are those transactions; reducers are the rules that turn the old balance plus a transaction into the new balance. The history makes every change traceable.
+
+</Analogy>
+
+## A slice
+
+```bash
+npm install @reduxjs/toolkit react-redux
+```
+
+```jsx
+import { createSlice, configureStore } from '@reduxjs/toolkit';
+
+const cartSlice = createSlice({
+  name: 'cart',
+  initialState: { items: [] },
+  reducers: {
+    add(state, action) { state.items.push(action.payload); },   // Immer makes this immutable
+    remove(state, action) { state.items = state.items.filter((i) => i.id !== action.payload); },
+  },
+});
+
+export const { add, remove } = cartSlice.actions;
+export const store = configureStore({ reducer: { cart: cartSlice.reducer } });
+```
+
+## Connect React
+
+```jsx
+import { Provider, useSelector, useDispatch } from 'react-redux';
+
+<Provider store={store}><App /></Provider>
+
+function CartBadge() {
+  const count = useSelector((s) => s.cart.items.length);
+  return <span>{count}</span>;
+}
+
+function AddButton({ item }) {
+  const dispatch = useDispatch();
+  return <button onClick={() => dispatch(add(item))}>Add</button>;
+}
+```
+
+## Redux or Zustand?
+
+| | Zustand | Redux Toolkit |
+|---|---|---|
+| Setup | one `create()` | slice + store + Provider |
+| Structure | free-form | strict: actions, reducers |
+| Devtools | optional | built in, with time travel |
+| Best for | most apps | big teams, complex shared state, existing Redux code |
+
+<Note>RTK also includes **RTK Query** for fetching and caching server data — the Redux answer to React Query. If a project already uses Redux, it's the natural choice.</Note>

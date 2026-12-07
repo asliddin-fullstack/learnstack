@@ -1,16 +1,144 @@
 ---
-title: State lifting
-summary: Move shared state to the closest common parent
-stub: true
-minutes: 6
-xp: 20
+title: Lifting state up
+summary: "When two components need the same data, move the state up to their closest common parent and pass it down: the value as a prop, the setter as an onChange-style callback."
+minutes: 12
+xp: 50
+takeaways:
+  - "State lives in the lowest component that every user of it sits under — usually the closest common parent."
+  - "Pass the value down as a prop and a function to change it (onQueryChange) — children report, the parent decides."
+  - "One source of truth: don't keep copies of the same data in two components' state."
+tasks:
+  - id: search
+    title: Share the search
+    prompt: "SearchBox and Results each keep their own state, so typing doesn't filter anything. Lift the query into Menu: Menu holds query, passes query and onQueryChange to SearchBox (a controlled input), and passes query to Results, which shows only drinks whose name includes it (case-insensitive)."
+    focus: js
+    react: true
+    html: |
+      <div id="root"></div>
+    js: |
+      import { useState } from 'react';
+      import { createRoot } from 'react-dom/client';
+
+      const drinks = ['Latte', 'Flat white', 'Tea', 'Iced latte', 'Mocha'];
+
+      function SearchBox() {
+        const [query, setQuery] = useState('');
+        return <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search" />;
+      }
+
+      function Results() {
+        const query = '';
+        const shown = drinks.filter((d) => d.toLowerCase().includes(query.toLowerCase()));
+        return <ul>{shown.map((d) => <li key={d}>{d}</li>)}</ul>;
+      }
+
+      function Menu() {
+        return (
+          <div>
+            <SearchBox />
+            <Results />
+          </div>
+        );
+      }
+
+      createRoot(document.getElementById('root')).render(<Menu />);
+    solution:
+      js: |
+        import { useState } from 'react';
+        import { createRoot } from 'react-dom/client';
+
+        const drinks = ['Latte', 'Flat white', 'Tea', 'Iced latte', 'Mocha'];
+
+        function SearchBox({ query, onQueryChange }) {
+          return <input value={query} onChange={(e) => onQueryChange(e.target.value)} placeholder="Search" />;
+        }
+
+        function Results({ query }) {
+          const shown = drinks.filter((d) => d.toLowerCase().includes(query.toLowerCase()));
+          return <ul>{shown.map((d) => <li key={d}>{d}</li>)}</ul>;
+        }
+
+        function Menu() {
+          const [query, setQuery] = useState('');
+          return (
+            <div>
+              <SearchBox query={query} onQueryChange={setQuery} />
+              <Results query={query} />
+            </div>
+          );
+        }
+
+        createRoot(document.getElementById('root')).render(<Menu />);
+    tests:
+      - name: Typing latte shows only the lattes
+        code: "type('input', 'latte'); await tick(); return $$('li').map((li) => li.textContent).join('|') === 'Latte|Iced latte'"
+      - name: Clearing the search shows everything again
+        code: "type('input', ''); await tick(); return $$('li').length === 5"
+      - name: The query state lives in Menu
+        code: "const src = $('#rm-src').textContent; const menu = src.slice(src.indexOf('function Menu')); return /useState/.test(menu) && !/useState/.test(src.slice(src.indexOf('function SearchBox'), src.indexOf('function Menu')))"
+quiz:
+  - q: Two sibling components need the same value. Where should its state live?
+    options: ["In both, kept in sync with effects", "In their closest common parent", "In a global variable", "In the first sibling"]
+    answer: 1
+  - q: How does a child change state that lives in its parent?
+    options: ["It edits the prop directly", "It calls a function the parent passed down as a prop", "With document.querySelector", "It can't"]
+    answer: 1
+  - q: Why avoid copying the same data into two states?
+    options: ["It uses more memory", "The copies drift apart; one source of truth keeps the UI consistent", "React forbids it", "It's slower to type"]
+    answer: 1
 cards:
-  - q: When do you lift state?
-    a: When two siblings need the same data.
+  - q: What does "lifting state up" mean?
+    a: "Moving state to the closest common parent so several children can share it via props."
+  - q: How do children report changes?
+    a: "Through callback props like onChange / onQueryChange that the parent provides."
 ---
-<Draft />
 
-## What you'll learn
+Sometimes two components need the same information: a search box and the results list, a cart icon and the cart page, filters and a product grid. If each keeps its own copy in state, they never agree. The fix is to **lift the state up** to their closest common parent.
 
-- Move shared state to the closest common parent
-- pass down props and setters
+<Analogy title="one shared shopping list">
+
+If two people each keep their own shopping list, they buy the milk twice. Put one list on the fridge (the parent) instead: anyone can read it (props) and anyone can ask for a change (callbacks) — but there's only one list.
+
+</Analogy>
+
+## Before: separate state, nothing connected
+
+```jsx
+function SearchBox() {
+  const [query, setQuery] = useState('');           // the results never see this
+  …
+}
+```
+
+## After: the parent owns it
+
+```jsx
+function Menu() {
+  const [query, setQuery] = useState('');
+  return (
+    <>
+      <SearchBox query={query} onQueryChange={setQuery} />
+      <Results query={query} />
+    </>
+  );
+}
+
+function SearchBox({ query, onQueryChange }) {
+  return <input value={query} onChange={(e) => onQueryChange(e.target.value)} />;
+}
+
+function Results({ query }) {
+  const shown = drinks.filter((d) => d.toLowerCase().includes(query.toLowerCase()));
+  return <ul>{shown.map((d) => <li key={d}>{d}</li>)}</ul>;
+}
+```
+
+`SearchBox` no longer decides anything — it shows `query` and *reports* changes. `Menu` decides. That's the pattern: **data down, events up.**
+
+## Where should state live?
+
+1. List every component that reads or changes the value.
+2. Find their closest common parent.
+3. Put the state there (or higher, if it makes more sense).
+
+<Note>When the common parent is far up the tree and you pass props through many components that don't use them, that's "prop drilling". The next lessons cover two fixes: context, and stores like Zustand.</Note>
