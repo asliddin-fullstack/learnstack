@@ -1,0 +1,163 @@
+---
+title: "API hujjatlari"
+summary: "Hujjatsiz API — jumboq. Har bir endpointni OpenAPI hujjatida tasvirlang — yoʻllar, parametrlar, soʻrov tanalari, javoblar, autentifikatsiya va misollar — keyin Swagger UI yoki Scalar bilan interaktiv hujjat bering, undan mijoz turlarini yarating va uni zod sxemalaringizdan yaratib, CIʼda tekshirib, haqqoniy saqlang."
+takeaways:
+  - "OpenAPI (avval Swagger) — HTTP APIʼngizning YAML/JSON tavsifi: yoʻllar, metodlar, parametrlar, sxemalar, xavfsizlik va misollar. Vositalar uni hujjat, mock, mijoz va testlarga aylantiradi."
+  - "Har bir endpointga kerak: qisqa tavsif, soʻrov sxemasi, sxemali har bir javob kodi, autentifikatsiya talablari va kamida bitta real misol. Xatolarga ham misollar kerak."
+  - "Tafovutdan saqlaning: spetsifikatsiyani koddan yarating (zod-to-openapi, NestJS dekoratorlari, FastAPI) yoki soʻrovlarni spetsifikatsiya boʻyicha tekshiring va CIʼda lint qiling. Tiplangan mijozlarni openapi-typescript bilan yarating."
+quiz:
+  - q: "Swagger va OpenAPI qanday bogʻliq?"
+    options: ["Ular raqobatchi", "OpenAPI — spetsifikatsiya (avval Swagger deb atalgan); Swagger UI va Swagger Editor — uning vositalari", "Swagger GraphQL uchun", "OpenAPI — dasturlash tili"]
+  - q: "Hujjatda POST /orders 200 qaytaradi deyilgan, kod esa 201 qaytaradi. Bu takrorlanmasligi uchun nima qilasiz?"
+    options: ["Hujjatni ehtiyotkorroq yozish", "Spetsifikatsiyani kod ishlatadigan sxemalardan yaratish va CIʼda javoblarni unga nisbatan tekshirish", "Hujjatni olib tashlash", "200 qaytarish"]
+  - q: "Nega har bir endpointga misol kerak?"
+    options: ["Ularni HTTP talab qiladi", "Dasturchilar birinchi navbatda misollarni koʻchiradi — ular haqiqiy qiymatlar, formatlar va chekka holatlarni sxemadan tezroq koʻrsatadi", "Faylni kattalashtirish uchun", "Ularsiz Swagger UI yuklanmaydi"]
+cards:
+  - q: "OpenAPIʼda qayta ishlatiladigan sxemalar qayerda tasvirlanadi?"
+    a: "components/schemas ostida, ularga $ref: '#/components/schemas/Order' orqali murojaat qilinadi."
+  - q: "openapi-typescript nima qiladi?"
+    a: "OpenAPI faylidan TypeScript turlarini yaratadi, shunda frontendning fetch chaqiruvlari haqiqiy APIʼga nisbatan tiplangan boʻladi."
+---
+
+Eng yaxshi API — odamlar birinchi urinishdayoq toʻgʻri foydalana oladigani. Buning uchun toʻliq, interaktiv va haqqoniy hujjat kerak.
+
+<Analogy title="restoran menyusi">
+
+Oshxona ajoyib pishirishi mumkin, lekin menyu boʻlmasa, eskirgan boʻlsa yoki shunchaki “shoʻrva” deb yozilgan boʻlsa, mehmonlar notoʻgʻri narsa buyuradi yoki ketib qoladi. OpenAPI — standart formatda yozilgan menyu: har bir taom (endpoint), uning tarkibi (parametrlar), likopchada nima keladi (javoblar), allergenlar (autentifikatsiya) va surat (misollar). Bosmaxonalar (vositalar) bitta manbadan devordagi menyuni ham, ilovadagi menyuni ham, ofitsiant daftarini ham chop etadi.
+
+</Analogy>
+
+## OpenAPI hujjati
+
+```yaml
+openapi: 3.1.0
+info:
+  title: Cafe API
+  version: 1.0.0
+servers:
+  - url: https://api.cafe.example/v1
+  - url: http://localhost:3000/v1
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: access }
+  schemas:
+    Item:
+      type: object
+      required: [drinkId, qty]
+      properties:
+        drinkId: { type: string, example: latte }
+        qty: { type: integer, minimum: 1, maximum: 20, example: 2 }
+    Order:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [new, brewing, ready, done] }
+        items: { type: array, items: { $ref: '#/components/schemas/Item' } }
+        total: { type: number, example: 6.8 }
+        createdAt: { type: string, format: date-time }
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string, example: validation_failed }
+            message: { type: string }
+            details: { type: array, items: { type: object } }
+paths:
+  /orders:
+    post:
+      summary: Place an order
+      tags: [Orders]
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Item' } }
+            example: { items: [{ drinkId: latte, qty: 2 }] }
+      responses:
+        '201':
+          description: Created
+          headers:
+            Location: { schema: { type: string }, example: /v1/orders/3f1c… }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '400':
+          description: Invalid input
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { code: validation_failed, message: Invalid input, details: [{ path: body.items, message: Array must contain at least 1 element(s) }] } }
+        '401': { description: Not logged in }
+```
+
+## Interaktiv hujjat berish
+
+```bash
+npm install swagger-ui-express yaml
+```
+
+```js
+import swaggerUi from 'swagger-ui-express';
+import { parse } from 'yaml';
+import { readFileSync } from 'node:fs';
+
+const spec = parse(readFileSync('openapi.yaml', 'utf8'));
+app.get('/openapi.json', (req, res) => res.json(spec));
+app.use('/docs', swaggerUi.serve, swaggerUi.setup(spec));
+```
+
+`/docs` ni oching va **Try it out** bilan haqiqiy soʻrovlar yuboring. Scalar va Redoc — xuddi shu faylni oʻqiydigan mashhur, chiroyliroq muqobillar.
+
+## Yagona haqiqat manbai
+
+Qoʻlda yozilgan YAML koddan uzoqlashib ketadi. Uni allaqachon validatsiya qilayotgan sxemalaringizdan yarating:
+
+```js
+import { z } from 'zod';
+import { extendZodWithOpenApi, OpenAPIRegistry, OpenApiGeneratorV31 } from '@asteasolutions/zod-to-openapi';
+
+extendZodWithOpenApi(z);
+const registry = new OpenAPIRegistry();
+
+const Item = registry.register('Item', z.object({
+  drinkId: z.string().openapi({ example: 'latte' }),
+  qty: z.number().int().min(1).max(20).openapi({ example: 2 }),
+}));
+
+registry.registerPath({
+  method: 'post',
+  path: '/orders',
+  summary: 'Place an order',
+  request: { body: { content: { 'application/json': { schema: z.object({ items: z.array(Item).min(1) }) } } } },
+  responses: { 201: { description: 'Created' }, 400: { description: 'Invalid input' } },
+});
+
+export const spec = new OpenApiGeneratorV31(registry.definitions).generateDocument({
+  openapi: '3.1.0',
+  info: { title: 'Cafe API', version: '1.0.0' },
+});
+```
+
+NestJS (`@nestjs/swagger`) va FastAPI OpenAPIʼni koddan avtomatik yaratadi — ikkalasini ham yoʻnalishda keyinroq koʻrasiz.
+
+## Spetsifikatsiyadan foydalanish
+
+- **Tiplangan mijozlar**: `npx openapi-typescript openapi.yaml -o src/api-types.ts`, keyin toʻliq tiplangan chaqiruvlar uchun `openapi-fetch`.
+- **Mock serverlar**: Prism (`prism mock openapi.yaml`) frontendga backend tayyor boʻlmasdan ishni boshlash imkonini beradi.
+- **Linting**: CIʼdagi Spectral yoki Redocly CLI yetishmayotgan tavsiflar, misollar va nomlashdagi nomuvofiqliklarni ushlaydi.
+- **Kontrakt testlari**: Supertest toʻplamingizda haqiqiy javoblarni spetsifikatsiyaga nisbatan tekshiring.
+
+## Yaxshi hujjat spetsifikatsiyaga nima qoʻshadi
+
+- **Boshlash** sahifasi: asosiy URL, qanday autentifikatsiya qilish, curl bilan birinchi soʻrov.
+- **Xatolar**: xato shakli va `code` qiymatlari roʻyxati.
+- **Sahifalash, cheklovlar, versiyalash** va **oʻzgarishlar jurnali**.
+
+<Note>Spetsifikatsiyaga kod kabi qarang: oʻzgarishlarni pull requestʼlarda koʻrib chiqing, uni API bilan birga versiyalang va moslikni buzadigan oʻzgarishlarni chiqishidan oldin eʼlon qiling.</Note>

@@ -1,0 +1,165 @@
+---
+title: "GraphQL"
+summary: "GraphQL bitta endpoint va tiplangan sxemani ochadi; mijozlar aynan kerakli maydonlarni soʻraydigan soʻrovlar (query) va maʼlumotni oʻzgartirish uchun mutatsiyalar yuboradi. Resolverlar har bir maydonni oladi. Sxema turlari, soʻrovlar, mutatsiyalar, Apollo Serverdagi resolverlar, N+1 muammosi va DataLoaderʼni — hamda GraphQL qachon RESTdan yaxshi va qachon yoʻqligini oʻrganing."
+takeaways:
+  - "Sxema (SDL) turlarni (type Order { id: ID!, items: [Item!]! }), oʻqish uchun Query va yozish uchun Mutationʼni tasvirlaydi. ! non-null degani. Sxema — ham shartnoma, ham hujjat."
+  - "Mijozlar maydonlarni tanlaydi: query { order(id: \"42\") { status customer { name } } } — ortiqcha ham, kam ham maʼlumot yoʻq. Resolverlar — maʼlumot qaytaradigan, har bir maydonga funksiya."
+  - "Ichma-ich resolverlar N+1 soʻrovga olib kelishi mumkin (har bir buyurtmaning mijozini yuklash uchun bittadan). DataLoader ularni har bir HTTP soʻrovga bitta soʻrovga birlashtiradi. Bitta soʻrov serverni yuklab yubormasligi uchun chuqurlik va murakkablik cheklovlarini qoʻshing."
+quiz:
+  - q: "Odatiy GraphQL API nechta HTTP endpoint ochadi?"
+    options: ["Har bir turga bittadan", "Odatda bitta (POST /graphql)", "Har bir maydonga bittadan", "CRUD kabi toʻrtta"]
+  - q: "Soʻrov 50 ta buyurtmani yuklaydi va har bir buyurtmaning mijoz resolveri bazaga oʻz soʻrovini yuboradi. Bu nima deb ataladi?"
+    options: ["Ortiqcha yuklash", "N+1 muammosi — DataLoader bilan paketlab tuzatiladi", "Mutatsiya", "Sxemalarni tikish"]
+  - q: "Oddiy REST odatda qachon soddaroq tanlov?"
+    options: ["Hech qachon", "Oddiy CRUD, HTTP keshlashdan foyda koʻradigan ochiq APIʼlar va fayl yuklash uchun", "Koʻp ekranli mobil ilovalar uchun", "Mijozlarga maʼlumotning turli shakllari kerak boʻlganda"]
+cards:
+  - q: "Query yoki mutation?"
+    a: "Query maʼlumot oʻqiydi va maydonlarni parallel bajarishi mumkin; mutation maʼlumotni oʻzgartiradi va yuqori darajadagi maydonlarni tartib bilan bajaradi."
+  - q: "Resolver nimani oladi?"
+    a: "(parent, args, context, info): ota obyekt, maydon argumentlari, soʻrov konteksti (foydalanuvchi, loaderlar, baza) va soʻrov metamaʼlumotlari."
+---
+
+REST har bir resursga oʻz URLʼi va qatʼiy javob shaklini beradi. GraphQL mijozlarga bitta eshik va buyurtma beriladigan menyu beradi.
+
+<Analogy title="à la carte va kompleks tushlik">
+
+REST endpoint — kompleks tushlik: `GET /orders/42` xohlaysizmi-yoʻqmi, salat, asosiy taom va desertni olib keladi, mijoz ham kerak boʻlsa — ikkinchi kompleksni buyurtma qilasiz. GraphQL — à la carte: “42-buyurtma — faqat status va mijoz ismi”. Bitta borish — aynan soʻraganingiz. Oshxona (resolverlar) siz aytgan har bir taomni tayyorlaydi.
+
+</Analogy>
+
+## Sxema
+
+```graphql
+type Drink {
+  id: ID!
+  name: String!
+  price: Float!
+}
+
+type Customer {
+  id: ID!
+  name: String!
+  orders(limit: Int = 10): [Order!]!
+}
+
+type Item {
+  drink: Drink!
+  qty: Int!
+}
+
+enum OrderStatus { NEW BREWING READY DONE }
+
+type Order {
+  id: ID!
+  status: OrderStatus!
+  customer: Customer!
+  items: [Item!]!
+  total: Float!
+}
+
+type Query {
+  drinks: [Drink!]!
+  order(id: ID!): Order
+}
+
+input ItemInput { drinkId: ID!, qty: Int! }
+
+type Mutation {
+  placeOrder(items: [ItemInput!]!): Order!
+  updateOrderStatus(id: ID!, status: OrderStatus!): Order!
+}
+```
+
+## Soʻrovlar va mutatsiyalar
+
+```graphql
+query OrderScreen($id: ID!) {
+  order(id: $id) {
+    status
+    total
+    customer { name }
+    items { qty drink { name } }
+  }
+}
+
+mutation {
+  placeOrder(items: [{ drinkId: "latte", qty: 2 }]) { id status total }
+}
+```
+
+Hammasi `{ "query": "...", "variables": { "id": "42" } }` bilan `POST /graphql` sifatida yuboriladi.
+
+## Apollo Serverda resolverlar
+
+```bash
+npm install @apollo/server graphql dataloader
+```
+
+```js
+import { ApolloServer } from '@apollo/server';
+import { startStandaloneServer } from '@apollo/server/standalone';
+import DataLoader from 'dataloader';
+
+const resolvers = {
+  Query: {
+    drinks: (_, __, { db }) => db.drinks.findAll(),
+    order: (_, { id }, { db, user }) => db.orders.findForUser(id, user.id),
+  },
+  Mutation: {
+    placeOrder: (_, { items }, { db, user }) => {
+      if (!user) throw new Error('Not logged in');
+      return db.orders.create(user.id, items);
+    },
+  },
+  Order: {
+    customer: (order, _, { loaders }) => loaders.customer.load(order.customerId),
+    total: (order) => order.items.reduce((s, i) => s + i.qty * i.price, 0),
+  },
+  Item: {
+    drink: (item, _, { loaders }) => loaders.drink.load(item.drinkId),
+  },
+};
+
+const server = new ApolloServer({ typeDefs, resolvers });
+await startStandaloneServer(server, {
+  context: async ({ req }) => ({
+    db,
+    user: await userFromRequest(req),
+    loaders: {
+      customer: new DataLoader((ids) => db.customers.findByIds(ids)),   // one query for all ids
+      drink: new DataLoader((ids) => db.drinks.findByIds(ids)),
+    },
+  }),
+});
+```
+
+## N+1 muammosi
+
+DataLoaderʼsiz 50 ta buyurtma uchun `orders { customer { name } }` buyurtmalar uchun 1 ta + mijozlar uchun 50 ta soʻrov bajaradi. DataLoader bitta tik davomidagi barcha `.load(id)` chaqiruvlarini yigʻadi va paket funksiyangizni barcha idʼlar bilan bir marta chaqiradi. Kesh foydalanuvchilar orasida sizib chiqmasligi uchun loaderlarni **har bir soʻrovga** (`context` ichida) yarating.
+
+Paket funksiya natijalarni idʼlar bilan bir xil tartibda qaytarishi kerak:
+
+```js
+async function findByIds(ids) {
+  const rows = await Customer.find({ _id: { $in: ids } }).lean();
+  const byId = new Map(rows.map((r) => [String(r._id), r]));
+  return ids.map((id) => byId.get(String(id)) ?? null);
+}
+```
+
+## GraphQL serverni himoyalash
+
+- Avtorizatsiya resolverlarda (yoki umumiy servis qatlamida) yashaydi — RESTdagi kabi egalik tekshiruvlari.
+- `customer { orders { customer { orders … } } }` portlab ketmasligi uchun soʻrov chuqurligi va murakkabligini cheklang (`graphql-depth-limit`, Apollo plaginlari).
+- API yopiq boʻlsa, productionʼda introspeksiyani oʻchiring va sekin amallarni log qiling.
+
+## GraphQL yoki REST?
+
+| GraphQL tanlang, agar | REST tanlang, agar |
+|---|---|
+| koʻp ekranlarga bir xil maʼlumotning turli shakllari kerak | resurslar oddiy CRUD |
+| mobil mijozlarga kamroq soʻrov kerak | HTTP keshlash va CDN bepul kerak |
+| bir nechta jamoa bitta tiplangan shartnomani boʻlishadi | bu koʻp nomaʼlum mijozlar uchun ochiq API |
+| aks holda koʻp “BFF” endpointlar qurishga toʻgʻri keladi | fayllarni yuklaysiz va striming qilasiz |
+
+<Note>Mijozda keshlash bilan Apollo Client, urql yoki `graphql-request` bilan TanStack Query shugʻullanadi. Kod generatsiyasi (`graphql-codegen`) bilan TypeScript turlari toʻgʻridan-toʻgʻri sxemadan olinadi.</Note>

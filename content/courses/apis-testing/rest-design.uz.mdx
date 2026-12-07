@@ -1,0 +1,103 @@
+---
+title: "REST loyihalash"
+summary: "Yaxshi loyihalangan REST API oldindan bashorat qilinadigan boʻladi: URLʼlarda otlar, amallar uchun HTTP metodlar, rostgoʻy status kodlari, maʼlumot va xatolar uchun bir xil JSON hamda roʻyxatlar uchun sahifalash. Kodingizni oʻqimasdan APIʼdan foydalanish imkonini beradigan kelishuvlarni — va keyin oʻzgartirish ogʻir boʻladigan mayda qarorlarni (idʼlar, versiyalar, filtrlar) oʻrganing."
+takeaways:
+  - "Resurslar — otlar, metodlar — feʼllar: GET /orders, POST /orders, GET /orders/42, PATCH /orders/42, DELETE /orders/42. Faqat bir daraja ichma-ich: /orders/42/items."
+  - "Status kodlari maʼno tashiydi: 200 OK, 201 Created (+ Location), 204 No Content, 400 notoʻgʻri kiritish, 401 kirmagan, 403 ruxsat yoʻq, 404 topilmadi, 409 ziddiyat, 422 validatsiya, 429 cheklov, 500 bizning xato."
+  - "Izchil boʻling: bitta xato shakli ({ error: { code, message, details } }), camelCase JSON, ISO sanalar, limitli kursor sahifalash va birinchi kundanoq yoʻlda (/v1) yoki sarlavhada versiya."
+quiz:
+  - q: "42-buyurtmani bekor qilish uchun REST kelishuvlariga qaysi URL eng mos?"
+    options: ["POST /cancelOrder?id=42", "{ \"status\": \"cancelled\" } bilan PATCH /orders/42 (yoki haqiqiy amal uchun POST /orders/42/cancel)", "GET /orders/42/cancel", "DELETE /cancel/42"]
+  - q: "POST ichimlikni muvaffaqiyatli yaratdi. Qaysi javob eng yaxshi?"
+    options: ["Boʻsh tanali 200", "Tanada yangi ichimlik va Location: /drinks/latte sarlavhasi bilan 201 Created", "204 No Content", "302 yoʻnaltirish"]
+  - q: "GET /orders?limit=20&cursor=… barcha buyurtmalarni qaytarishdan nimasi bilan yaxshi?"
+    options: ["Hech nimasi bilan", "Roʻyxatlar cheksiz oʻsadi; sahifalash javoblarni tez, xotira sarfini esa cheklangan saqlaydi", "GET massiv qaytara olmaydi", "Kursorlarni HTTP talab qiladi"]
+cards:
+  - q: "Qaysi HTTP metodlar idempotent?"
+    a: "GET, PUT, DELETE (va HEAD, OPTIONS): bir xil soʻrovni takrorlash bir xil holatni qoldiradi. POST — yoʻq; PATCH — shart emas."
+  - q: "PUT yoki PATCH?"
+    a: "PUT resursni butunlay tana bilan almashtiradi; PATCH faqat yuborilgan maydonlarni oʻzgartiradi."
+---
+
+Express kursida API qurgansiz. Bu dars — boshqalar foydalanishdan zavqlanadigan va bir yildan keyin afsuslanmaydigan APIʼlar haqida.
+
+<Analogy title="yaxshi yoʻlga qoʻyilgan kutubxona">
+
+Barcha kutubxonalar bir xil ishlaydi: kitoblar javonlarda raqam boʻyicha turadi (URLʼlar), ularni olish, qaytarish yoki band qilish mumkin (metodlar). Stol aniq javob beradi — “mana u”, “u qoʻlda”, “kitobxon chiptasi kerak” (status kodlari). Har bir kutubxona uchun yoʻriqnoma kerak emas, chunki hammasi bir xil qoidalarga amal qiladi. REST API — xuddi shunday bino.
+
+</Analogy>
+
+## Resurslar va metodlar
+
+| Metod | URL | Nima qiladi | Muvaffaqiyat |
+|---|---|---|---|
+| GET | `/v1/drinks` | roʻyxat | 200 |
+| GET | `/v1/drinks/latte` | bitta element | 200 |
+| POST | `/v1/drinks` | yaratish | 201 + `Location` |
+| PATCH | `/v1/drinks/latte` | baʼzi maydonlarni oʻzgartirish | 200 (yoki 204) |
+| PUT | `/v1/drinks/latte` | butunlay almashtirish | 200 |
+| DELETE | `/v1/drinks/latte` | oʻchirish | 204 |
+
+- Koʻplikdagi otlar: `/orders`, `/order` yoki `/getOrders` emas.
+- Tegishlilik uchun bir daraja ichma-ich: `/orders/42/items`. Chuqurrogʻi (`/customers/1/orders/42/items/3`) noqulay — `/items/3` dan foydalaning.
+- Oddiy maydon oʻzgarishi boʻlmagan amallarni quyi resurs qiling: `POST /orders/42/refunds`, `POST /orders/42/cancel`.
+
+## Status kodlari
+
+| Kod | Qachon |
+|---|---|
+| 200 OK | oʻqish yoki yangilash muvaffaqiyatli |
+| 201 Created | yangi narsa paydo boʻldi — uni qaytaring |
+| 204 No Content | muvaffaqiyat, qaytaradigan narsa yoʻq |
+| 400 Bad Request | buzilgan JSON, notoʻgʻri turlar |
+| 401 Unauthorized | hisob maʼlumotlari yoʻq yoki yaroqsiz |
+| 403 Forbidden | kirgan, lekin ruxsat yoʻq |
+| 404 Not Found | bunday resurs yoʻq (yoki sizdan yashirilgan) |
+| 409 Conflict | takror yoki holat bunga yoʻl qoʻymaydi |
+| 422 Unprocessable | toʻgʻri JSON, lekin biznes qoidalari buzilgan |
+| 429 Too Many Requests | cheklovga yetildi — `Retry-After` yuboring |
+| 500 / 503 | bizning xato / vaqtincha ishlamayapti |
+
+Hech qachon `{ "success": false }` bilan 200 qaytarmang — mijozlar, proksilar va monitoring kodga tayanadi.
+
+## Bitta xato shakli
+
+```json
+{
+  "error": {
+    "code": "validation_failed",
+    "message": "Some fields are invalid",
+    "details": [{ "path": "price", "message": "Must be greater than 0" }]
+  }
+}
+```
+
+Barqaror, mashina oʻqiy oladigan `code` frontendga xabarlarni tarjima qilish va javob berish imkonini beradi (“email_taken” → kirish havolasini koʻrsatish).
+
+## Roʻyxatlar: filtr, saralash, sahifalash
+
+```
+GET /v1/orders?status=new&sort=-createdAt&limit=20
+GET /v1/orders?status=new&sort=-createdAt&limit=20&cursor=eyJpZCI6...
+```
+
+```json
+{
+  "items": [{ "id": "ord_9f2", "status": "new", "createdAt": "2026-12-07T09:14:00Z" }],
+  "nextCursor": "eyJpZCI6Im9yZF85ZjIifQ"
+}
+```
+
+- Serverda `limit` ni cheklang (masalan, eng koʻpi 100).
+- Kursor sahifalash yangi satrlar kelganda ham toʻgʻri qoladi; sahifa raqamlari elementlarni oʻtkazib yuboradi yoki takrorlaydi.
+- `sort=-createdAt` (minus — kamayish boʻyicha) va oddiy filtrlar koʻp ehtiyojlarni qoplaydi.
+
+## Erta belgilab olish kerak boʻlgan kelishuvlar
+
+- **JSON**: camelCase kalitlar, UTC dagi ISO 8601 sanalar, pul — butun tiyinlar yoki oʻnlik satr, hech qachon float emas.
+- **IDʼlar**: shaffof boʻlmagan satrlar (`ord_9f2…`, UUID) — ketma-ket raqamlar qancha buyurtmangiz borligini oshkor qiladi va taxmin qilishga undaydi.
+- **Versiyalash**: yoʻlda `/v1/…`; maydonlarni bemalol qoʻshing, lekin olib tashlash yoki nomini oʻzgartirish `/v2` degani.
+- **Idempotentlik**: pul yechadigan POSTʼlarda `Idempotency-Key` sarlavhasini qabul qiling, shunda takroriy soʻrov ikki marta yechmaydi.
+- **Keshlash**: kamdan-kam oʻzgaradigan GETʼlarda `ETag` / `Cache-Control`.
+
+<Note>REST yagona uslub emas. GraphQL (keyingi dars) mijozlarga aynan kerakli maydonlarni soʻrash imkonini beradi, tRPC yoki gRPC kabi RPC uslublari esa funksiyalarni toʻgʻridan-toʻgʻri chaqiradi. Loyihalash odatlari — aniq nomlar, rostgoʻy xatolar, sahifalash — hammasiga taalluqli.</Note>

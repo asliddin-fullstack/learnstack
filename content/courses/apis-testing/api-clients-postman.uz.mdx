@@ -1,0 +1,115 @@
+---
+title: "API mijozlar: Postman va boshqalar"
+summary: "API mijoz istalgan HTTP soʻrovni — metod, URL, sarlavhalar, tana — yuborish va javobni frontend yozmasdan koʻrish imkonini beradi. APIʼlarni oʻrganish va tuzatish uchun Postman, Insomnia, Bruno, VS Code REST Client yoki curl dan foydalaning, soʻrovlarni kolleksiyalarga tartiblang, muhitlar va oʻzgaruvchilar bilan lokal va production orasida almashing hamda oddiy test skriptlari qoʻshing."
+takeaways:
+  - "Soʻrov — metod + URL + sarlavhalar + tana. JSON tanalar uchun Content-Type: application/json, autentifikatsiya uchun Authorization: Bearer <token> yoki cookieʼlarni qoʻying."
+  - "Kolleksiyalar soʻrovlarni funksiya boʻyicha guruhlaydi; muhitlar {{baseUrl}} va {{token}} kabi oʻzgaruvchilarni saqlaydi, shunda bir xil soʻrov localhost yoki productionʼga ketadi."
+  - "Skriptlar javobdan qiymatlarni saqlashi (kirishdan keyingi token) va natijani tekshirishi (status 201) mumkin. Faylli mijozlar (Bruno, .http fayllar) soʻrovlarni Gitʼda kod yonida saqlaydi — sirlarsiz."
+quiz:
+  - q: "JSON yozgan boʻlsangiz ham POST 400 “body is undefined” qaytaryapti. Ehtimoliy yechim?"
+    options: ["GET ishlatish", "Content-Type: application/json sarlavhasini qoʻyish (Postmanʼda “raw → JSON” ni tanlash)", "Kompyuterni qayta yoqish", "Oxiriga slesh qoʻshish"]
+  - q: "Kolleksiyadagi {{baseUrl}}/v1/orders nima qiladi?"
+    options: ["Hech narsa", "{{baseUrl}} oʻrniga faol muhitdagi qiymatni qoʻyadi, masalan http://localhost:3000 yoki production URL", "Barcha muhitlarni birdaniga chaqiradi", "Bu sintaksis xatosi"]
+  - q: "Muhitlar uchun haqiqiy API kalitlar qayerda saqlanishi kerak?"
+    options: ["Kolleksiya faylida commit qilingan holda", "Eksport ham, commit ham qilinmaydigan lokal/maxfiy muhit qiymatlarida", "Soʻrov URLʼida", "READMEʼda"]
+cards:
+  - q: "Uchta API mijozni ayting."
+    a: "Postman, Insomnia, Bruno (faylli, Git bilan qulay), Hoppscotch (veb), VS Code REST Client / JetBrains HTTP client (.http fayllar), terminalda esa curl va HTTPie."
+  - q: "Terminalda ishlaydigan dasturchi bilan soʻrovni qanday ulashasiz?"
+    a: "Koʻp mijozlar soʻrovni curl buyrugʻi sifatida eksport qila oladi (Postman: Code → cURL)."
+---
+
+Frontend hali yoʻqligida — va har safar nimadir buzilganda — API bilan toʻgʻridan-toʻgʻri gaplashish kerak.
+
+<Analogy title="universal pult">
+
+Ilovangiz frontendi — bir nechta qatʼiy tugmali pult. API mijoz — istalgan kombinatsiyani bosish mumkin boʻlgan universal pult: istalgan kanal, istalgan ovoz, istalgan sozlama. Oddiy pultni loyihalashdan oldin televizor aslida nima qila olishini bilish uchun ayni muddao.
+
+</Analogy>
+
+## Soʻrov tuzilishi
+
+```
+POST http://localhost:3000/v1/orders
+Content-Type: application/json
+Authorization: Bearer eyJhbGciOi…
+
+{ "items": [{ "drinkId": "latte", "qty": 2 }] }
+```
+
+Javobda status, sarlavhalar va tana bor. Uchalasini ham tekshiring — `Set-Cookie`, `Location` va `Retry-After` sarlavhalarda yashaydi.
+
+## Avval curl
+
+```bash
+curl -i http://localhost:3000/v1/drinks
+
+curl -i -X POST http://localhost:3000/v1/orders \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"items":[{"drinkId":"latte","qty":2}]}'
+
+# cookies: save on login, send afterwards
+curl -c cookies.txt -X POST localhost:3000/login -H "Content-Type: application/json" \
+  -d '{"email":"aziz@example.com","password":"qwerty123"}'
+curl -b cookies.txt localhost:3000/v1/orders
+```
+
+`-i` sarlavhalarni, `-X` metodni, `-H` sarlavhani, `-d` tanani bildiradi. HTTPie (`http POST :3000/v1/orders items:='[...]'`) — qulayroq muqobil.
+
+## Postman (yoki Insomnia, Bruno)
+
+1. **New request** → metodni tanlang, URLʼni qoʻying.
+2. **Body → raw → JSON** → JSONʼni qoʻying (bu `Content-Type` ni oʻzi qoʻyadi).
+3. **Authorization** yorligʻi → Bearer Token, yoki cookieʼlar avtomatik ketsin.
+4. **Save** bilan **kolleksiyaga** saqlang — masalan, `Auth`, `Drinks`, `Orders` papkali `Cafe API`.
+
+## Muhitlar va oʻzgaruvchilar
+
+| Oʻzgaruvchi | Lokal | Production |
+|---|---|---|
+| `baseUrl` | `http://localhost:3000` | `https://api.cafe.example` |
+| `token` | (kirish skripti qoʻyadi) | (kirish skripti qoʻyadi) |
+
+Soʻrovlar `{{baseUrl}}/v1/orders` va `Bearer {{token}}` dan foydalanadi. Oʻng yuqori burchakda muhitni almashtiring — bir xil soʻrovlar, boshqa server.
+
+Sirlarni **secret**/“faqat joriy qiymat” deb belgilang, shunda ular sinxronlanmaydi va eksport qilinmaydi.
+
+## Skriptlar va testlar
+
+Kirish soʻrovidan keyin (Postman **Scripts → Post-response**):
+
+```js
+const data = pm.response.json();
+pm.environment.set('token', data.token);
+
+pm.test('logged in', () => {
+  pm.response.to.have.status(200);
+  pm.expect(data.token).to.be.a('string');
+});
+```
+
+Har bir deploydan keyin tezkor smoke test sifatida butun kolleksiyani **Runner** bilan (yoki CIʼda `newman` / `postman collection run` bilan) ishga tushiring.
+
+## Repozitoriyadagi soʻrovlar
+
+Faylli mijozlar soʻrovlarni kod yonida saqlaydi, ular pull requestʼlarda koʻrib chiqiladi:
+
+```http
+### api.http (VS Code REST Client / JetBrains)
+@baseUrl = http://localhost:3000
+
+### List drinks
+GET {{baseUrl}}/v1/drinks
+
+### Place an order
+POST {{baseUrl}}/v1/orders
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{ "items": [{ "drinkId": "latte", "qty": 2 }] }
+```
+
+Bruno har bir soʻrovni siz commit qiladigan papkada kichik `.bru` fayl sifatida saqlaydi.
+
+<Warning>Eksport qilingan kolleksiya va muhitlarda koʻpincha tokenlar va API kalitlar boʻladi. Ulashish yoki commit qilishdan oldin tekshiring va sizib chiqqan har qanday kalitni almashtiring — `.env` fayllar bilan bir xil qoida.</Warning>

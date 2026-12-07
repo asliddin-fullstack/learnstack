@@ -1,0 +1,181 @@
+---
+title: "Unit va integratsiya testlari"
+summary: "Testlar kodni qoʻrqmasdan oʻzgartirish imkonini beradi. Toza mantiq uchun Vitest (yoki Jest) bilan tez unit testlar, Express marshrutlaringizga Supertest orqali haqiqiy test bazasi bilan murojaat qiladigan integratsiya testlarini yozing va test piramidasini saqlang: koʻp unit testlar, kamroq integratsiya testlari, bir nechta end-to-end."
+takeaways:
+  - "Unit testlar bitta funksiyani alohida tekshiradi, millisekundlarda ishlaydi va tarmoq yoki baza talab qilmaydi. Integratsiya testlari bir nechta qismni birga — marshrut + validatsiya + baza — Supertest bilan HTTP orqali ishga tushiradi."
+  - "Express ilovasini listen() chaqirmasdan eksport qiling, shunda testlar request(app).post('/v1/orders').send({...}).expect(201) qila oladi. Alohida test bazasidan foydalaning va testlar orasida uni tozalang."
+  - "Amalga oshirishni emas, xatti-harakatni sinang: kirish va chiqishlar, status kodlari va javob tanalari. Faqat sizga tegishli boʻlmagan yoki ishga tushira olmaydigan narsalarni (toʻlov provayderlari, pochta) mock qiling va har bir pushda CIʼda ishga tushiring."
+quiz:
+  - q: "Qaysi biri unit test?"
+    options: ["Haqiqiy brauzerda toʻlovni bosib chiqish", "calculateTotal(items) ni chaqirib, 7.2 qaytarganini tekshirish", "Bazali ishlayotgan serverga POST /v1/orders yuborish", "1000 foydalanuvchi bilan yuklama testi"]
+  - q: "Nega app ni app.listen() dan alohida eksport qilish kerak?"
+    options: ["Tezroq", "Supertest ilovani port ochmasdan jarayon ichida chaqiradi va testlar 3000-port uchun toʻqnashmaydi", "Buni Express talab qiladi", "Portni yashirish uchun"]
+  - q: "Testlar alohida oʻtadi, lekin birga ishlaganda yiqiladi. Eng ehtimoliy sabab?"
+    options: ["Protsessor sekin", "Umumiy holat — oldingi test bazada yoki modul oʻzgaruvchisida qoldirgan maʼlumot", "Vitest buzilgan", "Tekshiruvlar juda koʻp"]
+cards:
+  - q: "Test piramidasi nima?"
+    a: "Pastda koʻp tez unit testlar, oʻrtada kamroq integratsiya testlari, tepada bir nechta sekin end-to-end testlar."
+  - q: "Mock nimani almashtiradi?"
+    a: "Haqiqiy bogʻliqlikni (HTTP mijoz, email yuboruvchi, soat) siz boshqaradigan soxta narsa bilan, shunda test tez, deterministik boʻladi va tashqi dunyoga murojaat qilmaydi."
+---
+
+Testlarsiz har bir oʻzgarish — tavakkal: chegirmani tuzatish toʻlovni buzmadimi? Testlar bilan buni soniyalarda bilib olasiz.
+
+<Analogy title="mashinani tekshirish">
+
+Unit test — har bir qismni stendda sinash: tormoz kolodkasi ushlayaptimi, chiroq yonyaptimi. Integratsiya testi — mashinani garajda yigʻib, tormoz pedalini bosish: mashina toʻxtayaptimi. End-to-end test — haqiqiy yoʻlda sinov haydovi. Stend sinovlarini doim, garaj sinovlarini tez-tez, sinov haydovini esa kalitni topshirishdan oldin qilasiz.
+
+</Analogy>
+
+## Piramida
+
+```
+        ▲  E2E (Playwright)          few, slow, most realistic
+       ▲▲▲ Integration (Supertest)   some: routes + db
+     ▲▲▲▲▲▲ Unit (Vitest)           many, milliseconds
+```
+
+## Sozlash
+
+```bash
+npm install -D vitest supertest
+```
+
+```json
+// package.json
+{ "scripts": { "test": "vitest run", "test:watch": "vitest" } }
+```
+
+## Unit testlar
+
+```js
+// src/lib/pricing.js
+export function orderTotal(items, { discountPercent = 0 } = {}) {
+  const cents = items.reduce((sum, i) => sum + i.qty * Math.round(i.price * 100), 0);
+  return Math.round(cents * (1 - discountPercent / 100)) / 100;
+}
+```
+
+```js
+// src/lib/pricing.test.js
+import { describe, it, expect } from 'vitest';
+import { orderTotal } from './pricing.js';
+
+describe('orderTotal', () => {
+  it('adds up qty × price', () => {
+    expect(orderTotal([{ qty: 2, price: 3.4 }, { qty: 1, price: 0.4 }])).toBe(7.2);
+  });
+
+  it('applies a percentage discount', () => {
+    expect(orderTotal([{ qty: 1, price: 10 }], { discountPercent: 15 })).toBe(8.5);
+  });
+
+  it('is zero for an empty order', () => {
+    expect(orderTotal([])).toBe(0);
+  });
+});
+```
+
+Har bir test: kirish maʼlumotlarini **tayyorlash**, **bajarish** (funksiyani chaqirish), natijani **tekshirish**. Testlarga xatti-harakat boʻyicha nom bering, shunda yiqilish bag hisoboti kabi oʻqiladi.
+
+## Supertest bilan integratsiya testlari
+
+Ilovani serverdan ajrating:
+
+```js
+// src/app.js
+export const app = express();
+// … middleware and routes …
+
+// src/server.js
+import { app } from './app.js';
+app.listen(process.env.PORT ?? 3000);
+```
+
+```js
+// test/orders.test.js
+import { describe, it, expect, beforeEach } from 'vitest';
+import request from 'supertest';
+import { app } from '../src/app.js';
+import { resetDb, createUser, loginCookie } from './helpers.js';
+
+describe('POST /v1/orders', () => {
+  let cookie;
+
+  beforeEach(async () => {
+    await resetDb();                               // clean test database for every test
+    const user = await createUser({ email: 'aziz@example.com' });
+    cookie = await loginCookie(user);
+  });
+
+  it('creates an order', async () => {
+    const res = await request(app)
+      .post('/v1/orders')
+      .set('Cookie', cookie)
+      .send({ items: [{ drinkId: 'latte', qty: 2 }] })
+      .expect(201);
+
+    expect(res.body).toMatchObject({ status: 'new', total: 6.8 });
+    expect(res.headers.location).toBe(`/v1/orders/${res.body.id}`);
+  });
+
+  it('rejects an empty order', async () => {
+    const res = await request(app).post('/v1/orders').set('Cookie', cookie).send({ items: [] }).expect(400);
+    expect(res.body.error.code).toBe('validation_failed');
+  });
+
+  it('requires login', async () => {
+    await request(app).post('/v1/orders').send({ items: [{ drinkId: 'latte', qty: 1 }] }).expect(401);
+  });
+
+  it("doesn't show other users' orders", async () => {
+    const other = await createUser({ email: 'malika@example.com' });
+    const order = await placeOrderFor(other);
+    await request(app).get(`/v1/orders/${order.id}`).set('Cookie', cookie).expect(404);
+  });
+});
+```
+
+## Test bazasi
+
+- `.env.test` orqali `DATABASE_URL` / `MONGODB_URI` ni **alohida** test bazasiga yoʻnaltiring — hech qachon haqiqiysiga emas.
+- Testlar orasida tozalang: `beforeEach` da jadvallar yoki kolleksiyalarni boʻshating.
+- Lokal holda uni Dockerʼda ishga tushiring; CIʼda — servis konteyneri yoki `mongodb-memory-server`.
+
+## Mocklar — faqat chegaralarda
+
+```js
+import { vi } from 'vitest';
+import * as email from '../src/services/email.js';
+
+vi.spyOn(email, 'sendReceipt').mockResolvedValue({ id: 'test' });
+// … place an order …
+expect(email.sendReceipt).toHaveBeenCalledWith(expect.objectContaining({ to: 'aziz@example.com' }));
+```
+
+Toʻlov provayderlari, pochta, soat (`vi.useFakeTimers()`) va tashqi APIʼlarni mock qiling. Integratsiya testlarida oʻz baza soʻrovlaringizni mock qilmang — aynan shuni tekshirmoqchisiz.
+
+## CIʼda
+
+```yaml
+# .github/workflows/test.yml
+name: test
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: test }
+        ports: ["5432:5432"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm test
+        env: { DATABASE_URL: postgres://postgres:test@localhost:5432/postgres }
+```
+
+<Note>Qamrov (`vitest run --coverage`) qaysi qatorlar bajarilganini koʻrsatadi, ular toʻgʻriligini emas. Qamrov raqami emas, buzilsa ogʻriq beradigan qismlarni — pul, ruxsatlar, validatsiya — sinashga intiling.</Note>
