@@ -1,0 +1,90 @@
+---
+title: "JOIN"
+summary: "JOIN объединяет строки связанных таблиц по их ключам. INNER JOIN оставляет только строки с совпадением с обеих сторон; LEFT JOIN оставляет все строки левой таблицы и заполняет отсутствующие совпадения NULL. Подзапросы и EXISTS отвечают на вопросы вроде «клиенты, которые ни разу не заказывали»."
+takeaways:
+  - "SELECT … FROM orders o JOIN customers c ON c.id = o.customer_id — давайте таблицам псевдонимы и соединяйте по внешнему ключу."
+  - "INNER JOIN = только совпадения. LEFT JOIN = все левые строки и NULL там, где совпадения нет (ищите «отсутствующее» через WHERE right.id IS NULL)."
+  - "Многие-ко-многим — через связующую таблицу: orders → order_items → drinks. Подзапросы, IN и EXISTS фильтруют по результатам другого запроса."
+quiz:
+  - q: "Нужны все клиенты, включая тех, у кого нет заказов. Какой JOIN?"
+    options: ["INNER JOIN orders", "customers LEFT JOIN orders", "CROSS JOIN", "orders INNER JOIN customers"]
+  - q: "Как найти напитки, которые ни разу не заказывали?"
+    options: ["INNER JOIN order_items и проверить NULL", "drinks LEFT JOIN order_items … WHERE order_items.drink_id IS NULL (или NOT EXISTS)", "SELECT * FROM drinks", "Убрать заказанные"]
+  - q: "В заказе 3 позиции. Вы соединяете orders с order_items. Сколько строк даст этот заказ?"
+    options: ["1", "3", "0", "Зависит от клиента"]
+cards:
+  - q: "INNER или LEFT JOIN?"
+    a: "INNER возвращает только строки, совпавшие в обеих таблицах; LEFT возвращает все строки левой таблицы плюс совпадения (NULL, если их нет)."
+  - q: "EXISTS или IN?"
+    a: "Оба фильтруют по другому запросу; EXISTS останавливается на первом совпадении и безопасно работает с NULL, поэтому его обычно выбирают для «есть ли связанная строка»."
+---
+
+Нормализованные данные живут в нескольких таблицах. JOIN собирает их обратно, чтобы ответить на вопрос.
+
+<Analogy title="сопоставляем чеки и клиентов">
+
+У вас стопка чеков с номерами клиентов и картотека клиентов. INNER JOIN: скрепите каждый чек с карточкой его клиента, а всё без пары отбросьте. LEFT JOIN по клиентам: оставьте каждую карточку клиента и скрепите чеки там, где они есть, — карточки, к которым ничего не прикрепили, и есть клиенты, которые ничего не покупали.
+
+</Analogy>
+
+## INNER JOIN
+
+```sql
+SELECT o.id, c.name, o.status, o.created_at
+FROM orders o
+JOIN customers c ON c.id = o.customer_id
+WHERE o.status <> 'done'
+ORDER BY o.created_at;
+```
+
+## Через связующую таблицу
+
+```sql
+SELECT o.id AS order_id, d.name, oi.qty, d.price * oi.qty AS line_total
+FROM orders o
+JOIN order_items oi ON oi.order_id = o.id
+JOIN drinks d       ON d.id = oi.drink_id
+WHERE o.id = 101;
+```
+
+## LEFT JOIN
+
+```sql
+-- every customer, with their last order date (NULL if none)
+SELECT c.name, max(o.created_at) AS last_order
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.id
+GROUP BY c.id, c.name;
+
+-- drinks never ordered
+SELECT d.id, d.name
+FROM drinks d
+LEFT JOIN order_items oi ON oi.drink_id = d.id
+WHERE oi.drink_id IS NULL;
+```
+
+Условия на правую таблицу пишите в `ON`, а не в `WHERE`: `WHERE o.status = 'done'` после LEFT JOIN незаметно превращает его обратно в INNER JOIN.
+
+## Подзапросы и EXISTS
+
+```sql
+-- customers who ordered a latte
+SELECT name FROM customers c
+WHERE EXISTS (
+  SELECT 1 FROM orders o
+  JOIN order_items oi ON oi.order_id = o.id
+  WHERE o.customer_id = c.id AND oi.drink_id = 'latte'
+);
+
+-- drinks more expensive than average
+SELECT name, price FROM drinks WHERE price > (SELECT avg(price) FROM drinks);
+```
+
+## Другие соединения
+
+- `RIGHT JOIN` — зеркало LEFT (используется редко; проще поменять таблицы местами).
+- `FULL JOIN` — все строки с обеих сторон.
+- `CROSS JOIN` — все комбинации (размеры × напитки для таблицы цен).
+- Self-join — таблица, соединённая сама с собой (сотрудник и его руководитель).
+
+<Note>JOIN размножает строки: заказ с 3 позициями появится 3 раза. Если затем сделать `sum()` по полю из orders, оно посчитается 3 раза — сначала агрегируйте в подзапросе или считайте `DISTINCT`.</Note>

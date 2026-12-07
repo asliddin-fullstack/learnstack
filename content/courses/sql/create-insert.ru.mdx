@@ -1,0 +1,109 @@
+---
+title: "Создание и вставка"
+summary: "CREATE TABLE описывает столбцы, типы и ограничения; INSERT добавляет строки; SELECT читает их обратно. Если сразу выбрать хорошие типы и ограничения — NOT NULL, UNIQUE, CHECK, внешние ключи, значения по умолчанию, — база сама будет отклонять плохие данные."
+takeaways:
+  - "Частые типы Postgres: integer/bigint, numeric(10,2) для денег, text, boolean, timestamptz, uuid, jsonb. Для первичных ключей — identity или uuid."
+  - "Ограничения — бесплатная валидация: NOT NULL, UNIQUE, CHECK (price > 0), REFERENCES other_table(id), DEFAULT now()."
+  - "INSERT … VALUES (…) RETURNING * возвращает новую строку. SELECT список_столбцов FROM таблица читает данные — в коде приложения избегайте SELECT *."
+quiz:
+  - q: "Какой тип выбрать для цены вроде 3.40?"
+    options: ["real (float)", "numeric(10,2)", "text", "integer"]
+  - q: "Что делает RETURNING id в INSERT?"
+    options: ["Отменяет вставку", "Возвращает сгенерированный id (или другие столбцы) вставленной строки", "Возвращает все строки", "Повторяет вставку"]
+  - q: "Как гарантировать, что у двух клиентов не будет одного email?"
+    options: ["Проверять только в JavaScript", "Добавить ограничение UNIQUE на столбец email", "Сделать столбец длиннее", "Проиндексировать столбец name"]
+cards:
+  - q: "timestamp или timestamptz?"
+    a: "timestamptz хранит абсолютный момент времени (приводится к UTC); у timestamp нет часового пояса. Для событий используйте timestamptz."
+  - q: "Почему не float для денег?"
+    a: "Числа с плавающей точкой — двоичные приближения (0.1 + 0.2 ≠ 0.3); numeric хранит точные десятичные. Или храните целые копейки."
+---
+
+Описание таблицы — это контракт. Чем он строже, тем меньше плохих данных доберётся до приложения.
+
+<Analogy title="печатный бланк заказа">
+
+У хорошего бумажного бланка есть клетки для каждого поля, отмечено, какие обязательны (*), в поле количества можно вписать только 1–20, а в поле даты — только дату. CREATE TABLE — это проектирование бланка. INSERT — его заполнение, а база — служащий, который не принимает бланки с пустыми или невозможными значениями.
+
+</Analogy>
+
+## Создание таблиц
+
+```sql
+CREATE TABLE customers (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  name        text NOT NULL,
+  email       text NOT NULL UNIQUE,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE drinks (
+  id      text PRIMARY KEY,                       -- 'latte', 'flat-white'
+  name    text NOT NULL,
+  price   numeric(6,2) NOT NULL CHECK (price > 0),
+  tags    text[] NOT NULL DEFAULT '{}',
+  active  boolean NOT NULL DEFAULT true
+);
+
+CREATE TABLE orders (
+  id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  customer_id  bigint NOT NULL REFERENCES customers(id),
+  status       text NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'brewing', 'ready', 'done')),
+  created_at   timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE order_items (
+  order_id  bigint NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  drink_id  text   NOT NULL REFERENCES drinks(id),
+  qty       int    NOT NULL CHECK (qty BETWEEN 1 AND 20),
+  PRIMARY KEY (order_id, drink_id)
+);
+```
+
+| Задача | Тип |
+|---|---|
+| id | `bigint GENERATED ALWAYS AS IDENTITY` или `uuid DEFAULT gen_random_uuid()` |
+| деньги | `numeric(10,2)` (или целые копейки) |
+| текст любой длины | `text` |
+| моменты времени | `timestamptz` |
+| да/нет | `boolean` |
+| гибкие данные | `jsonb` |
+
+## Вставка
+
+```sql
+INSERT INTO customers (name, email) VALUES
+  ('Aziz', 'aziz@example.com'),
+  ('Malika', 'malika@example.com');
+
+INSERT INTO drinks (id, name, price, tags) VALUES
+  ('latte', 'Latte', 3.40, '{milk,hot}'),
+  ('espresso', 'Espresso', 2.20, '{hot}');
+
+INSERT INTO orders (customer_id) VALUES (1) RETURNING id, status, created_at;
+```
+
+Upsert — вставить или обновить, если запись уже есть:
+
+```sql
+INSERT INTO drinks (id, name, price) VALUES ('latte', 'Latte', 3.60)
+ON CONFLICT (id) DO UPDATE SET price = EXCLUDED.price;
+```
+
+## Чтение
+
+```sql
+SELECT id, name, price FROM drinks;
+SELECT name AS drink, price * 1.12 AS price_with_vat FROM drinks;
+```
+
+## Изменение структуры
+
+```sql
+ALTER TABLE drinks ADD COLUMN calories int;
+ALTER TABLE drinks ALTER COLUMN calories SET DEFAULT 0;
+```
+
+В реальных проектах изменения структуры проходят через **миграции** (файлы, выполняемые по порядку и учитываемые в базе) — как это делается, покажет урок про Prisma.
+
+<Warning>Попробуйте нарочно вставить плохие данные: отрицательную цену, пустое имя, заказ для клиента 999. Увидеть, как база отказывает, — лучшее доказательство, что ограничения работают; и они защищают вас, даже когда в код пробрался баг.</Warning>

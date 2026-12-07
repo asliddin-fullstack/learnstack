@@ -1,0 +1,149 @@
+---
+title: "Приложение Node + Postgres"
+summary: "Подключите Node к Postgres через библиотеку pg: Pool переиспользуемых соединений, параметризованные запросы с $1, $2 против SQL-инъекций и небольшой слой доступа к данным. Затем замените хранилище в памяти в вашем Express API задач на настоящие таблицы."
+takeaways:
+  - "const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL }); await pool.query(sql, params) возвращает { rows }. Один пул на приложение, создаётся один раз."
+  - "Никогда не собирайте SQL склейкой строк с пользовательским вводом. Используйте плейсхолдеры: pool.query('SELECT * FROM todos WHERE id = $1', [id]). Драйвер передаёт значения отдельно."
+  - "Транзакциям нужен один клиент: const c = await pool.connect(); BEGIN … COMMIT/ROLLBACK; c.release() в finally."
+quiz:
+  - q: "Чем опасен `SELECT * FROM users WHERE email = '${email}'`?"
+    options: ["Он медленный", "Специально составленный email может изменить SQL (SQL-инъекция) и прочитать или уничтожить данные", "Postgres не принимает шаблонные строки", "Возвращает слишком много строк"]
+  - q: "Зачем Pool вместо нового соединения на каждый запрос?"
+    options: ["Пулы требует Express", "Открывать соединения медленно, и их число ограничено; пул переиспользует несколько открытых соединений", "Пулы шифруют данные", "Чтобы получить больше строк"]
+  - q: "Что нужно всегда делать после pool.connect()?"
+    options: ["Ничего", "Вызвать client.release() (в блоке finally), чтобы соединение вернулось в пул", "Перезапустить сервер", "Закрыть пул"]
+cards:
+  - q: "Что такое SQL-инъекция?"
+    a: "Атака, при которой пользовательский ввод воспринимается как часть SQL-запроса; предотвращается параметризованными запросами."
+  - q: "Где должен храниться DATABASE_URL?"
+    a: "В переменных окружения (.env локально, настройки платформы в продакшене) — никогда в репозитории."
+---
+
+Пора дать API из курса Express настоящую базу данных.
+
+<Analogy title="стоянка такси">
+
+Открыть соединение с базой — как вызвать такси из другого города: долго. Пул — стоянка такси у двери: несколько машин ждут, каждый запрос берёт одну и возвращает её, когда закончил. Параметризованные запросы — это дать водителю адрес на напечатанной карточке, а не позволять пассажиру выкрикивать маршрут: никто не добавит «и заодно заедем в банк».
+
+</Analogy>
+
+## Настройка
+
+```bash
+npm install pg
+```
+
+```js
+// src/db/pool.js
+import pg from 'pg';
+
+export const pool = new pg.Pool({
+  connectionString: process.env.DATABASE_URL,
+  max: 10,                                 // connections in the pool
+});
+
+pool.on('error', (err) => console.error('Idle client error', err));
+```
+
+```sql
+-- migrations/001_todos.sql
+CREATE TABLE todos (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  title       text NOT NULL CHECK (length(title) BETWEEN 1 AND 120),
+  done        boolean NOT NULL DEFAULT false,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX todos_created_idx ON todos (created_at DESC, id DESC);
+```
+
+## Хранилище в Postgres
+
+```js
+// src/store/postgres.js
+import { pool } from '../db/pool.js';
+
+export const postgresStore = {
+  async list({ done, limit, cursor }) {
+    const params = [];
+    const where = [];
+    if (done !== undefined) { params.push(done); where.push(`done = $${params.length}`); }
+    if (cursor) {
+      const [createdAt, id] = JSON.parse(Buffer.from(cursor, 'base64url').toString());
+      params.push(createdAt, id);
+      where.push(`(created_at, id) < ($${params.length - 1}, $${params.length})`);
+    }
+    params.push(limit + 1);
+    const { rows } = await pool.query(
+      `SELECT id, title, done, created_at FROM todos
+       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+       ORDER BY created_at DESC, id DESC
+       LIMIT $${params.length}`,
+      params,
+    );
+    const items = rows.slice(0, limit);
+    const last = items.at(-1);
+    const nextCursor = rows.length > limit
+      ? Buffer.from(JSON.stringify([last.created_at, last.id])).toString('base64url')
+      : null;
+    return { items, nextCursor };
+  },
+
+  async get(id) {
+    const { rows } = await pool.query('SELECT id, title, done, created_at FROM todos WHERE id = $1', [id]);
+    return rows[0] ?? null;
+  },
+
+  async insert({ title }) {
+    const { rows } = await pool.query(
+      'INSERT INTO todos (title) VALUES ($1) RETURNING id, title, done, created_at', [title]);
+    return rows[0];
+  },
+
+  async update(id, { title, done }) {
+    const { rows } = await pool.query(
+      `UPDATE todos SET title = COALESCE($2, title), done = COALESCE($3, done)
+       WHERE id = $1 RETURNING id, title, done, created_at`,
+      [id, title ?? null, done ?? null]);
+    return rows[0] ?? null;
+  },
+};
+```
+
+Динамически собираются только **плейсхолдеры** (`$1`) — значения всегда передаются в массиве `params`.
+
+## Транзакции с одним клиентом
+
+```js
+export async function placeOrder(customerId, items) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [order] } = await client.query(
+      'INSERT INTO orders (customer_id) VALUES ($1) RETURNING id', [customerId]);
+    for (const { drinkId, qty } of items) {
+      await client.query(
+        'INSERT INTO order_items (order_id, drink_id, qty) VALUES ($1, $2, $3)', [order.id, drinkId, qty]);
+    }
+    await client.query('COMMIT');
+    return order;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+```
+
+## Ошибки, которые вы встретите
+
+| Код Postgres | Значение | HTTP |
+|---|---|---|
+| `23505` | нарушение уникальности | 409 |
+| `23503` | нарушение внешнего ключа | 400/409 |
+| `23514` | нарушение CHECK | 400 |
+| `22P02` | неверный ввод (например, плохой uuid) | 400 |
+
+Сопоставляйте их в обработчике ошибок, а не возвращайте 500.
+
+<Warning>У правила про SQL-инъекции нет исключений: ни «это же только админка», ни «я экранировал кавычки». Если значение пришло извне, оно идёт в массив params. Для динамических имён столбцов (сортировка) выбирайте из белого списка.</Warning>

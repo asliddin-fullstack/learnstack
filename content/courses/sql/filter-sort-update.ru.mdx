@@ -1,0 +1,81 @@
+---
+title: "Фильтрация, сортировка, обновление"
+summary: "WHERE выбирает строки по условиям, ORDER BY сортирует их, LIMIT и OFFSET (или курсор) листают страницы. UPDATE и DELETE используют тот же WHERE — а без него затрагивают все строки. Знайте особые правила NULL, LIKE/ILIKE для поиска по тексту и IN/BETWEEN для диапазонов."
+takeaways:
+  - "SELECT … WHERE price < 4 AND active ORDER BY price DESC LIMIT 10. Комбинируйте с AND, OR, NOT, IN (…), BETWEEN, ILIKE '%oat%'."
+  - "NULL значит «неизвестно»: используйте IS NULL / IS NOT NULL, никогда = NULL. COALESCE(x, default) заменяет NULL."
+  - "UPDATE … SET … WHERE … и DELETE … WHERE … — всегда сначала пишите WHERE и проверяйте через SELECT. RETURNING показывает, что изменилось."
+quiz:
+  - q: "Что сделает UPDATE drinks SET price = 5 без WHERE?"
+    options: ["Обновит первую строку", "Поставит цену 5 всем напиткам", "Выдаст ошибку", "Ничего"]
+  - q: "Какой запрос найдёт напитки без указанных калорий?"
+    options: ["WHERE calories = NULL", "WHERE calories IS NULL", "WHERE calories = ''", "WHERE NOT calories"]
+  - q: "Почему пагинация по ключу (курсору) часто лучше большого OFFSET?"
+    options: ["Она короче", "OFFSET 100000 всё равно просматривает и пропускает 100 000 строк; WHERE id > last_id LIMIT 20 сразу переходит к нужному месту по индексу", "OFFSET устарел", "Курсоры лучше сортируют"]
+cards:
+  - q: "LIKE или ILIKE?"
+    a: "Оба сопоставляют шаблоны (% — любые символы, _ — один символ); ILIKE не учитывает регистр (Postgres)."
+  - q: "Что делает DISTINCT?"
+    a: "Убирает повторяющиеся строки из результата: SELECT DISTINCT status FROM orders."
+---
+
+Большая часть повседневного SQL — одна таблица, несколько условий, сортировка и лимит.
+
+<Analogy title="библиотекарь с бланком запроса">
+
+«Книги о кофе (WHERE), изданные после 2020 года (AND), сначала новые (ORDER BY … DESC), только первые десять (LIMIT)». Библиотекарь принесёт ровно это. Попросите его «поставить штамп „просрочено“ на все книги», не уточнив какие, — и он проштампует всю библиотеку. Это и есть UPDATE без WHERE.
+
+</Analogy>
+
+## Фильтрация
+
+```sql
+SELECT id, name, price
+FROM drinks
+WHERE active
+  AND price BETWEEN 2 AND 4
+  AND (name ILIKE '%latte%' OR 'oat' = ANY(tags))
+  AND id NOT IN ('seasonal-1', 'seasonal-2');
+```
+
+| Оператор | Пример |
+|---|---|
+| `=`, `<>`, `<`, `>=` | `price >= 3` |
+| `AND`, `OR`, `NOT` | группируйте скобками |
+| `IN (…)` | `status IN ('new', 'brewing')` |
+| `BETWEEN a AND b` | диапазон включительно |
+| `LIKE` / `ILIKE` | `name ILIKE 'fla%'` |
+| `IS NULL` | `calories IS NULL` |
+
+## NULL
+
+`NULL` — это «неизвестно», поэтому `NULL = NULL` не истинно, а тоже `NULL`. Используйте `IS NULL`, `IS DISTINCT FROM` и `COALESCE(calories, 0)` для значений по умолчанию.
+
+## Сортировка и страницы
+
+```sql
+SELECT id, name, price FROM drinks
+ORDER BY price DESC, name ASC
+LIMIT 20 OFFSET 40;          -- page 3, simple but slow on huge tables
+
+SELECT id, created_at FROM orders
+WHERE (created_at, id) < ('2026-12-07 09:20', 102)   -- keyset: continue after the last row seen
+ORDER BY created_at DESC, id DESC
+LIMIT 20;
+```
+
+## Обновление и удаление
+
+```sql
+UPDATE drinks SET price = price * 1.05 WHERE 'milk' = ANY(tags) RETURNING id, price;
+
+UPDATE orders SET status = 'ready' WHERE id = 101 AND status = 'brewing';
+
+DELETE FROM orders WHERE status = 'done' AND created_at < now() - interval '1 year';
+```
+
+Привычка: сначала напишите `SELECT * FROM … WHERE …`, проверьте строки, потом замените `SELECT *` на `UPDATE`/`DELETE`.
+
+Многие приложения используют **мягкое удаление** — вместо удаления строки ставят `deleted_at timestamptz`, чтобы ошибки можно было отменить, а история сохранялась.
+
+<Warning>В продакшен-сессии psql начинайте с `BEGIN;`, выполните UPDATE/DELETE, проверьте результат, затем `COMMIT;` или `ROLLBACK;`. Забытый WHERE внутри транзакции — конфуз; вне её — авария.</Warning>

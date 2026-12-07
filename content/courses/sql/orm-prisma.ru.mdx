@@ -1,0 +1,154 @@
+---
+title: "ORM: Prisma"
+summary: "ORM отображает таблицы в код. Prisma описывает модели в schema.prisma, превращает изменения в SQL-файлы миграций и генерирует полностью типизированный клиент: prisma.order.findMany({ where, include }). Разберитесь с моделями и связями, миграциями, запросами, транзакциями — и с тем, когда опускаться до чистого SQL."
+takeaways:
+  - "schema.prisma содержит datasource, generator и модели с полями, типами, связями (@relation) и атрибутами (@id, @unique, @default)."
+  - "prisma migrate dev создаёт и применяет миграцию при разработке; prisma migrate deploy применяет ожидающие миграции в продакшене. Коммитьте папку migrations."
+  - "Сгенерированный клиент типизирован по схеме: findMany/findUnique/create/update/delete с where, select, include, orderBy, take/skip. $transaction группирует записи; $queryRaw безопасно выполняет SQL через tagged template."
+quiz:
+  - q: "Какую команду запускать на продакшен-сервере при деплое?"
+    options: ["prisma migrate dev", "prisma migrate deploy", "prisma db push --force-reset", "prisma studio"]
+  - q: "Как загрузить заказ вместе с позициями и их напитками?"
+    options: ["Три отдельных запроса вручную", "prisma.order.findUnique({ where: { id }, include: { items: { include: { drink: true } } } })", "prisma.join()", "В Prisma это невозможно"]
+  - q: "Уязвим ли prisma.$queryRaw`SELECT * FROM drinks WHERE id = ${id}` к SQL-инъекции?"
+    options: ["Да, всегда", "Нет — tagged template передаёт ${id} как параметр (а вот $queryRawUnsafe со склейкой строк уязвим)", "Только на MySQL", "Только для чисел"]
+cards:
+  - q: "Как выглядит проблема N+1 запросов?"
+    a: "Загружаем список (1 запрос), затем по одному запросу на каждый элемент за связанными данными (N запросов); лечится через include/JOIN или пакетную загрузку."
+  - q: "select или include?"
+    a: "select выбирает, какие именно поля (и связи) вернуть; include добавляет связи ко всем скалярным полям."
+---
+
+Чистый SQL — это здорово, но писать каждый запрос и вручную разбирать каждую строку надоедает. ORM даёт типизированные запросы — а миграции в придачу.
+
+<Analogy title="переводчик со словарём">
+
+Вы говорите на TypeScript, база — на SQL. Prisma — переводчик со словарём ваших данных (схемой). Вы говорите «дай последние три заказа Азиза с напитками», он произносит нужный SQL и возвращает объекты, форму которых ваш редактор уже знает.
+
+</Analogy>
+
+## Настройка
+
+```bash
+npm install prisma --save-dev
+npm install @prisma/client
+npx prisma init
+```
+
+```prisma
+// prisma/schema.prisma
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Customer {
+  id        Int      @id @default(autoincrement())
+  name      String
+  email     String   @unique
+  orders    Order[]
+  createdAt DateTime @default(now())
+}
+
+model Drink {
+  id     String      @id
+  name   String
+  price  Decimal     @db.Decimal(6, 2)
+  active Boolean     @default(true)
+  items  OrderItem[]
+}
+
+model Order {
+  id         Int         @id @default(autoincrement())
+  customer   Customer    @relation(fields: [customerId], references: [id])
+  customerId Int
+  status     OrderStatus @default(NEW)
+  items      OrderItem[]
+  createdAt  DateTime    @default(now())
+
+  @@index([customerId, createdAt])
+}
+
+model OrderItem {
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId Int
+  drink   Drink  @relation(fields: [drinkId], references: [id])
+  drinkId String
+  qty     Int
+
+  @@id([orderId, drinkId])
+}
+
+enum OrderStatus {
+  NEW
+  BREWING
+  READY
+  DONE
+}
+```
+
+## Миграции
+
+```bash
+npx prisma migrate dev --name init     # dev: diff schema → SQL file → apply → generate client
+npx prisma migrate deploy              # prod/CI: apply pending migrations only
+npx prisma studio                      # browse data in the browser
+```
+
+Каждое изменение — SQL-файл в `prisma/migrations/`; просматривайте его в pull request, как код.
+
+## Запросы
+
+```js
+import { PrismaClient } from '@prisma/client';
+export const prisma = new PrismaClient();   // one instance per app
+
+const drinks = await prisma.drink.findMany({
+  where: { active: true, price: { lte: 4 } },
+  orderBy: { price: 'asc' },
+  select: { id: true, name: true, price: true },
+});
+
+const order = await prisma.order.findUnique({
+  where: { id: 101 },
+  include: { customer: true, items: { include: { drink: true } } },
+});
+
+const created = await prisma.order.create({
+  data: {
+    customer: { connect: { id: 1 } },
+    items: { create: [{ drinkId: 'latte', qty: 2 }] },
+  },
+});
+
+const stats = await prisma.orderItem.groupBy({
+  by: ['drinkId'], _sum: { qty: true }, orderBy: { _sum: { qty: 'desc' } }, take: 5,
+});
+```
+
+## Транзакции и чистый SQL
+
+```js
+await prisma.$transaction(async (tx) => {
+  const order = await tx.order.update({ where: { id }, data: { status: 'DONE' } });
+  await tx.loyaltyPoint.create({ data: { customerId: order.customerId, points: 10 } });
+});
+
+const rows = await prisma.$queryRaw`
+  SELECT date_trunc('day', "createdAt") AS day, count(*)::int AS orders
+  FROM "Order" WHERE "createdAt" > ${since} GROUP BY day ORDER BY day`;
+```
+
+## ORM или SQL?
+
+- ORM — для повседневного CRUD, связей и типобезопасности.
+- Чистый SQL — для отчётов, оконных функций, массовых обновлений и всего, что в ORM выходит неуклюже.
+- Когда что-то медленно, всегда смотрите сгенерированный SQL (`log: ['query']`).
+
+Другие популярные варианты: **Drizzle** (похож на SQL, лёгкий), **Kysely** (типизированный построитель запросов), **TypeORM** (декораторы, используется с NestJS).
+
+<Warning>`prisma migrate dev` и `prisma db push` могут сбросить или удалить данные, когда схема расходится с базой. Используйте их только с локальной базой. В продакшен попадает только `prisma migrate deploy`.</Warning>

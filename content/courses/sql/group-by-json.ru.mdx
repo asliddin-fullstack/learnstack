@@ -1,0 +1,109 @@
+---
+title: "GROUP BY и JSON"
+summary: "Агрегатные функции превращают множество строк в ответы: COUNT, SUM, AVG, MIN, MAX. GROUP BY считает их по группам, HAVING фильтрует группы, а оконные функции добавляют нарастающие итоги и ранги, не схлопывая строки. Postgres также хранит и запрашивает JSON в столбцах jsonb."
+takeaways:
+  - "SELECT status, count(*) FROM orders GROUP BY status. Каждый выбранный столбец должен быть в группировке или в агрегате. WHERE фильтрует строки до группировки; HAVING — группы после."
+  - "Оконные функции — sum(x) OVER (…), row_number() OVER (PARTITION BY … ORDER BY …) — добавляют итоги и ранги, сохраняя каждую строку. CTE (WITH … AS) дают имена промежуточным шагам для читаемости."
+  - "jsonb хранит гибкие данные: data->'key' возвращает JSON, data->>'key' — текст, @> проверяет вхождение. Используйте его для действительно переменных данных, а не чтобы не проектировать таблицы."
+quiz:
+  - q: "Какой запрос даст число заказов по каждому статусу?"
+    options: ["SELECT status, count(*) FROM orders", "SELECT status, count(*) FROM orders GROUP BY status", "SELECT count(status) FROM orders", "SELECT DISTINCT count(*) FROM orders"]
+  - q: "Показать только клиентов, у которых больше 5 заказов. Куда идёт условие?"
+    options: ["WHERE count(*) > 5", "HAVING count(*) > 5 после GROUP BY", "ORDER BY count(*) > 5", "LIMIT 5"]
+  - q: "Чем отличаются data->'size' и data->>'size' на столбце jsonb?"
+    options: ["Ничем", "-> возвращает значение jsonb; ->> возвращает текст", "->> всегда быстрее", "-> работает только с массивами"]
+cards:
+  - q: "Что такое CTE?"
+    a: "Common Table Expression: WITH name AS (SELECT …) SELECT … FROM name — именованный подзапрос, делающий длинные запросы читаемыми."
+  - q: "GROUP BY или оконная функция?"
+    a: "GROUP BY схлопывает строки в одну на группу; оконная функция считает по группе, но сохраняет каждую строку."
+---
+
+Владельцу кафе не нужны 10 000 строк заказов. Ему нужно «сколько мы продали за каждый день и какой напиток лучший?».
+
+<Analogy title="раскладываем чеки по стопкам">
+
+GROUP BY — это раскладка чеков за день по стопкам, по одной на напиток, с итогом сверху каждой. HAVING — «покажи только стопки выше 20». Оконная функция — написать нарастающий итог на *каждом* чеке, вообще не раскладывая их.
+
+</Analogy>
+
+## Агрегаты и GROUP BY
+
+```sql
+SELECT count(*) AS orders, min(created_at), max(created_at) FROM orders;
+
+SELECT d.name, sum(oi.qty) AS cups, sum(oi.qty * d.price) AS revenue
+FROM order_items oi
+JOIN drinks d ON d.id = oi.drink_id
+GROUP BY d.name
+ORDER BY revenue DESC
+LIMIT 5;
+
+SELECT date_trunc('day', created_at) AS day, count(*) AS orders
+FROM orders
+WHERE created_at >= now() - interval '30 days'
+GROUP BY day
+ORDER BY day;
+```
+
+## HAVING
+
+```sql
+SELECT customer_id, count(*) AS orders
+FROM orders
+GROUP BY customer_id
+HAVING count(*) > 5;
+```
+
+## CTE и оконные функции
+
+```sql
+WITH daily AS (
+  SELECT date_trunc('day', o.created_at) AS day, sum(oi.qty * d.price) AS revenue
+  FROM orders o
+  JOIN order_items oi ON oi.order_id = o.id
+  JOIN drinks d ON d.id = oi.drink_id
+  GROUP BY day
+)
+SELECT day,
+       revenue,
+       sum(revenue) OVER (ORDER BY day) AS running_total,
+       avg(revenue) OVER (ORDER BY day ROWS 6 PRECEDING) AS avg_7_days
+FROM daily
+ORDER BY day;
+
+-- each customer's most recent order
+SELECT * FROM (
+  SELECT o.*, row_number() OVER (PARTITION BY customer_id ORDER BY created_at DESC) AS rn
+  FROM orders o
+) t WHERE rn = 1;
+```
+
+## JSON в Postgres
+
+```sql
+ALTER TABLE order_items ADD COLUMN options jsonb NOT NULL DEFAULT '{}';
+
+INSERT INTO order_items (order_id, drink_id, qty, options)
+VALUES (101, 'latte', 1, '{"milk": "oat", "size": "L", "extras": ["vanilla"]}');
+
+SELECT options->>'milk' AS milk, count(*)
+FROM order_items
+WHERE options @> '{"size": "L"}'
+GROUP BY milk;
+
+SELECT jsonb_build_object('id', id, 'name', name, 'price', price) FROM drinks;
+SELECT json_agg(d) FROM drinks d WHERE active;   -- a whole result as one JSON array
+```
+
+| Оператор | Значение |
+|---|---|
+| `->` | поле как jsonb |
+| `->>` | поле как текст |
+| `#>> '{a,b}'` | вложенный путь как текст |
+| `@>` | содержит |
+| `?` | есть ключ |
+
+GIN-индекс (`CREATE INDEX ON order_items USING gin (options)`) ускоряет запросы с `@>`.
+
+<Note>Используйте jsonb для данных, форма которых действительно меняется (опции напитков, payload вебхуков, настройки). Если по полю постоянно фильтруют или соединяют, ему, скорее всего, нужен свой столбец.</Note>

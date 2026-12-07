@@ -1,0 +1,113 @@
+---
+title: "Транзакции, индексы и нормализация"
+summary: "Три идеи, отличающие игрушечную базу от продакшена. Транзакции делают несколько изменений атомарными — «всё или ничего». Индексы ускоряют поиск, а EXPLAIN показывает, используются ли они. Нормализация проектирует таблицы так, чтобы каждый факт хранился один раз, а денормализуют только осознанно."
+takeaways:
+  - "BEGIN … COMMIT делает изменения атомарными; ROLLBACK отменяет их. ACID: атомарность, согласованность, изолированность, долговечность. Используйте SELECT … FOR UPDATE или условный UPDATE, чтобы два запроса не перезаписали друг друга."
+  - "Индекс (обычно B-tree) позволяет Postgres находить строки без полного просмотра таблицы. Индексируйте внешние ключи и столбцы, по которым фильтруете или сортируете; проверяйте через EXPLAIN ANALYZE. Каждый индекс немного замедляет запись."
+  - "Нормализуйте: один факт в одном месте (email клиента живёт только в customers). Денормализуйте осознанно (закешированные итоги, материализованные представления), когда это нужно для чтения, — и поддерживайте синхронность."
+quiz:
+  - q: "Деньги переводятся с кошелька A на кошелёк B двумя UPDATE, и сервер падает между ними. Что предотвращает потерю платежа?"
+    options: ["Быстрые диски", "Выполнение обоих UPDATE в одной транзакции, чтобы они зафиксировались вместе или не зафиксировались вовсе", "Индекс на wallets", "Сервер побольше"]
+  - q: "Запрос с фильтром по customer_id медленный, и EXPLAIN показывает 'Seq Scan on orders'. Вероятное решение?"
+    options: ["Выбирать меньше столбцов", "CREATE INDEX ON orders (customer_id)", "Добавить оперативной памяти", "Использовать LIMIT 1000000"]
+  - q: "Email клиента скопирован в каждую строку заказа. В чём проблема?"
+    options: ["Ни в чём", "При смене email нужно обновить много строк, и какие-то будут пропущены — данные станут противоречивыми", "Email слишком длинные", "Это делает JOIN невозможным"]
+cards:
+  - q: "Что показывает EXPLAIN ANALYZE?"
+    a: "План, выбранный Postgres (seq scan, index scan, тип соединения), и реальное время и число строк на каждом шаге."
+  - q: "Что такое потерянное обновление?"
+    a: "Две транзакции читают одно значение, обе его меняют, и вторая запись молча затирает первую; лечится блокировками строк или атомарными обновлениями (SET stock = stock - 1)."
+---
+
+SQL, который вы изучили, работает на ноутбуке. Эти три идеи сохраняют его корректным и быстрым с реальными пользователями и реальными данными.
+
+<Analogy title="банк, предметный указатель и одна записная книжка">
+
+Транзакция — банковский перевод: деньги уходят с одного счёта и приходят на другой, либо не происходит ничего. Индекс — предметный указатель в конце книги: вы сразу открываете страницу 214, а не читаете всё подряд. Нормализация — одна записная книжка на всю семью: когда бабушка переезжает, вы меняете одну запись, а не двенадцать копий на двенадцати холодильниках.
+
+</Analogy>
+
+## Транзакции
+
+```sql
+BEGIN;
+UPDATE wallets SET balance = balance - 5.00 WHERE id = 1 AND balance >= 5.00;
+UPDATE wallets SET balance = balance + 5.00 WHERE id = 2;
+COMMIT;      -- or ROLLBACK; if anything looked wrong
+```
+
+**ACID**: **A**tomic — атомарность (всё или ничего), **C**onsistent — согласованность (ограничения соблюдены), **I**solated — изолированность (параллельные транзакции не видят недоделанную работу друг друга), **D**urable — долговечность (зафиксированные данные переживают сбой).
+
+### Конкурентный доступ
+
+Два бариста одновременно продают последний круассан:
+
+```sql
+-- ❌ read, then write: both read stock = 1, both write 0, two croissants sold
+-- ✅ atomic conditional update
+UPDATE products SET stock = stock - 1 WHERE id = 'croissant' AND stock > 0 RETURNING stock;
+-- 0 rows returned → sold out
+
+-- ✅ or lock the row for the rest of the transaction
+BEGIN;
+SELECT stock FROM products WHERE id = 'croissant' FOR UPDATE;
+-- … check and update …
+COMMIT;
+```
+
+Держите транзакции **короткими** — никогда не ждите внутри них HTTP-вызова или ввода пользователя.
+
+## Индексы
+
+```sql
+CREATE INDEX orders_customer_idx ON orders (customer_id);
+CREATE INDEX orders_status_created_idx ON orders (status, created_at DESC);
+CREATE UNIQUE INDEX customers_email_lower_idx ON customers (lower(email));
+CREATE INDEX orders_open_idx ON orders (created_at) WHERE status <> 'done';   -- partial index
+
+EXPLAIN ANALYZE
+SELECT id, created_at FROM orders
+WHERE status = 'new' ORDER BY created_at DESC LIMIT 20;
+```
+
+Читайте план: `Seq Scan` по большой таблице при избирательном фильтре — скорее всего, не хватает индекса; `Index Scan` / `Index Only Scan` — хорошо.
+
+- Первичные ключи и ограничения UNIQUE создают индексы автоматически. **Внешние ключи — нет**: индексируйте их сами.
+- Составные индексы работают слева направо: `(status, created_at)` помогает `WHERE status = …`, но не одному `WHERE created_at > …`.
+- Индексы занимают место и замедляют вставки и обновления. Добавляйте их под реальные запросы, измеряя через EXPLAIN.
+- На живой таблице `CREATE INDEX CONCURRENTLY` не блокирует запись.
+
+## Нормализация
+
+| Нормальная форма | Правило |
+|---|---|
+| 1НФ | одно значение в ячейке — никаких списков id через запятую |
+| 2НФ | каждый столбец зависит от всего ключа (в `order_items` `drink_name` зависит только от `drink_id` → переносим в `drinks`) |
+| 3НФ | ни один столбец не зависит от другого неключевого (`city` → `country` место в таблице городов) |
+
+```sql
+-- ❌ denormalized: customer data repeated on every order
+orders(id, customer_name, customer_email, drink_names, total)
+
+-- ✅ normalized
+customers(id, name, email)
+orders(id, customer_id → customers, created_at)
+order_items(order_id → orders, drink_id → drinks, qty, unit_price)
+```
+
+Обратите внимание на `unit_price` в `order_items`: цена **на момент заказа** — это отдельный факт, не то же самое, что сегодняшняя цена в `drinks`, так что её хранение — не дублирование.
+
+### Осознанная денормализация
+
+Дашборды, суммирующие миллионы строк, могут читать из заранее посчитанной таблицы или **материализованного представления**:
+
+```sql
+CREATE MATERIALIZED VIEW daily_revenue AS
+SELECT date_trunc('day', o.created_at) AS day, sum(oi.qty * oi.unit_price) AS revenue
+FROM orders o JOIN order_items oi ON oi.order_id = o.id
+GROUP BY day;
+
+REFRESH MATERIALIZED VIEW daily_revenue;   -- e.g. from a nightly job
+```
+
+<Note>Supabase, Neon и Render показывают медленные запросы. Проверяйте их в продакшене раз в неделю: один недостающий индекс — самая частая причина того, что приложение «вдруг стало медленным».</Note>
