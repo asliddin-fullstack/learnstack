@@ -1,17 +1,119 @@
 ---
 title: "Databases in production"
-summary: "managed Postgres: Supabase, Neon"
-stub: true
-minutes: 8
-xp: 20
+summary: "Run Postgres safely for real users: choosing managed Postgres (Supabase, Neon, Render), connection strings and SSL, why serverless and many instances need a connection pooler, running migrations on deploy, backups and point-in-time recovery, separate databases per environment, safe schema changes, and basic monitoring."
+minutes: 15
+xp: 50
+takeaways:
+  - "Use managed Postgres (Supabase, Neon, Render, RDS) so backups, upgrades and failover are someone else's job. Connect with a DATABASE_URL from environment variables, over SSL, from the same region as your app."
+  - "Postgres allows a limited number of connections; many app instances or serverless functions exhaust them. A pooler (Supavisor, PgBouncer, Neon's pooled endpoint) shares a few real connections — use the pooled URL for the app and a direct URL for migrations."
+  - "Migrations run once per deploy (pre-deploy step), are reviewed like code, and change the schema in backwards-compatible steps (expand, migrate data, contract). Keep separate databases for dev, preview/staging and production, and test restoring a backup before you need it."
+quiz:
+  - q: "Why use a connection pooler?"
+    options: ["To encrypt data", "Databases allow few connections; a pooler shares them between many app instances", "To make queries return more rows", "To replace backups"]
+    answer: 1
+  - q: "You must rename the column phone to phone_number with no downtime. What's the safe approach?"
+    options: ["Rename it in one migration while old code is still running", "Add the new column, write to both, backfill, switch reads, then drop the old column later", "Drop the table and recreate it", "Edit the data by hand in production"]
+    answer: 1
+  - q: "Preview deployments for pull requests should use which database?"
+    options: ["The production database — it has real data", "A separate preview/staging database (or a database branch)", "No database at all", "A teammate's laptop"]
+    answer: 1
 cards:
   - q: "Why use a connection pooler?"
     a: "Databases allow few connections; a pooler shares them between many app instances."
+  - q: "What is point-in-time recovery?"
+    a: "Restoring the database to any moment (say, 10:42 before a bad delete) using continuous WAL archives, not just the last nightly backup."
 ---
-<Draft />
 
-## What you'll learn
+Your code can be redeployed in a minute; your data can't be re-created at all. Production databases need a bit more care than anything else you host.
 
-- managed Postgres: Supabase, Neon
-- connection pooling
-- backups and migrations on deploy
+<Analogy title="the bank vault">
+
+You don't keep the café's takings in a drawer — you use a bank (managed Postgres) with guards, copies of the ledger every night (backups) and a record of every transaction (point-in-time recovery). The bank has only so many teller windows (connections), so a queue manager (pooler) sends customers to free windows instead of letting a crowd block the door.
+
+</Analogy>
+
+## Choosing managed Postgres
+
+| Provider | Notes |
+|---|---|
+| Supabase | Postgres + auth, storage, realtime; Supavisor pooler; daily backups, PITR on paid plans |
+| Neon | serverless Postgres, scales to zero, instant branches per preview |
+| Render Postgres | sits beside Render services on a private network |
+| AWS RDS / Cloud SQL | full control, more configuration |
+
+Pick a region next to your API — a database across an ocean adds 100+ ms to every query.
+
+## Connection strings and SSL
+
+```bash
+# pooled — for the running app
+DATABASE_URL=postgresql://app:***@db.example.com:6543/cafe?sslmode=require
+# direct — for migrations and admin tools
+DIRECT_URL=postgresql://app:***@db.example.com:5432/cafe?sslmode=require
+```
+
+Keep them in the host's environment variables. Use a dedicated database user for the app with only the rights it needs — not the superuser.
+
+## Connection pooling
+
+Each Postgres connection costs memory, so plans allow from a few dozen to a few hundred. Ten API instances × a pool of 10 each, plus serverless functions opening one per request, run out quickly:
+
+```
+FATAL: sorry, too many clients already
+```
+
+A pooler sits in front and multiplexes:
+
+```
+app instances ──► pooler (6543) ──► a few real connections ──► Postgres
+```
+
+- Supabase: Supavisor (transaction mode on port 6543).
+- Neon: the `-pooler` hostname.
+- Self-managed: PgBouncer.
+
+Transaction-mode pooling doesn't support session features like prepared statements across transactions — Prisma needs `?pgbouncer=true`, and migrations should use the direct URL.
+
+## Migrations on deploy
+
+```
+build → pre-deploy: migrate (direct URL) → start new version → health check → switch traffic
+```
+
+- Run migrations exactly once per deploy, not on every instance boot.
+- Commit migration files; review them in pull requests.
+- Never run development commands (`prisma migrate dev`, `makemigrations`) against production.
+
+## Backwards-compatible schema changes
+
+During a deploy, old and new code run at the same time. Change the schema in steps both can live with:
+
+1. **Expand**: add the new column (nullable) or table.
+2. **Migrate**: write to both, backfill old rows in batches.
+3. **Switch**: read from the new column.
+4. **Contract**: in a later deploy, drop the old column.
+
+Adding an index on a big table? Use `CREATE INDEX CONCURRENTLY` to avoid locking writes.
+
+## Environments
+
+| Environment | Database |
+|---|---|
+| local | Docker Postgres or a dev project |
+| preview / staging | a separate database or a per-branch copy (Neon branches, Supabase branching) |
+| production | its own, with restricted access |
+
+Seed non-production databases with fake data — never copy real customers' personal data into test environments.
+
+## Backups and recovery
+
+- Confirm automatic daily backups are on and how long they're kept.
+- On paid plans, enable point-in-time recovery for "undo the last hour".
+- For extra safety, run a scheduled `pg_dump` to separate storage.
+- **Practice a restore** into a scratch database. A backup you've never restored is a hope, not a plan.
+
+## Monitoring
+
+Watch connections, CPU, storage growth and slow queries (`pg_stat_statements`, the provider's query insights). Alert before the disk fills — a full disk stops all writes.
+
+<Warning>Never point local development, tests or preview deployments at the production database "just to check something". One wrong `DELETE` or test seed script can wipe real orders. Production access should be rare, deliberate and read-only by default.</Warning>

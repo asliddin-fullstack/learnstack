@@ -1,17 +1,117 @@
 ---
 title: "Render"
-summary: "web services and background workers"
-stub: true
-minutes: 8
-xp: 20
+summary: "Run APIs, workers and cron jobs on Render: web services from a repo or Dockerfile, build and start commands, environment groups, health checks and zero-downtime deploys, pre-deploy commands for migrations, background workers, cron jobs, managed Postgres and Key Value, render.yaml blueprints, logs, shell and the free-tier sleep."
+minutes: 14
+xp: 45
+takeaways:
+  - "A web service runs your process continuously from a Git repo (native runtime with build/start commands, or a Dockerfile). It must listen on the PORT variable; Render routes HTTPS traffic to it, checks a health path and swaps versions without downtime."
+  - "Background workers run code with no public URL (queue consumers, bots); cron jobs run a command on a schedule; managed Postgres and Key Value (Redis-compatible) live in the same region. A render.yaml blueprint describes all of it in the repo."
+  - "Use a pre-deploy command for migrations, environment groups for shared settings, and the dashboard's logs, metrics and shell for debugging. Free web services sleep after inactivity, so the first request is slow — paid instances stay warm."
+quiz:
+  - q: "Why is the first request slow on a free Render service?"
+    options: ["Render throttles new users", "Free services sleep when idle and must wake up", "DNS is slow", "The database is in another country"]
+    answer: 1
+  - q: "The café bot consumes a Redis queue and needs no public URL. Which service type?"
+    options: ["Static site", "Background worker", "Cron job", "Web service with no routes"]
+    answer: 1
+  - q: "Where should 'alembic upgrade head' or 'prisma migrate deploy' run on Render?"
+    options: ["In the start command, every boot", "As the pre-deploy command, before the new version takes traffic", "Manually from a laptop", "In the build command with production credentials baked in"]
+    answer: 1
 cards:
   - q: "Why is the first request slow on a free Render service?"
     a: "Free services sleep when idle and must wake up."
+  - q: "What is a render.yaml blueprint?"
+    a: "A file in the repo describing services, databases, env vars and cron jobs, so the whole stack can be created and updated as code."
 ---
-<Draft />
 
-## What you'll learn
+Vercel shines for frontends; Render is a friendly home for everything that needs to keep running — APIs, WebSocket servers, bots, workers and scheduled jobs — plus their database.
 
-- web services and background workers
-- render.yaml blueprints
-- cron jobs, logs, and free-tier sleep
+<Analogy title="renting kitchen stations">
+
+Render rents you kitchen stations: a front counter that serves customers (web service), a back room where someone works through tickets nobody sees (worker), an alarm clock that starts a task every night (cron job), and a walk-in fridge managed by the building (Postgres). Free stations close when nobody's around and take a minute to reopen.
+
+</Analogy>
+
+## A web service
+
+1. **New → Web Service** → connect the GitHub repo.
+2. Pick the runtime: **Docker** (uses your Dockerfile) or a native one (Node, Python…).
+3. Native runtimes need commands:
+
+| | Node (NestJS) | Python (FastAPI) |
+|---|---|---|
+| Build | `npm ci && npm run build` | `uv sync --frozen` |
+| Start | `node dist/main.js` | `uvicorn app.main:app --host 0.0.0.0 --port $PORT` |
+
+4. Add environment variables, set **Health Check Path** to `/health`, deploy.
+
+Every push to the connected branch triggers a deploy. Render starts the new instance, waits for the health check, then switches traffic — no downtime.
+
+## Migrations and settings
+
+- **Pre-Deploy Command**: `npx prisma migrate deploy`, `alembic upgrade head` or `python manage.py migrate` — runs once per deploy before traffic moves.
+- **Environment Groups**: share `DATABASE_URL`, `REDIS_URL` and API keys between the API, worker and cron job.
+- **Secret files**: mount a whole file (a service-account JSON) instead of a variable.
+
+## Workers, cron jobs and data
+
+| Type | Use |
+|---|---|
+| Background Worker | queue consumers, Telegram bots with long polling, Celery/BullMQ workers |
+| Cron Job | nightly reports, cleanups — `0 2 * * *` runs at 02:00 UTC |
+| Postgres | managed database with backups; use the internal URL from services in the same region |
+| Key Value | Redis-compatible cache, sessions and queues |
+| Static Site | frontends without server code |
+
+Services in the same region talk over a private network using internal hostnames — faster and not exposed to the internet.
+
+## render.yaml blueprint
+
+```yaml
+services:
+  - type: web
+    name: cafe-api
+    runtime: docker
+    plan: starter
+    healthCheckPath: /health
+    preDeployCommand: alembic upgrade head
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase: { name: cafe-db, property: connectionString }
+      - key: REDIS_URL
+        fromService: { type: keyvalue, name: cafe-cache, property: connectionString }
+      - fromGroup: cafe-secrets
+  - type: worker
+    name: cafe-worker
+    runtime: docker
+    dockerCommand: python -m app.worker
+    envVars:
+      - fromGroup: cafe-secrets
+  - type: cron
+    name: nightly-report
+    runtime: docker
+    schedule: "0 2 * * *"
+    dockerCommand: python -m app.reports
+  - type: keyvalue
+    name: cafe-cache
+    ipAllowList: []
+
+databases:
+  - name: cafe-db
+    plan: basic-256mb
+```
+
+**New → Blueprint** creates everything; later pushes to the file update it.
+
+## Debugging
+
+- **Logs**: live and searchable per service.
+- **Metrics**: CPU, memory, response times.
+- **Shell**: a terminal inside a running instance (paid plans) for one-off commands.
+- **Manual Deploy → Clear build cache** when dependencies act strangely.
+
+## The free tier
+
+Free web services spin down after about 15 minutes without traffic; the next request waits while it boots (often 30+ seconds). Free Postgres databases expire after a limited time. Fine for demos — for anything people rely on, use a paid instance and a paid database.
+
+<Warning>Bind to `0.0.0.0` and the `PORT` variable, not `localhost:3000`. A server listening only on localhost inside the container is unreachable, and the deploy fails its health check with "no open ports detected".</Warning>

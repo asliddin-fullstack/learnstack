@@ -1,17 +1,105 @@
 ---
 title: "Vercel"
-summary: "connecting a GitHub repo"
-stub: true
-minutes: 8
-xp: 20
+summary: "Deploy a Next.js (or any frontend) app on Vercel: import a GitHub repository, understand builds, preview deployments for every branch and pull request, production deployments from main, environment variables per environment, custom domains, serverless and edge functions, logs, rollbacks and the free-tier limits."
+minutes: 14
+xp: 45
+takeaways:
+  - "Import a GitHub repo and Vercel detects the framework, runs the build on every push and serves the result from its global CDN. Pushes to the production branch (main) update the production URL; every other branch and pull request gets its own preview URL."
+  - "Environment variables are set per environment (Production, Preview, Development) in the dashboard or with vercel env; only NEXT_PUBLIC_ variables reach the browser. Pull them locally with vercel env pull."
+  - "Server code in Next.js (route handlers, server actions, server components) runs as Vercel Functions; middleware runs at the edge. Add custom domains in project settings, inspect logs per deployment, and roll back instantly by promoting an earlier deployment."
+quiz:
+  - q: "What is a preview deployment?"
+    options: ["A screenshot of the site", "A separate URL built for each branch or pull request", "The production site in dark mode", "A local dev server"]
+    answer: 1
+  - q: "A Next.js page needs the API URL in the browser. Which variable name works?"
+    options: ["API_URL", "NEXT_PUBLIC_API_URL", "SECRET_API_URL", "process.env.url"]
+    answer: 1
+  - q: "A bad deploy reached production. What's the fastest fix on Vercel?"
+    options: ["Delete the project", "Promote (instant rollback to) the previous working deployment", "Wait for the next build", "Change DNS"]
+    answer: 1
 cards:
   - q: "What is a preview deployment?"
     a: "A separate URL built for each branch or pull request."
+  - q: "Why must secrets never use the NEXT_PUBLIC_ prefix?"
+    a: "NEXT_PUBLIC_ variables are inlined into the JavaScript sent to browsers, so anyone can read them."
 ---
-<Draft />
 
-## What you'll learn
+Vercel is built by the Next.js team, and deploying a frontend there is mostly "connect the repo and push". The interesting parts are previews, environments and knowing what runs where.
 
-- connecting a GitHub repo
-- preview deployments for every branch
-- environment variables and domains
+<Analogy title="a print shop with proofs">
+
+Each time you send changes, the print shop prints a proof for that version and pins it on its own board with its own address (preview deployment) so the team can check it. When you approve the main version, it goes into the shop window (production) — and if the new poster has a typo, they just put yesterday's back (rollback).
+
+</Analogy>
+
+## First deploy
+
+1. Push the project to GitHub.
+2. In Vercel: **Add New → Project → Import** the repository.
+3. Vercel detects Next.js (or Vite, Astro, SvelteKit…), fills in the build command and output directory.
+4. Add environment variables, click **Deploy**.
+
+Or from the terminal:
+
+```bash
+npm i -g vercel
+vercel            # link the folder and create a preview deployment
+vercel --prod     # deploy to production
+```
+
+For a monorepo, set the project's **Root Directory** (for example `web/`).
+
+## Previews and production
+
+| Push to | Result |
+|---|---|
+| `main` (production branch) | new production deployment at your domain |
+| any other branch | preview deployment `project-git-branch-team.vercel.app` |
+| a pull request | preview URL posted as a comment on the PR |
+
+Previews use the **Preview** environment variables, so point them at a staging API and database, never at production data.
+
+## Environment variables
+
+```bash
+vercel env add DATABASE_URL production      # prompts for the value
+vercel env ls
+vercel env pull .env.local                  # development values for local work
+```
+
+```ts
+// server-only (route handlers, server components, server actions)
+const db = process.env.DATABASE_URL;
+
+// browser-visible, inlined at build time
+const api = process.env.NEXT_PUBLIC_API_URL;
+```
+
+Changing a variable doesn't change existing deployments — redeploy to pick it up.
+
+## What runs where
+
+| Code | Runs as |
+|---|---|
+| static pages, images, JS bundles | files on the CDN |
+| server components, route handlers, server actions | Vercel Functions (Node.js) |
+| `middleware.ts` | edge, before the request reaches your pages |
+| `export const revalidate = 60` | cached page refreshed in the background |
+
+Functions have time and memory limits and don't keep WebSocket connections — put long-lived connections on a server (next lesson).
+
+## Domains
+
+**Project → Settings → Domains → Add** `cafe.example`. Vercel shows the DNS records to create (an A record for the apex, a CNAME for `www`) and issues HTTPS certificates automatically. More in the DNS lesson.
+
+## Logs and rollbacks
+
+- **Deployments** lists every build with its commit; open one for build logs.
+- **Logs** shows function output and errors in real time.
+- **Instant rollback**: choose a previous production deployment → **Promote**. No rebuild needed.
+
+## Free tier limits
+
+The Hobby plan is for personal, non-commercial projects, with caps on function execution, bandwidth and builds. Team projects and businesses need Pro. Check the usage page before a launch.
+
+<Warning>Preview URLs are public by default. If previews connect to real data or unreleased features, turn on Deployment Protection, and keep production secrets out of the Preview environment.</Warning>

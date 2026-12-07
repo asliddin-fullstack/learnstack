@@ -1,17 +1,104 @@
 ---
 title: "Domains, DNS & HTTPS"
-summary: "buying a domain"
-stub: true
-minutes: 8
-xp: 20
+summary: "Give the café a real address: buy a domain, understand how DNS resolves names, the records you'll use (A, AAAA, CNAME, TXT, MX), pointing the apex and www at Vercel and api at Render, propagation and TTL, verification records, HTTPS certificates with Let's Encrypt, redirects and email deliverability basics."
+minutes: 14
+xp: 45
+takeaways:
+  - "A domain is rented yearly from a registrar; its nameservers decide where DNS records live. Records map names to destinations: A/AAAA to IP addresses, CNAME to another host name, TXT for verification and email policies, MX for mail servers."
+  - "Point the apex (cafe.example) with an A record or ALIAS/flattened record and subdomains (www, api) with CNAMEs to the host's target. Changes spread according to TTL — lower it before a migration."
+  - "Hosts like Vercel and Render issue free HTTPS certificates (Let's Encrypt) automatically once DNS points at them. Redirect HTTP to HTTPS and www to the apex (or the reverse), and add SPF, DKIM and DMARC records before sending email from the domain."
+quiz:
+  - q: "Which DNS record points a subdomain to another host name?"
+    options: ["A", "CNAME", "MX", "TXT"]
+    answer: 1
+  - q: "You change a record but some users still reach the old server for an hour. Why?"
+    options: ["The registrar is broken", "Resolvers cache records for the TTL; they refresh when it expires", "HTTPS blocks the change", "Browsers ignore DNS"]
+    answer: 1
+  - q: "Which records help your café's emails avoid the spam folder?"
+    options: ["A and AAAA", "SPF, DKIM and DMARC (TXT records)", "Only CNAME", "None — email doesn't use DNS"]
+    answer: 1
 cards:
   - q: "Which DNS record points a subdomain to another host name?"
     a: "CNAME"
+  - q: "What does TTL mean on a DNS record?"
+    a: "Time to live — how many seconds resolvers may cache the answer before asking again."
 ---
-<Draft />
 
-## What you'll learn
+`cafe-api-x7k2.onrender.com` works, but customers will remember `cafe.example`. A domain, a few DNS records and an automatic certificate are all it takes.
 
-- buying a domain
-- A, CNAME and TXT records
-- HTTPS certificates
+<Analogy title="the city's address book">
+
+A domain is your café's name in the city's address book. DNS records are the entries: "Route Café — 12 Main Street" (A record), "Route Café Deliveries — see Route Café Kitchen" (CNAME). Other people keep photocopies of the book for a while (TTL), so a change of address takes time to reach everyone. HTTPS is the official seal on your door proving you really are Route Café.
+
+</Analogy>
+
+## Buying a domain
+
+- Registrars: Cloudflare Registrar, Namecheap, Porkbun, Squarespace Domains, or your host.
+- You rent it per year; turn on auto-renew and WHOIS privacy.
+- Country domains (like `.uz`) may have their own registrars and rules.
+
+## How a lookup works
+
+```
+browser: "where is api.cafe.example?"
+  → resolver (ISP, 1.1.1.1, 8.8.8.8) checks its cache
+  → asks the root → the .example servers → cafe.example's nameservers
+  → gets CNAME cafe-api.onrender.com → A 216.24.57.1
+  → caches the answer for the TTL
+```
+
+```bash
+dig api.cafe.example +short
+nslookup cafe.example
+```
+
+## The records you'll use
+
+| Record | Maps | Example |
+|---|---|---|
+| A | name → IPv4 | `cafe.example → 76.76.21.21` |
+| AAAA | name → IPv6 | `cafe.example → 2606:…` |
+| CNAME | name → another name | `www → cname.vercel-dns.com` |
+| TXT | name → text | domain verification, SPF, DMARC |
+| MX | domain → mail servers | `mx1.mailprovider.com` (priority 10) |
+| CAA | which CAs may issue certificates | `0 issue "letsencrypt.org"` |
+
+The apex (`cafe.example` itself) can't be a CNAME in classic DNS; use the host's A record, or an ALIAS/ANAME/CNAME-flattening feature at your DNS provider.
+
+## Wiring up the café
+
+| Name | Type | Value | Points to |
+|---|---|---|---|
+| `cafe.example` | A | Vercel's IP | the Next.js site |
+| `www` | CNAME | `cname.vercel-dns.com` | the site (redirects to apex) |
+| `api` | CNAME | `cafe-api.onrender.com` | the API on Render |
+| `_vercel` / `_render` | TXT | verification token | proves you own the domain |
+
+Add the domain in each host's dashboard first; it tells you the exact values.
+
+## Propagation and TTL
+
+Each record has a TTL (often 300–3600 seconds). Resolvers keep old answers until it expires. Before moving a site, lower the TTL to 300 a day early, make the change, then raise it again.
+
+## HTTPS
+
+Once DNS points at Vercel or Render, they request a certificate from Let's Encrypt (proving control over the domain), install it and renew it automatically every few months.
+
+- Redirect HTTP → HTTPS (the hosts do this for you).
+- Choose one canonical host — `cafe.example` or `www.cafe.example` — and redirect the other.
+- HSTS tells browsers to always use HTTPS; enable it once everything works on HTTPS.
+
+## Email on your domain
+
+Sending order receipts from `orders@cafe.example` through a provider (Resend, Postmark, SES) needs:
+
+| Record | Purpose |
+|---|---|
+| SPF (TXT) | lists servers allowed to send for the domain |
+| DKIM (TXT/CNAME) | public key that verifies a signature on each email |
+| DMARC (TXT on `_dmarc`) | policy for failures and where to send reports |
+
+Without them, receipts land in spam — or are rejected.
+
+<Warning>Don't let the domain expire. When it lapses, the site, API and email stop working at once, and someone else can register the name. Use auto-renew with a valid card and keep registrar access protected with two-factor authentication.</Warning>

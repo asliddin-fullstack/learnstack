@@ -1,17 +1,89 @@
 ---
 title: "Where apps live"
-summary: "static hosting vs servers vs serverless"
-stub: true
-minutes: 8
-xp: 20
+summary: "Map the hosting landscape before you deploy: static hosting and CDNs, long-running servers and containers, serverless functions and edge runtimes, managed databases — and how a real app splits into frontend, API and database hosted in different places. Compare free tiers and their limits, and pick a sensible setup for the café app."
+minutes: 13
+xp: 40
+takeaways:
+  - "Static hosting serves prebuilt files (HTML, JS, CSS, images) from a CDN — fast, cheap and nearly free. Servers and containers run your code continuously (APIs, WebSockets, workers). Serverless functions run per request and scale to zero; edge functions run in many regions close to users."
+  - "A typical app is three pieces: a frontend (static or Next.js on Vercel/Netlify), an API (a container on Render, Fly or Railway, or serverless functions) and a managed database (Supabase, Neon, Render Postgres). Each can be scaled, deployed and replaced separately."
+  - "Free tiers are perfect for learning and demos, but they sleep, cap builds and bandwidth, and expire databases. Read the limits, keep secrets in environment variables, and plan the paid step before real users arrive."
+quiz:
+  - q: "Static or server: where does a React SPA go?"
+    options: ["On a long-running server only", "Static hosting/CDN; its API runs elsewhere", "Inside the database", "It can't be hosted"]
+    answer: 1
+  - q: "The café needs a live order screen over WebSockets that stays connected for hours. Which hosting fits the API best?"
+    options: ["Static hosting", "A long-running server or container", "A CDN cache", "A DNS record"]
+    answer: 1
+  - q: "What's the main trade-off of serverless functions?"
+    options: ["They can't use HTTP", "Scale-to-zero and per-request pricing, but cold starts, time limits and no long-lived connections", "They're always more expensive", "They only run Python"]
+    answer: 1
 cards:
   - q: "Static or server: where does a React SPA go?"
     a: "Static hosting/CDN; its API runs elsewhere."
+  - q: "What is a cold start?"
+    a: "The delay when a serverless function or a sleeping free-tier service must boot before handling a request."
 ---
-<Draft />
 
-## What you'll learn
+"Deploying" means putting each part of your app somewhere that's always on and reachable by URL. There are only a few kinds of "somewhere", and knowing them makes every platform's marketing page easy to read.
 
-- static hosting vs servers vs serverless
-- frontend, API and database as separate pieces
-- free tiers and their limits
+<Analogy title="a café's premises">
+
+The menu board out front is static — print it once and anyone walking by can read it (static hosting/CDN). The kitchen needs staff working all day (a server). A food truck that only appears when someone orders is serverless — no cost when idle, but it takes a moment to arrive. The cold store in the back is the database, kept by a specialist company so nothing spoils.
+
+</Analogy>
+
+## Four kinds of hosting
+
+| Kind | What runs | Good for | Examples |
+|---|---|---|---|
+| Static / CDN | prebuilt files | landing pages, SPAs, docs | Vercel, Netlify, Cloudflare Pages, GitHub Pages |
+| Server / container | your process, 24/7 | APIs, WebSockets, workers, cron | Render, Fly.io, Railway, a VPS, AWS ECS |
+| Serverless functions | your code per request | APIs with spiky traffic, webhooks | Vercel Functions, AWS Lambda, Netlify Functions |
+| Edge functions | tiny code in many regions | redirects, auth checks, personalisation | Vercel Edge/Middleware, Cloudflare Workers |
+
+Plus managed services you rent rather than run: databases (Supabase, Neon, Render Postgres), Redis (Upstash), file storage (S3, R2, Supabase Storage), email (Resend), queues.
+
+## Splitting the app
+
+```
+browser ──► frontend (Next.js on Vercel, CDN everywhere)
+              │  fetch /api
+              ▼
+            API (FastAPI / NestJS container on Render)
+              │  SQL over a pooled connection
+              ▼
+            Postgres (Supabase / Neon / Render Postgres)
+              + Redis, object storage, email…
+```
+
+Splitting them lets you deploy the frontend twenty times a day without restarting the API, scale the API without touching the database, and swap any piece later.
+
+Some frameworks blur the lines: Next.js serves static pages, server-rendered pages and API routes from one project, running them as static files and serverless functions on Vercel.
+
+## Choosing for the café
+
+| Piece | Choice | Why |
+|---|---|---|
+| Customer site | Next.js on Vercel | static + server rendering, previews per PR |
+| Order API + WebSockets | Docker container on Render | long-lived connections, workers |
+| Database | Supabase or Neon Postgres | managed backups, pooling, free tier |
+| Images | Supabase Storage / S3 | containers lose local files |
+
+## Free tiers, honestly
+
+- **Sleeping services**: free web services stop when idle and take seconds to wake (cold start).
+- **Build and bandwidth caps**: a viral post can use a month's quota in a day.
+- **Expiring databases**: some free databases are paused or deleted after inactivity or a time limit.
+- **No guarantees**: no SLA, limited support, sometimes no custom domains or backups.
+
+Great for learning, portfolios and prototypes; move the database to a paid plan first when real data appears.
+
+## What every host needs from you
+
+- A **build command** and a **start command** (or a Dockerfile).
+- The **port** from the `PORT` environment variable.
+- **Environment variables** for secrets and URLs — never committed.
+- A **health check** URL.
+- Usually a **Git connection**: push to `main` → automatic deploy.
+
+<Note>Before deploying, run the production build locally (`npm run build && npm start`, or the Docker image). Most "works on my machine" deploy failures are build errors you could have seen in thirty seconds.</Note>
