@@ -1,0 +1,159 @@
+---
+title: "Инфраструктура как код"
+summary: "Хватит собирать серверы кликами: описывайте облачные ресурсы кодом в Terraform (или OpenTofu), разберитесь в провайдерах, ресурсах, переменных и выходных значениях, состоянии и удалённых бэкендах с блокировкой, цикле init → plan → apply, модулях для повторного использования, раздельных окружениях, импорте существующих ресурсов, дрейфе и запуске plan в CI с ревью."
+takeaways:
+  - "Click-ops нельзя отревьюить, повторить или откатить. Инфраструктура как код держит ресурсы в файлах под контролем версий, поэтому staging и продакшен строятся одинаково, изменения проходят через pull request, а всё можно пересобрать из репозитория."
+  - "Terraform через провайдеров (AWS, Google, Cloudflare, Vercel…) управляет ресурсами, объявленными в файлах .tf. Созданное он записывает в state — храните его в удалённом бэкенде с блокировкой, никогда не правьте вручную и не коммитьте."
+  - "Всегда запускайте terraform plan и читайте его перед apply: он показывает, что именно будет создано, изменено или удалено. Переиспользуйте шаблоны через модули, разделяйте окружения по папкам или workspace и запускайте plan в CI на каждый pull request."
+quiz:
+  - q: "Что показывает terraform plan?"
+    options: ["Облачный счёт", "Изменения, которые он внесёт, ещё до их внесения", "Диаграмму вашего приложения", "Только синтаксические ошибки"]
+  - q: "Зачем хранить state Terraform в удалённом бэкенде с блокировкой?"
+    options: ["Так apply быстрее", "Чтобы у команды был один источник истины и два apply не запустились одновременно", "State должен быть публичным", "Этого требуют провайдеры"]
+  - q: "Plan пишет 'must be replaced' для продакшен-базы. Что делать?"
+    options: ["Быстро применить, пока никто не заметил", "Остановиться, найти, какое изменение вызывает замену, и сменить подход (или осознанно перенести данные)", "Удалить файл state", "Игнорировать — замена сохраняет данные"]
+cards:
+  - q: "Что показывает terraform plan?"
+    a: "Изменения, которые он внесёт, ещё до их внесения."
+  - q: "Что такое дрейф?"
+    a: "Расхождения между реальной инфраструктурой и кодом, обычно из-за ручных изменений в консоли; plan их показывает."
+---
+
+Создать бакет, базу и контейнерный сервис кликами в консоли можно один раз. Потом кто-то просит такое же staging-окружение или спрашивает, что поменялось в прошлый вторник, — и никто не знает. Инфраструктура как код (IaC) решает эту проблему.
+
+<Analogy title="письменный план отделки">
+
+Вместо того чтобы говорить строителям «поставьте печь где-нибудь там», вы даёте им поэтажный план. По нему кто угодно построит такое же кафе, изменения размечаются и утверждаются до начала работ, а план точно показывает, что в каждой комнате. Перед каждым ремонтом прораб проходит с вами по списку того, что добавят, передвинут или снесут (plan), — и только потом берёт молоток (apply).
+
+</Analogy>
+
+## Почему не click-ops
+
+| Клики в консоли | Код в git |
+|---|---|
+| нет истории, кто что поменял | каждое изменение — коммит |
+| staging и prod расходятся | оба собраны из одних модулей |
+| нет ревью | pull request, вывод plan в CI |
+| трудно восстановить после аварии | `terraform apply` воссоздаёт всё |
+
+Инструменты: **Terraform** / **OpenTofu** (открытый форк, тот же язык), **Pulumi** и **AWS CDK** (настоящие языки программирования), **CloudFormation** (только AWS).
+
+## Первая конфигурация
+
+```hcl
+# main.tf
+terraform {
+  required_version = ">= 1.9"
+  required_providers {
+    aws = { source = "hashicorp/aws", version = "~> 5.0" }
+  }
+  backend "s3" {
+    bucket       = "route-cafe-tfstate"
+    key          = "prod/terraform.tfstate"
+    region       = "eu-central-1"
+    use_lockfile = true
+  }
+}
+
+provider "aws" {
+  region = var.region
+  default_tags { tags = { project = "cafe", env = var.env } }
+}
+
+resource "aws_s3_bucket" "uploads" {
+  bucket = "route-cafe-uploads-${var.env}"
+}
+
+resource "aws_s3_bucket_public_access_block" "uploads" {
+  bucket                  = aws_s3_bucket.uploads.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+```
+
+```hcl
+# variables.tf
+variable "env"    { type = string }
+variable "region" {
+  type    = string
+  default = "eu-central-1"
+}
+
+# outputs.tf
+output "uploads_bucket" { value = aws_s3_bucket.uploads.bucket }
+```
+
+Ссылки вроде `aws_s3_bucket.uploads.id` создают зависимости, поэтому Terraform знает порядок.
+
+## Рабочий цикл
+
+```bash
+terraform init                      # download providers, connect the backend
+terraform fmt && terraform validate
+terraform plan -var env=prod -out plan.tfplan
+terraform apply plan.tfplan         # applies exactly what you reviewed
+terraform output
+```
+
+Символы plan: `+` создать, `~` изменить на месте, `-` удалить, `-/+` заменить (удалить и создать). Внимательно читайте каждый `-` и `-/+`.
+
+## State
+
+Terraform хранит файл состояния, связывающий ваш код с реальными ID ресурсов.
+
+- Храните его удалённо (S3, GCS, Terraform Cloud) с блокировкой.
+- В нём могут быть секреты — ограничьте доступ, шифруйте, никогда не коммитьте.
+- Не правьте его вручную; используйте `terraform state mv`, блоки `import` или `removed`.
+
+## Модули и окружения
+
+```hcl
+module "api" {
+  source        = "../../modules/container-service"
+  name          = "cafe-api"
+  image         = var.api_image
+  cpu           = 512
+  memory        = 1024
+  desired_count = 3
+}
+```
+
+```
+infra/
+  modules/
+    container-service/
+    postgres/
+  envs/
+    staging/   main.tf  terraform.tfvars
+    prod/      main.tf  terraform.tfvars
+```
+
+У каждого окружения свой state и свои переменные, но модули общие.
+
+## Импорт и дрейф
+
+```hcl
+import {
+  to = aws_s3_bucket.legacy
+  id = "route-cafe-old-uploads"
+}
+```
+
+Возьмите под управление ресурсы, созданные кликами, и перестаньте кликать. Если кто-то изменит ресурс в консоли, следующий `plan` покажет дрейф — исправьте код или откатите изменение.
+
+## Секреты
+
+Не кладите пароли в `.tfvars` в git. Генерируйте их (`random_password`) и храните в Secrets Manager или читайте существующие секреты через data sources; помечайте переменные `sensitive = true`.
+
+## IaC в CI
+
+```
+pull request → terraform fmt -check, validate, plan → plan posted as a PR comment → review
+merge to main → apply the reviewed plan (with approval for prod)
+```
+
+Аутентифицируйте CI через OIDC-роли, а не через хранимые ключи. Atlantis или Terraform Cloud автоматизируют этот процесс.
+
+<Warning>`terraform destroy` и замены — это всерьёз. Защищайте критичные ресурсы через `lifecycle { prevent_destroy = true }`, включайте защиту от удаления на базах и никогда не применяйте plan, который не прочитали, — один переименованный ресурс может означать «удалить продакшен-базу и создать пустую».</Warning>

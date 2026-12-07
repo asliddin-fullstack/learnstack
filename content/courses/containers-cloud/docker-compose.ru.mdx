@@ -1,0 +1,145 @@
+---
+title: "Docker Compose"
+summary: "Запускайте весь стек кафе локально одной командой: compose.yaml с API, Postgres, Redis и воркером, имена сервисов как имена хостов в общей сети, именованные тома для данных, env-файлы, health check и depends_on, bind mount для живой перезагрузки, профили для необязательных сервисов и повседневные команды compose."
+takeaways:
+  - "compose.yaml описывает сервисы (контейнеры), сети и тома; docker compose up -d запускает их все, связанными между собой. Каждый сервис доступен по своему имени — API подключается к postgres://…@db:5432, а не к localhost."
+  - "Именованные тома сохраняют данные базы между перезапусками; bind mount отображает папку с исходниками в контейнер для живой перезагрузки в разработке. env_file и environment задают конфигурацию; healthcheck вместе с depends_on и condition: service_healthy запускают всё в правильном порядке."
+  - "Каждый день используйте docker compose logs -f, exec, ps, down и down -v (который удаляет и тома). Compose идеален для локальной разработки, тестов и небольших деплоев на один сервер; крупные продакшен-системы используют управляемые платформы или Kubernetes."
+quiz:
+  - q: "Что запускает docker compose up?"
+    options: ["Только первый сервис", "Все сервисы из compose.yaml, связанные между собой", "Кластер Kubernetes", "Только базы данных"]
+  - q: "Через какой хост контейнер api достучится до сервиса Postgres с именем db?"
+    options: ["localhost", "db", "127.0.0.1", "postgres.local"]
+  - q: "Вы выполнили docker compose down -v. Что стало с данными базы в именованном томе?"
+    options: ["Ничего", "Они удалены вместе с томом", "Переехали в облако", "Автоматически сохранены в бэкап"]
+cards:
+  - q: "Что запускает docker compose up?"
+    a: "Все сервисы из compose.yaml, связанные между собой."
+  - q: "Именованный том или bind mount?"
+    a: "Именованный том — хранилище под управлением Docker (данные базы); bind mount отображает папку хоста в контейнер (исходники для живой перезагрузки)."
+---
+
+API кафе нужны Postgres, Redis и фоновый воркер. Запускать каждый длинной командой `docker run` быстро надоедает. Compose описывает весь стек в одном файле.
+
+<Analogy title="открытие кафе утром">
+
+Один человек каждое утро по отдельности и в правильном порядке включает кофемашину, холодильник, кассу и музыку — это список команд `docker run`. Compose — общий рубильник у двери, который включает всё по порядку и проверяет холодильник до открытия кухни.
+
+</Analogy>
+
+## compose.yaml
+
+```yaml
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://cafe:cafe@db:5432/cafe
+      REDIS_URL: redis://cache:6379/0
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_started
+    volumes:
+      - ./app:/app/app            # bind mount for live reload in development
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  worker:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://cafe:cafe@db:5432/cafe
+      REDIS_URL: redis://cache:6379/0
+    depends_on: [db, cache]
+    command: python -m app.worker
+
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: cafe
+      POSTGRES_PASSWORD: cafe
+      POSTGRES_DB: cafe
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"               # optional: connect from tools on your laptop
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cafe"]
+      interval: 5s
+      retries: 10
+
+  cache:
+    image: redis:7-alpine
+
+  mailpit:
+    image: axllent/mailpit
+    ports: ["8025:8025"]          # catch outgoing email in a web UI
+    profiles: ["mail"]
+
+volumes:
+  db-data:
+```
+
+## Сеть
+
+Compose создаёт сеть для проекта; каждый сервис получает DNS-имя, совпадающее с именем сервиса. Из `api` база — это `db:5432`, а Redis — `cache:6379`. `localhost` внутри `api` — это сам `api`.
+
+`ports` нужен только для доступа к сервису с вашей машины — между собой сервисы общаются и без него.
+
+## Повседневные команды
+
+```bash
+docker compose up -d                 # build if needed, start everything in the background
+docker compose up -d --build api     # rebuild and restart one service
+docker compose ps                    # status
+docker compose logs -f api worker    # follow logs
+docker compose exec db psql -U cafe  # shell into a service
+docker compose run --rm api alembic upgrade head   # one-off command
+docker compose --profile mail up -d  # include optional services
+docker compose down                  # stop and remove containers (keeps volumes)
+docker compose down -v               # …and delete volumes (database data!)
+```
+
+## Конфигурация
+
+- `env_file: .env` загружает переменные из файла, игнорируемого git; закоммитьте `.env.example` с заглушками.
+- `environment:` задаёт или переопределяет переменные для сервиса.
+- Compose также читает `.env` рядом с `compose.yaml`, чтобы подставить `${VARIABLES}` в сам файл.
+
+## Переопределения по окружениям
+
+```yaml
+# compose.override.yaml — applied automatically in development
+services:
+  api:
+    volumes: ["./app:/app/app"]
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+```
+
+```bash
+docker compose -f compose.yaml -f compose.prod.yaml up -d   # explicit production set
+```
+
+Держите базовый файл похожим на продакшен, а удобства для разработки (bind mount, перезагрузку, открытый порт базы) кладите в override.
+
+## Тесты и CI
+
+```bash
+docker compose -f compose.yaml -f compose.test.yaml run --rm api pytest
+```
+
+Многие CI-системы запускают тот же compose-файл, поэтому тесты используют ту же версию Postgres, что и продакшен.
+
+## Где уместен Compose
+
+| Подходит | Лучше другое |
+|---|---|
+| локальная разработка и онбординг («склонировал, compose up») | высокая доступность на нескольких серверах |
+| интеграционные тесты | автомасштабирование, rolling-деплои на несколько машин |
+| небольшое приложение на одном VPS | управляемые платформы (Render, Cloud Run) или Kubernetes |
+
+<Warning>`docker compose down -v` удаляет именованные тома — включая вашу локальную базу. Это удобно для чистого старта, но никогда не запускайте это на сервере с реальными данными и не полагайтесь на том контейнера как на единственную копию продакшен-данных.</Warning>

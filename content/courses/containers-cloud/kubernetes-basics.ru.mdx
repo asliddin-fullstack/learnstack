@@ -1,0 +1,178 @@
+---
+title: "Основы Kubernetes"
+summary: "Что делает Kubernetes и какие несколько объектов нужны, чтобы задеплоить и масштабировать контейнерное приложение: цикл управления и желаемое состояние, Pod, Deployment и ReplicaSet, Service и Ingress, ConfigMap и Secret, запросы и лимиты ресурсов, проверки здоровья, rolling-обновления, горизонтальное автомасштабирование, основы kubectl и управляемые кластеры (EKS, GKE, AKS) — а также когда он вам не нужен."
+takeaways:
+  - "Kubernetes запускает контейнеры на кластере машин и постоянно приводит фактическое состояние к желаемому, которое вы описываете в YAML. Pod запускает один или несколько контейнеров; Deployment поддерживает нужное число одинаковых Pod и выкатывает новые версии."
+  - "Service даёт Pod стабильное имя и балансирует нагрузку между ними; Ingress (или Gateway) маршрутизирует внешний HTTP(S) по хосту и пути. ConfigMap хранит настройки, Secret — учётные данные, и оба попадают в контейнеры как переменные окружения или файлы."
+  - "Задавайте запросы/лимиты ресурсов и проверки readiness/liveness, чтобы планирование, rolling-обновления и перезапуски работали; HorizontalPodAutoscaler добавляет Pod под нагрузкой. Используйте управляемый кластер (EKS, GKE, AKS) — и переходите на Kubernetes, только когда более простые платформы действительно перестают подходить."
+quiz:
+  - q: "Deployment или Pod — в чём разница?"
+    options: ["Это один и тот же объект", "Pod запускает контейнеры; Deployment поддерживает нужное число Pod и выкатывает обновления", "Deployment — это один контейнер", "Pod управляют Deployment"]
+  - q: "Pod получают новые IP-адреса при каждом пересоздании. Как другие сервисы надёжно достучатся до API кафе?"
+    options: ["Прописать IP Pod в коде", "Через Service, который даёт стабильное DNS-имя и балансирует нагрузку на подходящие Pod", "Через ConfigMap", "Перезапустив все Pod"]
+  - q: "Pod запущен, но ещё загружает кэш и пока не может обслуживать запросы. Какая проверка не пускает к нему трафик?"
+    options: ["Liveness probe", "Readiness probe", "Secret", "Ingress"]
+cards:
+  - q: "Deployment или Pod — в чём разница?"
+    a: "Pod запускает контейнеры; Deployment поддерживает нужное число Pod и выкатывает обновления."
+  - q: "Что делает kubectl apply -f?"
+    a: "Отправляет желаемое состояние из вашего YAML в кластер; Kubernetes создаёт или обновляет объекты, чтобы ему соответствовать."
+---
+
+Docker запускает контейнеры на одной машине. Kubernetes (K8s) запускает их на многих: решает, куда поставить каждый контейнер, перезапускает упавшие, связывает их между собой и выкатывает новые версии — всё по YAML, описывающему, чего вы хотите.
+
+<Analogy title="шеф-повар с планом расстановки">
+
+Вы даёте шефу план: «на гриле всегда трое поваров, готовим по сегодняшнему рецепту». Шеф постоянно сверяет реальность с планом. Повар заболел и ушёл — на его место ставят другого. Вы публикуете новый рецепт — поваров меняют по одному. Вы никогда не говорите шефу, *как* это делать, только *как* должна выглядеть кухня (желаемое состояние).
+
+</Analogy>
+
+## Основные объекты
+
+| Объект | Назначение |
+|---|---|
+| Pod | один или несколько контейнеров с общим сетевым адресом; наименьшая единица |
+| Deployment | поддерживает N реплик шаблона Pod; rolling-обновления |
+| Service | стабильное имя и балансировка на Pod с подходящими метками |
+| Ingress / Gateway | внешняя маршрутизация HTTP(S) по хосту и пути |
+| ConfigMap / Secret | конфигурация и учётные данные |
+| Namespace | папка для объектов (`cafe-staging`, `cafe-prod`) |
+| Job / CronJob | задачи до завершения и по расписанию |
+
+## Deployment
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cafe-api
+  labels: { app: cafe-api }
+spec:
+  replicas: 3
+  selector:
+    matchLabels: { app: cafe-api }
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  template:
+    metadata:
+      labels: { app: cafe-api }
+    spec:
+      containers:
+        - name: api
+          image: ghcr.io/route-cafe/cafe-api:3f9c2ab
+          ports: [{ containerPort: 8000 }]
+          envFrom:
+            - configMapRef: { name: cafe-config }
+            - secretRef: { name: cafe-secrets }
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { memory: 512Mi }
+          readinessProbe:
+            httpGet: { path: /ready, port: 8000 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: 8000 }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+```
+
+- **requests**: сколько планировщик резервирует на узле; **limits**: потолок (превышение памяти убивает контейнер).
+- `250m` CPU — это четверть ядра.
+
+## Service и Ingress
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: cafe-api
+spec:
+  selector: { app: cafe-api }
+  ports: [{ port: 80, targetPort: 8000 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: cafe
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  tls: [{ hosts: [api.cafe.example], secretName: cafe-tls }]
+  rules:
+    - host: api.cafe.example
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: cafe-api, port: { number: 80 } } }
+```
+
+Внутри кластера другие Pod обращаются к `http://cafe-api` (или `cafe-api.cafe-prod.svc.cluster.local`).
+
+## Конфигурация и секреты
+
+```bash
+kubectl create configmap cafe-config --from-literal=LOG_LEVEL=info
+kubectl create secret generic cafe-secrets --from-literal=DATABASE_URL='postgresql://…'
+```
+
+По умолчанию Secret лишь закодированы в base64 — ограничьте круг тех, кто может их читать, и подумайте об External Secrets или Sealed Secrets для синхронизации с настоящим хранилищем секретов.
+
+## Основы kubectl
+
+```bash
+kubectl apply -f k8s/                     # create/update everything in the folder
+kubectl get pods -n cafe-prod             # list
+kubectl describe pod cafe-api-7d9f-x2k   # events: why it won't start
+kubectl logs -f deploy/cafe-api           # logs
+kubectl exec -it deploy/cafe-api -- sh    # shell
+kubectl rollout status deploy/cafe-api    # watch a rollout
+kubectl rollout undo deploy/cafe-api      # roll back
+kubectl scale deploy/cafe-api --replicas=5
+kubectl port-forward svc/cafe-api 8000:80 # reach a service from your laptop
+```
+
+Частые состояния Pod: `Pending` (ни на одном узле нет места — проверьте requests), `CrashLoopBackOff` (приложение постоянно завершается — смотрите логи), `ImagePullBackOff` (неверное имя образа или нет доступа к реестру).
+
+## Автомасштабирование
+
+```yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: cafe-api }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: cafe-api }
+  minReplicas: 3
+  maxReplicas: 20
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+```
+
+Автомасштабировщик кластера (или GKE Autopilot, EKS Auto Mode, Karpenter) добавляет узлы, когда Pod не помещаются.
+
+## Упаковка и GitOps
+
+- Чарты **Helm** и оверлеи **Kustomize** шаблонизируют YAML для staging и продакшена.
+- **Argo CD** или **Flux** следят за git-репозиторием и применяют его к кластеру — git становится источником истины.
+
+## Управляемые кластеры
+
+| Провайдер | Сервис |
+|---|---|
+| AWS | EKS |
+| Google Cloud | GKE (Autopilot управляет узлами за вас) |
+| Azure | AKS |
+| Локально | kind, minikube, k3d, Docker Desktop |
+
+Не запускайте собственный control plane в продакшене.
+
+## Нужен ли он вам?
+
+| Kubernetes оправдан | Проще — лучше |
+|---|---|
+| много сервисов и команд | один API, воркер и база |
+| есть платформенная команда, которая им владеет | маленькая команда, выпускающая продукт |
+| особая сеть, мультиоблако, свои серверы | хватает Cloud Run, ECS, Render или Fly |
+
+<Warning>Kubernetes добавляет реальную операционную работу: обновления каждые несколько месяцев, сеть, RBAC, мониторинг, оптимизация затрат. Многим продуктам он никогда не понадобится. Начните с управляемой контейнерной платформы и переходите, только когда у вас есть конкретные проблемы, которые он решает, — и люди, чтобы его обслуживать.</Warning>

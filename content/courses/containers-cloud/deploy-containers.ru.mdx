@@ -1,0 +1,210 @@
+---
+title: "Деплой контейнеров"
+summary: "Практика: доставьте API кафе в контейнере с ноутбука в продакшен. Соберите продакшен-образ, отправьте его в реестр (GitHub Container Registry, ECR) из CI с тегами по SHA коммита, а затем запустите на контейнерной платформе — Google Cloud Run, AWS ECS Fargate или Fly.io — с переменными окружения, health check, rolling-деплоями, миграциями, масштабированием и откатами."
+takeaways:
+  - "Реестр хранит образы, чтобы любая платформа могла скачать ровно ту сборку, которую вы протестировали. Помечайте образы SHA коммита (плюс версией для релизов), отправляйте их из CI и деплойте этот тег — никогда не пересобирайте на сервере."
+  - "Cloud Run, ECS Fargate и Fly.io запускают ваш образ без управления серверами. Вы даёте им образ, порт, переменные/секреты, CPU и память, health check и лимиты масштабирования; HTTPS, балансировку и перезапуски они берут на себя."
+  - "Rolling-деплой запускает новые контейнеры, ждёт health check и затем выводит старые, так что пользователи не видят простоя. Запускайте миграции отдельным разовым шагом до выкатки, держите изменения обратно совместимыми и откатывайтесь, передеплоив предыдущий тег образа."
+quiz:
+  - q: "Зачем отправлять образ в реестр?"
+    options: ["Чтобы образ стал меньше", "Чтобы хостинг мог скачать и запустить ровно ту же сборку", "Реестры компилируют код", "Это нужно для локального Docker"]
+  - q: "Какой тег должны использовать продакшен-деплои?"
+    options: ["latest", "SHA коммита (или неизменяемую версию) сборки, прошедшей CI", "dev", "Что последним собрали на ноутбуке"]
+  - q: "Новая версия не проходит health check во время rolling-деплоя. Что произойдёт?"
+    options: ["Весь трафик всё равно перейдёт на неё", "Платформа остановит выкатку, и старые контейнеры продолжат обслуживать", "База будет удалена", "DNS переключится на резервный сайт"]
+cards:
+  - q: "Зачем отправлять образ в реестр?"
+    a: "Чтобы хостинг мог скачать и запустить ровно ту же сборку."
+  - q: "Readiness или liveness check?"
+    a: "Readiness: может ли контейнер уже принимать трафик? Liveness: он ещё жив или его пора перезапустить?"
+---
+
+У вас есть Dockerfile и настройка compose. Теперь проведите API кафе до конца: соберите один раз в CI, отправьте в реестр и запустите на настоящей контейнерной платформе с деплоями без простоя.
+
+<Analogy title="центральная кухня и филиалы">
+
+Центральная кухня готовит запечатанные подносы (образы) и подписывает каждый номером партии (SHA коммита). Они отправляются в холодильный склад (реестр). Каждый филиал кафе (Cloud Run, ECS, Fly) забирает именно тот поднос по номеру — никто не переготавливает его на месте. Когда приходит новая партия, филиалы меняют подносы по одной полке, а если поднос оказался невкусным, возвращают предыдущую партию.
+
+</Analogy>
+
+## Цель
+
+```
+git push → CI: test → docker build → push ghcr.io/route-cafe/cafe-api:<sha>
+        → migrate → deploy <sha> to the platform → health check → traffic
+```
+
+Выберите **одну** платформу ниже и запустите API по HTTPS-адресу с подключённым Postgres.
+
+## Шаг 1 — продакшен-образ
+
+Возьмите многоэтапный Dockerfile из урока про Docker и проверьте его локально:
+
+```bash
+docker build -t cafe-api:local .
+docker run --rm -p 8000:8000 -e PORT=8000 --env-file .env.prod.local cafe-api:local
+curl -f localhost:8000/health
+```
+
+Требования:
+
+- слушает `0.0.0.0:$PORT`;
+- `/health` быстро возвращает 200 и не проверяет ничего медленного (отдельный `/ready` может проверять базу);
+- пишет логи в stdout;
+- запускается от пользователя без root;
+- обрабатывает SIGTERM — завершает текущие запросы и выходит.
+
+## Шаг 2 — отправка в реестр из CI
+
+```yaml
+# .github/workflows/deploy.yml
+name: deploy
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write        # for keyless cloud login (OIDC)
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          push: true
+          tags: ghcr.io/route-cafe/cafe-api:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+```
+
+| Реестр | Заметки |
+|---|---|
+| GitHub Container Registry (ghcr.io) | бесплатно для публичных образов, работает с любой платформой |
+| AWS ECR | приватный, рядом с ECS; сканирование при отправке |
+| Google Artifact Registry | рядом с Cloud Run |
+| Docker Hub | публичные образы; лимиты на скачивание |
+
+## Шаг 3, вариант A — Google Cloud Run
+
+```bash
+gcloud run deploy cafe-api \
+  --image europe-west1-docker.pkg.dev/route-cafe/app/cafe-api:$SHA \
+  --region europe-west1 \
+  --port 8000 \
+  --cpu 1 --memory 512Mi \
+  --min-instances 0 --max-instances 10 \
+  --set-env-vars LOG_LEVEL=info \
+  --set-secrets DATABASE_URL=cafe-db-url:latest \
+  --allow-unauthenticated
+```
+
+Масштабируется до нуля, оплата за время обработки запросов, выдаёт HTTPS-адрес. Каждый деплой создаёт ревизию; перераспределяйте трафик между ревизиями для канареек или откатов.
+
+## Шаг 3, вариант B — AWS ECS на Fargate
+
+```json
+{
+  "family": "cafe-api",
+  "requiresCompatibilities": ["FARGATE"],
+  "networkMode": "awsvpc",
+  "cpu": "512",
+  "memory": "1024",
+  "executionRoleArn": "arn:aws:iam::123456789012:role/cafe-ecs-execution",
+  "taskRoleArn": "arn:aws:iam::123456789012:role/cafe-api-task",
+  "containerDefinitions": [
+    {
+      "name": "api",
+      "image": "123456789012.dkr.ecr.eu-central-1.amazonaws.com/cafe-api:SHA",
+      "portMappings": [{ "containerPort": 8000 }],
+      "secrets": [{ "name": "DATABASE_URL", "valueFrom": "arn:aws:secretsmanager:eu-central-1:123456789012:secret:cafe-db-url" }],
+      "healthCheck": { "command": ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"] },
+      "logConfiguration": { "logDriver": "awslogs", "options": { "awslogs-group": "/cafe/api", "awslogs-region": "eu-central-1", "awslogs-stream-prefix": "api" } }
+    }
+  ]
+}
+```
+
+**Сервис** поддерживает N задач в двух зонах доступности за ALB. Деплой — регистрация новой ревизии определения задачи с новым образом и обновление сервиса.
+
+## Шаг 3, вариант C — Fly.io
+
+```toml
+# fly.toml
+app = "cafe-api"
+primary_region = "ams"
+
+[build]
+  image = "ghcr.io/route-cafe/cafe-api:latest"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "stop"
+  min_machines_running = 1
+
+[[http_service.checks]]
+  path = "/health"
+  interval = "10s"
+  timeout = "2s"
+
+[deploy]
+  release_command = "alembic upgrade head"
+  strategy = "rolling"
+```
+
+```bash
+fly secrets set DATABASE_URL=...
+fly deploy --image ghcr.io/route-cafe/cafe-api:$SHA
+```
+
+## Шаг 4 — health check и rolling-деплои
+
+| Проверка | Вопрос | При сбое |
+|---|---|---|
+| startup | закончил ли он загружаться? | подождать дольше перед другими проверками |
+| readiness | может ли он сейчас принимать трафик? | убрать из балансировщика |
+| liveness | не завис ли он? | перезапустить контейнер |
+
+Rolling-деплой: запустить новый контейнер → он проходит readiness → получает трафик → старый выводится и останавливается → повторить. Если новые контейнеры не проходят проверки, выкатка останавливается, а старые продолжают обслуживать.
+
+## Шаг 5 — миграции
+
+Запускайте миграции один раз, до выкатки, новым образом:
+
+- Cloud Run: **job** Cloud Run (`gcloud run jobs execute migrate`).
+- ECS: разовая задача с переопределением команды.
+- Fly: `release_command`.
+
+Держите их обратно совместимыми (расширить → перенести → сузить), потому что старые и новые контейнеры работают одновременно.
+
+## Шаг 6 — масштабирование и откат
+
+- Задайте минимум/максимум инстансов и цель по конкурентности или CPU.
+- Откат = деплой предыдущего тега SHA (или перевод трафика на предыдущую ревизию). Отрепетируйте его один раз прямо сейчас.
+
+## Чек-лист
+
+- [ ] Образ собран в CI, помечен SHA коммита и отправлен в реестр
+- [ ] Сервис работает по HTTPS-адресу; `/health` возвращает 200
+- [ ] Секреты берутся из хранилища секретов платформы, а не из образа
+- [ ] Миграции запускаются отдельным шагом до выкатки
+- [ ] Намеренный откат на предыдущую версию сработал
+- [ ] Логи видны в просмотрщике логов платформы
+
+## Дополнительные задания
+
+- Аутентифицируйте CI в облаке через OIDC вместо долгоживущих ключей.
+- Добавьте staging-сервис, деплоящийся из pull request и продвигаемый в продакшен по тегу.
+- Добавьте канарейку: отправляйте 10% трафика на новую ревизию, прежде чем переводить остальной.
+- Сканируйте образ через Trivy в CI и роняйте сборку при критических уязвимостях.
+
+<Note>Главная идея одна и та же на любой платформе: собрать один раз и деплоить везде идентичный артефакт. Если staging и продакшен запускают один и тот же тег образа, «в staging работало» действительно что-то значит.</Note>
