@@ -1,0 +1,175 @@
+---
+title: "WebSocket"
+summary: "WebSocket — постоянное двустороннее соединение между браузером и сервером: после одного HTTP-запроса на upgrade любая сторона может отправлять сообщения в любой момент почти без накладных расходов. Изучите рукопожатие, браузерный API WebSocket, сервер на Node с библиотекой ws, простой протокол сообщений в JSON, аутентификацию, heartbeat и переподключение с задержкой."
+takeaways:
+  - "Клиент отправляет HTTP GET с Upgrade: websocket; сервер отвечает 101 Switching Protocols, и дальше TCP-соединение несёт фреймы WebSocket в обе стороны. В продакшене используйте wss://, как вы используете https://."
+  - "Браузер: new WebSocket(url), затем onopen, onmessage, onclose и ws.send(JSON.stringify(...)). Сервер (Node): new WebSocketServer({ server }) из пакета ws, ws.on('message'), ws.send() и цикл по wss.clients для рассылки."
+  - "«Голый» WebSocket даёт только сообщения — остальное строите вы: типизированный формат ({ type, data }), аутентификацию при upgrade (cookie или короткоживущий токен), heartbeat (ping/pong) для обнаружения мёртвых соединений и переподключение с экспоненциальной задержкой на клиенте."
+quiz:
+  - q: "Какой код статуса возвращает сервер, принимая upgrade до WebSocket?"
+    options: ["200 OK", "101 Switching Protocols", "201 Created", "426 Upgrade Required"]
+  - q: "Как отправить объект через WebSocket?"
+    options: ["ws.send(object)", "ws.send(JSON.stringify(object)) и JSON.parse на другой стороне", "ws.post(object)", "Объекты отправить нельзя"]
+  - q: "Зачем отправлять heartbeat ping/pong?"
+    options: ["Чтобы мерить загрузку процессора", "Чтобы находить молча умершие соединения (закрытый ноутбук, пропавший Wi-Fi) и не давать прокси закрывать простаивающие соединения", "Без них браузер не отправляет сообщения", "Для шифрования данных"]
+cards:
+  - q: "Может ли браузерный WebSocket отправлять свои заголовки вроде Authorization?"
+    a: "Нет. Аутентифицируйтесь cookie в запросе upgrade, короткоживущим токеном в query URL или сообщением авторизации первым фреймом."
+  - q: "Что сообщает ws.readyState?"
+    a: "0 CONNECTING, 1 OPEN, 2 CLOSING, 3 CLOSED — отправляйте только при 1 (OPEN)."
+---
+
+Опрос снова и снова спрашивает «есть новое?». SSE позволяет говорить серверу. WebSocket открывает телефонную линию: обе стороны говорят когда хотят, пока длится звонок.
+
+<Analogy title="письма и телефонный звонок">
+
+HTTP — это письма: каждый запрос — новый конверт с полным адресом, и сервер может лишь отвечать на полученные письма. WebSocket — телефонный звонок: один набор номера (рукопожатие), а потом оба говорят когда угодно, пока кто-то не положит трубку. Heartbeat — это «ты ещё там?», когда в трубке давно тихо.
+
+</Analogy>
+
+## Рукопожатие
+
+```
+GET /ws HTTP/1.1
+Host: api.cafe.example
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
+Sec-WebSocket-Version: 13
+Cookie: access=eyJhbGciOi…
+
+HTTP/1.1 101 Switching Protocols
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+```
+
+После `101` то же TCP-соединение несёт небольшие фреймы — текст, бинарные данные, ping, pong, close.
+
+## Сервер на ws
+
+```bash
+npm i ws
+```
+
+```js
+// server.js
+import express from 'express';
+import { createServer } from 'node:http';
+import { WebSocketServer } from 'ws';
+
+const app = express();
+const server = createServer(app);                 // HTTP and WebSocket share one port
+const wss = new WebSocketServer({ server, path: '/ws' });
+
+wss.on('connection', (ws, req) => {
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+
+  ws.send(JSON.stringify({ type: 'hello', data: { online: wss.clients.size } }));
+
+  ws.on('message', (raw) => {
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return ws.close(1003, 'Invalid JSON'); }
+
+    if (msg.type === 'order:status') {
+      broadcast({ type: 'order:status', data: msg.data });
+    }
+  });
+
+  ws.on('close', (code) => console.log('closed', code));
+});
+
+function broadcast(message) {
+  const text = JSON.stringify(message);
+  for (const client of wss.clients) {
+    if (client.readyState === 1) client.send(text);    // 1 = OPEN
+  }
+}
+
+// heartbeat: drop connections that didn't answer the last ping
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.isAlive) { ws.terminate(); continue; }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, 30_000);
+
+server.listen(3000);
+```
+
+## Сторона браузера
+
+```js
+let ws;
+let attempt = 0;
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+
+  ws.onopen = () => { attempt = 0; };
+  ws.onmessage = (e) => {
+    const { type, data } = JSON.parse(e.data);
+    if (type === 'order:status') updateBoard(data);
+  };
+  ws.onclose = () => {
+    const delay = Math.random() * Math.min(30_000, 500 * 2 ** attempt++);   // backoff + jitter
+    setTimeout(connect, delay);
+  };
+}
+connect();
+
+function send(type, data) {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type, data }));
+}
+```
+
+## Протокол сообщений
+
+Сообщения «голого» WebSocket — просто строки. Договоритесь о форме и проверяйте её, как любой другой ввод:
+
+```js
+// { type: 'order:status', data: { orderId: '3f1c', status: 'READY' } }
+const Message = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('order:status'), data: z.object({ orderId: z.string().uuid(), status: z.enum(['BREWING', 'READY', 'DONE']) }) }),
+  z.object({ type: z.literal('chat:send'), data: z.object({ room: z.string().max(40), text: z.string().min(1).max(500) }) }),
+]);
+```
+
+## Аутентификация
+
+Браузер не может задать заголовок `Authorization` в `new WebSocket()`. Варианты:
+
+1. **Cookie** — отправляются с запросом upgrade автоматически, если сокет на том же сайте. Проверяйте их до принятия соединения:
+
+```js
+const wss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', async (req, socket, head) => {
+  try {
+    const user = await userFromCookie(req.headers.cookie);   // verify the JWT / session
+    if (!allowedOrigin(req.headers.origin)) throw new Error('bad origin');
+    wss.handleUpgrade(req, socket, head, (ws) => { ws.user = user; wss.emit('connection', ws, req); });
+  } catch {
+    socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+    socket.destroy();
+  }
+});
+```
+
+2. **Короткоживущий билет** — `POST /ws-ticket` возвращает одноразовый токен на 30 секунд; подключайтесь через `wss://…/ws?ticket=…`. Не кладите долгоживущие токены в URL — они оседают в логах.
+
+## Коды закрытия
+
+| Код | Значение |
+|---|---|
+| 1000 | нормальное закрытие |
+| 1001 | уход (страница закрыта, сервер перезапускается) |
+| 1003 | неподдерживаемые данные |
+| 1008 | нарушение политики (например, нет доступа) |
+| 1011 | ошибка сервера |
+| 4000–4999 | ваши собственные коды приложения |
+
+<Warning>Проверяйте заголовок `Origin` во время upgrade. Cookie отправляются и с межсайтовыми WebSocket-соединениями, поэтому без проверки origin любой сайт может открыть сокет от имени вашего вошедшего пользователя (cross-site WebSocket hijacking).</Warning>

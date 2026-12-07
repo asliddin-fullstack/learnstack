@@ -1,0 +1,160 @@
+---
+title: "Socket.IO"
+summary: "Socket.IO — библиотека поверх WebSocket, которая добавляет то, что иначе пришлось бы строить самому: именованные события с подтверждениями, комнаты и пространства имён для рассылки группам, автоматическое переподключение с задержкой, буферизацию в офлайне, middleware для аутентификации и Redis-адаптер для нескольких серверов. Изучите API сервера и клиента и их использование в Express и NestJS."
+takeaways:
+  - "События вместо «голых» сообщений: socket.emit('order:placed', data) с одной стороны, socket.on('order:placed', handler) с другой. Добавьте колбэк последним аргументом, чтобы получить подтверждение (ответ) от получателя."
+  - "Комнаты объединяют сокеты: socket.join(`order:${id}`), затем io.to(`order:${id}`).emit(...). Пространства имён (io.of('/staff')) разделяют разные функции. socket.broadcast отправляет всем, кроме отправителя."
+  - "io.use(middleware) аутентифицирует рукопожатие (socket.handshake.auth.token или cookie) и сохраняет пользователя в socket.data. Клиент переподключается автоматически; на сервере Redis-адаптер позволяет io.to(room).emit дотянуться до сокетов на каждом инстансе."
+quiz:
+  - q: "Как отправить обновление статуса только тем, кто следит за заказом 42?"
+    options: ["io.emit('status', data)", "Подписчики делают socket.join('order:42'), затем io.to('order:42').emit('status', data)", "Перебрать все сокеты и проверить переменную", "socket.broadcast.emit('status')"]
+  - q: "Может ли обычный браузерный WebSocket подключиться к серверу Socket.IO?"
+    options: ["Да, это тот же протокол", "Нет — у Socket.IO свой протокол поверх WebSocket, нужна библиотека socket.io-client", "Только через HTTP/2", "Только с Redis"]
+  - q: "Что такое подтверждение (acknowledgement) в Socket.IO?"
+    options: ["TCP-пакет", "Колбэк, передаваемый с emit, который получатель вызывает, чтобы ответить, например подтвердить сохранение сообщения", "Токен входа", "Имя комнаты"]
+cards:
+  - q: "Где аутентифицировать подключение Socket.IO?"
+    a: "В io.use((socket, next) => …): прочитать socket.handshake.auth или cookie, проверить, записать socket.data.user, вызвать next() или next(new Error('unauthorized'))."
+  - q: "Зачем Socket.IO с несколькими серверами нужен Redis-адаптер?"
+    a: "Каждый сервер знает только свои сокеты; адаптер публикует рассылки в комнаты через Redis, чтобы каждый инстанс доставил их своим локальным сокетам."
+---
+
+Урок про WebSocket закончился списком того, что нужно строить вручную: типы сообщений, переподключения, heartbeat, группы, аутентификация. Socket.IO даёт всё это из коробки.
+
+<Analogy title="радиостанция с каналами">
+
+«Голый» WebSocket — рация: один канал, кричишь и надеешься, что слушает нужный человек. Socket.IO — радиостанция: именованные передачи (события), отдельные частоты для разных слушателей (комнаты и пространства имён), кнопка «сообщение получено» (подтверждения) и приёмники, которые сами перестраиваются после туннеля (переподключение).
+
+</Analogy>
+
+## Сервер
+
+```bash
+npm i socket.io
+```
+
+```js
+import express from 'express';
+import { createServer } from 'node:http';
+import { Server } from 'socket.io';
+
+const app = express();
+const httpServer = createServer(app);
+const io = new Server(httpServer, {
+  cors: { origin: 'https://cafe.example', credentials: true },
+});
+
+io.use(async (socket, next) => {                       // runs once per connection
+  try {
+    socket.data.user = await verifyToken(socket.handshake.auth.token);
+    next();
+  } catch {
+    next(new Error('unauthorized'));
+  }
+});
+
+io.on('connection', (socket) => {
+  const { user } = socket.data;
+  if (user.role === 'BARISTA') socket.join('baristas');
+
+  socket.on('order:watch', async (orderId, ack) => {
+    const order = await orders.findForUser(orderId, user);    // ownership check
+    if (!order) return ack({ ok: false, error: 'not_found' });
+    socket.join(`order:${orderId}`);
+    ack({ ok: true, status: order.status });
+  });
+
+  socket.on('disconnect', (reason) => console.log(user.id, 'left:', reason));
+});
+
+// from an HTTP route or a service, when a barista changes the status
+export function notifyStatus(order) {
+  io.to(`order:${order.id}`).emit('order:status', { id: order.id, status: order.status });
+  io.to('baristas').emit('queue:changed');
+}
+
+httpServer.listen(3000);
+```
+
+## Клиент
+
+```bash
+npm i socket.io-client
+```
+
+```js
+import { io } from 'socket.io-client';
+
+const socket = io('https://api.cafe.example', {
+  auth: { token: accessToken },                         // read on the server as socket.handshake.auth
+  withCredentials: true,
+});
+
+socket.on('connect', async () => {
+  const res = await socket.emitWithAck('order:watch', orderId);   // ask and wait for the reply
+  if (res.ok) render(res.status);
+});
+
+socket.on('order:status', ({ status }) => render(status));
+socket.on('connect_error', (err) => console.log('cannot connect:', err.message));
+```
+
+При переподключении обработчик `connect` срабатывает снова и заново входит в комнату — комнаты живут на сервере и очищаются при отключении сокета.
+
+## Шпаргалка по emit
+
+| Код | Кто получает |
+|---|---|
+| `socket.emit('e', d)` | только этот клиент |
+| `socket.broadcast.emit('e', d)` | все, кроме этого клиента |
+| `io.emit('e', d)` | все подключённые |
+| `io.to('room').emit('e', d)` | все в комнате |
+| `socket.to('room').emit('e', d)` | все в комнате, кроме этого клиента |
+| `io.of('/staff').emit('e', d)` | все в пространстве имён |
+| `io.timeout(5000).emit('e', d, cb)` | все, с подтверждениями и тайм-аутом |
+
+## Socket.IO в NestJS
+
+```bash
+npm i @nestjs/websockets @nestjs/platform-socket.io
+```
+
+```ts
+@WebSocketGateway({ cors: { origin: process.env.WEB_ORIGIN, credentials: true } })
+export class OrdersGateway implements OnGatewayConnection {
+  @WebSocketServer() server: Server;
+
+  constructor(private readonly jwt: JwtService, private readonly orders: OrdersService) {}
+
+  async handleConnection(socket: Socket) {
+    try {
+      socket.data.user = await this.jwt.verifyAsync(socket.handshake.auth.token);
+    } catch {
+      socket.disconnect(true);
+    }
+  }
+
+  @SubscribeMessage('order:watch')
+  async watch(@ConnectedSocket() socket: Socket, @MessageBody() orderId: string) {
+    await this.orders.getForUser(orderId, socket.data.user);     // throws if not theirs
+    socket.join(`order:${orderId}`);
+    return { ok: true };                                          // becomes the acknowledgement
+  }
+
+  notifyStatus(order: { id: string; status: string }) {
+    this.server.to(`order:${order.id}`).emit('order:status', order);
+  }
+}
+```
+
+`OrdersService` внедряет `OrdersGateway` (или испускает событие, которое слушает шлюз) и вызывает `notifyStatus` после сохранения.
+
+## Socket.IO или «голый» WebSocket?
+
+| Socket.IO | «Голый» WebSocket (ws, uWebSockets) |
+|---|---|
+| комнаты, подтверждения, переподключение, запасные транспорты из коробки | минимальные накладные расходы и зависимости |
+| JS/TS на обоих концах (клиенты есть и для других языков) | любой клиент, говорящий по стандарту WebSocket |
+| быстро сделать чат, уведомления, дашборды | вы полностью контролируете протокол, например игры, IoT |
+
+<Note>Socket.IO откатывается на HTTP long polling, когда WebSocket заблокирован, и буферизует события во время отключения. Это удобно, но буферизованные события могут прийти поздно — для вещей вроде «начать варить» при переподключении отправляйте текущее состояние, а не переигрывайте старые события.</Note>
