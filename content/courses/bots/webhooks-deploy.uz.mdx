@@ -1,0 +1,126 @@
+---
+title: "Webhooklar va deploy"
+summary: "Botni noutbukdan serverga koʻchiring. Long polling va webhooklarni solishtiring, grammY ning webhookCallback ini Expressʼga ulang, endpointni maxfiy token bilan himoyalang, Telegramʼga tez javob bering va sekin ishni fonda bajaring, handlerlarni ikki marta ishlasa ham xavfsiz qiling hamda health check, loglar va toʻgʻri yakunlash bilan Renderʼga deploy qiling."
+takeaways:
+  - "Long polling ochiq URL talab qilmaydi va bitta doimiy ishlaydigan worker uchun mos; webhooklarga HTTPS kerak, lekin ular veb-serverlar va serverless bilan birga masshtablanadi. Bittasini tanlang — webhook oʻrnatilgan paytda Telegram yangilanishlarni polling orqali bermaydi."
+  - "app.post('/telegram', webhookCallback(bot, 'express', { secretToken })) va bot.api.setWebhook(url, { secret_token }) — Telegram sirni X-Telegram-Bot-Api-Secret-Token sarlavhasida yuboradi, shuning uchun begonalar soxta yangilanish yubora olmaydi."
+  - "Bir necha soniya ichida javob bering, aks holda Telegram yangilanishni qayta yuboradi. Sekin ishni navbatga qoʻying, update_id boʻyicha dublikatlarni chiqarib tashlang, xatolarni bot.catch bilan ushlang va token hamda sirni hosting muhit oʻzgaruvchilarida saqlang."
+quiz:
+  - q: "Webhookni roʻyxatdan oʻtkazishda secret_token nima uchun kerak?"
+    options: ["Telegram tezroq ishlaydi", "Endpoint maxfiy sarlavhasiz soʻrovlarni rad eta oladi, shuning uchun hech kim yangilanishlarni soxtalashtira olmaydi", "Polling uchun kerak", "Xabarlarni uchdan-uchga shifrlaydi"]
+  - q: "Webhook handleringiz sekin AI APIʼni chaqiradi va 40 soniya ishlaydi. Nima boʻladi?"
+    options: ["Yomon narsa yoʻq", "Telegram javobni kutmay qayta yuboradi va foydalanuvchi takroriy javoblar olishi mumkin — tez tasdiqlang, ishni fonda bajaring", "Telegram botni bloklaydi", "Yangilanish butunlay yoʻqoladi"]
+  - q: "Ishonchlilik uchun polling botning ikki nusxasini ishga tushirasiz. Nima boʻladi?"
+    options: ["Yukni boʻlishadi", "Biri 409 Conflict oladi — faqat bitta jarayon poll qila oladi; masshtablash uchun load balancer ortidagi webhooklardan foydalaning", "Xabarlar ikki marta yetkaziladi", "Telegram ularni birlashtiradi"]
+cards:
+  - q: "Telegram webhookingiz haqida nima deb oʻylashini qanday bilasiz?"
+    a: "getWebhookInfo ni chaqiring: u URL, kutilayotgan yangilanishlar soni hamda oxirgi xato matni va sanasini koʻrsatadi."
+  - q: "drop_pending_updates nima qiladi?"
+    a: "Webhook oʻrnatishda (yoki pollingni boshlashda) bot ishlamay turganda toʻplangan yangilanishlarni tashlab yuboradi — uzoq uzilishlardan keyin foydali."
+---
+
+Noutbukdagi `bot.start()` qopqoq yopilganda oʻladi. Production botlar serverda ishlaydi va koʻpchiligi webhookdan foydalanadi.
+
+<Analogy title="pochta qutisini tekshirish yoki eshik qoʻngʻirogʻi">
+
+Long polling — har bir necha soniyada pochta qutisiga borib, xat bor-yoʻqligini koʻrish: oddiy, hamma joyda ishlaydi, lekin kalitni faqat bitta odam ushlay oladi. Webhook — eshik qoʻngʻirogʻi: xat kelganda pochtachi qoʻngʻiroq qiladi va eshik oldidagi istalgan odam ochishi mumkin. Sizga haqiqiy kirish eshigi (ochiq HTTPS manzil) kerak va tez ochishingiz lozim — hech kim javob bermasa, pochtachi yana qoʻngʻiroq qiladi.
+
+</Analogy>
+
+## Polling yoki webhook?
+
+| | Long polling | Webhook |
+|---|---|---|
+| Ochiq HTTPS manzil kerak | yoʻq | ha |
+| Qayerda ishlaydi | doimiy ishlaydigan worker | veb-servis, serverless funksiya |
+| Masshtablash | faqat bitta jarayon | load balancer ortida koʻp nusxa |
+| Lokal ishlab chiqish | ajoyib | tunnel kerak (ngrok, cloudflared) |
+
+Kichik botlar uchun ikkalasi ham yaxshi. Bot mavjud API ichida yoki serverless platformada yashasa, webhook mos keladi.
+
+## Express bilan webhook
+
+```ts
+// src/server.ts
+import express from 'express';
+import { webhookCallback } from 'grammy';
+import { bot } from './bot';
+
+const app = express();
+app.use(express.json());
+
+app.get('/health', (_req, res) => res.send('ok'));
+
+app.post(
+  '/telegram',
+  webhookCallback(bot, 'express', {
+    secretToken: process.env.WEBHOOK_SECRET,     // rejects requests without the matching header
+    onTimeout: 'return',                          // answer Telegram even if a handler is slow
+    timeoutMilliseconds: 8_000,
+  }),
+);
+
+const server = app.listen(process.env.PORT ?? 3000, () => console.log('listening'));
+
+process.on('SIGTERM', () => server.close(() => process.exit(0)));   // finish in-flight requests on redeploy
+```
+
+URLʼni bir marta roʻyxatdan oʻtkazing (kichik skript bilan yoki ishga tushishda):
+
+```ts
+await bot.api.setWebhook('https://cafe-bot.onrender.com/telegram', {
+  secret_token: process.env.WEBHOOK_SECRET,
+  allowed_updates: ['message', 'callback_query'],
+  drop_pending_updates: true,
+});
+console.log(await bot.api.getWebhookInfo());
+```
+
+Lokal pollingʼga qaytish uchun `bot.start()` webhookni oʻzi olib tashlaydi — faqat production trafikdan oldin uni qayta oʻrnatishni unutmang.
+
+## Tez javob bering, keyin ishlang
+
+Telegram `200 OK` ni cheklangan vaqt kutadi, soʻng xuddi shu yangilanishni qayta yuboradi.
+
+```ts
+bot.command('report', async (ctx) => {
+  await ctx.reply('Preparing your report — I will send it in a minute.');
+  await reportQueue.add('report', { chatId: ctx.chat.id, userId: ctx.from!.id });   // BullMQ job
+});
+```
+
+Handlerlarni **idempotent** qiling — bitta yangilanish ikki marta kelsa ham xavfsiz:
+
+```ts
+bot.use(async (ctx, next) => {
+  const fresh = await redis.set(`upd:${ctx.update.update_id}`, '1', 'EX', 3600, 'NX');
+  if (!fresh) return;          // seen this update already
+  await next();
+});
+```
+
+## Xatolar
+
+```ts
+import { GrammyError, HttpError } from 'grammy';
+
+bot.catch(({ ctx, error }) => {
+  if (error instanceof GrammyError) console.error('Telegram said no:', error.description);
+  else if (error instanceof HttpError) console.error('Network problem:', error);
+  else console.error(`Update ${ctx.update.update_id} failed`, error);
+});
+```
+
+`403 Forbidden: bot was blocked by the user` — bu odatiy holat: foydalanuvchini nofaol deb belgilang va davom eting.
+
+## Renderʼga deploy
+
+1. Repozitoriyni GitHubʼga push qiling.
+2. Render → **New Web Service** → build `npm ci && npm run build`, start `node dist/server.js`, health check yoʻli `/health`.
+3. Muhit oʻzgaruvchilari: `BOT_TOKEN`, `WEBHOOK_SECRET` (uzun tasodifiy satr), `DATABASE_URL`, `REDIS_URL`.
+4. Birinchi deploydan keyin servis URLʼi bilan `setWebhook` skriptini ishga tushiring.
+5. `getWebhookInfo` ni tekshiring — `pending_update_count` 0 ga yaqin va `last_error_message` yoʻq.
+
+Polling bot uchun veb-servis oʻrniga **Background Worker** dan foydalaning va aynan bitta nusxa ishga tushiring.
+
+<Warning>Boʻsh turganda uxlaydigan bepul tariflar polling botni jim, webhook botni esa uygʻonishda sekin qiladi. Mijozlar tayanadigan har qanday narsa uchun doimiy ishlaydigan nusxadan foydalaning — va productionʼda hech qachon toʻliq yangilanishlarni loglamang: ularda ismlar, telefon raqamlari va xabarlar bor.</Warning>

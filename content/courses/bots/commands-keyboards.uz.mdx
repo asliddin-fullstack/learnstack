@@ -1,0 +1,124 @@
+---
+title: "Buyruqlar va klaviaturalar"
+summary: "Botingizga tushunarli interfeys bering: buyruqlarni Telegram menyusida koʻrinishi uchun roʻyxatdan oʻtkazing, argumentlar va deep link payloadlarini oʻqing, tez javoblar uchun reply klaviaturalarni va xabarlar ostida inline klaviaturalarni koʻrsating, tugma bosilishlarini callback soʻrovlar bilan qayta ishlang va chatni yangi xabarlar bilan toʻldirish oʻrniga xabarlarni joyida yangilang."
+takeaways:
+  - "bot.command('menu', …) /menu ni qayta ishlaydi; bot.api.setMyCommands([...]) buyruqlarni menyu tugmasiga qoʻyadi. ctx.match buyruqdan keyingi matnni saqlaydi, /start payloadlari esa t.me/route_cafe_bot?start=table12 kabi deep linklarni ishlatadi."
+  - "Reply klaviaturalar (Keyboard) telefon klaviaturasini oʻz matnini yuboradigan tugmalar bilan almashtiradi — oddiy tanlov va kontakt yoki joylashuvni yuborish uchun qulay. Inline klaviaturalar (InlineKeyboard) xabar ostida turadi va botga yashirin callback maʼlumotlarini (64 baytgacha) yuboradi."
+  - "Har bir callback soʻroviga ctx.answerCallbackQuery() bilan javob berish kerak (ixtiyoriy ravishda qalqib chiquvchi xabar bilan). Xuddi shu xabarni yangilash uchun editMessageText / editMessageReplyMarkup dan foydalaning — joyida oʻzgaradigan savat ilovadek tuyuladi."
+quiz:
+  - q: "Foydalanuvchi inline tugmani bosadi, tugmada esa yuklanish belgisi aylanib turaveradi. Nimani unutdingiz?"
+    options: ["parse_mode", "ctx.answerCallbackQuery()", "setMyCommands", "bot.start()"]
+  - q: "12-stoldagi QR-kod botni stol raqamini allaqachon bilgan holda ochishi kerak. Qanday qilib?"
+    options: ["Foydalanuvchidan raqamni yozishni soʻrash", "t.me/route_cafe_bot?start=table12 deep linki va /start handlerida ctx.match ni oʻqish", "Har bir stol uchun alohida webhook", "Buning iloji yoʻq"]
+  - q: "JSON.stringify(fullOrderObject) kabi callback maʼlumotlarining nima muammosi bor?"
+    options: ["Hech qanday", "Callback maʼlumotlari 64 bayt bilan cheklangan — buyurtmani serverda saqlang va 'add:latte' kabi qisqa id yuboring", "Callback maʼlumotlari son boʻlishi kerak", "Telegramʼda JSON taqiqlangan"]
+cards:
+  - q: "Reply klaviaturani qanday yashirasiz?"
+    a: "reply_markup: { remove_keyboard: true } bilan xabar yuboring yoki uni .oneTime() bilan bir martalik qiling."
+  - q: "Reply klaviatura tugmasi nimani soʻrashi mumkin?"
+    a: "Oddiy matn, foydalanuvchining telefon raqami (requestContact), joylashuv (requestLocation) yoki soʻrovnoma — yetkazib berish manzillari va roʻyxatdan oʻtish uchun qulay."
+---
+
+Matn terish sekin va xatoga moyil. Buyruqlar va tugmalar botni bir bosh barmoq bilan ishlatsa boʻladigan narsaga aylantiradi.
+
+<Analogy title="kafe peshtaxtasi">
+
+Buyruqlar — devordagi yozuvlar: “Menyu”, “Buyurtmalarim”, “Yordam” — qayerga qarashni bilsangiz, doim oʻz joyida (menyu tugmasi). Reply klaviatura — uchta variantli kartochkani uzatgan ofitsiant: siz barmoq bilan koʻrsatasiz, u tanlovingizni eshitadi. Inline klaviatura — peshtaxtadagi planshet: tugmalar muayyan ekranga bogʻlangan va bosish yangi suhbat boshlamaydi, balki shu ekranni oʻzgartiradi.
+
+</Analogy>
+
+## Buyruqlar
+
+```ts
+bot.command('menu', showMenu);
+bot.command('orders', showOrders);
+bot.command('help', (ctx) => ctx.reply('Use /menu to order, /orders to see your orders.'));
+
+// shown in Telegram's menu button; run once at startup
+await bot.api.setMyCommands([
+  { command: 'menu', description: 'See drinks and order' },
+  { command: 'orders', description: 'Your recent orders' },
+  { command: 'help', description: 'How this bot works' },
+]);
+
+// arguments: "/price latte" -> ctx.match === 'latte'
+bot.command('price', (ctx) => ctx.reply(priceOf(ctx.match) ?? 'Try /price latte'));
+```
+
+### Deep linklar
+
+```ts
+// https://t.me/route_cafe_bot?start=table12
+bot.command('start', async (ctx) => {
+  const payload = ctx.match;            // 'table12' or ''
+  if (payload.startsWith('table')) {
+    await saveTable(ctx.from!.id, Number(payload.slice(5)));
+    return ctx.reply('Welcome to table 12! Tap /menu to order.');
+  }
+  return ctx.reply('Hi! Tap /menu to order.');
+});
+```
+
+Payload — `A-Z a-z 0-9 _ -` belgilaridan iborat 64 tagacha belgi: undan referal kodlar, stollar yoki kampaniya teglari uchun foydalaning.
+
+## Reply klaviaturalar
+
+```ts
+import { Keyboard } from 'grammy';
+
+const sizes = new Keyboard().text('Small').text('Medium').text('Large').resized().oneTime();
+await ctx.reply('Which size?', { reply_markup: sizes });
+
+bot.hears(['Small', 'Medium', 'Large'], (ctx) => ctx.reply(`${ctx.message!.text} it is.`));
+
+// ask for a phone number in one tap
+const share = new Keyboard().requestContact('Share my phone').resized().oneTime();
+```
+
+## Inline klaviaturalar va callbacklar
+
+```ts
+import { InlineKeyboard } from 'grammy';
+
+async function showMenu(ctx: Context) {
+  const drinks = await getActiveDrinks();
+  const kb = new InlineKeyboard();
+  drinks.forEach((d, i) => {
+    kb.text(`${d.name} · ${d.price}`, `add:${d.id}`);
+    if (i % 2 === 1) kb.row();
+  });
+  kb.row().text('🛒 View cart', 'cart');
+  await ctx.reply('Our menu:', { reply_markup: kb });
+}
+
+bot.callbackQuery(/^add:(.+)$/, async (ctx) => {
+  const drinkId = ctx.match[1];
+  await addToCart(ctx.from.id, drinkId);
+  await ctx.answerCallbackQuery({ text: 'Added to cart ✓' });   // small toast, stops the spinner
+});
+
+bot.callbackQuery('cart', async (ctx) => {
+  const cart = await getCart(ctx.from.id);
+  await ctx.editMessageText(renderCart(cart), {
+    parse_mode: 'HTML',
+    reply_markup: new InlineKeyboard().text('✅ Place order', 'checkout').text('← Menu', 'menu'),
+  });
+  await ctx.answerCallbackQuery();
+});
+```
+
+| | Reply klaviatura | Inline klaviatura |
+|---|---|---|
+| Qayerda | telefon klaviaturasi oʻrnida | bitta xabar ostida |
+| Nima yuboradi | tugma matnini xabar sifatida | yashirin callback maʼlumoti (≤ 64 bayt) |
+| Nima uchun yaxshi | oddiy javoblar, kontakt, joylashuv | menyular, savatlar, sahifalash, tasdiqlashlar |
+
+Inline tugmalar URL ochishi (`.url()`), inline rejimga oʻtkazishi yoki Mini Appʼni ishga tushirishi (`.webApp()`) ham mumkin.
+
+## Masshtablanadigan callback maʼlumotlari
+
+- Qisqa prefikslar: `add:latte`, `qty:o81:+1`, `page:3`.
+- Haqiqiy holatni (savat, buyurtma) bazada saqlang; tugma faqat id olib yuradi.
+- Maʼlumotni doim tekshiring: oʻzgartirilgan mijoz istalgan satrni yuborishi mumkin.
+
+<Note>Eski xabarlar tugmalarini abadiy saqlaydi. Agar foydalanuvchi bir hafta oldingi menyuda “Buyurtma berish” ni bossa, handler buni uddalashi kerak — tasdiqlashdan oldin savat hali mavjudligini va narxlar dolzarbligini tekshiring.</Note>

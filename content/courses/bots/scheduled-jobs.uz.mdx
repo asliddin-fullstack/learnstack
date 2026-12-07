@@ -1,0 +1,124 @@
+---
+title: "Rejalashtirilgan vazifalar"
+summary: "Botlar va backendlar taymer boʻyicha ishlaydi: ertalabki eslatmalar, kunlik hisobotlar, eskirgan savatlarni tozalash, muvaffaqiyatsiz toʻlovlarni qayta urinish. Cron ifodalarini oʻqing va yozing, vazifalarni node-cron, BullMQ takrorlanuvchi vazifalari yoki platforma cronʼi bilan ishga tushiring, vaqt zonalarini hisobga oling, ishga tushirishlar ustma-ust tushishining oldini oling va Telegram cheklovlariga urilmasdan koʻp foydalanuvchiga xabar tarqating."
+takeaways:
+  - "Cronʼda beshta maydon bor — daqiqa, soat, oy kuni, oy, hafta kuni. '0 9 * * 1-5' — ish kunlari soat 09:00, '*/15 * * * *' — har 15 daqiqada. Jadval qaysi vaqt zonasida ekanini doim aytib qoʻying; serverlar odatda UTCʼda ishlaydi."
+  - "Jarayon ichidagi taymerlar (node-cron) oddiy, lekin har bir nusxada ishlaydi va jarayon bilan birga oʻladi. Ishonchlilik uchun navbatning takrorlanuvchi vazifalaridan (BullMQ) yoki har bir tikda aynan bitta vazifani ishga tushiradigan platforma cronʼidan (Render Cron Job, GitHub Actions, pg_cron) foydalaning."
+  - "Vazifalar idempotent va ustma-ust tushishdan himoyalangan boʻlishi kerak. Tarqatmalar navbat orqali soniyasiga taxminan 25 ta xabar tezligida yuboriladi, 429 da retry_after dan keyin qayta urinadi va botni bloklagan (403) foydalanuvchilarni nofaol deb belgilaydi."
+quiz:
+  - q: "'30 8 * * 1' cron ifodasi nimani anglatadi?"
+    options: ["Oyning 8-kunida har 30 daqiqada", "Har dushanba soat 08:30", "Har oyning 1-kuni soat 08:30", "Dushanba kunlari har soatning 30-daqiqasida"]
+  - q: "Botni uchta nusxaga masshtabladingiz va har birida node-cron soat 9:00 da eslatma yuboradi. Nima boʻladi?"
+    options: ["Har bir foydalanuvchi eslatmani uch marta oladi", "Nusxalar avtomatik kelishib oladi", "Faqat birinchi nusxa ishlaydi", "Cron ishga tushishdan bosh tortadi"]
+  - q: "50 000 foydalanuvchiga zich siklda promo yuborish oʻrtasida 429 xatolari bilan yiqiladi. Yechim?"
+    options: ["Butun siklni darhol qayta ishga tushirish", "Xabarlarni navbatga qoʻyib, ~25/s tezlikda yuborish va 429 da retry_after ga rioya qilish", "Koʻproq bot tokenlari olish", "Guruhga bitta ulkan xabar yuborish"]
+cards:
+  - q: "Cron maydonlari tartibi?"
+    a: "daqiqa soat oy-kuni oy hafta-kuni — masalan, '0 18 * * 5' = juma kunlari soat 18:00."
+  - q: "Vazifa oʻzining oldingi ishga tushishi bilan ustma-ust tushishining oldini qanday olasiz?"
+    a: "Boshida qulf oling (Redis SET key NX EX yoki Postgres advisory lock) va qulf band boʻlsa, ishga tushirishni oʻtkazib yuboring."
+---
+
+Hamma narsa foydalanuvchi nimadir yozgani uchun sodir boʻlmaydi. Soat 8:30 da “Odatdagi lattengizmi?”, egasi uchun 21:00 da savdo xulosasi, bir kundan keyin savatlarni tozalash — bular jadval boʻyicha ishlaydi.
+
+<Analogy title="kafening ertalabki nazorat roʻyxati">
+
+Har kuni ertalab soat 7:00 da kimdir eshikni ochadi, kofe mashinasini yoqadi va doskaga kun taomlarini yozadi. Smenada kim borligi muhim emas — lekin bu bir marta, toʻgʻri mahalliy vaqtda sodir boʻlishi kerak, va 7:00 dagi odam kechiksa, 7:30 dagi odam hammasini ustidan qayta qilmasligi kerak. Rejalashtirilgan vazifalarga ham xuddi shu uch narsa kerak: aniq vaqt, aynan bir marta va ustma-ust tushmaslik.
+
+</Analogy>
+
+## Cron sintaksisi
+
+```
+┌──────── minute (0–59)
+│ ┌────── hour (0–23)
+│ │ ┌──── day of month (1–31)
+│ │ │ ┌── month (1–12)
+│ │ │ │ ┌ day of week (0–6, Sunday = 0)
+* * * * *
+```
+
+| Ifoda | Maʼnosi |
+|---|---|
+| `0 9 * * *` | har kuni soat 09:00 |
+| `30 8 * * 1-5` | 08:30, dushanbadan jumagacha |
+| `*/15 * * * *` | har 15 daqiqada |
+| `0 21 * * 0` | yakshanba kunlari soat 21:00 |
+| `0 0 1 * *` | har oyning 1-kuni yarim tunda |
+
+Chiqarishdan oldin ifodalarni crontab.guru da tekshiring.
+
+## Jarayon ichida: node-cron
+
+```ts
+import cron from 'node-cron';
+
+cron.schedule(
+  '30 8 * * 1-5',
+  () => sendMorningNudges().catch((e) => console.error('nudge job failed', e)),
+  { timezone: 'Asia/Tashkent' },
+);
+```
+
+Bitta nusxadagi bot uchun yaxshi. Kamchiliklari: **har bir** nusxada ishlaydi, jarayon qayta ishga tushganda toʻxtaydi va oʻtkazib yuborilgan tik shunchaki yoʻqoladi.
+
+## Ishonchli: navbatlar va platforma cronʼi
+
+```ts
+// BullMQ: one repeatable job no matter how many workers run
+import { Queue, Worker } from 'bullmq';
+
+const jobs = new Queue('jobs', { connection });
+await jobs.upsertJobScheduler('daily-report', { pattern: '0 21 * * *', tz: 'Asia/Tashkent' }, { name: 'daily-report' });
+
+new Worker('jobs', async (job) => {
+  if (job.name === 'daily-report') await sendDailyReport();
+}, { connection });
+```
+
+Boshqa variantlar:
+
+- **Render Cron Job** — buyruqni (`node dist/jobs/daily-report.js`) jadval boʻyicha oʻz konteynerida ishga tushiradi.
+- **GitHub Actions** `on: schedule` — yengil vazifalar uchun bepul, lekin bir necha daqiqa kechikib boshlanishi mumkin.
+- **pg_cron / Supabase Cron** — SQLʼni (tozalash, agregatlar) Postgres ichida rejalashtiradi.
+
+## Vazifalarni xavfsiz qilish
+
+```ts
+async function withLock(name: string, ttlSec: number, fn: () => Promise<void>) {
+  const got = await redis.set(`lock:${name}`, process.pid.toString(), 'EX', ttlSec, 'NX');
+  if (!got) return console.log(`${name} already running, skipping`);
+  try { await fn(); } finally { await redis.del(`lock:${name}`); }
+}
+
+await withLock('daily-report', 600, sendDailyReport);
+```
+
+- **Idempotentlik**: qayta ishga tushirish uni ikki marta yubormasligi uchun “2026-12-07 hisoboti yuborildi” deb yozib qoʻying.
+- **Vaqt zonalari**: foydalanuvchilarning vaqt zonalarini saqlang va zonalar boʻyicha rejalashtiring — yoki har 15 daqiqada ishga tushirib, mahalliy vaqti mos kelgan foydalanuvchilarni tanlang.
+- **Kuzatuvchanlik**: boshlanish, tugash, son va davomiylikni loglang; vazifa bir kun davomida muvaffaqiyatli bajarilmasa, ogohlantiring.
+
+## Cheklovga tushmasdan tarqatish
+
+```ts
+import { autoRetry } from '@grammyjs/auto-retry';
+bot.api.config.use(autoRetry());   // waits retry_after and retries on 429
+
+async function broadcast(text: string) {
+  const users = await db.user.findMany({ where: { active: true, promoOptIn: true }, select: { telegramId: true } });
+  for (const u of users) {
+    try {
+      await bot.api.sendMessage(u.telegramId, text);
+    } catch (e) {
+      if (e instanceof GrammyError && e.error_code === 403) {
+        await db.user.update({ where: { telegramId: u.telegramId }, data: { active: false } });   // blocked the bot
+      }
+    }
+    await sleep(40);   // ≈25 messages per second, under the global limit
+  }
+}
+```
+
+Katta roʻyxatlar uchun har bir yuborishni tezlik cheklagichli navbatga qoʻying, shunda oʻrtada yiqilsa ham toʻxtagan joyidan davom etadi.
+
+<Note>Faqat rozilik berganlarga yozing va obunani bekor qilishni bir bosishda qiling (/stop). Spam qiladigan botlar ustidan shikoyat qilinadi va Telegram ularni cheklaydi yoki bloklaydi — hech qanday jadval botni yoʻqotishga arzimaydi.</Note>

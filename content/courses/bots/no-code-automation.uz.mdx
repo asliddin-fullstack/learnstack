@@ -1,0 +1,106 @@
+---
+title: "n8n bilan avtomatlashtirish"
+summary: "Amaliyot: kafening back-office avtomatlashtirishlarini har biri uchun servis yozmasdan quring. n8n ni ishga tushiring, hisob maʼlumotlarini ulang va triggerlar hamda tugunlardan workflowlar quring: Postgres va Google Sheetsʼga yozadigan Telegram buyurtma boti, xodimlarni ogohlantiradigan API webhooki va jadval boʻyicha kunlik xulosa — xato workflowlari bilan va mantiqni qachon kodga qaytarish kerakligini aniq tushungan holda."
+takeaways:
+  - "Workflow — bu trigger (Telegram xabari, webhook, jadval, yangi satr) va undan keyin maʼlumotni oʻzgartiradigan va servislarni chaqiradigan tugunlar (HTTP, Postgres, Sheets, Slack, AI). Tugunlar orasida itemlar JSON sifatida oqadi; joriy itemning json.text kabi ifodalari ular ichiga kiradi."
+  - "Docker bilan oʻzingiz hosting qiling (doimiy volume, N8N_ENCRYPTION_KEY, basic auth yoki SSO, HTTPS) yoki n8n Cloudʼdan foydalaning. Hisob maʼlumotlari shifrlangan holda saqlanadi va tugunlarga havola orqali ulanadi — sirlarni hech qachon tugun maydonlariga yopishtirmang."
+  - "Sizni ogohlantiradigan Error Trigger workflowini qoʻshing, workflowlarni kichik va nomli saqlang, ularni gitʼga eksport qiling. Mantiqqa testlar, murakkab tarmoqlanish, katta hajm yoki past kechikish kerak boʻlsa, uni kodga koʻchiring."
+quiz:
+  - q: "APIʼngiz URLʼni chaqirganda qaysi tugun workflowni boshlaydi?"
+    options: ["Set", "Webhook trigger", "IF", "Merge"]
+  - q: "Workflow tungi soat 3 da yiqiladi va bir hafta hech kim sezmaydi. Nima yetishmagan?"
+    options: ["Koʻproq tugunlar", "Shu workflowga belgilangan xato workflowi (Error Trigger → ogohlantirish)", "Tezroq server", "Ikkinchi Telegram bot"]
+  - q: "n8n workflowini qachon kod bilan almashtirish vaqti keladi?"
+    options: ["Hech qachon", "Unga mahsulotning qolgan qismi kabi haqiqiy testlar, murakkab mantiq, yuqori oʻtkazuvchanlik yoki versiyalangan review kerak boʻlganda", "Unda uchta tugun boʻlishi bilanoq", "U Google Sheetsʼdan foydalanganda"]
+cards:
+  - q: "n8n da item nima?"
+    a: "Workflow orqali oqadigan bitta JSON yozuv; koʻp tugunlar har bir item uchun bir marta ishlaydi, shuning uchun agregatsiya qilmasangiz, 10 ta kiruvchi satr — 10 ta HTTP chaqiruv."
+  - q: "N8N_ENCRYPTION_KEY ni nega aniq belgilash kerak?"
+    a: "U saqlangan hisob maʼlumotlarini shifrlaydi; agar u oʻzgarsa yoki yoʻqolsa (volumesiz yangi konteyner), saqlangan hisob maʼlumotlarini endi ochib boʻlmaydi."
+---
+
+Har bir avtomatlashtirish servis, repozitoriy va deploy pipelineʼga loyiq emas. “Buyurtma kelganda egasining jadvaliga satr qoʻsh va barista guruhiga xabar yubor” — bu servislar orasidagi yelim, aynan n8n shu uchun moʻljallangan.
+
+<Analogy title="temir yoʻl maketi">
+
+n8n — temir yoʻl maketi. Trigger — poyezd paydo boʻladigan stansiya (yangi Telegram xabari, webhook chaqiruvi, soat 21:00). Tugunlar — yoʻl boʻyidagi stansiyalar: biri yuk ortadi (Postgresʼdan olish), biri vagonlarni qayta boʻyaydi (oʻzgartirish), biri yoʻlni ikkiga ajratadi (IF). Itemlar — vagonlar, har biri JSON posilka olib ketadi. Maketni jadval dvigatelini dasturlash bilan emas, relslarni sudrab yotqizish bilan qurasiz.
+
+</Analogy>
+
+## n8n ni ishga tushirish
+
+```yaml
+# docker-compose.yml
+services:
+  n8n:
+    image: n8nio/n8n
+    ports: ["5678:5678"]
+    environment:
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY}      # keep this safe — it unlocks saved credentials
+      - N8N_HOST=automations.cafe.example
+      - N8N_PROTOCOL=https
+      - WEBHOOK_URL=https://automations.cafe.example/
+      - GENERIC_TIMEZONE=Asia/Tashkent
+    volumes:
+      - n8n_data:/home/node/.n8n
+volumes:
+  n8n_data:
+```
+
+```bash
+docker compose up -d     # then open http://localhost:5678 and create the owner account
+```
+
+Uni HTTPS ortiga qoʻying (reverse proxy yoki TLS beradigan hosting) — Telegram va koʻp webhooklar buni talab qiladi.
+
+## Workflow 1: buyurtma boti → Postgres + Sheets
+
+Asosiy botingiznikidan **alohida** bot tokenidan foydalaning — bitta tokenda faqat bitta webhook boʻlishi mumkin.
+
+1. Telegram hisob maʼlumotlari bilan **Telegram Trigger** (yangilanishlar: message).
+2. **IF** — xabar matni `/order` bilan boshlanadi.
+3. **Code** yoki **Set** — “/order latte 2” ni ichimlik va miqdor maydonlariga ajratish.
+4. **Postgres** — `orders` ga qoʻshish (yopishtirilgan ulanish satri emas, hisob maʼlumotlari orqali) va id ni qaytarish.
+5. **Google Sheets** — satr qoʻshish: sana, mijoz, ichimlik, miqdor, buyurtma id si.
+6. **Telegram** — triggerdagi chat id ga “#… buyurtma qabul qilindi ☕” yuborish.
+7. **Telegram** — barista guruhiga xulosa yuborish.
+
+**Execute workflow** bilan test qiling va har bir tugunning kirish va chiqishini koʻring; mahkamlangan maʼlumotlar (pinned data) haqiqiy xabar yubormasdan tugunni qayta ishga tushirish imkonini beradi.
+
+## Workflow 2: APIʼngizdan webhook
+
+```ts
+// in the Nest/Express API, after an order is marked ready
+await fetch(process.env.N8N_ORDER_READY_URL!, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json', 'x-n8n-key': process.env.N8N_SHARED_KEY! },
+  body: JSON.stringify({ orderId, customerTelegramId, drink }),
+});
+```
+
+n8n da: **Webhook** (POST, `x-n8n-key` ni tekshiradigan header auth) → **Telegram** “Lattengiz peshtaxtada tayyor” → 200 bilan **Respond to Webhook**. APIʼngiz oddiy qoladi; bildirishnoma mantiqini qayta deploy qilmasdan oʻzgartirish mumkin.
+
+## Workflow 3: kunlik xulosa
+
+**Schedule Trigger** (har kuni soat 21:00) → **Postgres** soʻrovi (bugungi buyurtmalar ichimlik boʻyicha guruhlangan) → **Code** (xabarni formatlash) → egasiga **Telegram**, trendlarning bir xatboshilik xulosasi kerak boʻlsa, qoʻshimcha **AI** tuguni.
+
+## Productionʼga tayyorlash
+
+- **Xato workflowi**: yiqilgan workflow nomi, tugun va xabarni sizga yuboradigan, **Error Trigger** bilan boshlanadigan workflow yarating; uni har bir workflow sozlamalarida tanlang.
+- **Qayta urinishlar**: ishonchsiz HTTP tugunlari uchun urinishlar orasida kutish bilan “Retry on fail” ni yoqing.
+- **Versiya nazorati**: workflowlarni JSON sifatida git repozitoriyga eksport qiling (yoki n8n ning source control imkoniyatidan foydalaning) va maʼlumotlar volumeʼining zaxira nusxasini oling.
+- **Nomlar va izohlar**: har bir tugunni nima qilishiga qarab nomlang (“Postgres1” emas, “Buyurtmani qoʻshish”) va stiker-izohlar qoʻshing.
+- **Hajm**: har bir item alohida qayta ishlanadi — cheklovli APIʼlarni chaqirishdan oldin guruhlang yoki agregatsiya qiling.
+
+## n8n yoki kod?
+
+| n8n da qoldirish | Kodga koʻchirish |
+|---|---|
+| SaaS vositalari orasidagi yelim | mijozlar tayanadigan asosiy mahsulot mantiqi |
+| tez-tez oʻzgaradi, operatsion jamoaga tegishli | unit testlar va code review kerak |
+| past yoki oʻrtacha hajm | daqiqasiga minglab hodisalar, qatʼiy kechikish talablari |
+| oddiy tarmoqlanish | murakkab holat, tranzaksiyalar, pul |
+
+Zapier va Make xuddi shu sohani bulutli servis sifatida qoplaydi; n8n ning afzalliklari — oʻzingiz hosting qilish, kod tugunlari va uni oʻz serveringizda ishlatishga ruxsat beradigan fair-code litsenziya.
+
+<Warning>Workflowlar siz bergan hisob maʼlumotlari bilan ishlaydi. Faqat workflowga kerakli ruxsatlarga ega baza foydalanuvchisidan foydalaning, har bir Webhook tugunini autentifikatsiya bilan himoyalang va muharrirga kim kira olishini cheklang — admin Postgres hisob maʼlumotlariga ega n8n nusxasi production bazangiz kabi qudratli.</Warning>

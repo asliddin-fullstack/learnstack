@@ -1,0 +1,124 @@
+---
+title: "Birinchi Telegram botingiz"
+summary: "BotFather bilan bot yarating, uning tokenini sir saqlang va grammY yordamida TypeScriptʼda birinchi handlerlarni yozing. Telegram yangilanishlarni qanday yetkazishini (long polling yoki webhook), update va context nima ekanini, matn, formatlash va rasm bilan qanday javob berishni hamda har bir bot yashaydigan cheklovlarni oʻrganing."
+takeaways:
+  - "@BotFather ga yozing, /newbot ni bajaring, nom va bot bilan tugaydigan username tanlang — token olasiz. Token — botning paroli: uni .env da saqlang, hech qachon kodda yoki skrinshotda emas, sizib chiqsa /revoke qiling."
+  - "Telegram botingizga yangilanishlar yuboradi (yangi xabar, tugma bosilishi, foydalanuvchi qoʻshilishi). grammYʼda ularni bot.on('message:text', ctx => ctx.reply(…)) qayta ishlaydi; ctx yangilanishni oʻraydi va ctx.from, ctx.chat, ctx.reply kabi yorliqlarni beradi."
+  - "bot.start() long pollingʼdan foydalanadi — ishlab chiqish uchun ajoyib. Botlar faqat oʻziga yuborilgan xabarlarni koʻradi (yoki privacy mode yoqilgan guruhlarda buyruqlarni), foydalanuvchiga birinchi boʻlib yoza olmaydi va cheklovlarga rioya qilishi kerak: umumiy hisobda soniyasiga taxminan 30 ta va har bir chatga soniyasiga 1 ta xabar."
+quiz:
+  - q: "Bot tokeni qayerda saqlanishi kerak?"
+    options: ["Toʻgʻridan-toʻgʻri bot.ts ichida", ".gitignore dagi .env dan yuklanadigan muhit oʻzgaruvchisida", "Bot tavsifida", "Ochiq gistda"]
+  - q: "Bot foydalanuvchiga eslatma yuborishi kerak, lekin foydalanuvchi botni hech qachon ochmagan. Nima boʻladi?"
+    options: ["Hammasi ishlaydi", "Telegram rad etadi — foydalanuvchi avval botni ishga tushirishi kerak", "Xabar u ochguncha navbatda turadi", "SMS sifatida yuboriladi"]
+  - q: "Qaysi handler faqat matnli xabarlarga javob beradi?"
+    options: ["bot.on('message:text', …)", "bot.on('callback_query', …)", "bot.command('text', …)", "bot.on('edited_message', …)"]
+cards:
+  - q: "Update nima?"
+    a: "Botingiz koʻra oladigan har bir hodisa — xabar, tahrir, tugma bosilishi — uchun Telegram yuboradigan, oʻsib boruvchi update_id li JSON obyekt."
+  - q: "Long polling va webhook bir qatorda?"
+    a: "Polling: botingiz Telegramʼdan yangi yangilanishlarni doimiy soʻrab turadi. Webhook: Telegram har bir yangilanishni HTTPS manzilingizga POST qiladi."
+---
+
+Bot — alohida ilova qurmasdan odamlarga haqiqiy interfeys berishning eng tez yoʻli: interfeys, bildirishnomalar, akkauntlar va toʻlovlarni Telegram allaqachon oʻz zimmasiga olgan. Bu kursda buyurtma qabul qiladigan, mijozlarni eslab qoladigan va eslatma yuboradigan kafe botini quramiz.
+
+<Analogy title="peyjer xizmati">
+
+Telegram — peyjer kompaniyasi. BotFather sizga peyjer raqami va maxfiy kod (token) beradi. Kimdir raqamingizga yozganda, kompaniya laganingizga xatcha tashlaydi (update). Laganni doim borib tekshirib turishingiz mumkin (long polling) yoki ularga manzilingizni berib, har bir xatchani yetkazib berishlarini soʻrashingiz mumkin (webhook). Kodni bilgan odam xatchalaringizni oʻqiydi va sizning nomingizdan javob beradi — shuning uchun uni qoʻriqlaysiz.
+
+</Analogy>
+
+## Bot yaratish
+
+1. Telegramʼni oching, **@BotFather** ni toping, `/newbot` yuboring.
+2. Koʻrinadigan nom (“Route Café”) va `bot` bilan tugaydigan username (`route_cafe_bot`) tanlang.
+3. Tokenni nusxalang: `123456789:AA…`.
+4. Ixtiyoriy: `/setdescription`, `/setuserpic`, `/setcommands` (keyingi darsda).
+
+```bash
+mkdir cafe-bot && cd cafe-bot
+npm init -y
+npm i grammy dotenv
+npm i -D typescript tsx @types/node
+echo "BOT_TOKEN=123456789:AA..." > .env
+echo ".env" >> .gitignore
+```
+
+## Salom, bot
+
+```ts
+// src/bot.ts
+import 'dotenv/config';
+import { Bot } from 'grammy';
+
+const bot = new Bot(process.env.BOT_TOKEN!);
+
+bot.command('start', (ctx) =>
+  ctx.reply(`Hi ${ctx.from?.first_name}! I'm the Route Café bot. Send /menu to see drinks.`),
+);
+
+bot.on('message:text', async (ctx) => {
+  await ctx.reply(`You said: ${ctx.message.text}`);
+});
+
+bot.on('message:photo', (ctx) => ctx.reply('Nice photo! I only understand text for now.'));
+
+bot.catch((err) => console.error('Handler failed', err.error));   // one bad update won't crash the bot
+
+bot.start();   // long polling
+console.log('Bot is running');
+```
+
+```bash
+npx tsx watch src/bot.ts
+```
+
+Botni Telegramʼda oching, **Start** ni bosing, biror narsa yozing — u takrorlaydi.
+
+## Yangilanishlar va kontekst
+
+Ichkarida Telegram mana buni yubordi (qisqartirilgan):
+
+```json
+{
+  "update_id": 731940512,
+  "message": {
+    "message_id": 42,
+    "from": { "id": 5550001, "first_name": "Aziz", "language_code": "uz" },
+    "chat": { "id": 5550001, "type": "private" },
+    "date": 1765098000,
+    "text": "hello"
+  }
+}
+```
+
+| `ctx` da | Nima |
+|---|---|
+| `ctx.update` | xom yangilanish |
+| `ctx.message`, `ctx.callbackQuery` | mavjud boʻlgan qismi |
+| `ctx.from` | hodisani keltirib chiqargan foydalanuvchi (id, ism, til) |
+| `ctx.chat` | qayerda sodir boʻlgani — shaxsiy, guruh, superguruh, kanal |
+| `ctx.reply(text, options)` | xuddi shu chatga xabar yuborish |
+| `ctx.api` | toʻliq Bot API (`sendPhoto`, `getChat`, …) |
+
+`'message:text'`, `'message:photo'`, `'edited_message'` va `'callback_query:data'` kabi filtrlar handlerlarni aniq va tiplangan qiladi.
+
+## Chiroyli javob berish
+
+```ts
+await ctx.reply('<b>Latte</b> — <i>3.50</i>\nOat milk available.', { parse_mode: 'HTML' });
+
+await ctx.replyWithPhoto('https://cafe.example/img/latte.webp', { caption: 'Our latte' });
+
+await ctx.replyWithChatAction('typing');   // shows "typing…" while you work
+```
+
+`parse_mode: 'HTML'` bilan foydalanuvchidan kelgan har qanday matndagi `<`, `>` va `&` ni ekranlang, aks holda Telegram xabarni rad etadi.
+
+## Platforma qoidalari
+
+- Bot **suhbatni boshlay olmaydi** — foydalanuvchi avval Start ni bosishi (yoki uni guruhga qoʻshishi) kerak.
+- Guruhlarda **privacy mode** (standart holatda yoqilgan) bot faqat buyruqlarni va oʻziga berilgan javoblarni koʻrishini bildiradi.
+- **Cheklovlar**: har bir chatga soniyasiga taxminan 1 ta, guruhga daqiqasiga 20 ta, umumiy hisobda soniyasiga 30 taga yaqin xabar. Oshirib yuborsangiz, `retry_after` bilan `429 Too Many Requests` olasiz.
+- Botni faqat **bitta** jarayon poll qila oladi — ikkinchisi `409 Conflict` oladi.
+
+<Warning>Tokenga ega boʻlgan har kim botni toʻliq boshqaradi: xabarlarini oʻqiydi, foydalanuvchilariga yozadi, profilini oʻzgartiradi. Agar token gitʼga yoki chatga tushib qolsa, darhol BotFatherʼga `/revoke` yuboring va muhit oʻzgaruvchilarini yangilang.</Warning>
