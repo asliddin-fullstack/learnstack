@@ -1,17 +1,122 @@
 ---
-title: "Navigation"
-summary: "Expo Router: file-based screens"
-stub: true
-minutes: 8
-xp: 20
+title: Navigation
+summary: "Expo Router brings file-based routing to mobile: every file in app/ is a screen. _layout.tsx files decide how screens are arranged — a Stack (push and go back) or Tabs (bottom tab bar). Navigate with <Link> or router.push and pass params in the route, as in Next.js."
+minutes: 14
+xp: 50
+takeaways:
+  - "app/index.tsx is the first screen; app/menu/[id].tsx is a dynamic screen. _layout.tsx exports <Stack /> or <Tabs /> to arrange its children."
+  - "Navigate with <Link href=\"/menu/latte\"> or router.push('/menu/latte'); go back with router.back(). Read params with useLocalSearchParams()."
+  - "Typical structure: a root Stack containing a (tabs) group for the main tabs, plus screens pushed on top such as details and modals."
+quiz:
+  - q: Which file creates a bottom tab bar for the screens in app/(tabs)/?
+    options: ["app/(tabs)/index.tsx", "app/(tabs)/_layout.tsx exporting <Tabs />", "app.json", "app/tabs.css"]
+    answer: 1
+  - q: How does the drink screen read the id from /menu/latte?
+    options: ["props.id", "const { id } = useLocalSearchParams()", "window.location", "useState('latte')"]
+    answer: 1
+  - q: What does a Stack navigator do?
+    options: ["Shows all screens side by side", "Pushes new screens on top and lets the user go back (swipe or back button)", "Only shows modals", "Sorts screens alphabetically"]
+    answer: 1
 cards:
-  - q: "How do you add a screen in Expo Router?"
-    a: "Create a file in the app/ folder."
+  - q: Stack vs Tabs?
+    a: "Stack: screens pile up and you go back. Tabs: switch between top-level sections that keep their own state."
+  - q: How do you open a screen as a modal in Expo Router?
+    a: "In the Stack layout: <Stack.Screen name=\"cart\" options={{ presentation: 'modal' }} />."
 ---
-<Draft />
 
-## What you'll learn
+Phones have no address bar, but apps still have screens, history and deep links. **Expo Router** gives you the same file-based routing you learned in Next.js.
 
-- Expo Router: file-based screens
-- stacks and tabs
-- passing params between screens
+<Analogy title="a stack of cards and a set of drawers">
+
+A **Stack** is a pile of cards: opening a drink puts its card on top; going back removes it. **Tabs** are drawers in a cabinet: switching drawers doesn't empty the others — each keeps its own pile.
+
+</Analogy>
+
+## Files are screens
+
+```
+app/
+├─ _layout.tsx            ← root Stack
+├─ (tabs)/
+│  ├─ _layout.tsx         ← Tabs
+│  ├─ index.tsx           → "/"        Home tab
+│  ├─ menu.tsx            → "/menu"    Menu tab
+│  └─ profile.tsx         → "/profile" Profile tab
+├─ menu/[id].tsx          → "/menu/latte"  pushed on top of the tabs
+└─ cart.tsx               → "/cart"    opened as a modal
+```
+
+## Layouts
+
+```tsx
+// app/_layout.tsx
+import { Stack } from 'expo-router';
+
+export default function RootLayout() {
+  return (
+    <Stack>
+      <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+      <Stack.Screen name="menu/[id]" options={{ title: 'Drink' }} />
+      <Stack.Screen name="cart" options={{ presentation: 'modal', title: 'Your cart' }} />
+    </Stack>
+  );
+}
+```
+
+```tsx
+// app/(tabs)/_layout.tsx
+import { Tabs } from 'expo-router';
+import Ionicons from '@expo/vector-icons/Ionicons';
+
+export default function TabsLayout() {
+  return (
+    <Tabs screenOptions={{ tabBarActiveTintColor: '#6b3e26' }}>
+      <Tabs.Screen name="index" options={{ title: 'Home', tabBarIcon: ({ color, size }) => <Ionicons name="home" color={color} size={size} /> }} />
+      <Tabs.Screen name="menu" options={{ title: 'Menu', tabBarIcon: ({ color, size }) => <Ionicons name="cafe" color={color} size={size} /> }} />
+      <Tabs.Screen name="profile" options={{ title: 'Profile', tabBarIcon: ({ color, size }) => <Ionicons name="person" color={color} size={size} /> }} />
+    </Tabs>
+  );
+}
+```
+
+## Moving between screens
+
+```tsx
+import { Link, router, useLocalSearchParams, Stack } from 'expo-router';
+
+<Link href={`/menu/${drink.id}`}>Open {drink.name}</Link>
+<Link href={{ pathname: '/menu/[id]', params: { id: drink.id } }} asChild>
+  <Pressable><Text>Details</Text></Pressable>
+</Link>
+
+router.push('/cart');      // open
+router.back();             // go back
+router.replace('/login');  // replace, no way back
+
+// app/menu/[id].tsx
+export default function DrinkScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const drink = useDrink(id);
+  return (
+    <>
+      <Stack.Screen options={{ title: drink?.name ?? 'Drink' }} />
+      {/* … */}
+    </>
+  );
+}
+```
+
+Pass ids in params and load the data on the screen — don't pass whole objects.
+
+## Protected screens
+
+Wrap private screens in a group and redirect in its layout:
+
+```tsx
+// app/(app)/_layout.tsx
+const { user } = useAuth();
+if (!user) return <Redirect href="/login" />;
+return <Stack />;
+```
+
+<Note>Every screen also has a URL, so deep links like `beanthere://menu/latte` (or a web link with universal links) open the right screen automatically — set the `scheme` in `app.json`.</Note>

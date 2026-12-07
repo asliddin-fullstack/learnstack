@@ -1,0 +1,117 @@
+---
+title: "Навигация"
+summary: "Expo Router переносит маршрутизацию по файлам на мобильные устройства: каждый файл в app/ — это экран. Файлы _layout.tsx решают, как устроены экраны: Stack (открыть и вернуться) или Tabs (нижняя панель вкладок). Переходите через <Link> или router.push и передавайте параметры в маршруте, как в Next.js."
+takeaways:
+  - "app/index.tsx — первый экран; app/menu/[id].tsx — динамический экран. _layout.tsx экспортирует <Stack /> или <Tabs />, чтобы расположить дочерние экраны."
+  - "Переход — <Link href=\"/menu/latte\"> или router.push('/menu/latte'); назад — router.back(). Параметры читаются через useLocalSearchParams()."
+  - "Типичная структура: корневой Stack, внутри группа (tabs) с основными вкладками, а поверх открываются экраны вроде деталей и модальных окон."
+quiz:
+  - q: "Какой файл создаёт нижнюю панель вкладок для экранов в app/(tabs)/?"
+    options: ["app/(tabs)/index.tsx", "app/(tabs)/_layout.tsx, экспортирующий <Tabs />", "app.json", "app/tabs.css"]
+  - q: "Как экран напитка читает id из /menu/latte?"
+    options: ["props.id", "const { id } = useLocalSearchParams()", "window.location", "useState('latte')"]
+  - q: "Что делает навигатор Stack?"
+    options: ["Показывает все экраны рядом", "Кладёт новые экраны сверху и позволяет вернуться (свайпом или кнопкой «назад»)", "Показывает только модальные окна", "Сортирует экраны по алфавиту"]
+cards:
+  - q: "Stack или Tabs?"
+    a: "Stack: экраны складываются стопкой, и можно вернуться. Tabs: переключение между разделами верхнего уровня, каждый со своим состоянием."
+  - q: "Как открыть экран модальным окном в Expo Router?"
+    a: "В макете Stack: <Stack.Screen name=\"cart\" options={{ presentation: 'modal' }} />."
+---
+
+У телефонов нет адресной строки, но у приложений всё равно есть экраны, история и глубокие ссылки. **Expo Router** даёт ту же маршрутизацию по файлам, что вы изучили в Next.js.
+
+<Analogy title="стопка карточек и комод с ящиками">
+
+**Stack** — стопка карточек: открыли напиток — его карточка легла сверху; вернулись — её убрали. **Tabs** — ящики комода: переключение на другой ящик не опустошает остальные — в каждом своя стопка.
+
+</Analogy>
+
+## Файлы — это экраны
+
+```
+app/
+├─ _layout.tsx            ← root Stack
+├─ (tabs)/
+│  ├─ _layout.tsx         ← Tabs
+│  ├─ index.tsx           → "/"        Home tab
+│  ├─ menu.tsx            → "/menu"    Menu tab
+│  └─ profile.tsx         → "/profile" Profile tab
+├─ menu/[id].tsx          → "/menu/latte"  pushed on top of the tabs
+└─ cart.tsx               → "/cart"    opened as a modal
+```
+
+## Макеты
+
+```tsx
+// app/_layout.tsx
+import { Stack } from 'expo-router';
+
+export default function RootLayout() {
+  return (
+    <Stack>
+      <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+      <Stack.Screen name="menu/[id]" options={{ title: 'Drink' }} />
+      <Stack.Screen name="cart" options={{ presentation: 'modal', title: 'Your cart' }} />
+    </Stack>
+  );
+}
+```
+
+```tsx
+// app/(tabs)/_layout.tsx
+import { Tabs } from 'expo-router';
+import Ionicons from '@expo/vector-icons/Ionicons';
+
+export default function TabsLayout() {
+  return (
+    <Tabs screenOptions={{ tabBarActiveTintColor: '#6b3e26' }}>
+      <Tabs.Screen name="index" options={{ title: 'Home', tabBarIcon: ({ color, size }) => <Ionicons name="home" color={color} size={size} /> }} />
+      <Tabs.Screen name="menu" options={{ title: 'Menu', tabBarIcon: ({ color, size }) => <Ionicons name="cafe" color={color} size={size} /> }} />
+      <Tabs.Screen name="profile" options={{ title: 'Profile', tabBarIcon: ({ color, size }) => <Ionicons name="person" color={color} size={size} /> }} />
+    </Tabs>
+  );
+}
+```
+
+## Переходы между экранами
+
+```tsx
+import { Link, router, useLocalSearchParams, Stack } from 'expo-router';
+
+<Link href={`/menu/${drink.id}`}>Open {drink.name}</Link>
+<Link href={{ pathname: '/menu/[id]', params: { id: drink.id } }} asChild>
+  <Pressable><Text>Details</Text></Pressable>
+</Link>
+
+router.push('/cart');      // open
+router.back();             // go back
+router.replace('/login');  // replace, no way back
+
+// app/menu/[id].tsx
+export default function DrinkScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const drink = useDrink(id);
+  return (
+    <>
+      <Stack.Screen options={{ title: drink?.name ?? 'Drink' }} />
+      {/* … */}
+    </>
+  );
+}
+```
+
+Передавайте в параметрах id и загружайте данные на экране — не передавайте целые объекты.
+
+## Защищённые экраны
+
+Оберните приватные экраны в группу и делайте редирект в её макете:
+
+```tsx
+// app/(app)/_layout.tsx
+const { user } = useAuth();
+if (!user) return <Redirect href="/login" />;
+return <Stack />;
+```
+
+<Note>У каждого экрана есть и URL, поэтому глубокие ссылки вроде `beanthere://menu/latte` (или веб-ссылка через universal links) сами открывают нужный экран — задайте `scheme` в `app.json`.</Note>

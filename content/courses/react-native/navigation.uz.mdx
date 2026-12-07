@@ -1,0 +1,117 @@
+---
+title: "Navigatsiya"
+summary: "Expo Router fayllar orqali marshrutlashni mobilga olib keladi: app/ dagi har bir fayl — ekran. _layout.tsx fayllari ekranlar qanday joylashishini hal qiladi: Stack (ochish va qaytish) yoki Tabs (pastki tablar paneli). <Link> yoki router.push bilan oʻting va parametrlarni Next.jsʼdagidek marshrutda uzating."
+takeaways:
+  - "app/index.tsx — birinchi ekran; app/menu/[id].tsx — dinamik ekran. _layout.tsx bolalarini joylashtirish uchun <Stack /> yoki <Tabs /> ni eksport qiladi."
+  - "<Link href=\"/menu/latte\"> yoki router.push('/menu/latte') bilan oʻting; router.back() bilan qayting. Parametrlarni useLocalSearchParams() bilan oʻqing."
+  - "Odatiy tuzilma: asosiy tablar uchun (tabs) guruhini oʻz ichiga olgan ildiz Stack va uning ustidan ochiladigan tafsilot va modal kabi ekranlar."
+quiz:
+  - q: "app/(tabs)/ dagi ekranlar uchun pastki tablar panelini qaysi fayl yaratadi?"
+    options: ["app/(tabs)/index.tsx", "<Tabs /> ni eksport qiluvchi app/(tabs)/_layout.tsx", "app.json", "app/tabs.css"]
+  - q: "Ichimlik ekrani /menu/latte dan id ni qanday oʻqiydi?"
+    options: ["props.id", "const { id } = useLocalSearchParams()", "window.location", "useState('latte')"]
+  - q: "Stack navigator nima qiladi?"
+    options: ["Barcha ekranlarni yonma-yon koʻrsatadi", "Yangi ekranlarni ustiga qoʻyadi va foydalanuvchiga qaytishga imkon beradi (surish yoki orqaga tugmasi)", "Faqat modallarni koʻrsatadi", "Ekranlarni alifbo boʻyicha saralaydi"]
+cards:
+  - q: "Stack yoki Tabs?"
+    a: "Stack: ekranlar ustma-ust yigʻiladi va orqaga qaytasiz. Tabs: har biri oʻz holatini saqlaydigan yuqori darajadagi boʻlimlar orasida almashish."
+  - q: "Expo Routerʼda ekran modal sifatida qanday ochiladi?"
+    a: "Stack layoutʼda: <Stack.Screen name=\"cart\" options={{ presentation: 'modal' }} />."
+---
+
+Telefonlarda manzil satri yoʻq, lekin ilovalarda baribir ekranlar, tarix va chuqur havolalar bor. **Expo Router** Next.jsʼda oʻrgangan fayllar orqali marshrutlashni beradi.
+
+<Analogy title="kartochkalar dastasi va tortmali shkaf">
+
+**Stack** — kartochkalar dastasi: ichimlikni ochsangiz, uning kartochkasi ustiga qoʻyiladi; orqaga qaytsangiz, olib tashlanadi. **Tabs** — shkaf tortmalari: boshqa tortmaga oʻtish qolganlarini boʻshatmaydi — har birida oʻz dastasi bor.
+
+</Analogy>
+
+## Fayllar — ekranlar
+
+```
+app/
+├─ _layout.tsx            ← root Stack
+├─ (tabs)/
+│  ├─ _layout.tsx         ← Tabs
+│  ├─ index.tsx           → "/"        Home tab
+│  ├─ menu.tsx            → "/menu"    Menu tab
+│  └─ profile.tsx         → "/profile" Profile tab
+├─ menu/[id].tsx          → "/menu/latte"  pushed on top of the tabs
+└─ cart.tsx               → "/cart"    opened as a modal
+```
+
+## Layoutʼlar
+
+```tsx
+// app/_layout.tsx
+import { Stack } from 'expo-router';
+
+export default function RootLayout() {
+  return (
+    <Stack>
+      <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+      <Stack.Screen name="menu/[id]" options={{ title: 'Drink' }} />
+      <Stack.Screen name="cart" options={{ presentation: 'modal', title: 'Your cart' }} />
+    </Stack>
+  );
+}
+```
+
+```tsx
+// app/(tabs)/_layout.tsx
+import { Tabs } from 'expo-router';
+import Ionicons from '@expo/vector-icons/Ionicons';
+
+export default function TabsLayout() {
+  return (
+    <Tabs screenOptions={{ tabBarActiveTintColor: '#6b3e26' }}>
+      <Tabs.Screen name="index" options={{ title: 'Home', tabBarIcon: ({ color, size }) => <Ionicons name="home" color={color} size={size} /> }} />
+      <Tabs.Screen name="menu" options={{ title: 'Menu', tabBarIcon: ({ color, size }) => <Ionicons name="cafe" color={color} size={size} /> }} />
+      <Tabs.Screen name="profile" options={{ title: 'Profile', tabBarIcon: ({ color, size }) => <Ionicons name="person" color={color} size={size} /> }} />
+    </Tabs>
+  );
+}
+```
+
+## Ekranlar orasida oʻtish
+
+```tsx
+import { Link, router, useLocalSearchParams, Stack } from 'expo-router';
+
+<Link href={`/menu/${drink.id}`}>Open {drink.name}</Link>
+<Link href={{ pathname: '/menu/[id]', params: { id: drink.id } }} asChild>
+  <Pressable><Text>Details</Text></Pressable>
+</Link>
+
+router.push('/cart');      // open
+router.back();             // go back
+router.replace('/login');  // replace, no way back
+
+// app/menu/[id].tsx
+export default function DrinkScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const drink = useDrink(id);
+  return (
+    <>
+      <Stack.Screen options={{ title: drink?.name ?? 'Drink' }} />
+      {/* … */}
+    </>
+  );
+}
+```
+
+Parametrlarda id ni uzating va maʼlumotni ekranda yuklang — butun obyektlarni uzatmang.
+
+## Himoyalangan ekranlar
+
+Xususiy ekranlarni guruhga oʻrang va uning layoutʼida yoʻnaltiring:
+
+```tsx
+// app/(app)/_layout.tsx
+const { user } = useAuth();
+if (!user) return <Redirect href="/login" />;
+return <Stack />;
+```
+
+<Note>Har bir ekranning URLʼi ham bor, shuning uchun `beanthere://menu/latte` kabi chuqur havolalar (yoki universal links bilan veb-havola) kerakli ekranni avtomatik ochadi — `app.json` da `scheme` ni belgilang.</Note>
