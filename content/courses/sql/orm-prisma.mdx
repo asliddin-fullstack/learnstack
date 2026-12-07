@@ -1,16 +1,159 @@
 ---
-title: 'ORM: Prisma'
-summary: 'Schema file, migrations, typed client'
-stub: true
-minutes: 6
-xp: 20
+title: "ORM: Prisma"
+summary: "An ORM maps tables to code. Prisma describes your models in schema.prisma, turns changes into SQL migration files, and generates a fully typed client: prisma.order.findMany({ where, include }). Learn models and relations, migrations, queries, transactions — and when to drop down to raw SQL."
+minutes: 18
+xp: 50
+takeaways:
+  - "schema.prisma holds the datasource, the generator and your models with fields, types, relations (@relation) and attributes (@id, @unique, @default)."
+  - "prisma migrate dev creates and applies a migration in development; prisma migrate deploy applies pending migrations in production. Commit the migrations folder."
+  - "The generated client is typed from your schema: findMany/findUnique/create/update/delete with where, select, include, orderBy, take/skip. $transaction groups writes; $queryRaw runs tagged-template SQL safely."
+quiz:
+  - q: Which command should run on the production server during deploy?
+    options: ["prisma migrate dev", "prisma migrate deploy", "prisma db push --force-reset", "prisma studio"]
+    answer: 1
+  - q: How do you load an order together with its items and their drinks?
+    options: ["Three separate queries by hand", "prisma.order.findUnique({ where: { id }, include: { items: { include: { drink: true } } } })", "prisma.join()", "It's impossible with Prisma"]
+    answer: 1
+  - q: Is prisma.$queryRaw`SELECT * FROM drinks WHERE id = ${id}` vulnerable to SQL injection?
+    options: ["Yes, always", "No — the tagged template sends ${id} as a parameter (but $queryRawUnsafe with string concatenation is)", "Only on MySQL", "Only for numbers"]
+    answer: 1
 cards:
-  - q: What is a migration?
-    a: A versioned change to the database schema.
+  - q: What does an N+1 query problem look like?
+    a: "Loading a list (1 query), then running one more query per item to fetch related data (N queries); fix with include/joins or batching."
+  - q: select vs include?
+    a: "select picks exactly which fields (and relations) to return; include adds relations to all scalar fields."
 ---
-<Draft />
 
-## What you'll learn
+Raw SQL is great, but writing every query and mapping every row by hand gets old. An ORM gives you typed queries — and migrations come free.
 
-- Schema file, migrations, typed client
-- --
+<Analogy title="a translator with a dictionary">
+
+You speak TypeScript; the database speaks SQL. Prisma is a translator who carries a dictionary of your data (the schema). You say "give me Aziz's last three orders with their drinks", it says the right SQL, and hands back objects whose shape your editor already knows.
+
+</Analogy>
+
+## Setup
+
+```bash
+npm install prisma --save-dev
+npm install @prisma/client
+npx prisma init
+```
+
+```prisma
+// prisma/schema.prisma
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Customer {
+  id        Int      @id @default(autoincrement())
+  name      String
+  email     String   @unique
+  orders    Order[]
+  createdAt DateTime @default(now())
+}
+
+model Drink {
+  id     String      @id
+  name   String
+  price  Decimal     @db.Decimal(6, 2)
+  active Boolean     @default(true)
+  items  OrderItem[]
+}
+
+model Order {
+  id         Int         @id @default(autoincrement())
+  customer   Customer    @relation(fields: [customerId], references: [id])
+  customerId Int
+  status     OrderStatus @default(NEW)
+  items      OrderItem[]
+  createdAt  DateTime    @default(now())
+
+  @@index([customerId, createdAt])
+}
+
+model OrderItem {
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId Int
+  drink   Drink  @relation(fields: [drinkId], references: [id])
+  drinkId String
+  qty     Int
+
+  @@id([orderId, drinkId])
+}
+
+enum OrderStatus {
+  NEW
+  BREWING
+  READY
+  DONE
+}
+```
+
+## Migrations
+
+```bash
+npx prisma migrate dev --name init     # dev: diff schema → SQL file → apply → generate client
+npx prisma migrate deploy              # prod/CI: apply pending migrations only
+npx prisma studio                      # browse data in the browser
+```
+
+Every change is a SQL file in `prisma/migrations/` — review it in pull requests like code.
+
+## Queries
+
+```js
+import { PrismaClient } from '@prisma/client';
+export const prisma = new PrismaClient();   // one instance per app
+
+const drinks = await prisma.drink.findMany({
+  where: { active: true, price: { lte: 4 } },
+  orderBy: { price: 'asc' },
+  select: { id: true, name: true, price: true },
+});
+
+const order = await prisma.order.findUnique({
+  where: { id: 101 },
+  include: { customer: true, items: { include: { drink: true } } },
+});
+
+const created = await prisma.order.create({
+  data: {
+    customer: { connect: { id: 1 } },
+    items: { create: [{ drinkId: 'latte', qty: 2 }] },
+  },
+});
+
+const stats = await prisma.orderItem.groupBy({
+  by: ['drinkId'], _sum: { qty: true }, orderBy: { _sum: { qty: 'desc' } }, take: 5,
+});
+```
+
+## Transactions and raw SQL
+
+```js
+await prisma.$transaction(async (tx) => {
+  const order = await tx.order.update({ where: { id }, data: { status: 'DONE' } });
+  await tx.loyaltyPoint.create({ data: { customerId: order.customerId, points: 10 } });
+});
+
+const rows = await prisma.$queryRaw`
+  SELECT date_trunc('day', "createdAt") AS day, count(*)::int AS orders
+  FROM "Order" WHERE "createdAt" > ${since} GROUP BY day ORDER BY day`;
+```
+
+## ORM or SQL?
+
+- ORM for everyday CRUD, relations and type safety.
+- Raw SQL for reports, window functions, bulk updates, and anything the ORM makes awkward.
+- Always look at the SQL it generates when something is slow (`log: ['query']`).
+
+Other popular choices: **Drizzle** (SQL-like, lightweight), **Kysely** (typed query builder), **TypeORM** (decorators, used with NestJS).
+
+<Warning>`prisma migrate dev` and `prisma db push` can reset or drop data when the schema diverges. Use them only against your local database. Production only ever gets `prisma migrate deploy`.</Warning>

@@ -1,17 +1,118 @@
 ---
-title: Transactions & normalization
-summary: BEGIN/COMMIT/ROLLBACK
-stub: true
-minutes: 6
-xp: 20
+title: "Transactions, indexes & normalization"
+summary: "Three ideas that separate a toy database from a production one. Transactions make several changes all-or-nothing. Indexes make lookups fast — and EXPLAIN shows whether they're used. Normalization designs tables so each fact is stored once, and you denormalize only on purpose."
+minutes: 18
+xp: 50
+takeaways:
+  - "BEGIN … COMMIT makes changes atomic; ROLLBACK undoes them. ACID: atomic, consistent, isolated, durable. Use SELECT … FOR UPDATE or a conditional UPDATE to avoid two requests overwriting each other."
+  - "An index (usually a B-tree) lets Postgres find rows without scanning the table. Index foreign keys and columns you filter or sort by; check with EXPLAIN ANALYZE. Every index slows writes a little."
+  - "Normalize: one fact in one place (customer email lives only in customers). Denormalize deliberately (cached totals, materialized views) when reads need it — and keep it in sync."
+quiz:
+  - q: Money moves from wallet A to wallet B in two UPDATEs and the server crashes between them. What prevents a lost payment?
+    options: ["Faster disks", "Running both UPDATEs in one transaction so they commit together or not at all", "An index on wallets", "A bigger server"]
+    answer: 1
+  - q: A query filtering orders by customer_id is slow and EXPLAIN shows 'Seq Scan on orders'. What's the likely fix?
+    options: ["SELECT fewer columns", "CREATE INDEX ON orders (customer_id)", "Add more RAM", "Use LIMIT 1000000"]
+    answer: 1
+  - q: The customer's email is copied into every order row. What's the problem?
+    options: ["Nothing", "When the email changes, many rows must be updated and some will be missed — data gets inconsistent", "Emails are too long", "It makes JOINs impossible"]
+    answer: 1
 cards:
-  - q: When do you use a transaction?
-    a: When several writes must all succeed or all fail.
+  - q: What does EXPLAIN ANALYZE show?
+    a: "The plan Postgres chose (seq scan, index scan, join type) and the real time and row counts for each step."
+  - q: What is a lost update?
+    a: "Two transactions read the same value, both change it, and the second write silently overwrites the first; fix with row locks or atomic updates (SET stock = stock - 1)."
 ---
-<Draft />
 
-## What you'll learn
+The SQL you've learned works on a laptop. These three ideas keep it correct and fast with real users and real data.
 
-- BEGIN/COMMIT/ROLLBACK
-- normal forms avoid duplicated data
-- --
+<Analogy title="a bank, a library index and a single address book">
+
+A transaction is a bank transfer: money leaves one account and arrives in the other, or nothing happens. An index is the index at the back of a book: you jump to page 214 instead of reading everything. Normalization is keeping one address book for the whole family — when Grandma moves, you change one entry, not twelve copies on twelve fridges.
+
+</Analogy>
+
+## Transactions
+
+```sql
+BEGIN;
+UPDATE wallets SET balance = balance - 5.00 WHERE id = 1 AND balance >= 5.00;
+UPDATE wallets SET balance = balance + 5.00 WHERE id = 2;
+COMMIT;      -- or ROLLBACK; if anything looked wrong
+```
+
+**ACID**: **A**tomic (all or nothing), **C**onsistent (constraints hold), **I**solated (concurrent transactions don't see each other's half-done work), **D**urable (committed data survives a crash).
+
+### Concurrency
+
+Two baristas sell the last croissant at the same moment:
+
+```sql
+-- ❌ read, then write: both read stock = 1, both write 0, two croissants sold
+-- ✅ atomic conditional update
+UPDATE products SET stock = stock - 1 WHERE id = 'croissant' AND stock > 0 RETURNING stock;
+-- 0 rows returned → sold out
+
+-- ✅ or lock the row for the rest of the transaction
+BEGIN;
+SELECT stock FROM products WHERE id = 'croissant' FOR UPDATE;
+-- … check and update …
+COMMIT;
+```
+
+Keep transactions **short** — never wait for an HTTP call or user input inside one.
+
+## Indexes
+
+```sql
+CREATE INDEX orders_customer_idx ON orders (customer_id);
+CREATE INDEX orders_status_created_idx ON orders (status, created_at DESC);
+CREATE UNIQUE INDEX customers_email_lower_idx ON customers (lower(email));
+CREATE INDEX orders_open_idx ON orders (created_at) WHERE status <> 'done';   -- partial index
+
+EXPLAIN ANALYZE
+SELECT id, created_at FROM orders
+WHERE status = 'new' ORDER BY created_at DESC LIMIT 20;
+```
+
+Read the plan: `Seq Scan` on a big table for a selective filter = probably a missing index; `Index Scan` / `Index Only Scan` = good.
+
+- Primary keys and UNIQUE constraints create indexes automatically. **Foreign keys don't** — index them yourself.
+- Multi-column indexes work left to right: `(status, created_at)` helps `WHERE status = …` but not `WHERE created_at > …` alone.
+- Indexes cost disk and slow inserts/updates. Add them for real queries, measured with EXPLAIN.
+- On a live table, `CREATE INDEX CONCURRENTLY` avoids blocking writes.
+
+## Normalization
+
+| Normal form | Rule of thumb |
+|---|---|
+| 1NF | one value per cell — no comma-separated lists of ids |
+| 2NF | every column depends on the whole key (in `order_items`, `drink_name` depends only on `drink_id` → move it to `drinks`) |
+| 3NF | no column depends on another non-key column (`city` → `country` belongs in a cities table) |
+
+```sql
+-- ❌ denormalized: customer data repeated on every order
+orders(id, customer_name, customer_email, drink_names, total)
+
+-- ✅ normalized
+customers(id, name, email)
+orders(id, customer_id → customers, created_at)
+order_items(order_id → orders, drink_id → drinks, qty, unit_price)
+```
+
+Note `unit_price` on `order_items`: the price **at the time of the order** is a separate fact from today's price in `drinks` — storing it isn't duplication.
+
+### Denormalizing on purpose
+
+Dashboards that sum millions of rows can read from a precomputed table or a **materialized view**:
+
+```sql
+CREATE MATERIALIZED VIEW daily_revenue AS
+SELECT date_trunc('day', o.created_at) AS day, sum(oi.qty * oi.unit_price) AS revenue
+FROM orders o JOIN order_items oi ON oi.order_id = o.id
+GROUP BY day;
+
+REFRESH MATERIALIZED VIEW daily_revenue;   -- e.g. from a nightly job
+```
+
+<Note>Supabase, Neon and Render all let you see slow queries. Check them weekly in production: one missing index is the most common cause of a "suddenly slow" app.</Note>

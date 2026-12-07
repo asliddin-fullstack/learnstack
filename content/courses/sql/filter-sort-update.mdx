@@ -1,15 +1,86 @@
 ---
-title: 'Filter, sort, update'
-summary: 'WHERE, AND, LIMIT, ORDER BY … DESC, UPDATE, DELETE'
-stub: true
-minutes: 6
-xp: 20
+title: "Filter, sort, update"
+summary: "WHERE picks rows by conditions, ORDER BY sorts them, LIMIT and OFFSET (or a cursor) page through them. UPDATE and DELETE use the same WHERE — and without it they hit every row. Know NULL's special rules, LIKE/ILIKE for text search, and IN/BETWEEN for ranges."
+minutes: 14
+xp: 50
+takeaways:
+  - "SELECT … WHERE price < 4 AND active ORDER BY price DESC LIMIT 10. Combine with AND, OR, NOT, IN (…), BETWEEN, ILIKE '%oat%'."
+  - "NULL means unknown: use IS NULL / IS NOT NULL, never = NULL. COALESCE(x, default) replaces NULL."
+  - "UPDATE … SET … WHERE … and DELETE … WHERE … — always write the WHERE first, and check with a SELECT. RETURNING shows what changed."
+quiz:
+  - q: What does UPDATE drinks SET price = 5 do without a WHERE?
+    options: ["Updates the first row", "Sets every drink's price to 5", "Fails with an error", "Nothing"]
+    answer: 1
+  - q: Which finds drinks with no calories recorded?
+    options: ["WHERE calories = NULL", "WHERE calories IS NULL", "WHERE calories = ''", "WHERE NOT calories"]
+    answer: 1
+  - q: Why is keyset (cursor) pagination often better than a large OFFSET?
+    options: ["It's shorter", "OFFSET 100000 still scans and skips 100,000 rows; WHERE id > last_id LIMIT 20 jumps straight there with an index", "OFFSET is deprecated", "Cursors sort better"]
+    answer: 1
 cards:
-  - q: Danger of UPDATE without WHERE?
-    a: It updates every row.
+  - q: LIKE vs ILIKE?
+    a: "Both match patterns (% any characters, _ one character); ILIKE is case-insensitive (Postgres)."
+  - q: What does DISTINCT do?
+    a: "Removes duplicate rows from the result: SELECT DISTINCT status FROM orders."
 ---
-<Draft />
 
-## What you'll learn
+Most SQL you write day to day is one table, a few conditions, a sort and a limit.
 
-- WHERE, AND, LIMIT, ORDER BY … DESC, UPDATE, DELETE
+<Analogy title="a librarian with a request slip">
+
+"Books about coffee (WHERE), published after 2020 (AND), newest first (ORDER BY … DESC), just the first ten (LIMIT)." The librarian fetches exactly that. Ask them to "stamp all books as overdue" without saying which, and they'll stamp every book in the library — that's an UPDATE without WHERE.
+
+</Analogy>
+
+## Filtering
+
+```sql
+SELECT id, name, price
+FROM drinks
+WHERE active
+  AND price BETWEEN 2 AND 4
+  AND (name ILIKE '%latte%' OR 'oat' = ANY(tags))
+  AND id NOT IN ('seasonal-1', 'seasonal-2');
+```
+
+| Operator | Example |
+|---|---|
+| `=`, `<>`, `<`, `>=` | `price >= 3` |
+| `AND`, `OR`, `NOT` | group with parentheses |
+| `IN (…)` | `status IN ('new', 'brewing')` |
+| `BETWEEN a AND b` | inclusive range |
+| `LIKE` / `ILIKE` | `name ILIKE 'fla%'` |
+| `IS NULL` | `calories IS NULL` |
+
+## NULL
+
+`NULL` is "unknown", so `NULL = NULL` is not true — it's `NULL`. Use `IS NULL`, `IS DISTINCT FROM`, and `COALESCE(calories, 0)` for defaults.
+
+## Sorting and paging
+
+```sql
+SELECT id, name, price FROM drinks
+ORDER BY price DESC, name ASC
+LIMIT 20 OFFSET 40;          -- page 3, simple but slow on huge tables
+
+SELECT id, created_at FROM orders
+WHERE (created_at, id) < ('2026-12-07 09:20', 102)   -- keyset: continue after the last row seen
+ORDER BY created_at DESC, id DESC
+LIMIT 20;
+```
+
+## Updating and deleting
+
+```sql
+UPDATE drinks SET price = price * 1.05 WHERE 'milk' = ANY(tags) RETURNING id, price;
+
+UPDATE orders SET status = 'ready' WHERE id = 101 AND status = 'brewing';
+
+DELETE FROM orders WHERE status = 'done' AND created_at < now() - interval '1 year';
+```
+
+Habit: write `SELECT * FROM … WHERE …` first, check the rows, then change `SELECT *` to `UPDATE`/`DELETE`.
+
+Many apps use **soft delete** — `deleted_at timestamptz` set instead of removing the row — so mistakes can be undone and history is kept.
+
+<Warning>In a production psql session, start with `BEGIN;`, run the UPDATE/DELETE, check the result, then `COMMIT;` or `ROLLBACK;`. A forgotten WHERE inside a transaction is an embarrassment; outside one, it's an outage.</Warning>

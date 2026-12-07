@@ -1,15 +1,114 @@
 ---
-title: Create & insert
-summary: 'CREATE TABLE, INSERT, SELECT'
-stub: true
-minutes: 6
-xp: 20
+title: "Create & insert"
+summary: "CREATE TABLE defines columns, types and constraints; INSERT adds rows; SELECT reads them back. Choosing good types and constraints up front — NOT NULL, UNIQUE, CHECK, foreign keys, defaults — makes the database reject bad data for you."
+minutes: 14
+xp: 50
+takeaways:
+  - "Common Postgres types: integer/bigint, numeric(10,2) for money, text, boolean, timestamptz, uuid, jsonb. Use identity or uuid primary keys."
+  - "Constraints are free validation: NOT NULL, UNIQUE, CHECK (price > 0), REFERENCES other_table(id), DEFAULT now()."
+  - "INSERT … VALUES (…) RETURNING * gives you the new row back. SELECT column list FROM table reads data — avoid SELECT * in application code."
+quiz:
+  - q: Which type should store a price like 3.40?
+    options: ["real (float)", "numeric(10,2)", "text", "integer"]
+    answer: 1
+  - q: What does RETURNING id do in an INSERT?
+    options: ["Undoes the insert", "Returns the generated id (or other columns) of the inserted row", "Returns all rows", "Repeats the insert"]
+    answer: 1
+  - q: How do you make sure two customers can't share an email?
+    options: ["Check it in JavaScript only", "Add a UNIQUE constraint on the email column", "Use a longer column", "Index the name column"]
+    answer: 1
 cards:
-  - q: SELECT is like which Mongo method?
-    a: find()
+  - q: timestamp vs timestamptz?
+    a: "timestamptz stores an absolute moment (converted to UTC); timestamp has no time zone. Use timestamptz for events."
+  - q: Why not float for money?
+    a: "Floats are binary approximations (0.1 + 0.2 ≠ 0.3); numeric stores exact decimals. Or store integer cents."
 ---
-<Draft />
 
-## What you'll learn
+A table's definition is a contract. The stricter it is, the less bad data ever reaches your app.
 
-- CREATE TABLE, INSERT, SELECT
+<Analogy title="a printed order form">
+
+A good paper form has boxes for each field, says which are required (*), limits the quantity box to 1–20 and only accepts dates in the date box. CREATE TABLE is designing that form. INSERT is filling one in — and the database is the clerk who refuses forms with missing or impossible values.
+
+</Analogy>
+
+## Creating tables
+
+```sql
+CREATE TABLE customers (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  name        text NOT NULL,
+  email       text NOT NULL UNIQUE,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE drinks (
+  id      text PRIMARY KEY,                       -- 'latte', 'flat-white'
+  name    text NOT NULL,
+  price   numeric(6,2) NOT NULL CHECK (price > 0),
+  tags    text[] NOT NULL DEFAULT '{}',
+  active  boolean NOT NULL DEFAULT true
+);
+
+CREATE TABLE orders (
+  id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  customer_id  bigint NOT NULL REFERENCES customers(id),
+  status       text NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'brewing', 'ready', 'done')),
+  created_at   timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE order_items (
+  order_id  bigint NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  drink_id  text   NOT NULL REFERENCES drinks(id),
+  qty       int    NOT NULL CHECK (qty BETWEEN 1 AND 20),
+  PRIMARY KEY (order_id, drink_id)
+);
+```
+
+| Need | Type |
+|---|---|
+| ids | `bigint GENERATED ALWAYS AS IDENTITY` or `uuid DEFAULT gen_random_uuid()` |
+| money | `numeric(10,2)` (or integer cents) |
+| text of any length | `text` |
+| moments in time | `timestamptz` |
+| yes/no | `boolean` |
+| flexible data | `jsonb` |
+
+## Inserting
+
+```sql
+INSERT INTO customers (name, email) VALUES
+  ('Aziz', 'aziz@example.com'),
+  ('Malika', 'malika@example.com');
+
+INSERT INTO drinks (id, name, price, tags) VALUES
+  ('latte', 'Latte', 3.40, '{milk,hot}'),
+  ('espresso', 'Espresso', 2.20, '{hot}');
+
+INSERT INTO orders (customer_id) VALUES (1) RETURNING id, status, created_at;
+```
+
+Upsert — insert or update if it already exists:
+
+```sql
+INSERT INTO drinks (id, name, price) VALUES ('latte', 'Latte', 3.60)
+ON CONFLICT (id) DO UPDATE SET price = EXCLUDED.price;
+```
+
+## Reading
+
+```sql
+SELECT id, name, price FROM drinks;
+SELECT name AS drink, price * 1.12 AS price_with_vat FROM drinks;
+```
+
+## Changing the structure
+
+```sql
+ALTER TABLE drinks ADD COLUMN calories int;
+ALTER TABLE drinks ALTER COLUMN calories SET DEFAULT 0;
+```
+
+In real projects, structure changes go through **migrations** (files run in order, tracked in the database) — the Prisma lesson shows how.
+
+<Warning>Try inserting bad data on purpose: a negative price, a missing name, an order for customer 999. Watching the database refuse is the best proof that constraints work — and they protect you even when a bug slips into your code.</Warning>

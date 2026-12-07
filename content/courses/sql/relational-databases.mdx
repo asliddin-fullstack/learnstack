@@ -1,19 +1,91 @@
 ---
 title: Relational databases
-summary: 'Tables, rows, keys'
-stub: true
-minutes: 6
-xp: 20
+summary: "A relational database stores data in tables of rows and columns, links tables with keys, and lets you ask questions in SQL. PostgreSQL is the default choice for new web apps; SQLite and MySQL are the other names you'll meet. Run Postgres locally in Docker and connect with psql or a GUI."
+minutes: 14
+xp: 40
+takeaways:
+  - "Table = a type of thing (drinks, orders); row = one thing; column = one property with a fixed type. A primary key identifies each row; a foreign key points to a row in another table."
+  - "PostgreSQL: powerful, strict, the default for web backends. SQLite: a single file, great for local tools, tests and small apps. MySQL/MariaDB: widespread on older stacks."
+  - "Databases guarantee things your code can't easily: types, uniqueness, relationships, transactions — and they survive restarts."
+quiz:
+  - q: What does a foreign key do?
+    options: ["Encrypts a column", "Links a row to a row in another table and stops links to rows that don't exist", "Speeds up the server", "Stores foreign languages"]
+    answer: 1
+  - q: Why not just keep data in a JSON file like in the Node course?
+    options: ["JSON is illegal", "A database handles concurrent writes, constraints, querying and large data safely", "Files are slower to create", "JSON can't hold numbers"]
+    answer: 1
+  - q: Which database is a single file with no server?
+    options: ["PostgreSQL", "SQLite", "MySQL", "Redis"]
+    answer: 1
 cards:
-  - q: Primary vs foreign key?
-    a: >-
-      A primary key identifies a row; a foreign key references another table's
-      row.
+  - q: Primary key vs foreign key?
+    a: "A primary key uniquely identifies a row in its own table; a foreign key references the primary key of a row in another (or the same) table."
+  - q: What does SQL stand for?
+    a: "Structured Query Language — the standard language for defining, querying and changing relational data."
 ---
-<Draft />
 
-## What you'll learn
+Almost every app's most valuable asset is its data. Relational databases have kept that data safe for fifty years.
 
-- Tables, rows, keys
-- MySQL, SQLite, PostgreSQL
-- run Postgres in Docker
+<Analogy title="a well-run filing cabinet">
+
+Each drawer is a table — Customers, Drinks, Orders. Each card in a drawer is a row, and every card has the same printed fields (columns). An order card doesn't copy the customer's details; it just says "customer #17" — a key pointing to the right card in the other drawer. The cabinet refuses an order card for customer #999 if no such customer exists.
+
+</Analogy>
+
+## Tables, rows, keys
+
+**customers**
+
+| id (PK) | name | email |
+|---|---|---|
+| 1 | Aziz | aziz@example.com |
+| 2 | Malika | malika@example.com |
+
+**orders**
+
+| id (PK) | customer_id (FK → customers.id) | total | created_at |
+|---|---|---|---|
+| 101 | 1 | 7.20 | 2026-12-07 09:14 |
+| 102 | 2 | 3.40 | 2026-12-07 09:20 |
+
+- **Primary key** — unique, never null, usually an auto-generated number or UUID.
+- **Foreign key** — the database checks that `customer_id` exists in `customers`.
+- **Relationships**: one-to-many (customer → orders), many-to-many via a join table (orders ↔ drinks through `order_items`), one-to-one (user → profile).
+
+## Which database?
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| Runs as | a server | a file inside your app | a server |
+| Best for | web backends, analytics, JSON, geo | tests, CLIs, mobile, small sites | existing LAMP/WordPress stacks |
+| Hosted | Supabase, Neon, RDS, Render | Turso, embedded | PlanetScale, RDS |
+
+This course uses **PostgreSQL** — what Supabase, Neon and most modern stacks run.
+
+## Run Postgres in Docker
+
+```bash
+docker run -d --name cafe-db \
+  -e POSTGRES_PASSWORD=devpass -e POSTGRES_DB=cafe \
+  -p 5432:5432 -v cafe-data:/var/lib/postgresql/data \
+  postgres:17
+
+docker exec -it cafe-db psql -U postgres -d cafe
+```
+
+The connection string your app will use:
+
+```
+postgresql://postgres:devpass@localhost:5432/cafe
+```
+
+Useful `psql` commands: `\dt` (list tables), `\d orders` (describe a table), `\x` (expanded output), `\q` (quit). GUIs: TablePlus, DBeaver, pgAdmin, or your editor's database extension.
+
+## SQL in one picture
+
+- **DDL** (define): `CREATE TABLE`, `ALTER TABLE`, and removing tables.
+- **DML** (change): `INSERT`, `UPDATE`, and removing rows.
+- **Queries**: `SELECT … FROM … WHERE … ORDER BY …`.
+- **Transactions**: `BEGIN`, `COMMIT`, `ROLLBACK`.
+
+<Note>The `-v cafe-data:…` volume keeps your data when the container is removed. Without it, removing the container deletes the database too.</Note>

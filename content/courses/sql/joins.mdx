@@ -1,18 +1,95 @@
 ---
 title: JOINs
-summary: 'INNER (matches only), LEFT (all left rows)'
-stub: true
-minutes: 6
-xp: 20
+summary: "JOIN combines rows from related tables using their keys. INNER JOIN keeps only rows with a match on both sides; LEFT JOIN keeps every row from the left table and fills missing matches with NULL. Subqueries and EXISTS answer questions like 'customers who never ordered'."
+minutes: 16
+xp: 50
+takeaways:
+  - "SELECT … FROM orders o JOIN customers c ON c.id = o.customer_id — alias tables and join on the foreign key."
+  - "INNER JOIN = only matches. LEFT JOIN = all left rows, NULLs where there's no match (find 'missing' things with WHERE right.id IS NULL)."
+  - "Many-to-many goes through the join table: orders → order_items → drinks. Subqueries, IN and EXISTS filter by another query's results."
+quiz:
+  - q: You want every customer, including those with no orders. Which join?
+    options: ["INNER JOIN orders", "customers LEFT JOIN orders", "CROSS JOIN", "orders INNER JOIN customers"]
+    answer: 1
+  - q: How do you find drinks that have never been ordered?
+    options: ["INNER JOIN order_items and check NULL", "drinks LEFT JOIN order_items … WHERE order_items.drink_id IS NULL (or NOT EXISTS)", "SELECT * FROM drinks", "Remove the ordered ones"]
+    answer: 1
+  - q: An order has 3 items. You join orders to order_items. How many rows does that order produce?
+    options: ["1", "3", "0", "It depends on the customer"]
+    answer: 1
 cards:
   - q: INNER vs LEFT JOIN?
-    a: >-
-      INNER keeps matches; LEFT keeps all left rows, with nulls where nothing
-      matches.
+    a: "INNER returns only rows matched in both tables; LEFT returns all rows from the left table plus matches (NULLs when none)."
+  - q: EXISTS vs IN?
+    a: "Both filter by another query; EXISTS stops at the first match and handles NULLs safely, so it's the usual choice for 'has any related row'."
 ---
-<Draft />
 
-## What you'll learn
+Normalised data lives in several tables. JOIN is how you put it back together for a question.
 
-- INNER (matches only), LEFT (all left rows)
-- subqueries
+<Analogy title="matching receipts to customers">
+
+You have a stack of receipts with customer numbers and a card box of customers. INNER JOIN: staple each receipt to its customer card, and drop anything without a partner. LEFT JOIN on customers: keep every customer card, staple receipts where they exist — the cards with nothing stapled are the customers who never bought anything.
+
+</Analogy>
+
+## INNER JOIN
+
+```sql
+SELECT o.id, c.name, o.status, o.created_at
+FROM orders o
+JOIN customers c ON c.id = o.customer_id
+WHERE o.status <> 'done'
+ORDER BY o.created_at;
+```
+
+## Through a join table
+
+```sql
+SELECT o.id AS order_id, d.name, oi.qty, d.price * oi.qty AS line_total
+FROM orders o
+JOIN order_items oi ON oi.order_id = o.id
+JOIN drinks d       ON d.id = oi.drink_id
+WHERE o.id = 101;
+```
+
+## LEFT JOIN
+
+```sql
+-- every customer, with their last order date (NULL if none)
+SELECT c.name, max(o.created_at) AS last_order
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.id
+GROUP BY c.id, c.name;
+
+-- drinks never ordered
+SELECT d.id, d.name
+FROM drinks d
+LEFT JOIN order_items oi ON oi.drink_id = d.id
+WHERE oi.drink_id IS NULL;
+```
+
+Put conditions on the right table in the `ON` clause, not `WHERE` — `WHERE o.status = 'done'` after a LEFT JOIN silently turns it back into an INNER JOIN.
+
+## Subqueries and EXISTS
+
+```sql
+-- customers who ordered a latte
+SELECT name FROM customers c
+WHERE EXISTS (
+  SELECT 1 FROM orders o
+  JOIN order_items oi ON oi.order_id = o.id
+  WHERE o.customer_id = c.id AND oi.drink_id = 'latte'
+);
+
+-- drinks more expensive than average
+SELECT name, price FROM drinks WHERE price > (SELECT avg(price) FROM drinks);
+```
+
+## Other joins
+
+- `RIGHT JOIN` — mirror of LEFT (rarely used; swap the tables instead).
+- `FULL JOIN` — all rows from both sides.
+- `CROSS JOIN` — every combination (sizes × drinks for a price grid).
+- Self-join — a table joined to itself (an employee and their manager).
+
+<Note>JOINs multiply rows: an order with 3 items appears 3 times. When you then `sum()` something from the orders table, you'll count it 3 times — aggregate in a subquery first, or count `DISTINCT`.</Note>

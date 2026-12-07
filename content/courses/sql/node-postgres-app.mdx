@@ -1,16 +1,154 @@
 ---
-title: Node + Postgres app
-summary: pg Pool
-stub: true
-minutes: 6
-xp: 20
+title: "Node + Postgres app"
+summary: "Connect Node to Postgres with the pg library: a Pool of reusable connections, parameterised queries with $1, $2 to stop SQL injection, and a small data-access layer. Then swap the in-memory store of your Express todo API for real tables."
+minutes: 18
+xp: 50
+takeaways:
+  - "const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL }); await pool.query(sql, params) returns { rows }. One pool per app, created once."
+  - "Never build SQL by gluing strings with user input. Use placeholders: pool.query('SELECT * FROM todos WHERE id = $1', [id]). The driver sends values separately."
+  - "Transactions need one client: const c = await pool.connect(); BEGIN … COMMIT/ROLLBACK; c.release() in finally."
+quiz:
+  - q: "Why is `SELECT * FROM users WHERE email = '${email}'` dangerous?"
+    options: ["It's slow", "A crafted email can change the SQL (SQL injection) and read or destroy data", "Postgres rejects template strings", "It returns too many rows"]
+    answer: 1
+  - q: Why use a Pool instead of a new connection per request?
+    options: ["Pools are required by Express", "Opening connections is slow and limited; a pool reuses a few open connections", "Pools encrypt data", "To get more rows"]
+    answer: 1
+  - q: What must you always do after pool.connect()?
+    options: ["Nothing", "Call client.release() (in a finally block) so the connection returns to the pool", "Restart the server", "Close the pool"]
+    answer: 1
 cards:
-  - q: Why parameterised queries?
-    a: They prevent SQL injection.
+  - q: What is SQL injection?
+    a: "An attack where user input is interpreted as part of a SQL statement; prevented by parameterised queries."
+  - q: Where should DATABASE_URL live?
+    a: "In environment variables (.env locally, the platform's settings in production) — never in the repository."
 ---
-<Draft />
 
-## What you'll learn
+Time to give the API from the Express course a real database.
 
-- pg Pool
-- parameterised queries with $1, $2
+<Analogy title="a taxi rank">
+
+Opening a database connection is like calling a taxi from another city — slow. A pool is a taxi rank outside the door: a few cars wait, each request takes one, and gives it back when done. Parameterised queries are giving the driver the address on a printed card instead of letting the passenger shout directions — nobody can sneak in "and also drive to the bank".
+
+</Analogy>
+
+## Setup
+
+```bash
+npm install pg
+```
+
+```js
+// src/db/pool.js
+import pg from 'pg';
+
+export const pool = new pg.Pool({
+  connectionString: process.env.DATABASE_URL,
+  max: 10,                                 // connections in the pool
+});
+
+pool.on('error', (err) => console.error('Idle client error', err));
+```
+
+```sql
+-- migrations/001_todos.sql
+CREATE TABLE todos (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  title       text NOT NULL CHECK (length(title) BETWEEN 1 AND 120),
+  done        boolean NOT NULL DEFAULT false,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX todos_created_idx ON todos (created_at DESC, id DESC);
+```
+
+## A Postgres store
+
+```js
+// src/store/postgres.js
+import { pool } from '../db/pool.js';
+
+export const postgresStore = {
+  async list({ done, limit, cursor }) {
+    const params = [];
+    const where = [];
+    if (done !== undefined) { params.push(done); where.push(`done = $${params.length}`); }
+    if (cursor) {
+      const [createdAt, id] = JSON.parse(Buffer.from(cursor, 'base64url').toString());
+      params.push(createdAt, id);
+      where.push(`(created_at, id) < ($${params.length - 1}, $${params.length})`);
+    }
+    params.push(limit + 1);
+    const { rows } = await pool.query(
+      `SELECT id, title, done, created_at FROM todos
+       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+       ORDER BY created_at DESC, id DESC
+       LIMIT $${params.length}`,
+      params,
+    );
+    const items = rows.slice(0, limit);
+    const last = items.at(-1);
+    const nextCursor = rows.length > limit
+      ? Buffer.from(JSON.stringify([last.created_at, last.id])).toString('base64url')
+      : null;
+    return { items, nextCursor };
+  },
+
+  async get(id) {
+    const { rows } = await pool.query('SELECT id, title, done, created_at FROM todos WHERE id = $1', [id]);
+    return rows[0] ?? null;
+  },
+
+  async insert({ title }) {
+    const { rows } = await pool.query(
+      'INSERT INTO todos (title) VALUES ($1) RETURNING id, title, done, created_at', [title]);
+    return rows[0];
+  },
+
+  async update(id, { title, done }) {
+    const { rows } = await pool.query(
+      `UPDATE todos SET title = COALESCE($2, title), done = COALESCE($3, done)
+       WHERE id = $1 RETURNING id, title, done, created_at`,
+      [id, title ?? null, done ?? null]);
+    return rows[0] ?? null;
+  },
+};
+```
+
+Only the **placeholders** (`$1`) are built dynamically — values always travel in the `params` array.
+
+## Transactions with one client
+
+```js
+export async function placeOrder(customerId, items) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [order] } = await client.query(
+      'INSERT INTO orders (customer_id) VALUES ($1) RETURNING id', [customerId]);
+    for (const { drinkId, qty } of items) {
+      await client.query(
+        'INSERT INTO order_items (order_id, drink_id, qty) VALUES ($1, $2, $3)', [order.id, drinkId, qty]);
+    }
+    await client.query('COMMIT');
+    return order;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+```
+
+## Errors you'll meet
+
+| Postgres code | Meaning | HTTP |
+|---|---|---|
+| `23505` | unique violation | 409 |
+| `23503` | foreign key violation | 400/409 |
+| `23514` | check violation | 400 |
+| `22P02` | invalid input (e.g. bad uuid) | 400 |
+
+Map them in your error handler instead of returning 500.
+
+<Warning>The SQL injection rule has no exceptions: not "it's only an admin page", not "I escaped the quotes". If a value comes from outside, it goes in the params array. For dynamic column names (sorting), pick from an allow-list.</Warning>

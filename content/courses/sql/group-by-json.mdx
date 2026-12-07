@@ -1,16 +1,114 @@
 ---
-title: GROUP BY & JSON
-summary: COUNT/SUM with GROUP BY
-stub: true
-minutes: 6
-xp: 20
+title: "GROUP BY & JSON"
+summary: "Aggregates turn many rows into answers: COUNT, SUM, AVG, MIN, MAX. GROUP BY computes them per group, HAVING filters groups, and window functions add running totals and rankings without collapsing rows. Postgres also stores and queries JSON in jsonb columns."
+minutes: 16
+xp: 50
+takeaways:
+  - "SELECT status, count(*) FROM orders GROUP BY status. Every selected column must be grouped or aggregated. WHERE filters rows before grouping; HAVING filters groups after."
+  - "Window functions — sum(x) OVER (…), row_number() OVER (PARTITION BY … ORDER BY …) — add totals and ranks while keeping every row. CTEs (WITH … AS) name sub-steps for readability."
+  - "jsonb stores flexible data: data->'key' returns JSON, data->>'key' returns text, @> checks containment. Use it for genuinely variable data, not to avoid designing tables."
+quiz:
+  - q: Which query gives the number of orders per status?
+    options: ["SELECT status, count(*) FROM orders", "SELECT status, count(*) FROM orders GROUP BY status", "SELECT count(status) FROM orders", "SELECT DISTINCT count(*) FROM orders"]
+    answer: 1
+  - q: Show only customers with more than 5 orders. Where does the condition go?
+    options: ["WHERE count(*) > 5", "HAVING count(*) > 5 after GROUP BY", "ORDER BY count(*) > 5", "LIMIT 5"]
+    answer: 1
+  - q: What's the difference between data->'size' and data->>'size' on a jsonb column?
+    options: ["None", "-> returns a jsonb value; ->> returns text", "->> is faster always", "-> works only on arrays"]
+    answer: 1
 cards:
-  - q: '-> vs ->>?'
-    a: '-> returns JSON; ->> returns text.'
+  - q: What is a CTE?
+    a: "A Common Table Expression: WITH name AS (SELECT …) SELECT … FROM name — a named sub-query that makes long queries readable."
+  - q: GROUP BY vs window function?
+    a: "GROUP BY collapses rows into one per group; a window function computes over a group but keeps every row."
 ---
-<Draft />
 
-## What you'll learn
+The owner doesn't want 10,000 order rows. They want "how much did we sell per day, and what's our best drink?"
 
-- COUNT/SUM with GROUP BY
-- JSONB with -> and ->>
+<Analogy title="sorting receipts into piles">
+
+GROUP BY is sorting the day's receipts into piles — one per drink — and writing a total on top of each pile. HAVING is "only show me piles taller than 20". A window function is writing a running total on *each* receipt without making piles at all.
+
+</Analogy>
+
+## Aggregates and GROUP BY
+
+```sql
+SELECT count(*) AS orders, min(created_at), max(created_at) FROM orders;
+
+SELECT d.name, sum(oi.qty) AS cups, sum(oi.qty * d.price) AS revenue
+FROM order_items oi
+JOIN drinks d ON d.id = oi.drink_id
+GROUP BY d.name
+ORDER BY revenue DESC
+LIMIT 5;
+
+SELECT date_trunc('day', created_at) AS day, count(*) AS orders
+FROM orders
+WHERE created_at >= now() - interval '30 days'
+GROUP BY day
+ORDER BY day;
+```
+
+## HAVING
+
+```sql
+SELECT customer_id, count(*) AS orders
+FROM orders
+GROUP BY customer_id
+HAVING count(*) > 5;
+```
+
+## CTEs and window functions
+
+```sql
+WITH daily AS (
+  SELECT date_trunc('day', o.created_at) AS day, sum(oi.qty * d.price) AS revenue
+  FROM orders o
+  JOIN order_items oi ON oi.order_id = o.id
+  JOIN drinks d ON d.id = oi.drink_id
+  GROUP BY day
+)
+SELECT day,
+       revenue,
+       sum(revenue) OVER (ORDER BY day) AS running_total,
+       avg(revenue) OVER (ORDER BY day ROWS 6 PRECEDING) AS avg_7_days
+FROM daily
+ORDER BY day;
+
+-- each customer's most recent order
+SELECT * FROM (
+  SELECT o.*, row_number() OVER (PARTITION BY customer_id ORDER BY created_at DESC) AS rn
+  FROM orders o
+) t WHERE rn = 1;
+```
+
+## JSON in Postgres
+
+```sql
+ALTER TABLE order_items ADD COLUMN options jsonb NOT NULL DEFAULT '{}';
+
+INSERT INTO order_items (order_id, drink_id, qty, options)
+VALUES (101, 'latte', 1, '{"milk": "oat", "size": "L", "extras": ["vanilla"]}');
+
+SELECT options->>'milk' AS milk, count(*)
+FROM order_items
+WHERE options @> '{"size": "L"}'
+GROUP BY milk;
+
+SELECT jsonb_build_object('id', id, 'name', name, 'price', price) FROM drinks;
+SELECT json_agg(d) FROM drinks d WHERE active;   -- a whole result as one JSON array
+```
+
+| Operator | Meaning |
+|---|---|
+| `->` | get field as jsonb |
+| `->>` | get field as text |
+| `#>> '{a,b}'` | get nested path as text |
+| `@>` | contains |
+| `?` | has key |
+
+A GIN index (`CREATE INDEX ON order_items USING gin (options)`) makes `@>` queries fast.
+
+<Note>Use jsonb for data whose shape really varies (drink options, webhook payloads, settings). If you filter or join on a field all the time, it probably deserves its own column.</Note>
