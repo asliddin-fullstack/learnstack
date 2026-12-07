@@ -1,0 +1,80 @@
+---
+title: "Yuklanish va xatolar"
+summary: "Har bir soʻrovning uchta holati bor: yuklanish, xato va muvaffaqiyat. Ularni kuzating, yuklanish xabarini, qayta urinish tugmali tushunarli xatoni koʻrsating — va shundan keyingina maʼlumotni."
+takeaways:
+  - "Statusni holatda saqlang: 'loading' | 'error' | 'success' (yoki loading + error + data). Har bir holatni chiqaring."
+  - "fetch faqat tarmoq uzilganda rad etiladi — res.ok ni tekshiring va 4xx/5xx javoblarda xato tashlang."
+  - "Har bir holatda foydali narsa koʻrsating: skeleton yoki “Loading…”, Try again tugmali aniq xato, boʻsh roʻyxat xabari."
+tasks:
+  - title: "Yuklanish, xato, muvaffaqiyat"
+    prompt: "Soxta API birinchi marta xato beradi, ikkinchi marta ishlaydi. Yuklanish paytida <p className=\"loading\">Loading…</p>, xatoda <p className=\"error\">Could not load the menu.</p> va <button className=\"retry\">Try again</button>, muvaffaqiyatda esa <li className=\"item\"> roʻyxatini koʻrsating. Try again qayta yuklaydi."
+    tests: ["Avval Loading… koʻrsatiladi", "Muvaffaqiyatsiz soʻrovdan keyin xato koʻrsatiladi", "Try again menyuni yuklaydi"]
+quiz:
+  - q: "Server 500 bilan javob berganda fetch rad etiladimi?"
+    options: ["Ha, doim", "Yoʻq — faqat tarmoq uzilganda; res.ok ni oʻzingiz tekshiring", "Faqat 404 da", "Faqat Reactʼda"]
+  - q: "Maʼlumot yuklanayotganda foydalanuvchi nimani koʻrishi kerak?"
+    options: ["Hech narsa", "Yuklanish belgisi yoki skeleton", "Xato", "Eski sahifa"]
+  - q: "Effektdagi soʻrovni qayta yuborishning oddiy usuli?"
+    options: ["Sahifani qayta yuklash", "Urinishlar hisoblagichini holatda saqlab, uni bogʻliqliklarga qoʻshish va Try again da oshirish", "useEffect ni yana chaqirish", "Chizishda setTimeout"]
+cards:
+  - q: "Soʻrovning uchta holati?"
+    a: "Yuklanish, xato, muvaffaqiyat (va koʻpincha muvaffaqiyat hech narsa qaytarmaganda boʻsh holat)."
+  - q: "fetch bilan HTTP xatolarni xato deb qanday hisoblash mumkin?"
+    a: "if (!res.ok) throw new Error('HTTP ' + res.status);"
+---
+
+Oldingi darsdagi baxtli yoʻl har bir foydalanuvchi boshdan kechiradigan ikki lahzani yashiradi: kutish va muvaffaqiyatsizlik. Yuklanish paytidagi boʻsh ekran buzilgandek koʻrinadi; jim xato esa undan ham yomon. Yaxshi interfeys **har bir** holatni koʻrsatadi.
+
+<Analogy title="yetkazib berish kuzatuvchisi">
+
+Yaxshi yetkazib berish ilovasi sizni hech qachon bexabar qoldirmaydi: “buyurtmangiz tayyorlanmoqda”, “nimadir xato ketdi — qayta urinish uchun bosing”, “yetkazildi”. Har bir holatning oʻz ekrani bor. Komponentlaringiz ham shunchalik aniq boʻlishi kerak.
+
+</Analogy>
+
+## Statusni kuzatamiz
+
+```jsx
+const [status, setStatus] = useState('loading');   // 'loading' | 'error' | 'success'
+const [items, setItems] = useState([]);
+
+useEffect(() => {
+  let ignore = false;
+  fetch('/api/menu')
+    .then((res) => {
+      if (!res.ok) throw new Error('HTTP ' + res.status);   // 404/500 are not rejections by default
+      return res.json();
+    })
+    .then((data) => { if (!ignore) { setItems(data); setStatus('success'); } })
+    .catch(() => { if (!ignore) setStatus('error'); });
+  return () => { ignore = true; };
+}, []);
+```
+
+<Warning>`fetch` faqat tarmoq uzilganda rad etiladi. `500` yoki `404` javobi baribir “muvaffaqiyatli” — doim `res.ok` ni tekshiring va xato tashlang.</Warning>
+
+## Har bir holatni chiqaramiz
+
+```jsx
+if (status === 'loading') return <p>Loading…</p>;
+if (status === 'error') return <p>Could not load the menu. <button onClick={retry}>Try again</button></p>;
+if (items.length === 0) return <p>The menu is empty today.</p>;
+return <ul>{/* … */}</ul>;
+```
+
+## Qayta urinish
+
+Qulay usul: `attempt` hisoblagichini holatda saqlang va uni bogʻliqlik sifatida koʻrsating. Uni oshirish effektni qayta ishga tushiradi:
+
+```jsx
+const [attempt, setAttempt] = useState(0);
+useEffect(() => { /* fetch… */ }, [attempt]);
+<button onClick={() => setAttempt((a) => a + 1)}>Try again</button>
+```
+
+## Kutishni qisqaroq his qildirish
+
+- **Skeletonlar** — tarkib shaklidagi kulrang oʻrinbosar bloklar — spinnerdan tezroq tuyuladi.
+- Yangilanayotganda eski maʼlumotni kichik “Updating…” belgisi bilan koʻrinib turadigan qoldiring.
+- Bir xil soʻrovni ikki marta yuboradigan tugmalarni oʻchiring.
+
+<Note>Xato *chegaralari* (`react-error-boundary`) chizish paytidagi qulashlarni ushlaydi va oq ekran oʻrniga zaxira interfeysni koʻrsatadi — ilovaning katta boʻlimlari atrofida foydali.</Note>

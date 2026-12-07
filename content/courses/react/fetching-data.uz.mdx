@@ -1,0 +1,84 @@
+---
+title: "Maʼlumot yuklash"
+summary: "APIʼdan maʼlumotni useEffect ichida yuklang: komponent paydo boʻlganda soʻrov yuboring, natijani holatga qoʻying va chiqaring. axios yoki fetch bilan sxema bir xil — keyinroq esa React Query kabi kutubxonalar buni siz uchun qiladi."
+takeaways:
+  - "useEffect ichida [] bilan (yoki soʻrov bogʻliq qiymatlar bilan) soʻrov yuboring, keyin natijani setState qiling."
+  - "useEffect funksiyasining oʻzi async boʻla olmaydi — ichida async funksiya eʼlon qiling va uni chaqiring."
+  - "Eskirgan javoblarni eʼtiborsiz qoldiring: tozalashda bayroq qoʻying (yoki AbortController ishlating), shunda eski soʻrov yangi maʼlumotni ustidan yozib yubormaydi."
+tasks:
+  - title: "Menyuni yuklang"
+    prompt: "Menu paydo boʻlganda /api/menu ga soʻrov yuboring (u [{ id, name }] koʻrinishidagi JSON qaytaradi), massivni holatda saqlang va har bir pozitsiyani <li className=\"item\"> sifatida chiqaring. Bu vazifadagi soxta server biroz kechikib javob beradi."
+    tests: ["Yuklangandan keyin pozitsiyalar paydo boʻladi", "Soʻrov useEffect ichida yuboriladi"]
+quiz:
+  - q: "Nega soʻrov komponent tanasida emas, useEffect ichida yuboriladi?"
+    options: ["fetch boshqa joyda ishlamaydi", "Tana har chizishda bajariladi — u yerda soʻrov har safar takrorlanadi", "Tezroq", "useEffect javoblarni keshlaydi"]
+  - q: "useEffect bilan async/await qanday ishlatiladi?"
+    options: ["useEffect(async () => …)", "Effekt ichida async funksiya eʼlon qilib, uni chaqirish", "Ishlatib boʻlmaydi", "Komponentdan tashqarida await ishlatish"]
+  - q: "Tozalashda nega ignore bayrogʻi qoʻyiladi?"
+    options: ["Serverni bekor qilish uchun", "Komponent oʻzgargan yoki yoʻqolganidan keyin kelgan javob yangiroq holatni ustidan yozmasligi uchun", "Xotirani tejash uchun", "React buni talab qiladi"]
+cards:
+  - q: "Effektda soʻrov yuborishning asosiy sxemasi?"
+    a: "useEffect(() => { let ignore = false; fetch(url).then((r) => r.json()).then((d) => { if (!ignore) setData(d); }); return () => { ignore = true; }; }, [url]);"
+  - q: "fetch yoki axios?"
+    a: "axios JSONʼni oʻzi oʻqiydi va 4xx/5xx da xato tashlaydi; fetch esa res.json() va res.ok ni qoʻlda tekshirishni talab qiladi. Ikkalasi ham ishlaydi."
+---
+
+Haqiqiy menyu fayldagi massivdan emas, serverdan keladi. Server maʼlumotini koʻrsatish uchun komponent paydo boʻlganda uni soʻraydi, kutadi, javobni holatga qoʻyadi va qayta chiziladi. JavaScript kursida `fetch` va `async/await` haqida oʻrganganlaringiz bu yerda ham ishlaydi — `useEffect` faqat *qachon* ekanini hal qiladi.
+
+<Analogy title="peshtaxtadan buyurtma">
+
+Siz stolga oʻtirasiz (komponent oʻrnatildi) va kimnidir peshtaxtaga yuborasiz (effekt). Avval stol boʻsh (boshlangʻich holat); patnis kelganda taomlarni qoʻyasiz (setState). Buyurtma kelguncha ketib qolsangiz (komponent yoʻqoldi), ofitsiant patnisni birovning stoliga qoʻymasligi kerak (eskirgan javobni eʼtiborsiz qoldiramiz).
+
+</Analogy>
+
+## Sxema
+
+```jsx
+function Menu() {
+  const [items, setItems] = useState([]);
+
+  useEffect(() => {
+    let ignore = false;
+
+    async function load() {
+      const res = await fetch('/api/menu');
+      const data = await res.json();
+      if (!ignore) setItems(data);
+    }
+
+    load();
+    return () => { ignore = true; };
+  }, []);
+
+  return <ul>{items.map((i) => <li key={i.id}>{i.name}</li>)}</ul>;
+}
+```
+
+- `[]` — komponent paydo boʻlganda bir marta yuklash.
+- Effekt funksiyasining oʻzi `async` boʻla olmaydi (u hech narsa yoki tozalash funksiyasini qaytarishi kerak), shuning uchun `load`ni ichida eʼlon qilib chaqiring.
+- `ignore` bayrogʻi sekin, eskirgan javob yangi maʼlumot ustidan yozib yuborishidan himoya qiladi.
+
+## Holatga bogʻliq soʻrovlar
+
+```jsx
+useEffect(() => {
+  let ignore = false;
+  fetch(`/api/menu?category=${category}`)
+    .then((r) => r.json())
+    .then((data) => { if (!ignore) setItems(data); });
+  return () => { ignore = true; };
+}, [category]);     // refetch when the category changes
+```
+
+## axios
+
+Koʻp loyihalar **axios** ishlatadi: u JSONʼni avtomatik obyektga aylantiradi va xato statuslarda xato tashlaydi:
+
+```jsx
+import axios from 'axios';
+
+const { data } = await axios.get('/api/menu');
+setItems(data);
+```
+
+<Note>Effektlarda soʻrov yuborish ishlaydi, lekin har bir ilovaga oxir-oqibat keshlash, qayta urinishlar, varaqqa qaytganda yangilash va umumiy yuklanish holatlari kerak boʻladi. Buni **TanStack React Query** beradi — u keyingi darslardan birida. Kutubxona nima qilishini bilish uchun avval qoʻlda qilishni oʻrganing.</Note>

@@ -1,0 +1,82 @@
+---
+title: "CRUD"
+summary: "Yaratish, oʻqish, yangilash, oʻchirish — deyarli har bir ilova roʻyxat bilan qiladigan toʻrtta amal. Reactʼda ularning har biri yangi massiv yaratadigan holat yangilanishi: qoʻshish spread bilan, yangilash map bilan, oʻchirish filter bilan."
+takeaways:
+  - "Yaratish: setItems([...items, newItem]). Yangilash: setItems(items.map((i) => i.id === id ? { ...i, done: true } : i)). Oʻchirish: setItems(items.filter((i) => i.id !== id))."
+  - "Massivni hech qachon joyida oʻzgartirmang (push, splice, item.done = true) — doim yangisini qaytaring."
+  - "Server bilan: POST, GET, PUT/PATCH va DELETE soʻrovlari, ular muvaffaqiyatli boʻlganda esa holatni yangilash (yoki qayta yuklash)."
+tasks:
+  - title: "Buyurtmalar roʻyxati"
+    prompt: "Buyurtmalar roʻyxatini ishlating. Forma kiritilgan ichimlikni yangi buyurtma ({ id, name, ready: false }) sifatida qoʻshadi va maydonni tozalaydi. Buyurtmaning .toggle tugmasi uning ready bayrogʻini almashtiradi (tayyor <li> da ready klassi boʻlsin). .remove tugmasi shu buyurtmani oʻchiradi."
+    tests: ["Buyurtma qoʻshish uni oxiriga qoʻshadi va maydonni tozalaydi", "Toggle buyurtmani tayyor va qaytadan tayyor emas qiladi", "Remove faqat shu buyurtmani oʻchiradi"]
+quiz:
+  - q: "Holatdagi massivga element qanday qoʻshiladi?"
+    options: ["items.push(x)", "setItems([...items, x])", "items[items.length] = x", "setItems(items.push(x))"]
+  - q: "id 3 boʻlgan elementni qanday oʻchirish mumkin?"
+    options: ["items.splice(3, 1)", "setItems(items.filter((i) => i.id !== 3))", "delete items[3]", "setItems(items.remove(3))"]
+  - q: "Bitta elementni qanday yangilash mumkin?"
+    options: ["Topib, joyida oʻzgartirish", "setItems(items.map((i) => (i.id === id ? { ...i, ready: true } : i)))", "setItems(items.update(id))", "Butun holatni shu element bilan almashtirish"]
+cards:
+  - q: "CRUD massiv yangilanishlari sifatida?"
+    a: "Yaratish: [...items, x]. Yangilash: items.map(…). Oʻchirish: items.filter(…). Oʻqish: items ni chiqarish."
+  - q: "CRUD HTTP metodlari sifatida?"
+    a: "Yaratish — POST, oʻqish — GET, yangilash — PUT/PATCH, oʻchirish — DELETE."
+---
+
+Vazifalar roʻyxati, savatlar, kontaktlar, blog postlari, buyurtmalar — deyarli har bir ilova narsalarni **yaratish** (Create), **oʻqish** (Read), **yangilash** (Update) va **oʻchirish** (Delete) imkonini beradi. Reactʼda toʻrttalasi ham massiv-holat yangilanishi va hammasi bitta qoidaga boʻysunadi: eskisini oʻzgartirmang, yangi massiv yarating.
+
+<Analogy title="buyurtmalar doskasi">
+
+Kafe buyurtmalarni doskada yuritadi. Yozuv ustidan chizib tashlash oʻrniga boshqaruvchi doskani suratga oladi, oʻzgartirish bilan toza yangi nusxa tayyorlaydi va uni osadi. React eski surat bilan yangisini solishtiradi va faqat farqlarni qayta chizadi — bu esa faqat *yangi* doska osganingizda ishlaydi.
+
+</Analogy>
+
+## Toʻrtta amal
+
+```jsx
+const [orders, setOrders] = useState([]);
+
+// Create
+setOrders([...orders, { id: crypto.randomUUID(), name: 'Tea', ready: false }]);
+
+// Read
+orders.map((o) => <li key={o.id}>{o.name}</li>);
+
+// Update
+setOrders(orders.map((o) => (o.id === id ? { ...o, ready: true } : o)));
+
+// Delete
+setOrders(orders.filter((o) => o.id !== id));
+```
+
+<Warning>`orders.push(x)`, `orders.splice(i, 1)` yoki `order.ready = true` mavjud massiv yoki obyektni oʻzgartiradi. React “oʻsha massiv”ni koʻradi va qayta chizmasligi mumkin — eski qiymatni ushlab turgan boshqa kod esa kutilmagan holatga tushadi. Doim yangi massiv va obyektlar yarating.</Warning>
+
+## Server bilan
+
+Haqiqiy maʼlumot bazada yashaydi, shuning uchun har bir amal ayni paytda soʻrov ham; HTTP metodlari CRUDʼga mos keladi:
+
+```jsx
+async function addOrder(name) {
+  const res = await fetch('/api/orders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  });
+  const created = await res.json();          // the server returns the new order with its id
+  setOrders((prev) => [...prev, created]);
+}
+
+async function removeOrder(id) {
+  await fetch(`/api/orders/${id}`, { method: 'DELETE' });
+  setOrders((prev) => prev.filter((o) => o.id !== id));
+}
+```
+
+| Amal | HTTP | Misol |
+|---|---|---|
+| Yaratish | `POST` | `POST /api/orders` |
+| Oʻqish | `GET` | `GET /api/orders` |
+| Yangilash | `PUT` / `PATCH` | `PATCH /api/orders/7` |
+| Oʻchirish | `DELETE` | `DELETE /api/orders/7` |
+
+<Note>“Optimistik yangilanishlar” avval interfeysni oʻzgartiradi, soʻrovni keyin yuboradi — bir zumda boʻlgandek tuyuladi, lekin soʻrov muvaffaqiyatsiz boʻlsa, oʻzgarishni bekor qilish kerak. React Queryʼda (keyingi darslardan biri) bu ichiga qurilgan.</Note>

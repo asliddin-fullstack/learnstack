@@ -1,0 +1,92 @@
+---
+title: "useEffect"
+summary: "useEffect kodni React sahifani yangilagandan keyin ishga tushiradi — React tashqarisidagi narsalar bilan moslashish uchun: hujjat sarlavhasi, taymerlar, obunalar, localStorage, maʼlumot yuklash. Bogʻliqliklar massivi qachon qayta ishlashini hal qiladi; qaytarilgan funksiya esa tozalaydi."
+takeaways:
+  - "useEffect(() => { … }, [deps]) chizishdan keyin va har safar bogʻliqlik oʻzgarganda ishlaydi. [] — faqat bir marta, birinchi chizishdan keyin."
+  - "Effekt boshlagan narsani bekor qilish uchun tozalash funksiyasini qaytaring: clearInterval, removeEventListener, obunani bekor qilish."
+  - "Effektlar tashqi dunyo bilan moslashish uchun. Proplar yoki holatdan hisoblanadigan qiymatlarga effekt kerak emas."
+tasks:
+  - title: "Varaq sarlavhasini moslang"
+    prompt: "useEffect yordamida brauzer varagʻi sarlavhasi doim finjonlar sonini koʻrsatsin: avval document.title Cups: 0 boʻlsin va + tugmasi hisobni oʻzgartirgan har safar Cups: N ga yangilansin."
+    tests: ["Sarlavha avval Cups 0", "Sarlavha hisobga ergashadi", "useEffect ishlatilgan"]
+quiz:
+  - q: "Boʻsh [] bogʻliqliklar massivli effekt qachon ishlaydi?"
+    options: ["Har chizishda", "Bir marta, birinchi chizishdan keyin", "Hech qachon", "Birinchi chizishdan oldin"]
+  - q: "Tozalash funksiyasi nima uchun?"
+    options: ["Holatni oʻchirish uchun", "Effekt boshlagan narsani — taymerlar, tinglovchilarni — keyingi ishga tushishdan oldin yoki komponent yoʻqolganda bekor qilish uchun", "Chizishni tezlashtirish uchun", "Proplarni tiklash uchun"]
+  - q: "fullName ni firstName va lastName dan hisoblaysiz. Effekt kerakmi?"
+    options: ["Ha, doim", "Yoʻq — chizish paytida hisoblang: const fullName = first + ' ' + last", "Faqat useMemo bilan", "Faqat production rejimida"]
+cards:
+  - q: "useEffect bogʻliqliklar massivi — uch holat?"
+    a: "Massivsiz: har chizishdan keyin. []: oʻrnatilgandan keyin bir marta. [a, b]: oʻrnatilgandan keyin va a yoki b oʻzgargan har safar."
+  - q: "Effektda intervalni qanday tozalash kerak?"
+    a: "useEffect(() => { const id = setInterval(tick, 1000); return () => clearInterval(id); }, []);"
+---
+
+Chizish faqat interfeysni *tasvirlashi* kerak. Lekin baʼzi narsalar React tashqarisida yashaydi: brauzer varagʻi sarlavhasi, taymerlar, `localStorage`, WebSocket, serverdan maʼlumot. **useEffect** — komponentni ular bilan moslashtiradigan joy; u React sahifani yangilagandan *keyin* ishlaydi.
+
+<Analogy title="aqlli termostat">
+
+Siz haroratni belgilaysiz (holat). Termostat xonani bir zumda oʻzgartirmaydi — har oʻzgarishdan keyin isitishni yoqadi yoki oʻchiradi (effekt). Uydan chiqib ketsangiz, isitishni oʻchiradi (tozalash). Va faqat sozlama haqiqatan oʻzgarganda javob beradi (bogʻliqliklar).
+
+</Analogy>
+
+## Asosiy koʻrinish
+
+```jsx
+import { useEffect } from 'react';
+
+useEffect(() => {
+  document.title = `Cups: ${cups}`;   // runs after render
+}, [cups]);                           // …and again when cups changes
+```
+
+## Bogʻliqliklar massivi
+
+| Yozilishi | Qachon ishlaydi |
+|---|---|
+| `useEffect(fn)` | **har bir** chizishdan keyin |
+| `useEffect(fn, [])` | bir marta, birinchi chizishdan keyin |
+| `useEffect(fn, [a, b])` | birinchi chizishdan keyin va `a` yoki `b` oʻzgargan har safar |
+
+Effekt ishlatadigan har bir prop va holat qiymatini sanab chiqing. Reactʼning ESLint plagini biror narsani unutsangiz ogohlantiradi.
+
+## Tozalash
+
+Effekt biror narsani boshlasa, uni toʻxtatadigan funksiyani qaytaring:
+
+```jsx
+useEffect(() => {
+  const id = setInterval(() => setSeconds((s) => s + 1), 1000);
+  return () => clearInterval(id);       // runs before the next effect and on unmount
+}, []);
+
+useEffect(() => {
+  function onResize() { setWidth(window.innerWidth); }
+  window.addEventListener('resize', onResize);
+  return () => window.removeEventListener('resize', onResize);
+}, []);
+```
+
+`localStorage`ga saqlash ham odatiy effekt:
+
+```jsx
+useEffect(() => {
+  localStorage.setItem('theme', theme);
+}, [theme]);
+```
+
+## Balki effekt kerak emasdir
+
+Effektlar **tashqi dunyo** uchun. Ularni proplar va holatdan qiymat nusxalash yoki hisoblash uchun ishlatmang:
+
+```jsx
+// ❌ extra state + effect, renders twice
+const [total, setTotal] = useState(0);
+useEffect(() => setTotal(items.reduce((s, i) => s + i.price, 0)), [items]);
+
+// ✅ just compute it
+const total = items.reduce((s, i) => s + i.price, 0);
+```
+
+<Note>Ishlab chiqish rejimida Reactʼning Strict Mode har bir effektni oʻrnatishda ikki marta ishga tushiradi (oʻrnatish → tozalash → oʻrnatish) — unutilgan tozalashni fosh qilish uchun. Agar devʼda nimadir ikki marta boʻlsa, tozalash oʻrnatishni bekor qilayotganini tekshiring.</Note>
