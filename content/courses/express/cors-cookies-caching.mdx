@@ -1,17 +1,100 @@
 ---
 title: "CORS, cookies & HTTP caching"
-summary: "why browsers block cross-origin requests"
-stub: true
-minutes: 8
-xp: 20
+summary: "Three pieces of HTTP that every web API meets: CORS decides which other websites may call your API from the browser; cookies keep small values like session ids on the client, protected by flags; and caching headers let browsers and CDNs reuse responses instead of asking again."
+minutes: 16
+xp: 50
+takeaways:
+  - "Browsers block JavaScript on site A from reading responses from API B unless B replies with Access-Control-Allow-Origin. Use the cors middleware with an explicit list of allowed origins — CORS is a browser rule, not authentication."
+  - "Set session cookies with HttpOnly (no JS access), Secure (HTTPS only) and SameSite=Lax or Strict (sent less on cross-site requests). Cross-site cookies need SameSite=None; Secure plus credentials on both sides."
+  - "Cache-Control controls reuse (public, private, max-age, no-store); ETag lets clients revalidate and get 304 Not Modified. Never cache personal data publicly."
+quiz:
+  - q: Your React app on localhost:5173 calls the API on localhost:3000 and the browser shows a CORS error. Where is the fix?
+    options: ["In React's fetch call only", "On the API: allow the origin http://localhost:5173 (e.g. cors({ origin: [...] }))", "In the database", "Disable the browser"]
+    answer: 1
+  - q: Which cookie flag stops JavaScript (and XSS attacks) from reading a session cookie?
+    options: ["Secure", "HttpOnly", "SameSite", "Path"]
+    answer: 1
+  - q: Which header fits a user's private dashboard data?
+    options: ["Cache-Control: public, max-age=86400", "Cache-Control: private, no-store", "No headers at all", "Expires: 2030"]
+    answer: 1
 cards:
-  - q: "What does HttpOnly do on a cookie?"
-    a: "JavaScript in the page cannot read it."
+  - q: What is a CORS preflight?
+    a: "An OPTIONS request the browser sends before 'non-simple' requests (e.g. JSON with custom headers) to ask the server which methods and headers are allowed."
+  - q: What does a 304 Not Modified mean?
+    a: "The client's cached copy (identified by ETag or Last-Modified) is still valid; the server sends no body."
 ---
-<Draft />
 
-## What you'll learn
+These three topics cause the most "it works in Postman but not in the browser" moments. All three are just HTTP headers.
 
-- why browsers block cross-origin requests
-- cookie flags: HttpOnly, Secure, SameSite
-- Cache-Control and ETag
+<Analogy title="a building with a guest list, wristbands and a notice board">
+
+**CORS** is the guest list at the door: the browser lets a page from another site in only if your server's list says so. **Cookies** are wristbands the server puts on a visitor; `HttpOnly` means no one in the crowd can take it off. **Caching** is the notice board: if the menu hasn't changed, people read the board instead of asking the barista again.
+
+</Analogy>
+
+## CORS
+
+An **origin** is scheme + host + port: `https://beanthere.cafe` and `https://api.beanthere.cafe` are different origins.
+
+```js
+import cors from 'cors';
+
+app.use(cors({
+  origin: ['http://localhost:5173', 'https://beanthere.cafe'],
+  credentials: true,            // allow cookies
+}));
+```
+
+- `origin: '*'` is fine for truly public, read-only APIs — and can't be combined with credentials.
+- Don't reflect any origin blindly with credentials enabled.
+- CORS only restrains **browsers**. curl, servers and attackers' scripts ignore it — you still need authentication.
+
+## Cookies
+
+```js
+res.cookie('sid', sessionId, {
+  httpOnly: true,
+  secure: true,               // HTTPS only (localhost is treated as secure in modern browsers)
+  sameSite: 'lax',            // 'strict' | 'lax' | 'none'
+  maxAge: 7 * 24 * 60 * 60 * 1000,
+  path: '/',
+});
+res.clearCookie('sid');
+```
+
+Read them with `cookie-parser` (`req.cookies.sid`), or signed (`req.signedCookies`) with a secret.
+
+| SameSite | Sent on cross-site requests? |
+|---|---|
+| Strict | never |
+| Lax (default) | only top-level navigations (clicking a link) |
+| None | always — requires `Secure` |
+
+A frontend on a different site calling your API with cookies needs `SameSite=None; Secure`, `credentials: true` in CORS, and `fetch(url, { credentials: 'include' })`. Simpler: serve frontend and API from the same site (`app.cafe` + `api.cafe`).
+
+## HTTP caching
+
+```js
+app.get('/api/menu', async (req, res) => {
+  res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+  res.json(await menu.list());
+});
+
+app.get('/api/me', requireUser, (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  res.json(req.user);
+});
+```
+
+| Directive | Meaning |
+|---|---|
+| `public` | CDNs and browsers may cache |
+| `private` | only the user's browser may cache |
+| `max-age=60` | fresh for 60 s |
+| `no-cache` | may store, but must revalidate first |
+| `no-store` | never store |
+| `stale-while-revalidate=300` | serve stale while fetching a fresh copy |
+
+Express adds a weak **ETag** to `res.send`/`res.json` automatically; when the browser sends `If-None-Match` and nothing changed, it answers `304` with no body. Static files get `ETag` and `Last-Modified` too.
+
+<Warning>A wrong `public` cache on a personalised endpoint can show one user's data to another via a CDN. Default to `private, no-store` for anything behind login.</Warning>

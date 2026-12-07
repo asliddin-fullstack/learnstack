@@ -1,17 +1,104 @@
 ---
-title: Route handlers & Router
-summary: Several callbacks with next()
-stub: true
-minutes: 6
-xp: 20
+title: "Route handlers & Router"
+summary: "A route can run several handlers in a row, each calling next() to pass control on — that's how checks like 'must be logged in' are reused. express.Router groups related routes into their own module with its own middleware, so a growing API stays organised."
+minutes: 14
+xp: 50
+takeaways:
+  - "app.get(path, check, handler): each function gets (req, res, next); call next() to continue, or send a response to stop. next(err) jumps to the error handler."
+  - "app.route('/drinks').get(list).post(create) chains methods on one path."
+  - "const router = express.Router(); define routes on it; mount with app.use('/drinks', router). Split by resource: routes/drinks.js, routes/orders.js."
+quiz:
+  - q: A middleware neither calls next() nor sends a response. What happens?
+    options: ["Express continues anyway", "The request hangs until the client times out", "Express sends 404", "The server crashes"]
+    answer: 1
+  - q: With app.use('/api/drinks', router) and router.get('/:id', …), which URL reaches the handler?
+    options: ["/:id", "/api/drinks/42", "/drinks/42", "/api/42"]
+    answer: 1
+  - q: What does next(err) do?
+    options: ["Retries the handler", "Skips remaining normal handlers and goes to the error-handling middleware", "Logs the error only", "Ends the request with 200"]
+    answer: 1
 cards:
-  - q: What does next() do?
-    a: Passes control to the next handler or middleware.
+  - q: What is express.Router()?
+    a: "A mini-app with its own routes and middleware that you mount on a path with app.use()."
+  - q: Why put validation in a separate handler?
+    a: "So it can be reused across routes and the main handler only runs with valid input."
 ---
-<Draft />
 
-## What you'll learn
+As an API grows, `app.js` turns into a 600-line file. Handler chains and routers keep it readable.
 
-- Several callbacks with next()
-- app.route()
-- express.Router for modules
+<Analogy title="an airport">
+
+Before the gate you pass several checks in a row: ticket, passport, security. Each officer either waves you on (`next()`) or stops you there (a response). Routers are the terminals: domestic and international flights each have their own checks and gates, but share one airport.
+
+</Analogy>
+
+## Several handlers per route
+
+```js
+function requireApiKey(req, res, next) {
+  if (req.get('x-api-key') !== process.env.ADMIN_KEY) {
+    return res.status(401).json({ error: 'Missing or wrong API key' });
+  }
+  next();
+}
+
+function validateDrink(req, res, next) {
+  const { name, price } = req.body ?? {};
+  if (!name || typeof price !== 'number' || price <= 0) {
+    return res.status(400).json({ error: 'name and a positive price are required' });
+  }
+  next();
+}
+
+app.post('/drinks', requireApiKey, validateDrink, createDrink);
+```
+
+## app.route
+
+```js
+app.route('/drinks/:id')
+  .get(getDrink)
+  .patch(requireApiKey, updateDrink)
+  .delete(requireApiKey, deleteDrink);
+```
+
+## Routers as modules
+
+```js
+// src/routes/drinks.js
+import { Router } from 'express';
+import * as drinks from '../services/drinks.js';
+
+export const drinksRouter = Router();
+
+drinksRouter.get('/', async (req, res) => res.json(await drinks.list()));
+drinksRouter.get('/:id', async (req, res) => {
+  const drink = await drinks.get(req.params.id);
+  if (!drink) return res.status(404).json({ error: 'Not found' });
+  res.json(drink);
+});
+drinksRouter.post('/', requireApiKey, validateDrink, async (req, res) => {
+  res.status(201).json(await drinks.create(req.body));
+});
+```
+
+```js
+// src/app.js
+app.use('/api/drinks', drinksRouter);
+app.use('/api/orders', ordersRouter);
+```
+
+## A common structure
+
+```
+src/
+├─ app.js            # express(), global middleware, mount routers, error handler
+├─ server.js         # listen()
+├─ routes/           # HTTP layer: params, status codes
+├─ services/         # business logic, no req/res
+└─ db/               # database access
+```
+
+Keep `req`/`res` in routes; keep services plain functions you can test without HTTP.
+
+<Note>`router.param('id', fn)` runs `fn` whenever a route on that router has `:id` — handy to load a record once and put it on `req`.</Note>

@@ -1,20 +1,97 @@
 ---
 title: "Request & response"
-summary: "req.body (needs express.json()), req.query, req.params, req.ip, req.path"
-stub: true
-minutes: 12
-xp: 20
+summary: "Everything your handler needs is on req: params, query, body, headers, cookies, ip. Everything it can do is on res: set the status, send JSON or text, set headers and cookies, redirect, stream a download. Validate every input with a schema before using it."
+minutes: 16
+xp: 50
+takeaways:
+  - "req.params (path), req.query (query string), req.body (needs express.json()), req.get('header'), req.ip, req.path, req.originalUrl. All are user input — validate them."
+  - "res.status(code).json(data), res.send(text), res.set(header, value), res.cookie / clearCookie, res.redirect(url), res.download(file), res.sendStatus(204). Send exactly one response per request."
+  - "Validate with a schema (zod): safeParse the body and query, return 400 with the issues on failure, and use the parsed, typed result."
+quiz:
+  - q: req.body is undefined in a POST handler. Most likely cause?
+    options: ["The client sent too much data", "express.json() isn't registered (or the client didn't send content-type: application/json)", "POST has no body", "The route is wrong"]
+    answer: 1
+  - q: What happens if a handler calls res.json() twice?
+    options: ["Both are sent", "An error: headers already sent — only one response per request", "The second replaces the first", "Nothing"]
+    answer: 1
+  - q: Why validate req.body with a schema?
+    options: ["It's faster", "The client controls it: types, missing fields and extra fields must be checked before use", "Express requires it", "To compress it"]
+    answer: 1
 cards:
-  - q: "Why is req.body undefined?"
-    a: "The express.json() middleware is missing."
-  - q: "How do you send a 404 as JSON?"
-    a: "res.status(404).json({error:'Not found'})"
+  - q: res.send vs res.json?
+    a: "res.json always serialises to JSON with the JSON content-type; res.send picks the type from the value (string → HTML/text, object → JSON, Buffer → binary)."
+  - q: What is res.locals for?
+    a: "Data for the current request only, shared between middleware and handlers (e.g. the logged-in user)."
 ---
-<Draft />
 
-## What you'll learn
+Express hides the raw streams, but the request and response objects are still the heart of every handler.
 
-- req.body (needs express.json()), req.query, req.params, req.ip, req.path
-- multer for uploads
-- res.status, json, send, cookie, clearCookie, download, redirect, locals
-- --
+<Analogy title="an order slip and a tray">
+
+`req` is the order slip: table number (params), notes in the margin (query), the order itself (body), and who's asking (headers, cookies, ip). `res` is the tray you send back: you choose what goes on it, label it (status, headers), and you send exactly one tray per slip.
+
+</Analogy>
+
+## Reading the request
+
+```js
+// POST /api/shops/tashkent-1/orders?notify=true
+app.post('/api/shops/:shopId/orders', (req, res) => {
+  req.params.shopId;            // 'tashkent-1'
+  req.query.notify;             // 'true' (string!)
+  req.body;                     // { items: [...] } — needs express.json()
+  req.get('authorization');     // header value
+  req.ip;                       // client IP (set 'trust proxy' behind a proxy)
+  req.path;                     // '/api/shops/tashkent-1/orders'
+  req.originalUrl;              // includes the query string
+  req.cookies?.sid;             // with cookie-parser
+});
+```
+
+## Validating with zod
+
+```js
+import { z } from 'zod';
+
+const OrderSchema = z.object({
+  items: z.array(z.object({
+    drinkId: z.string().min(1),
+    qty: z.number().int().min(1).max(20),
+  })).min(1),
+  note: z.string().max(200).optional(),
+});
+
+app.post('/api/orders', async (req, res) => {
+  const parsed = OrderSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid order', issues: parsed.error.issues });
+  }
+  const order = await orders.create(parsed.data);     // typed, trimmed of unknown keys
+  res.status(201).location(`/api/orders/${order.id}`).json(order);
+});
+```
+
+A small reusable middleware: `validate(schema)` that parses `req.body` and puts the result on `res.locals.body`.
+
+## Sending the response
+
+```js
+res.status(201).json(order);              // JSON
+res.send('<h1>Hi</h1>');                  // HTML/text
+res.sendStatus(204);                      // status with no body
+res.set('Cache-Control', 'no-store');     // header
+res.cookie('sid', id, { httpOnly: true, secure: true, sameSite: 'lax' });
+res.clearCookie('sid');
+res.redirect(303, '/orders/42');          // after a form POST
+res.download('reports/may.csv');          // file as attachment
+res.sendFile(path.resolve('public/index.html'));
+res.locals.user = user;                   // pass data to later middleware
+```
+
+Only one response per request — after `res.json()`, `return` so no code tries to send another.
+
+## Uploads
+
+`multipart/form-data` (file uploads) isn't parsed by `express.json()`. Use **multer** — covered with storage and limits in the *File uploads & email* lesson.
+
+<Warning>Never pass `req.body` straight into a database update (`db.user.update({ data: req.body })`). A client can add `"role": "admin"`. Parse with a schema and pick the fields you allow.</Warning>

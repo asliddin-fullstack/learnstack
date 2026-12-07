@@ -1,15 +1,150 @@
 ---
 title: Build a simple API
-summary: CRUD endpoints for a todo resource
-stub: true
-minutes: 6
-xp: 20
+summary: "Put the course together: a todo API with Express — a router, zod validation, CRUD with correct status codes, pagination and filtering, consistent errors, and tests with Supertest. Storage is in memory now; the SQL course swaps it for a database."
+minutes: 40
+xp: 100
+takeaways:
+  - "Layers: routes (HTTP) → service (logic) → store (data). Swapping the in-memory store for Postgres later shouldn't touch the routes."
+  - "Correct statuses: 201 + Location on create, 204 on delete, 404 for missing ids, 400/422 for invalid input."
+  - "Supertest calls the app in-process: await request(app).post('/api/todos').send({...}).expect(201)."
+quiz:
+  - q: Which response fits PATCH /api/todos/abc for a todo that doesn't exist?
+    options: ["200 with null", "404 with an error message", "201", "500"]
+    answer: 1
+  - q: Why does the service layer not use req or res?
+    options: ["Express forbids it", "So business logic can be reused and tested without HTTP", "It's faster", "For security"]
+    answer: 1
+  - q: How should GET /api/todos return 10,000 todos?
+    options: ["All at once", "Paginated, e.g. ?limit=20&cursor=… with a next cursor in the response", "As a CSV only", "It shouldn't"]
+    answer: 1
 cards:
-  - q: Which methods update a resource?
-    a: PUT (replace) or PATCH (partial).
+  - q: What does Supertest do?
+    a: "Sends HTTP requests to an Express app in memory (no real port) and lets you assert status, headers and body."
 ---
-<Draft />
 
-## What you'll learn
+Your first real Express API. Keep it small, but build it the way production code is built.
 
-- CRUD endpoints for a todo resource
+<Analogy title="a café's first week">
+
+You don't open with a 40-item menu. You open with coffee, tea and cake — but with a clean kitchen, a till that works and a process for complaints. A tiny API with good structure grows; a big messy one collapses.
+
+</Analogy>
+
+## The brief
+
+| Method & path | Result |
+|---|---|
+| `GET /api/todos?done=true&limit=20&cursor=…` | `200 { items, nextCursor }` |
+| `GET /api/todos/:id` | `200` or `404` |
+| `POST /api/todos` | `201` + `Location`; `400` invalid |
+| `PATCH /api/todos/:id` | `200`; `400`; `404` |
+| `DELETE /api/todos/:id` | `204`; `404` |
+
+Todo: `{ id, title (1–120 chars), done (boolean), createdAt }`.
+
+## Structure
+
+```
+src/
+├─ app.js
+├─ server.js
+├─ routes/todos.js
+├─ services/todos.js
+├─ store/memory.js
+└─ middleware/{validate.js, errors.js}
+test/todos.test.js
+```
+
+## The service
+
+```js
+// src/services/todos.js
+import { randomUUID } from 'node:crypto';
+import { HttpError } from '../middleware/errors.js';
+
+export function createTodoService(store) {
+  return {
+    list: ({ done, limit, cursor }) => store.list({ done, limit, cursor }),
+    async get(id) {
+      const todo = await store.get(id);
+      if (!todo) throw new HttpError(404, 'Todo not found');
+      return todo;
+    },
+    create: ({ title }) => store.insert({ id: randomUUID(), title, done: false, createdAt: new Date().toISOString() }),
+    async update(id, patch) {
+      const todo = await store.get(id);
+      if (!todo) throw new HttpError(404, 'Todo not found');
+      return store.update(id, patch);
+    },
+    async remove(id) {
+      if (!(await store.remove(id))) throw new HttpError(404, 'Todo not found');
+    },
+  };
+}
+```
+
+## The routes
+
+```js
+// src/routes/todos.js
+import { Router } from 'express';
+import { z } from 'zod';
+import { validate } from '../middleware/validate.js';
+
+const Create = z.object({ title: z.string().trim().min(1).max(120) });
+const Patch = z.object({ title: z.string().trim().min(1).max(120), done: z.boolean() }).partial();
+const ListQuery = z.object({
+  done: z.enum(['true', 'false']).transform((v) => v === 'true').optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  cursor: z.string().optional(),
+});
+
+export function todosRouter(service) {
+  const r = Router();
+  r.get('/', validate({ query: ListQuery }), async (req, res) => res.json(await service.list(res.locals.query)));
+  r.get('/:id', async (req, res) => res.json(await service.get(req.params.id)));
+  r.post('/', validate({ body: Create }), async (req, res) => {
+    const todo = await service.create(res.locals.body);
+    res.status(201).location(`/api/todos/${todo.id}`).json(todo);
+  });
+  r.patch('/:id', validate({ body: Patch }), async (req, res) => res.json(await service.update(req.params.id, res.locals.body)));
+  r.delete('/:id', async (req, res) => { await service.remove(req.params.id); res.sendStatus(204); });
+  return r;
+}
+```
+
+## Tests
+
+```js
+// test/todos.test.js — vitest + supertest
+import request from 'supertest';
+import { describe, it, expect } from 'vitest';
+import { createApp } from '../src/app.js';
+
+describe('todos API', () => {
+  const app = createApp();
+
+  it('creates and fetches a todo', async () => {
+    const created = await request(app).post('/api/todos').send({ title: 'Grind beans' }).expect(201);
+    expect(created.headers.location).toBe(`/api/todos/${created.body.id}`);
+    await request(app).get(created.headers.location).expect(200);
+  });
+
+  it('rejects an empty title', async () => {
+    const res = await request(app).post('/api/todos').send({ title: '  ' }).expect(400);
+    expect(res.body.error).toBeDefined();
+  });
+
+  it('returns 404 for unknown ids', () => request(app).delete('/api/todos/nope').expect(404));
+});
+```
+
+## Self-check
+
+- [ ] Every route returns the documented status codes; a test covers each.
+- [ ] Unknown fields in the body are ignored (zod strips them).
+- [ ] Errors always look like `{ "error": "…" }`; no stack traces leak.
+- [ ] `createApp(store)` lets tests inject a fresh store.
+- [ ] README with the route table and example `curl` commands.
+
+<Note>Keep this project — in the SQL course you'll replace `store/memory.js` with a Postgres store and the routes won't change.</Note>

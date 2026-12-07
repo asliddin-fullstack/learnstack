@@ -1,20 +1,104 @@
 ---
 title: "Redis & caching"
-summary: "Use Redis to cache slow reads, store sessions and rate-limit requests"
-stub: true
-minutes: 12
-xp: 20
+summary: "Redis is an in-memory data store that answers in under a millisecond. Backends use it to cache slow database reads, store sessions, count requests for rate limiting and coordinate jobs. The hard part of caching isn't storing data — it's knowing when to throw it away."
+minutes: 18
+xp: 50
+takeaways:
+  - "Redis keys hold strings, hashes, lists, sets and sorted sets, each with optional expiry (TTL). Commands are atomic: INCR, SET key value EX 60 NX."
+  - "Cache-aside: read the cache; on a miss, read the database, store the result with a TTL, return it. On writes, delete (invalidate) the affected keys."
+  - "Redis is also the standard home for sessions, rate-limit counters, locks and job queues — shared by every instance of your API."
+quiz:
+  - q: In the cache-aside pattern, what happens on a cache miss?
+    options: ["Return an error", "Read from the database, store the value in Redis with a TTL, return it", "Wait for the cache", "Restart Redis"]
+    answer: 1
+  - q: An admin changes a drink's price, but the menu still shows the old price for 10 minutes. What's missing?
+    options: ["A faster database", "Invalidating (deleting) the cached menu key when the drink is updated", "A bigger TTL", "More Redis memory"]
+    answer: 1
+  - q: Why store rate-limit counters in Redis rather than in a JavaScript object?
+    options: ["Objects are slow", "With several server instances, each would have its own counter; Redis shares one, atomically", "Redis is free", "JavaScript can't count"]
+    answer: 1
 cards:
-  - q: "Cache-aside in one line?"
-    a: "Read the cache; on a miss, read the database and write the result to the cache with a TTL."
-  - q: "Hardest part of caching?"
-    a: "Invalidation — making sure stale data is removed when the source changes."
+  - q: What is a TTL?
+    a: "Time to live: how long a key exists before Redis deletes it automatically (EX seconds / PX milliseconds)."
+  - q: What is a cache stampede?
+    a: "Many requests miss the cache at once (e.g. a popular key expires) and all hit the database together; prevent it with locks, staggered TTLs or stale-while-revalidate."
 ---
-<Draft />
 
-## What you'll learn
+"Make it faster" usually means "don't do the slow thing twice". Redis is where you remember the result.
 
-- Redis data types: strings, hashes, sets, sorted sets
-- cache-aside pattern and TTLs
-- invalidating the cache when data changes
-- sessions and rate limiting with Redis
+<Analogy title="the barista's notepad">
+
+Every customer asks "what's today's cake?". The barista could walk to the kitchen each time (the database), or write the answer on a notepad (the cache) and check it first. The notepad is fast — but if the kitchen swaps the cake and nobody updates the notepad, customers get the wrong answer. Hence: write things down with a "valid until" time (TTL), and cross them out when they change (invalidation).
+
+</Analogy>
+
+## Running Redis
+
+```bash
+docker run -d --name redis -p 6379:6379 redis:7
+```
+
+Hosted options: Upstash, Redis Cloud, Render Key Value. Connect with `REDIS_URL`.
+
+```js
+import { createClient } from 'redis';
+export const redis = createClient({ url: process.env.REDIS_URL });
+await redis.connect();
+```
+
+## Data types in one minute
+
+```js
+await redis.set('menu:today', JSON.stringify(menu), { EX: 300 });  // string with 5-min TTL
+await redis.get('menu:today');
+await redis.incr('visits:2026-12-07');                             // atomic counter
+await redis.hSet('order:42', { status: 'brewing', table: '7' });   // hash = small object
+await redis.sAdd('order:42:tags', ['takeaway', 'oat-milk']);       // set = unique values
+await redis.zIncrBy('popular:drinks', 1, 'latte');                 // sorted set = leaderboard
+await redis.zRangeWithScores('popular:drinks', 0, 4, { REV: true });
+```
+
+Name keys with colons: `resource:id:field`.
+
+## Cache-aside
+
+```js
+async function cached(key, ttlSeconds, load) {
+  const hit = await redis.get(key);
+  if (hit) return JSON.parse(hit);
+  const value = await load();
+  await redis.set(key, JSON.stringify(value), { EX: ttlSeconds });
+  return value;
+}
+
+app.get('/api/menu', async (req, res) => {
+  res.json(await cached('menu:v1', 300, () => db.drink.findMany({ where: { active: true } })));
+});
+
+app.patch('/api/drinks/:id', requireAdmin, async (req, res) => {
+  const drink = await db.drink.update({ where: { id: req.params.id }, data: res.locals.body });
+  await redis.del('menu:v1');                    // invalidate
+  res.json(drink);
+});
+```
+
+- Pick TTLs by how stale the data may be: menu 5 min, exchange rates 1 min, user profile — maybe don't cache.
+- Invalidate on write; the TTL is the safety net if you forget a place.
+- Cache **computed** or **slow** things. Caching a 2 ms primary-key query adds complexity for nothing.
+
+## Sessions and rate limits
+
+```js
+// sliding-window-ish rate limit: 100 requests per minute per IP
+async function rateLimit(req, res, next) {
+  const key = `rl:${req.ip}:${Math.floor(Date.now() / 60_000)}`;
+  const count = await redis.incr(key);
+  if (count === 1) await redis.expire(key, 60);
+  if (count > 100) return res.status(429).set('Retry-After', '60').json({ error: 'Too many requests' });
+  next();
+}
+```
+
+In practice use `express-rate-limit` with `rate-limit-redis`, and `express-session` with `connect-redis` for sessions — both store their data in Redis so every server instance sees the same state.
+
+<Warning>Redis keeps data in memory and is often configured to evict keys when full. Treat it as a cache, not the only copy of important data — the source of truth stays in your database. Never expose Redis to the internet without a password and TLS.</Warning>

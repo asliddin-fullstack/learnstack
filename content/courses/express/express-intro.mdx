@@ -1,17 +1,94 @@
 ---
 title: Express intro
-summary: npm i express
-stub: true
-minutes: 6
-xp: 20
+summary: "Express is a small, popular framework on top of Node's http module. It gives you routing, middleware, JSON parsing and helpers like res.json — the same server you built by hand, in a fraction of the code."
+minutes: 12
+xp: 40
+takeaways:
+  - "npm install express, then const app = express(); app.get('/', (req, res) => res.json({ ok: true })); app.listen(3000)."
+  - "Express 5 (current) catches errors thrown in async handlers for you and uses stricter path syntax. Use node --watch for automatic reloads."
+  - "Keep the app and the listen() call in separate files: app.js exports the app (for tests), server.js starts it."
+quiz:
+  - q: What does Express add over node:http?
+    options: ["A faster JavaScript engine", "Routing, middleware, body parsing and response helpers", "A database", "A frontend framework"]
+    answer: 1
+  - q: Why export the app from app.js and call listen() in server.js?
+    options: ["Express requires it", "Tests can import the app without opening a real port", "It's faster", "To hide the code"]
+    answer: 1
+  - q: Which line sends JSON with the right content-type?
+    options: ["res.end(data)", "res.json(data)", "res.write(data)", "return data"]
+    answer: 1
 cards:
-  - q: What does nodemon do?
-    a: Restarts the server when files change.
+  - q: What is app in Express?
+    a: "The application object: you register routes and middleware on it, and app.listen() starts an http server with it."
+  - q: What did Express 5 change for async code?
+    a: "Rejected promises from async route handlers are passed to the error handler automatically — no try/catch wrapper needed just to forward errors."
 ---
-<Draft />
 
-## What you'll learn
+You built a server with `node:http` in the last course. Express keeps the same ideas — request, response, status codes — and removes the boilerplate.
 
-- npm i express
-- app.get, app.listen
-- nodemon for reloads
+<Analogy title="a café with a head waiter">
+
+With `node:http`, you answered every guest yourself and read every form by hand. Express is a head waiter: they read the order (parse the body), show guests to the right table (routing), and pass them through the same checks at the door (middleware). You still cook — but you don't run the door anymore.
+
+</Analogy>
+
+## Setup
+
+```bash
+mkdir cafe-api && cd cafe-api
+npm init -y && npm pkg set type=module
+npm install express
+```
+
+```js
+// src/app.js
+import express from 'express';
+
+export const app = express();
+app.use(express.json());            // parse JSON bodies
+
+app.get('/health', (req, res) => {
+  res.json({ ok: true });
+});
+```
+
+```js
+// src/server.js
+import { app } from './app.js';
+
+const port = Number(process.env.PORT ?? 3000);
+app.listen(port, () => console.log(`API on http://localhost:${port}`));
+```
+
+```json
+"scripts": {
+  "dev": "node --watch --env-file=.env src/server.js",
+  "start": "node src/server.js"
+}
+```
+
+## Compare with node:http
+
+| node:http | Express |
+|---|---|
+| `if (req.method === 'GET' && url.pathname === '/drinks')` | `app.get('/drinks', …)` |
+| parse `/drinks/:id` with a regex | `req.params.id` |
+| collect body chunks + `JSON.parse` | `express.json()` → `req.body` |
+| `res.writeHead(200, …); res.end(JSON.stringify(x))` | `res.json(x)` |
+
+## Async handlers in Express 5
+
+```js
+app.get('/drinks', async (req, res) => {
+  const drinks = await db.drink.findMany();   // if this throws, Express 5 sends it to the error handler
+  res.json(drinks);
+});
+```
+
+In Express 4 you needed `try/catch` + `next(err)` or a wrapper in every async route. Express 5 does it for you.
+
+## Alternatives
+
+**Fastify** (faster, schema-based), **Hono** (tiny, runs on edge runtimes) and **NestJS** (structured, built on Express or Fastify — a later course) solve the same problem. Express is the most common and the easiest to learn first.
+
+<Note>`express-generator` and old tutorials use `var`, callbacks and `body-parser`. In modern Express, `express.json()` and `express.urlencoded()` are built in.</Note>

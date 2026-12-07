@@ -1,17 +1,89 @@
 ---
 title: Routing
-summary: 'app.METHOD(path, handler)'
-stub: true
-minutes: 6
-xp: 20
+summary: "A route is a method, a path and a handler: app.get('/drinks/:id', handler). Route parameters capture parts of the URL into req.params, query strings land in req.query, and Express picks the first route that matches — so order matters."
+minutes: 12
+xp: 40
+takeaways:
+  - "app.get / post / put / patch / delete(path, handler). :name in a path becomes req.params.name; ?sort=price becomes req.query.sort (always strings)."
+  - "Express checks routes in the order you define them and runs the first match. Put specific paths (/drinks/popular) before parameter paths (/drinks/:id)."
+  - "Express 5 path syntax: optional parts with braces /drinks{/:id}, wildcards must be named /*splat. Validate params instead of relying on regex in the path."
+quiz:
+  - q: For the route /orders/:orderId/items/:itemId and the URL /orders/42/items/7, what is req.params?
+    options: ["{ orderId: 42, itemId: 7 }", "{ orderId: '42', itemId: '7' }", "['42', '7']", "undefined"]
+    answer: 1
+  - q: You define app.get('/drinks/:id') before app.get('/drinks/popular'). What happens on GET /drinks/popular?
+    options: ["The popular route runs", "The :id route runs with id = 'popular'", "Express throws", "Both run"]
+    answer: 1
+  - q: Where does ?page=2 end up?
+    options: ["req.params.page", "req.query.page (as the string '2')", "req.body.page", "req.page"]
+    answer: 1
 cards:
-  - q: How do you read 42 from /users/42?
-    a: req.params.id
+  - q: Which methods map to CRUD?
+    a: "Create → POST, Read → GET, Update → PUT (replace) or PATCH (partial), Delete → DELETE."
+  - q: Why convert query values?
+    a: "req.query values are strings (or arrays); turn them into numbers/booleans and validate them before use."
 ---
-<Draft />
 
-## What you'll learn
+Routing is the map of your API: which URL and method runs which code.
 
-- app.METHOD(path, handler)
-- route params /users/:id
-- path patterns
+<Analogy title="signs in a building">
+
+Each route is a sign: "Orders — 2nd floor, room :number". A visitor reads the signs from the top and walks to the first one that matches. Put the "Room 201 — Manager" sign *below* "Room :number" and the manager never gets visitors.
+
+</Analogy>
+
+## Methods and paths
+
+```js
+app.get('/drinks', listDrinks);
+app.post('/drinks', createDrink);
+app.get('/drinks/:id', getDrink);
+app.patch('/drinks/:id', updateDrink);
+app.delete('/drinks/:id', deleteDrink);
+```
+
+## Params and query
+
+```js
+// GET /shops/tashkent-1/drinks?max=4&sort=price
+app.get('/shops/:shopId/drinks', (req, res) => {
+  const { shopId } = req.params;                 // 'tashkent-1'
+  const max = Number(req.query.max ?? Infinity); // '4' → 4
+  const sort = req.query.sort === 'price' ? 'price' : 'name';
+  res.json({ shopId, max, sort });
+});
+```
+
+Everything from the URL is a **string** — convert and validate it (a later lesson uses zod for this).
+
+## Order matters
+
+```js
+app.get('/drinks/popular', listPopular);   // ✅ specific first
+app.get('/drinks/:id', getDrink);          // then the general one
+```
+
+## Express 5 path syntax
+
+```js
+app.get('/files/*filepath', (req, res) => res.json(req.params.filepath)); // named wildcard → array of segments
+app.get('/drinks{/:id}', handler);   // optional segment
+```
+
+Express 4's `/:id?` and bare `*` no longer work in Express 5 — you'll see them in old tutorials.
+
+## 404 for everything else
+
+Add it **after** all routes:
+
+```js
+app.use((req, res) => res.status(404).json({ error: `No route for ${req.method} ${req.path}` }));
+```
+
+## REST naming tips
+
+- Nouns, plural: `/drinks`, `/orders/:id/items`.
+- The method says the action — not `/getDrinks` or `/deleteDrink/:id`.
+- Version public APIs: `/api/v1/...`.
+
+<Note>`app.all('/admin/*splat', …)` matches every method — useful for a guard on a whole area, but prefer middleware on a router (next lesson).</Note>

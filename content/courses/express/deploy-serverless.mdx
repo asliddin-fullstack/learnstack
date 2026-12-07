@@ -1,16 +1,120 @@
 ---
-title: Deploy (serverless)
-summary: serverless-http + Netlify functions
-stub: true
-minutes: 6
-xp: 20
+title: "Deploy: servers & serverless"
+summary: "There are two common ways to run an Express API: as a long-running server (Render, Railway, Fly.io, a VPS) or as serverless functions (Vercel, Netlify, AWS Lambda) that start per request. Learn the trade-offs, deploy both ways, and prepare the app for production: env vars, health checks, logs and graceful shutdown."
+minutes: 18
+xp: 50
+takeaways:
+  - "Long-running server: simplest for Express, keeps connections (WebSockets, DB pools, workers), costs money while idle. Serverless: scales to zero and up automatically, but has cold starts, time limits and no in-memory state between requests."
+  - "To run Express serverless, export the app instead of calling listen(): Vercel accepts an exported app; elsewhere wrap it with serverless-http."
+  - "Production checklist: PORT and secrets from env, NODE_ENV=production, trust proxy, a /health endpoint, structured logs, graceful SIGTERM shutdown, and migrations run on deploy."
+quiz:
+  - q: Your app keeps a WebSocket chat and an in-memory cache. Which hosting fits better?
+    options: ["Serverless functions", "A long-running server (Render, Railway, Fly.io, VPS)", "A static host", "Either, no difference"]
+    answer: 1
+  - q: What's a cold start?
+    options: ["A server in a cold room", "The delay when a serverless platform has to start a new instance before handling the request", "A failed deploy", "Restarting the database"]
+    answer: 1
+  - q: Why should the app read PORT from the environment?
+    options: ["It's shorter", "The platform decides which port to route traffic to and passes it in PORT", "Ports change every second", "For security only"]
+    answer: 1
 cards:
-  - q: What does serverless-http do?
-    a: Wraps an Express app as a serverless function.
+  - q: What does a health check endpoint do?
+    a: "Returns 200 quickly when the app is ready (optionally checking the DB), so the platform knows when to route traffic and when to restart it."
+  - q: Why do serverless functions need connection pooling for databases?
+    a: "Each instance opens its own connections; many instances can exhaust the database's connection limit — use a pooler (PgBouncer, Supabase/Neon pooler) or an HTTP driver."
 ---
-<Draft />
 
-## What you'll learn
+"It works on my machine" is step one. This lesson gets your API onto the internet — and keeps it there.
 
-- serverless-http + Netlify functions
-- netlify.toml
+<Analogy title="a café vs a food truck fleet">
+
+A long-running server is a café: open all day, the coffee machine is always warm, regulars sit for hours (WebSockets), and you pay rent even when it's empty. Serverless is a fleet of food trucks that appear when customers do: no rent when it's quiet, a hundred trucks at a festival — but each new truck needs a minute to heat up (cold start), and nothing stays inside overnight.
+
+</Analogy>
+
+## Make the app production-ready
+
+```js
+// src/server.js
+import { app } from './app.js';
+
+const port = Number(process.env.PORT ?? 3000);
+const server = app.listen(port, () => console.log(`listening on ${port}`));
+
+function shutdown() {
+  console.log('shutting down');
+  server.close(async () => { await db.$disconnect?.(); process.exit(0); });
+  setTimeout(() => process.exit(1), 10_000).unref();   // force after 10 s
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+```
+
+```js
+// src/app.js
+app.set('trust proxy', 1);
+app.get('/health', (req, res) => res.json({ ok: true }));
+```
+
+- Config and secrets only from environment variables — validate them at startup (e.g. a zod schema for `process.env`).
+- Logs to stdout as JSON (pino) — the platform collects them.
+- Run database migrations as a deploy step (`prisma migrate deploy`), not on every request.
+
+## Option A — a long-running server (Render)
+
+1. Push to GitHub.
+2. New **Web Service** → pick the repo → Build `npm ci && npm run build`, Start `npm start`.
+3. Add env vars (`DATABASE_URL`, `REDIS_URL`, …) in the dashboard — never in the repo.
+4. Set the health check path to `/health`.
+5. Add a **Background Worker** with `node src/worker.js` for queues.
+
+Railway, Fly.io and a VPS with systemd + nginx (the CLI course) work the same way.
+
+## Option B — serverless (Vercel)
+
+```js
+// api/index.js
+import { app } from '../src/app.js';
+export default app;          // Vercel runs the Express app as a function
+```
+
+```json
+// vercel.json
+{ "rewrites": [{ "source": "/(.*)", "destination": "/api" }] }
+```
+
+On Netlify or AWS Lambda, wrap it:
+
+```js
+import serverless from 'serverless-http';
+import { app } from '../../src/app.js';
+export const handler = serverless(app);
+```
+
+```toml
+# netlify.toml
+[build]
+  functions = "netlify/functions"
+[[redirects]]
+  from = "/api/*"
+  to = "/.netlify/functions/api/:splat"
+  status = 200
+```
+
+## Serverless gotchas
+
+- **No `listen()`** in the function entry; no background work after the response.
+- **Time limits** (seconds to minutes) — long jobs go to a queue/worker elsewhere.
+- **No shared memory** — caches, sessions, rate limits go to Redis.
+- **Database connections** — use a pooled URL or an HTTP-based driver.
+- **WebSockets** — use a managed service (Ably, Pusher, Supabase Realtime) or a long-running server.
+
+## Which one?
+
+| Need | Choose |
+|---|---|
+| Simple JSON API, spiky traffic, already on Vercel | serverless |
+| WebSockets, workers, long requests, steady traffic | long-running server |
+| Full control, lowest cost at scale | VPS / containers (next track) |
+
+<Note>Whatever you choose, deploy from Git with checks: tests and lint in CI, preview deploys for pull requests, and one-click rollback to the previous version.</Note>

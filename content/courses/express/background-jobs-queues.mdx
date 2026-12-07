@@ -1,20 +1,114 @@
 ---
 title: "Background jobs & message queues"
-summary: "Move slow work out of the request: job queues with BullMQ, and when to reach for RabbitMQ or Kafka"
-stub: true
-minutes: 12
-xp: 20
+summary: "A request should answer in milliseconds. Sending email, resizing images, generating reports and calling slow APIs belong in background jobs: the API puts a job on a queue, a separate worker process does it, with retries. BullMQ (on Redis) covers most Node apps; RabbitMQ and Kafka appear in larger systems."
+minutes: 18
+xp: 50
+takeaways:
+  - "Pattern: the route validates, saves, enqueues a job and responds (often 202 Accepted). A worker process picks jobs up, does the slow work, and retries failures with backoff."
+  - "BullMQ: new Queue('emails').add(name, data, { attempts, backoff }); new Worker('emails', handler). Jobs must be idempotent — safe to run twice — because retries happen."
+  - "Repeating/scheduled jobs replace cron for app tasks. RabbitMQ routes messages to queues (task distribution); Kafka is a durable, replayable event log (streams between many services)."
+quiz:
+  - q: A sign-up request sends a welcome email directly and the email provider takes 8 seconds. What's the fix?
+    options: ["A faster laptop", "Enqueue a send-email job and respond immediately; a worker sends it", "Increase the request timeout", "Skip the email"]
+    answer: 1
+  - q: Why must jobs be idempotent?
+    options: ["For speed", "A job can run more than once (retry after a crash, timeout), and running it twice must not double-charge or double-send", "BullMQ requires short names", "To save memory"]
+    answer: 1
+  - q: When is Kafka a better fit than a simple job queue?
+    options: ["Sending one email", "Many services need to consume the same stream of events, replay history, and handle very high volume", "A to-do app", "Never"]
+    answer: 1
 cards:
-  - q: "What belongs in a background job?"
-    a: "Slow or unreliable work: emails, image processing, reports, calls to third-party APIs."
-  - q: "RabbitMQ vs Kafka?"
-    a: "RabbitMQ delivers messages to workers and removes them; Kafka keeps an ordered log many consumers can replay."
+  - q: What does 202 Accepted mean?
+    a: "The request was accepted for processing, but the work isn't finished yet (e.g. a report is being generated)."
+  - q: What is exponential backoff?
+    a: "Waiting longer between each retry (1 s, 2 s, 4 s, 8 s…) so a struggling service gets time to recover."
 ---
-<Draft />
 
-## What you'll learn
+Users wait for your response, not for your emails. Anything slow, unreliable or heavy should happen after the response — reliably.
 
-- why requests should stay fast
-- BullMQ queues, workers, retries and backoff
-- scheduled and repeating jobs
-- RabbitMQ vs Kafka: queues vs event logs
+<Analogy title="the order ticket rail">
+
+The cashier doesn't make the coffee. They take the order, pin a ticket on the rail (the queue) and serve the next customer. Baristas (workers) take tickets one by one. If the milk runs out, the ticket goes back on the rail to try again later (retry). More customers? Add baristas, not cashiers.
+
+</Analogy>
+
+## BullMQ basics
+
+```bash
+npm install bullmq ioredis
+```
+
+```js
+// src/queues.js
+import { Queue } from 'bullmq';
+export const connection = { url: process.env.REDIS_URL };
+export const emailQueue = new Queue('emails', { connection });
+```
+
+```js
+// in a route
+app.post('/api/signup', async (req, res) => {
+  const user = await users.create(res.locals.body);
+  await emailQueue.add('welcome', { userId: user.id }, {
+    attempts: 5,
+    backoff: { type: 'exponential', delay: 2000 },
+    jobId: `welcome:${user.id}`,          // dedupe: the same job won't be added twice
+    removeOnComplete: 1000,
+  });
+  res.status(201).json(user);
+});
+```
+
+```js
+// src/worker.js — a separate process: node src/worker.js
+import { Worker } from 'bullmq';
+import { connection } from './queues.js';
+
+const worker = new Worker('emails', async (job) => {
+  if (job.name === 'welcome') {
+    const user = await users.get(job.data.userId);   // load fresh data; pass ids, not whole objects
+    await sendWelcomeEmail(user);
+  }
+}, { connection, concurrency: 5 });
+
+worker.on('failed', (job, err) => console.error(`Job ${job?.id} failed:`, err.message));
+```
+
+Deploy the worker as its own service (Render "Background Worker", a second container) so it scales and restarts independently of the API.
+
+## Long tasks and progress
+
+```js
+app.post('/api/reports', async (req, res) => {
+  const job = await reportQueue.add('monthly', { month: req.body.month, userId: req.user.id });
+  res.status(202).json({ jobId: job.id, statusUrl: `/api/reports/${job.id}` });
+});
+// the worker calls job.updateProgress(40); the client polls statusUrl or gets a WebSocket update
+```
+
+## Scheduled and repeating jobs
+
+```js
+await reportQueue.upsertJobScheduler('nightly-cleanup', { pattern: '0 3 * * *' }, { name: 'cleanup' });
+```
+
+## Idempotency
+
+Retries **will** run a job twice sometimes. Make that harmless:
+
+- Use a natural key: "charge order 42" checks whether order 42 is already paid.
+- Store "processed" markers (`jobs_done` table, or a unique constraint).
+- Payment providers accept an **idempotency key** — pass the job id.
+
+## RabbitMQ and Kafka
+
+| | BullMQ | RabbitMQ | Kafka |
+|---|---|---|---|
+| Model | job queue on Redis | message broker with exchanges → queues | append-only, partitioned event log |
+| Message after consumption | removed | removed (acked) | kept; consumers track their offset |
+| Typical use | Node app background jobs | task distribution between services, any language | event streaming, analytics, many consumers, replay |
+| Operational weight | light | medium | heavy (managed services help) |
+
+Start with BullMQ. Reach for RabbitMQ when several services in different languages share work; for Kafka when events are the backbone of many systems.
+
+<Warning>Never enqueue a job inside a database transaction that might roll back, or before the data it needs is committed — the worker may run before the row exists. Commit first, then enqueue (or use the "outbox" pattern for guarantees).</Warning>

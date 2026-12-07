@@ -1,20 +1,98 @@
 ---
 title: "Middleware & static files"
-summary: "express.static('public')"
-stub: true
-minutes: 12
-xp: 20
+summary: "Middleware are functions that run on the way to your routes: parse bodies, log, add security headers, check auth, serve files. app.use registers them, the order you register them is the order they run, and a special four-argument middleware handles errors."
+minutes: 16
+xp: 50
+takeaways:
+  - "Middleware signature (req, res, next). app.use(fn) runs it for every request; app.use('/api', fn) only for that prefix. Order of app.use calls = order of execution."
+  - "Built-ins: express.json(), express.urlencoded(), express.static('public'). Popular: helmet (security headers), morgan or pino-http (logging), express-rate-limit."
+  - "The error handler has four arguments (err, req, res, next) and is registered last. It turns errors into a consistent JSON response and logs them."
+quiz:
+  - q: You register app.use(express.json()) after your routes. What happens?
+    options: ["Nothing changes", "req.body is undefined in those routes because parsing runs too late", "Express sorts it automatically", "JSON is parsed twice"]
+    answer: 1
+  - q: How does Express recognise error-handling middleware?
+    options: ["Its name starts with error", "It has four parameters (err, req, res, next)", "It's registered with app.error()", "It returns false"]
+    answer: 1
+  - q: What does express.static('public') do?
+    options: ["Compiles React", "Serves files from the public folder as-is (images, CSS, HTML)", "Caches the database", "Makes routes static"]
+    answer: 1
 cards:
-  - q: "How do you serve images and HTML?"
-    a: "app.use(express.static('public'))"
-  - q: "What is app.use for?"
-    a: "Mounting middleware or routers."
+  - q: What does helmet do?
+    a: "Sets security-related HTTP headers (Content-Security-Policy, X-Content-Type-Options, etc.) with sensible defaults."
+  - q: app.set vs app.use?
+    a: "app.set stores settings (e.g. app.set('trust proxy', 1)); app.use registers middleware."
 ---
-<Draft />
 
-## What you'll learn
+Most cross-cutting work — logging, parsing, security, auth — shouldn't be repeated in every route. Middleware does it once, in one place.
 
-- express.static('public')
-- app.all, app.param, app.set/enable, app.use
-- middleware: (req, res, next) and the order it runs in
-- error-handling middleware with 4 arguments
+<Analogy title="an assembly line">
+
+A request moves along a conveyor belt. Each station does one job — unpack the parcel (parse JSON), stamp it (log), check the label (auth) — and passes it on. The order of stations matters: you can't check what's inside before unpacking it. At the end of the line there's a quality desk for anything that broke on the way (the error handler).
+
+</Analogy>
+
+## Writing middleware
+
+```js
+function requestTimer(req, res, next) {
+  const start = performance.now();
+  res.on('finish', () => {
+    console.log(`${req.method} ${req.originalUrl} ${res.statusCode} ${Math.round(performance.now() - start)}ms`);
+  });
+  next();
+}
+```
+
+## A typical app.js, in order
+
+```js
+import express from 'express';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+
+export const app = express();
+
+app.set('trust proxy', 1);                       // behind Render/Vercel/nginx: real client IP
+app.use(helmet());                               // security headers
+app.use(requestTimer);                           // logging
+app.use(express.json({ limit: '100kb' }));       // JSON bodies
+app.use('/api', rateLimit({ windowMs: 60_000, limit: 100 }));
+app.use(express.static('public', { maxAge: '1d' }));  // /logo.png → public/logo.png
+
+app.use('/api/drinks', drinksRouter);            // routes
+
+app.use((req, res) => res.status(404).json({ error: 'Not found' }));   // 404
+app.use(errorHandler);                           // errors — always last
+```
+
+## The error handler
+
+```js
+export class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+export function errorHandler(err, req, res, next) {
+  const status = err.status ?? 500;
+  if (status >= 500) console.error(err);         // log real bugs with stack
+  res.status(status).json({
+    error: status >= 500 ? 'Something went wrong' : err.message,
+  });
+}
+
+// in a route
+throw new HttpError(404, 'Drink not found');     // Express 5 catches it, even in async handlers
+```
+
+Never send stack traces or database messages to clients.
+
+## Other app helpers
+
+- `app.use(path, fn)` — middleware for a prefix.
+- `app.all(path, fn)` — a route for every method.
+- `app.param('id', fn)` — run when a route has `:id`.
+- `app.set(name, value)` / `app.enable(name)` — settings such as `'trust proxy'`, `'json spaces'`.
+- `app.locals` / `res.locals` — values shared across the app / for one request (e.g. `res.locals.user`).
+
+<Warning>Middleware order is a classic source of bugs: auth registered after the router doesn't protect it; `express.json()` after routes leaves `req.body` empty; the error handler before routes never sees their errors.</Warning>

@@ -1,20 +1,110 @@
 ---
 title: "File uploads & email"
-summary: "Accept uploads safely, store them in object storage, and send transactional email"
-stub: true
-minutes: 12
-xp: 20
+summary: "Accept uploads safely with multer and strict limits, keep the files in S3-compatible object storage instead of the server's disk (or let the browser upload directly with presigned URLs), and send transactional email through a provider with templates and a queue."
+minutes: 18
+xp: 50
+takeaways:
+  - "multer parses multipart/form-data. Always set limits (fileSize, files) and check the real type from the file's bytes — never trust the file name or the browser's MIME type."
+  - "Don't store uploads on the app server's disk: it's lost on redeploy and doesn't scale. Put them in object storage (S3, R2, Supabase Storage) under a random key; for big files, hand the client a short-lived presigned URL."
+  - "Send email through a provider (Resend, Postmark, SES) with a verified domain (SPF, DKIM). Send from a background job, keep templates in code, and never put secrets or full personal data in emails."
+quiz:
+  - q: A user uploads evil.php renamed to cat.jpg. What protects you?
+    options: ["Checking the .jpg extension", "Checking the file's actual bytes (magic number), a size limit, storing under a random name outside the web root/in object storage", "Trusting req.file.mimetype", "Nothing is needed"]
+    answer: 1
+  - q: Why use presigned URLs for large uploads?
+    options: ["They're prettier", "The browser uploads straight to storage, so big files don't pass through and block your API server", "They make files public forever", "Email needs them"]
+    answer: 1
+  - q: Your password-reset emails land in spam. What's the first thing to check?
+    options: ["The font", "The sending domain is verified with SPF and DKIM records at your email provider", "The server's RAM", "The subject length only"]
+    answer: 1
 cards:
-  - q: "Why upload to S3 with presigned URLs?"
-    a: "The browser uploads directly to storage, so big files never pass through your server."
-  - q: "Transactional email examples?"
-    a: "Sign-up confirmation, password reset, receipts."
+  - q: What is a presigned URL?
+    a: "A time-limited URL, signed with your storage credentials, that lets someone upload or download one specific object without having the credentials."
+  - q: What is transactional email?
+    a: "Emails triggered by a user's action: sign-up confirmation, password reset, receipt — as opposed to marketing newsletters."
 ---
-<Draft />
 
-## What you'll learn
+Profile photos, receipts, CSV imports, "confirm your email" — almost every product needs files and email. Both are classic places for security holes.
 
-- multipart uploads with multer, size and type limits
-- storing files in S3-compatible storage, presigned URLs
-- sending email with a provider (Resend, SES), templates
-- never trust the file name or MIME type
+<Analogy title="a post office">
+
+Uploads are parcels arriving at the counter: you weigh them (size limit), x-ray them (check the bytes), and send them to the warehouse (object storage) with a tracking number — not under the clerk's desk (the server's disk). Email is outgoing post: it goes through a proper courier (provider) with a registered return address (SPF/DKIM), or it's thrown away as junk.
+
+</Analogy>
+
+## Uploads with multer
+
+```js
+import multer from 'multer';
+import { fileTypeFromBuffer } from 'file-type';
+
+const upload = multer({
+  storage: multer.memoryStorage(),               // keep in memory, we'll send it to S3
+  limits: { fileSize: 2 * 1024 * 1024, files: 1 }, // 2 MB, one file
+});
+
+const ALLOWED = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+app.post('/api/me/avatar', requireUser, upload.single('avatar'), async (req, res) => {
+  if (!req.file) throw new HttpError(400, 'No file');
+  const type = await fileTypeFromBuffer(req.file.buffer);   // real type from the bytes
+  if (!type || !ALLOWED.has(type.mime)) throw new HttpError(415, 'Only JPEG, PNG or WebP');
+
+  const key = `avatars/${req.user.id}/${crypto.randomUUID()}.${type.ext}`;
+  await storage.put(key, req.file.buffer, type.mime);
+  await users.update(req.user.id, { avatarKey: key });
+  res.status(201).json({ key });
+});
+```
+
+The browser sends it with `FormData`:
+
+```js
+const body = new FormData();
+body.append('avatar', fileInput.files[0]);
+await fetch('/api/me/avatar', { method: 'POST', body, credentials: 'include' });
+```
+
+Multer errors (too large) arrive in your error handler as `MulterError` — map `LIMIT_FILE_SIZE` to `413`.
+
+## Object storage
+
+```js
+import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+
+const s3 = new S3Client({ region: 'auto', endpoint: process.env.S3_ENDPOINT });   // works with R2, MinIO, etc.
+
+export const storage = {
+  put: (Key, Body, ContentType) =>
+    s3.send(new PutObjectCommand({ Bucket: process.env.S3_BUCKET, Key, Body, ContentType })),
+  downloadUrl: (Key) =>
+    getSignedUrl(s3, new GetObjectCommand({ Bucket: process.env.S3_BUCKET, Key }), { expiresIn: 300 }),
+};
+```
+
+For big files (videos, imports), skip your server entirely: the API returns a presigned **PUT** URL, the browser uploads directly to the bucket, then tells the API "done, key = …". Keep buckets private by default; serve files through signed URLs or a CDN.
+
+## Email
+
+```js
+import { Resend } from 'resend';
+const resend = new Resend(process.env.RESEND_API_KEY);
+
+export async function sendOrderReady({ to, name, orderId }) {
+  await resend.emails.send({
+    from: 'Bean There <orders@mail.beanthere.cafe>',
+    to,
+    subject: `Order #${orderId} is ready ☕`,
+    html: `<p>Hi ${escapeHtml(name)}, your order #${orderId} is ready for pickup.</p>`,
+    text: `Hi ${name}, your order #${orderId} is ready for pickup.`,
+  });
+}
+```
+
+- **Verify your domain** with SPF, DKIM (and ideally DMARC) DNS records, or mail goes to spam.
+- **Send from a background job** (next lessons) — a slow provider shouldn't slow the request, and failed sends can be retried.
+- **Templates** in code (React Email, MJML or plain functions), always with a plain-text version.
+- In development, use a sandbox (provider test mode, Mailpit) so you never email real people.
+
+<Warning>Escape user content in HTML emails, never email passwords or full card/ID numbers, and make reset links single-use and short-lived. Rate-limit "send me a code" endpoints so they can't be used to spam someone.</Warning>
