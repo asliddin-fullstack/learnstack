@@ -1,0 +1,161 @@
+---
+title: "Refresh-токены и сессии"
+summary: "JWT нельзя забрать назад до истечения срока. Стандартное решение: короткоживущий access-токен (минуты) плюс долгоживущий refresh-токен, который хранится, меняется при каждом использовании и может быть отозван. Или обойтись без JWT и использовать классические серверные сессии с express-session и общим хранилищем. Разберитесь в обоих вариантах и в том, как разлогинить пользователя везде."
+takeaways:
+  - "Access-токен: JWT, ~15 минут, проверяется без базы. Refresh-токен: случайная строка на дни или недели, хранится хешированной в базе, отправляется только на /auth/refresh и меняется на новую пару."
+  - "Меняйте refresh-токен при каждом использовании и помните старые. Если уже использованный токен появляется снова — его скопировали: отзовите всё семейство и потребуйте новый вход."
+  - "Серверные сессии (express-session + хранилище в Redis или Mongo) проще для одного веб-приложения: одна cookie, мгновенный выход, «выйти на всех устройствах» — удалить сессии."
+quiz:
+  - q: "Зачем делать access-токены короткоживущими?"
+    options: ["Они меньше", "Украденный access-токен полезен лишь несколько минут, а для его проверки не нужна база", "Браузеры их удаляют", "Этого требует JWT"]
+  - q: "Предъявлен refresh-токен, который уже обменивали. Какая реакция безопаснее всего?"
+    options: ["Принять его", "Считать это кражей: отозвать все токены этого семейства и заставить пользователя войти заново", "Проигнорировать запрос", "Продлить ему жизнь"]
+  - q: "Как сделать «выйти на всех устройствах» с серверными сессиями?"
+    options: ["Сменить JWT_SECRET", "Удалить из хранилища все записи сессий этого пользователя", "Очистить кеш браузера", "Это невозможно"]
+cards:
+  - q: "Зачем хранить refresh-токены хешированными?"
+    a: "Если база утечёт, атакующий получит хеши, которыми нельзя воспользоваться как токенами, — та же идея, что с паролями (здесь подойдёт быстрый SHA-256, потому что токены длинные и случайные)."
+  - q: "Какой path cookie подходит для refresh-токена?"
+    a: "path: '/auth/refresh' — тогда браузер отправляет его только на этот эндпоинт, а не с каждым запросом."
+---
+
+В прошлых уроках один JWT действовал три дня. Если он утечёт — он будет работать три дня, и «выход» его не остановит. Вот два взрослых варианта.
+
+<Analogy title="дневной пропуск и членская карта">
+
+Access-токен — бумажный пропуск на день: охранник только проверяет штамп, но действует он лишь до вечера. Refresh-токен — членская карта, учтённая в офисе: когда пропуск истёк, вы показываете карту на стойке и получаете новый — а стойка может аннулировать карту в любой момент. Серверная сессия обходится без пропусков: стойка проверяет карту при каждом входе.
+
+</Analogy>
+
+## Вариант A: access + refresh
+
+```
+POST /login           → Set-Cookie: access=JWT(15 min); Path=/
+                        Set-Cookie: refresh=random(30 days); Path=/auth/refresh
+GET  /api/orders      → access valid? ✓
+GET  /api/orders      → 401 (access expired)
+POST /auth/refresh    → new access + new refresh, old refresh marked used
+GET  /api/orders      → ✓
+```
+
+### Хранение refresh-токенов
+
+```js
+// models/RefreshToken.js
+const refreshSchema = new mongoose.Schema({
+  user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', index: true, required: true },
+  tokenHash: { type: String, unique: true, required: true },
+  family: { type: String, required: true, index: true },   // one family per login
+  usedAt: Date,
+  revokedAt: Date,
+  expiresAt: { type: Date, required: true },
+});
+refreshSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });   // TTL: Mongo cleans up
+export const RefreshToken = mongoose.model('RefreshToken', refreshSchema);
+```
+
+### Выдача пары
+
+```js
+import crypto from 'node:crypto';
+
+const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+
+async function issueTokens(res, userId, family = crypto.randomUUID()) {
+  const access = jwt.sign({ id: userId }, process.env.JWT_SECRET, { expiresIn: '15m' });
+  const refresh = crypto.randomBytes(48).toString('base64url');
+
+  await RefreshToken.create({
+    user: userId,
+    tokenHash: sha256(refresh),
+    family,
+    expiresAt: new Date(Date.now() + 30 * 24 * 3600 * 1000),
+  });
+
+  const base = { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' };
+  res.cookie('access', access, { ...base, maxAge: 15 * 60 * 1000 });
+  res.cookie('refresh', refresh, { ...base, path: '/auth/refresh', maxAge: 30 * 24 * 3600 * 1000 });
+}
+```
+
+### Обновление с ротацией и обнаружением повторного использования
+
+```js
+router.post('/auth/refresh', async (req, res) => {
+  const raw = req.cookies.refresh;
+  const stored = raw && (await RefreshToken.findOne({ tokenHash: sha256(raw) }));
+
+  if (!stored || stored.revokedAt || stored.expiresAt < new Date()) {
+    return res.status(401).json({ error: 'Please log in again' });
+  }
+
+  if (stored.usedAt) {
+    // the same token twice → it was copied; kill the whole login
+    await RefreshToken.updateMany({ family: stored.family }, { revokedAt: new Date() });
+    return res.status(401).json({ error: 'Please log in again' });
+  }
+
+  stored.usedAt = new Date();
+  await stored.save();
+  await issueTokens(res, stored.user, stored.family);
+  res.json({ ok: true });
+});
+```
+
+На клиенте небольшая обёртка повторяет запрос один раз после обновления:
+
+```js
+async function api(url, options = {}) {
+  let res = await fetch(url, { credentials: 'include', ...options });
+  if (res.status === 401 && (await fetch('/auth/refresh', { method: 'POST', credentials: 'include' })).ok) {
+    res = await fetch(url, { credentials: 'include', ...options });
+  }
+  return res;
+}
+```
+
+Выход отзывает семейство и очищает обе cookie; «выйти везде» отзывает все семейства этого пользователя.
+
+## Вариант B: серверные сессии
+
+```bash
+npm install express-session connect-mongo
+```
+
+```js
+import session from 'express-session';
+import MongoStore from 'connect-mongo';
+
+app.set('trust proxy', 1);                 // behind Render/Vercel proxies, for secure cookies
+app.use(session({
+  name: 'sid',
+  secret: process.env.SESSION_SECRET,
+  resave: false,
+  saveUninitialized: false,
+  store: MongoStore.create({ mongoUrl: process.env.MONGODB_URI, ttl: 14 * 24 * 3600 }),
+  cookie: { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', maxAge: 14 * 24 * 3600 * 1000 },
+}));
+
+// login
+req.session.regenerate((err) => {          // new id after login prevents session fixation
+  if (err) return next(err);
+  req.session.userId = user._id.toString();
+  res.json({ ok: true });
+});
+
+// requireAuth
+const requireAuth = (req, res, next) => (req.session.userId ? next() : res.status(401).end());
+
+// logout
+req.session.destroy(() => res.clearCookie('sid').redirect('/'));
+```
+
+С Redis вместо Mongo используйте `connect-redis` — быстрее для нагруженных приложений.
+
+## Что выбрать
+
+- **Одно веб-приложение, один сервер или общее хранилище** → сессии. Меньше кода, мгновенный отзыв.
+- **Мобильные приложения, несколько API, сторонние клиенты** → access + refresh-токены.
+- **Готовый провайдер аутентификации** (Supabase Auth, Clerk, Auth.js) → всё это сделано за вас; но понимать устройство всё равно нужно, чтобы правильно настроить.
+
+<Note>Что бы вы ни выбрали, после входа и после смены пароля создавайте новую сессию или выдавайте свежие токены, а при сбросе пароля аннулируйте всё.</Note>

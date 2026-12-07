@@ -1,0 +1,191 @@
+---
+title: "Регистрация и вход с JWT в cookie"
+summary: "Соберите ядро системы входа: приложение Express, подключённое к MongoDB Atlas через Mongoose, маршруты auth, привязанные к функциям контроллера, статический метод User.login, который находит пользователя и сверяет bcrypt-хеш, и подписанный JWT в httpOnly-cookie. Простые EJS-формы обращаются к API через fetch."
+takeaways:
+  - "Структура в духе MVC: routes/authRoutes.js связывает URL с controllers/authController.js; models/User.js держит правила данных; views/ — EJS-шаблоны."
+  - "jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: '3d' }) создаёт токен; res.cookie('jwt', token, { httpOnly: true, secure, sameSite: 'lax', maxAge }) сохраняет его в браузере."
+  - "User.login(email, password) — статический метод, который загружает пользователя с хешем и вызывает bcrypt.compare. При ошибке отвечайте «неверный email или пароль» — не раскрывайте, что именно не так."
+quiz:
+  - q: "Откуда должен браться JWT_SECRET?"
+    options: ["Зашит в authController.js", "Из переменной окружения с длинным случайным значением, своим для каждого окружения", "Из пароля пользователя", "Из заголовка JWT"]
+  - q: "Почему форма входа отправляет fetch без заголовка Authorization?"
+    options: ["fetch не умеет слать заголовки", "Сервер ставит httpOnly-cookie; браузер сохраняет её и сам отправляет с последующими запросами к тому же сайту", "Cookie быстрее", "Этого требует EJS"]
+  - q: "Вход не удался, потому что такого email нет. Что должен сказать ответ?"
+    options: ["«Пользователя с таким email нет»", "Общее «Неверный email или пароль», чтобы через форму нельзя было выяснить, у каких email есть аккаунты", "Ничего — вернуть 200", "Список существующих email"]
+cards:
+  - q: "Что такое статический метод в Mongoose?"
+    a: "Функция на самой модели (userSchema.statics.login = …), вызываемая как User.login(...), — удобна для логики поиска пользователей, а не работы с одним документом."
+  - q: "Чем управляют maxAge и expiresIn?"
+    a: "maxAge (мс) — сколько браузер хранит cookie; expiresIn — утверждение exp внутри JWT. Держите их согласованными."
+---
+
+Пора собрать. К концу урока вы сможете зарегистрироваться, войти и увидеть JWT-cookie в DevTools.
+
+<Analogy title="номерок в гардеробе">
+
+Регистрация — вы впервые сдаёте пальто, и гардеробщик записывает ваши данные в журнал. Вход — вы показываете лицо, гардеробщик сверяется с журналом и выдаёт номерок с печатью заведения (JWT). Номерок кладут в карман, до которого может дотянуться только заведение (httpOnly-cookie): вы его носите, но подделать или отдать карманнику не так просто.
+
+</Analogy>
+
+## Настройка проекта
+
+```bash
+mkdir cafe-auth && cd cafe-auth
+npm init -y
+npm install express mongoose bcrypt validator jsonwebtoken cookie-parser ejs dotenv
+```
+
+```bash
+# .env — never committed
+MONGODB_URI="mongodb+srv://cafe_app:<password>@cluster0.abcde.mongodb.net/cafe-auth"
+JWT_SECRET="paste the output of: node -e \"console.log(require('crypto').randomBytes(48).toString('hex'))\""
+```
+
+Создайте кластер Atlas, пользователя базы и сетевой доступ, как в курсе MongoDB.
+
+```
+cafe-auth/
+├─ app.js
+├─ models/User.js          ← from the previous lesson
+├─ routes/authRoutes.js
+├─ controllers/authController.js
+└─ views/ (home.ejs, signup.ejs, login.ejs, partials/header.ejs)
+```
+
+## Приложение
+
+```js
+// app.js
+import 'dotenv/config';
+import express from 'express';
+import mongoose from 'mongoose';
+import cookieParser from 'cookie-parser';
+import authRoutes from './routes/authRoutes.js';
+
+const app = express();
+app.set('view engine', 'ejs');
+app.use(express.static('public'));
+app.use(express.json());
+app.use(cookieParser());
+
+app.get('/', (req, res) => res.render('home'));
+app.use(authRoutes);
+
+await mongoose.connect(process.env.MONGODB_URI);
+app.listen(3000, () => console.log('http://localhost:3000'));
+```
+
+## Маршруты → контроллеры
+
+```js
+// routes/authRoutes.js
+import { Router } from 'express';
+import * as auth from '../controllers/authController.js';
+
+const router = Router();
+router.get('/signup', auth.signupPage);
+router.post('/signup', auth.signup);
+router.get('/login', auth.loginPage);
+router.post('/login', auth.login);
+export default router;
+```
+
+## Вход как статический метод
+
+```js
+// models/User.js (add before mongoose.model)
+userSchema.statics.login = async function (email, password) {
+  const user = await this.findOne({ email: String(email).toLowerCase() }).select('+password');
+  const ok = user && (await bcrypt.compare(String(password), user.password));
+  if (!ok) throw new Error('Incorrect email or password');
+  return user;
+};
+```
+
+`String(...)` не даёт прислать `{ "$ne": null }` вместо email (инъекция операторов из курса MongoDB).
+
+## Контроллер
+
+```js
+// controllers/authController.js
+import jwt from 'jsonwebtoken';
+import { User } from '../models/User.js';
+
+const MAX_AGE = 3 * 24 * 60 * 60;   // 3 days in seconds
+
+function createToken(id) {
+  return jwt.sign({ id }, process.env.JWT_SECRET, { expiresIn: MAX_AGE });
+}
+
+function sendToken(res, user, status) {
+  res.cookie('jwt', createToken(user._id.toString()), {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    maxAge: MAX_AGE * 1000,
+  });
+  res.status(status).json({ user: { id: user._id, email: user.email } });
+}
+
+export const signupPage = (req, res) => res.render('signup');
+export const loginPage = (req, res) => res.render('login');
+
+export async function signup(req, res) {
+  const { email, password } = req.body;
+  try {
+    const user = await User.create({ email, password });
+    sendToken(res, user, 201);
+  } catch (err) {
+    res.status(400).json({ error: err.message });   // improved in the next lesson
+  }
+}
+
+export async function login(req, res) {
+  const { email, password } = req.body;
+  try {
+    const user = await User.login(email, password);
+    sendToken(res, user, 200);
+  } catch {
+    res.status(401).json({ error: 'Incorrect email or password' });
+  }
+}
+```
+
+## Форма
+
+```html
+<!-- views/login.ejs -->
+<%- include('partials/header') %>
+<form id="login">
+  <h2>Log in</h2>
+  <label>Email <input name="email" type="email" required autocomplete="email" /></label>
+  <div class="error email"></div>
+  <label>Password <input name="password" type="password" required autocomplete="current-password" /></label>
+  <div class="error password"></div>
+  <button>Log in</button>
+</form>
+<script>
+  const form = document.querySelector('#login');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const res = await fetch('/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: form.email.value, password: form.password.value }),
+    });
+    const data = await res.json();
+    if (res.ok) location.assign('/');
+    else form.querySelector('.error.password').textContent = data.error;
+  });
+</script>
+```
+
+`signup.ejs` — такая же форма, отправляющая на `/signup`, с `autocomplete="new-password"`.
+
+## Проверьте
+
+1. Зарегистрируйтесь → DevTools → Application → Cookies: cookie `jwt` с отмеченным HttpOnly.
+2. В консоли `document.cookie` её не показывает — в этом и смысл.
+3. Вставьте токен на jwt.io: `id`, `iat`, `exp` читаются, но подпись сходится только с вашим секретом.
+
+<Warning>Используйте длинный случайный `JWT_SECRET`, свой для каждого окружения, и никогда не коммитьте его. Любой, у кого есть секрет, может создать действительный токен для любого пользователя — включая админов.</Warning>

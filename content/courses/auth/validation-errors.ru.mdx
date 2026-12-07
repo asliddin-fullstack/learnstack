@@ -1,0 +1,158 @@
+---
+title: "Валидация и вывод ошибок"
+summary: "Пользователи опечатываются в email, выбирают короткие пароли и регистрируются дважды. Дайте валидаторам схемы понятные сообщения, превращайте ошибки валидации Mongoose и ошибку дублирующегося ключа 11000 в простой объект { errors: { поле: сообщение } } функцией handleErrors и показывайте каждое сообщение под нужным полем формы."
+takeaways:
+  - "Правила схемы несут свои сообщения: required: [true, 'Please enter an email'], minlength: [8, 'Minimum password length is 8 characters']."
+  - "handleErrors(err) строит { email: '', password: '' }: копирует сообщения из err.errors для ValidationError и превращает код 11000 в «Этот email уже зарегистрирован»."
+  - "API отвечает 400 с { errors }, а форма заполняет каждый элемент .error. Проверяйте всегда на сервере; проверки браузера (required, type='email') — лишь удобство."
+quiz:
+  - q: "Регистрация с уже существующим email даёт какой код ошибки MongoDB?"
+    options: ["404", "11000", "500", "ValidationError"]
+  - q: "Зачем серверная валидация, если в форме уже есть required и type='email'?"
+    options: ["Браузеры игнорируют эти атрибуты", "Любой может отправить запрос напрямую через curl или DevTools, полностью минуя форму", "Так быстрее", "Это нужно EJS"]
+  - q: "Чем полезно возвращать ошибки по полям ({ email: '…', password: '…' })?"
+    options: ["Ответы меньше", "Фронтенд может показать каждое сообщение рядом с его полем", "Это скрывает ошибки", "Этого требует MongoDB"]
+cards:
+  - q: "Что лежит в err.errors у ValidationError Mongoose?"
+    a: "Объект с ключами-путями (email, password…), у каждого — properties.message, kind и отклонённое значение."
+  - q: "Какой статус для неверных данных регистрации?"
+    a: "400 Bad Request (или 422). Для дублирующегося email можно отдельно использовать 409."
+---
+
+Форма входа, которая всегда отвечает «Что-то пошло не так», отпугивает людей. Хорошие ошибки говорят, что именно исправить, — рядом с полем.
+
+<Analogy title="внимательный служащий">
+
+Плохой служащий возвращает анкету со штампом «ОТКАЗАНО» сверху. Хороший обводит дату рождения и пишет рядом «формат ДД.ММ.ГГГГ», а ещё указывает, что такой номер паспорта уже зарегистрирован. Правила те же — раздражения намного меньше.
+
+</Analogy>
+
+## Сообщения в схеме
+
+```js
+// models/User.js
+const userSchema = new mongoose.Schema({
+  email: {
+    type: String,
+    required: [true, 'Please enter an email'],
+    unique: true,                                  // index — message comes from handleErrors
+    lowercase: true,
+    trim: true,
+    validate: [validator.isEmail, 'Please enter a valid email'],
+  },
+  password: {
+    type: String,
+    required: [true, 'Please enter a password'],
+    minlength: [8, 'Minimum password length is 8 characters'],
+    select: false,
+  },
+});
+```
+
+## handleErrors
+
+```js
+// controllers/authController.js
+function handleErrors(err) {
+  const errors = { email: '', password: '' };
+
+  if (err.message === 'Incorrect email or password') {
+    errors.password = err.message;
+    return errors;
+  }
+
+  if (err.code === 11000) {
+    errors.email = 'That email is already registered';
+    return errors;
+  }
+
+  if (err.name === 'ValidationError') {
+    for (const { path, message } of Object.values(err.errors)) {
+      errors[path] = message;
+    }
+    return errors;
+  }
+
+  throw err;                    // unexpected → let the error middleware return 500
+}
+
+export async function signup(req, res, next) {
+  try {
+    const user = await User.create({ email: req.body.email, password: req.body.password });
+    sendToken(res, user, 201);
+  } catch (err) {
+    try {
+      res.status(400).json({ errors: handleErrors(err) });
+    } catch (unexpected) {
+      next(unexpected);
+    }
+  }
+}
+
+export async function login(req, res, next) {
+  try {
+    const user = await User.login(req.body.email, req.body.password);
+    sendToken(res, user, 200);
+  } catch (err) {
+    try {
+      res.status(401).json({ errors: handleErrors(err) });
+    } catch (unexpected) {
+      next(unexpected);
+    }
+  }
+}
+```
+
+Неизвестные ошибки (база недоступна, баг) пользователям не показывают — они идут в обработчик ошибок из курса Express и логируются.
+
+## Показываем их в форме
+
+```html
+<form id="signup" novalidate>
+  <label>Email <input name="email" type="email" required /></label>
+  <div class="error email" aria-live="polite"></div>
+  <label>Password <input name="password" type="password" minlength="8" required /></label>
+  <div class="error password" aria-live="polite"></div>
+  <button>Sign up</button>
+</form>
+<script>
+  const form = document.querySelector('#signup');
+  const show = (errors = {}) => {
+    for (const field of ['email', 'password']) {
+      form.querySelector(`.error.${field}`).textContent = errors[field] ?? '';
+      form[field].setAttribute('aria-invalid', errors[field] ? 'true' : 'false');
+    }
+  };
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    show();                                          // clear old messages
+    const res = await fetch('/signup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: form.email.value, password: form.password.value }),
+    });
+    const data = await res.json();
+    if (res.ok) return location.assign('/');
+    show(data.errors);
+  });
+</script>
+```
+
+`aria-live` заставляет скринридеры зачитывать новые сообщения; `aria-invalid` помечает поле.
+
+## Валидация на границе
+
+Можно проверять тело запроса ещё до Mongoose, как в курсе Express:
+
+```js
+import { z } from 'zod';
+export const credentials = z.object({
+  email: z.string().trim().toLowerCase().email('Please enter a valid email'),
+  password: z.string().min(8, 'Minimum password length is 8 characters').max(200),
+});
+```
+
+Так типы гарантированы (строки, а не объекты) до любого обращения к базе. Правила схемы тоже оставьте — они защищают данные, записываемые из скриптов и других маршрутов.
+
+<Note>Не переусердствуйте с собственными регулярками для email — `validator.isEmail` или `.email()` из zod знают настоящие правила. Единственная настоящая проверка — отправить письмо со ссылкой подтверждения.</Note>

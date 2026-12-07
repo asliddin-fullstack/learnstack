@@ -1,0 +1,117 @@
+---
+title: "Роли и права доступа"
+summary: "Аутентификация говорит, кто перед вами; авторизация решает, что ему можно. Добавьте поле role (user, barista, admin), проверяемое middleware requireRole, и проверки владения, чтобы пользователи могли менять только своё. Разберитесь, когда возвращать 403, а когда 404, и почему сервер никогда не должен доверять роли, присланной клиентом."
+takeaways:
+  - "Доступ на основе ролей (RBAC): храните role у пользователя (enum, по умолчанию 'user'), загружайте её из базы на каждом запросе и защищайте маршруты через requireRole('admin')."
+  - "Владение: фильтруйте по обоим id — Order.findOne({ _id: id, customer: req.userId }). Большинство реальных багов — пропущенная проверка владения, а не роли (IDOR)."
+  - "401 — не вошёл, 403 — вошёл, но нельзя. Возвращайте 404 вместо 403, когда даже сам факт существования объекта раскрывает лишнее."
+quiz:
+  - q: "Пользователь меняет в URL /orders/671a… на id чужого заказа и видит его. Чего не хватает?"
+    options: ["Хеширования паролей", "Проверки владения в запросе (это IDOR-уязвимость)", "HTTPS", "Refresh-токена"]
+  - q: "Откуда сервер должен брать роль пользователя?"
+    options: ["Из поля role в теле запроса", "Из базы (или из токена, подписанного сервером) — никогда из того, что клиент может изменить", "Из скрытого поля формы", "Из localStorage"]
+  - q: "Бариста, будучи в системе, открывает /admin/reports. Какой статус подходит?"
+    options: ["401", "403", "500", "200"]
+cards:
+  - q: "Что такое IDOR?"
+    a: "Insecure Direct Object Reference — доступ к чужим данным сменой id, потому что сервер проверил вход, но не владение."
+  - q: "RBAC или права?"
+    a: "RBAC выдаёт доступ по роли (админ может X). Более тонкие системы сопоставляют роли с правами ('orders:refund') и проверяют в коде права, так что роли можно менять без изменения кода."
+---
+
+Последняя деталь системы входа: решить, что каждому вошедшему разрешено трогать.
+
+<Analogy title="ключи в офисном здании">
+
+Каждый с бейджем проходит через главный вход (аутентифицирован). Бейдж уборщика открывает все этажи, но не сейф; бейдж руководителя — кабинеты своего отдела; серверную открывает только охрана (роли). А ваш бейдж открывает **ваш** шкафчик — не соседний, хотя модель шкафчика та же (владение).
+
+</Analogy>
+
+## Роль у пользователя
+
+```js
+// models/User.js
+role: { type: String, enum: ['user', 'barista', 'admin'], default: 'user' },
+```
+
+Регистрация никогда не принимает `role` из тела — схема zod разрешает только email и пароль, а новые пользователи получают значение по умолчанию. Повышайте людей из админки или скриптом.
+
+## requireRole
+
+```js
+// middleware/authMiddleware.js
+export function requireRole(...roles) {
+  return async (req, res, next) => {
+    const user = await User.findById(req.userId).select('role').lean();
+    if (!user) return res.status(401).json({ error: 'Not logged in' });
+    if (!roles.includes(user.role)) return res.status(403).json({ error: 'Not allowed' });
+    req.userRole = user.role;
+    next();
+  };
+}
+```
+
+```js
+app.get('/admin/reports', requireAuth, requireRole('admin'), reportsPage);
+app.patch('/orders/:id/status', requireAuthApi, requireRole('barista', 'admin'), updateStatus);
+```
+
+Чтение роли из базы означает, что понижение вступает в силу со следующего запроса. Если положить роль в JWT, чтобы сэкономить запрос, она действует до истечения токена — ещё одна причина делать access-токены короткими.
+
+## Проверки владения
+
+```js
+// ❌ checks login, not ownership
+const order = await Order.findById(req.params.id);
+
+// ✅ the owner is part of the query
+const order = await Order.findOne({ _id: req.params.id, customer: req.userId });
+if (!order) return res.status(404).json({ error: 'Order not found' });
+```
+
+Совмещайте оба подхода, когда персонал видит больше:
+
+```js
+function orderScope(req) {
+  return ['barista', 'admin'].includes(req.userRole) ? {} : { customer: req.userId };
+}
+const orders = await Order.find({ ...orderScope(req), status: { $ne: 'done' } });
+```
+
+Держите область видимости в одной функции, чтобы все маршруты использовали одно правило.
+
+## 401, 403 или 404?
+
+| Ситуация | Статус |
+|---|---|
+| Нет токена, токен просрочен | 401 Unauthorized |
+| Вошёл, но роль не подходит для админ-страницы | 403 Forbidden |
+| Вошёл и запрашивает чужой заказ | 404 Not Found (не раскрываем, что он существует) |
+| Вошёл и правит свой заказ после выполнения | 409 Conflict или 403 с понятным сообщением |
+
+## Прячьте недоступное — но всё равно проверяйте
+
+```html
+<% if (user && user.role === 'admin') { %>
+  <a href="/admin/reports">Reports</a>
+<% } %>
+```
+
+Скрытая ссылка — только ради чистого интерфейса. Любой может набрать URL или вызвать API через curl, поэтому настоящий замок — серверный `requireRole`.
+
+## Когда ролей уже мало
+
+Когда «админ» начинает означать десять разных вещей, переходите на права:
+
+```js
+const permissions = {
+  user: ['orders:create', 'orders:read:own'],
+  barista: ['orders:read:any', 'orders:update:status'],
+  admin: ['orders:read:any', 'orders:update:status', 'orders:refund', 'users:manage'],
+};
+const can = (role, permission) => permissions[role]?.includes(permission) ?? false;
+```
+
+В Postgres с Supabase та же идея переезжает в базу в виде политик Row Level Security — вы увидите это в курсе Supabase.
+
+<Warning>Тестируйте авторизацию как атакующий: войдите обычным пользователем и попробуйте каждый админский URL, каждый чужой id и каждый вызов API с изменённым телом. Автотесты вида «пользователь B не может прочитать заказ пользователя A» ловят самую частую уязвимость веб-приложений.</Warning>

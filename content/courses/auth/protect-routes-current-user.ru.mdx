@@ -1,0 +1,142 @@
+---
+title: "Защищённые маршруты и текущий пользователь"
+summary: "Теперь используем cookie. Middleware requireAuth проверяет JWT и перенаправляет или возвращает 401, если его нет или он недействителен. Middleware checkUser загружает пользователя в res.locals, чтобы любой шаблон мог показать «Привет, Азиз» и ссылку выхода. Выход заменяет cookie на мгновенно истекающую."
+takeaways:
+  - "requireAuth: прочитать req.cookies.jwt, проверить через jwt.verify с секретом, записать req.userId и вызвать next(); при ошибке — редирект на /login (страницы) или 401 (API)."
+  - "checkUser выполняется на каждом запросе: если токен действителен, загружает пользователя (без пароля) в res.locals.user, иначе ставит null. Шаблоны используют <% if (user) { %>."
+  - "Выход — res.cookie('jwt', '', { maxAge: 1 }) или res.clearCookie('jwt') с теми же опциями, затем редирект на главную. Сам JWT остаётся действительным до истечения, поэтому срок держите разумным."
+quiz:
+  - q: "jwt.verify выбрасывает ошибку для просроченного токена. Что должен сделать requireAuth на маршруте страницы?"
+    options: ["Уронить сервер", "Перенаправить на /login", "Всё равно показать страницу", "Вернуть 200 без тела"]
+  - q: "Куда checkUser кладёт пользователя, чтобы EJS-шаблоны могли его прочитать?"
+    options: ["req.body.user", "res.locals.user", "process.env.USER", "В глобальную переменную"]
+  - q: "После выхода атакующий, заранее скопировавший старый JWT, может пользоваться им до истечения срока. Как закрыть эту дыру?"
+    options: ["Удалить пользователя", "Короткоживущие access-токены плюс отзываемый refresh-токен или серверная сессия (следующий урок)", "Использовать более длинный секрет", "Хранить JWT в localStorage"]
+cards:
+  - q: "Что такое res.locals?"
+    a: "Объект в пределах одного запроса; его свойства доступны шаблону, который рендерится для этого запроса."
+  - q: "401 или 403?"
+    a: "401: не вошёл (или токен недействителен). 403: вошёл, но это делать нельзя."
+---
+
+Вход бессмысленен, пока какие-то страницы не начнут отказывать тем, кто не вошёл.
+
+<Analogy title="вышибала и бейдж с именем">
+
+`requireAuth` — вышибала у VIP-двери: нет действующего браслета — нет входа, «пройдите на ресепшен». `checkUser` — хозяин в холле, который смотрит на ваш браслет и приветствует по имени, но в холл пускает всех.
+
+</Analogy>
+
+## requireAuth
+
+```js
+// middleware/authMiddleware.js
+import jwt from 'jsonwebtoken';
+import { User } from '../models/User.js';
+
+export function requireAuth(req, res, next) {
+  const token = req.cookies.jwt;
+  if (!token) return res.redirect('/login');
+
+  try {
+    const { id } = jwt.verify(token, process.env.JWT_SECRET);
+    req.userId = id;
+    next();
+  } catch {
+    res.redirect('/login');           // expired, tampered or signed with another secret
+  }
+}
+```
+
+Для JSON API используйте вариант, который отвечает, а не перенаправляет:
+
+```js
+export function requireAuthApi(req, res, next) {
+  try {
+    req.userId = jwt.verify(req.cookies.jwt ?? '', process.env.JWT_SECRET).id;
+    next();
+  } catch {
+    res.status(401).json({ error: 'Not logged in' });
+  }
+}
+```
+
+## checkUser
+
+```js
+export async function checkUser(req, res, next) {
+  res.locals.user = null;
+  const token = req.cookies.jwt;
+  if (token) {
+    try {
+      const { id } = jwt.verify(token, process.env.JWT_SECRET);
+      res.locals.user = await User.findById(id).lean();     // password has select: false
+    } catch {
+      // invalid token: treat as logged out
+    }
+  }
+  next();
+}
+```
+
+## Подключаем
+
+```js
+// app.js
+import { requireAuth, checkUser } from './middleware/authMiddleware.js';
+
+app.use(checkUser);                            // every page knows who's here
+app.get('/', (req, res) => res.render('home'));
+app.get('/orders', requireAuth, async (req, res) => {
+  const orders = await Order.find({ customer: req.userId }).sort({ createdAt: -1 }).lean();
+  res.render('orders', { orders });
+});
+app.use(authRoutes);
+```
+
+Обратите внимание: запрос использует `req.userId` из проверенного токена — никогда не id из URL или тела, — поэтому пользователи видят только свои заказы.
+
+## Шапка
+
+```html
+<!-- views/partials/header.ejs -->
+<nav>
+  <a href="/">Cafe</a>
+  <% if (user) { %>
+    <span>Hello, <%= user.name || user.email %></span>
+    <a href="/orders">My orders</a>
+    <a href="/logout">Log out</a>
+  <% } else { %>
+    <a href="/login">Log in</a>
+    <a href="/signup" class="btn">Sign up</a>
+  <% } %>
+</nav>
+```
+
+`<%= %>` экранирует HTML, так что имя вроде `<script>` покажется как текст, а не выполнится.
+
+## Выход
+
+```js
+// controllers/authController.js
+export function logout(req, res) {
+  res.cookie('jwt', '', { maxAge: 1, httpOnly: true, sameSite: 'lax' });
+  res.redirect('/');
+}
+// routes: router.get('/logout', auth.logout);
+```
+
+В продакшене лучше `POST /logout` из маленькой формы, чтобы сторонняя страница не могла разлогинить пользователей тегом картинки.
+
+## Возврат назад после входа
+
+```js
+if (!token) return res.redirect(`/login?next=${encodeURIComponent(req.originalUrl)}`);
+// after a successful login on the page:
+const next = new URLSearchParams(location.search).get('next');
+location.assign(next?.startsWith('/') && !next.startsWith('//') ? next : '/');
+```
+
+Принимайте только пути своего сайта, иначе `?next=https://evil.example` превращается в открытый редирект.
+
+<Warning>Никогда не доверяйте id пользователя, присланному клиентом (`req.body.userId`, скрытое поле, строка запроса), при решении, чьи данные показывать. Единственный надёжный id — тот, что внутри проверенного токена или сессии.</Warning>

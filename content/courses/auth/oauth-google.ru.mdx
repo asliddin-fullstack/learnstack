@@ -1,0 +1,134 @@
+---
+title: "Вход через Google (OAuth)"
+summary: "OAuth 2.0 позволяет пользователям подтвердить, кто они, аккаунтом, который у них уже есть, а OpenID Connect добавляет подписанный ID-токен с информацией о пользователе. Добавьте кнопку входа через Google, отправьте ID-токен на сервер, проверьте его через google-auth-library, затем найдите или создайте пользователя и привяжите аккаунт Google по стабильному id sub."
+takeaways:
+  - "OAuth 2.0 — делегированный доступ («позволь этому приложению сделать X за меня»); OpenID Connect поверх него возвращает ID-токен — JWT, подписанный Google, с sub, email, email_verified и name."
+  - "Всегда проверяйте ID-токен на сервере: подпись, аудиторию (ваш client ID), издателя и срок. OAuth2Client.verifyIdToken делает всё это. Никогда не доверяйте id пользователя, присланному из браузера."
+  - "Привязывайте аккаунты по sub от Google (стабильный), а не только по email. Объединяйте с существующим аккаунтом по email, только если email_verified равен true."
+quiz:
+  - q: "Что OpenID Connect добавляет поверх OAuth 2.0?"
+    options: ["Платежи", "ID-токен, который сообщает приложению, кто пользователь", "Быстрый вход", "Хеширование паролей"]
+  - q: "После закрытия окна Google браузер присылает { email: 'aziz@gmail.com' }. Должен ли сервер впустить этого пользователя?"
+    options: ["Да", "Нет — такой JSON может прислать кто угодно; проверьте подписанный ID-токен и берите email из него", "Только по выходным", "Только если email заканчивается на gmail.com"]
+  - q: "Какое поле хранить, чтобы узнавать тот же аккаунт Google в будущем?"
+    options: ["Имя пользователя", "sub — уникальный и стабильный id аккаунта Google", "URL аватарки", "Access-токен"]
+cards:
+  - q: "Что такое проверка аудитории (aud)?"
+    a: "Подтверждение, что ID-токен выпущен для client ID вашего приложения, — иначе токен от другого приложения можно было бы предъявить вашему."
+  - q: "Authorization code flow в одной строке?"
+    a: "Браузер перенаправляется к провайдеру, возвращается с коротким кодом, и ваш сервер меняет этот код (плюс свой секрет) на токены."
+---
+
+Многие предпочтут нажать «Продолжить с Google», чем придумывать ещё один пароль. Вам — меньше слабых паролей на хранении и подтверждённый email.
+
+<Analogy title="паспорт страны, которой вы доверяете">
+
+Вместо выдачи собственных удостоверений вы принимаете паспорта страны, которой доверяете. Паспорт (ID-токен) скреплён печатью, которую можно проверить (подпись Google), указывает, для какой границы выдан (аудитория — ваше приложение), и имеет срок действия. Вы не звоните в эту страну каждый раз — вы проверяете печать.
+
+</Analogy>
+
+## Термины
+
+| Термин | Значение |
+|---|---|
+| OAuth 2.0 | стандарт, позволяющий приложению действовать от имени пользователя («читать мой календарь») |
+| OpenID Connect (OIDC) | слой идентификации поверх OAuth: «кто этот пользователь?» |
+| Client ID | публичный id вашего приложения из Google Cloud Console |
+| Client secret | приватный ключ приложения — только на сервере (для code flow) |
+| ID-токен | JWT о пользователе, подписанный Google |
+| Access-токен | позволяет вызывать API Google от имени пользователя — для простого входа не нужен |
+| Scopes | что вы запрашиваете: `openid email profile` |
+
+## Настройка
+
+1. Google Cloud Console → **APIs & Services → Credentials → Create OAuth client ID** → Web application.
+2. Authorized JavaScript origins: `http://localhost:3000` и ваш продакшен-URL.
+3. Скопируйте client ID в `.env` как `GOOGLE_CLIENT_ID`.
+4. Заполните экран согласия OAuth (название приложения, email поддержки, логотип).
+
+## Кнопка (Google Identity Services)
+
+```html
+<script src="https://accounts.google.com/gsi/client" async></script>
+
+<div id="g_id_onload"
+     data-client_id="<%= googleClientId %>"
+     data-callback="onGoogleCredential"
+     data-auto_prompt="false"></div>
+<div class="g_id_signin" data-type="standard" data-text="continue_with"></div>
+
+<script>
+  async function onGoogleCredential({ credential }) {
+    const res = await fetch('/auth/google', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential }),        // the ID token
+    });
+    if (res.ok) location.assign('/');
+  }
+</script>
+```
+
+## Проверка на сервере
+
+```bash
+npm install google-auth-library
+```
+
+```js
+// controllers/googleController.js
+import { OAuth2Client } from 'google-auth-library';
+import { User } from '../models/User.js';
+
+const google = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+
+export async function googleLogin(req, res) {
+  let payload;
+  try {
+    const ticket = await google.verifyIdToken({
+      idToken: String(req.body.credential),
+      audience: process.env.GOOGLE_CLIENT_ID,     // must be issued for *this* app
+    });
+    payload = ticket.getPayload();               // signature, iss and exp checked
+  } catch {
+    return res.status(401).json({ error: 'Google sign-in failed' });
+  }
+
+  const { sub, email, email_verified, name, picture } = payload;
+
+  let user = await User.findOne({ googleId: sub });
+  if (!user && email_verified) {
+    user = await User.findOne({ email });          // existing password account → link it
+    if (user) {
+      user.googleId = sub;
+      await user.save();
+    }
+  }
+  if (!user) {
+    user = await User.create({ email, name, avatar: picture, googleId: sub });
+  }
+
+  sendToken(res, user, 200);                       // same cookie as password login
+}
+```
+
+## Изменения схемы
+
+```js
+googleId: { type: String, unique: true, sparse: true },   // sparse: many users have none
+password: {
+  type: String,
+  minlength: 8,
+  select: false,
+  required: function () { return !this.googleId; },       // Google-only users have no password
+},
+avatar: String,
+```
+
+`User.login` тоже должен отказывать аккаунтам без пароля, чтобы никто не вошёл в аккаунт «только Google» с пустым паролем.
+
+## Перенаправление (authorization code flow)
+
+Кнопка выше использует всплывающее окно и ID-токен — для входа этого достаточно. Если нужно ещё и вызывать API Google (Calendar, Drive) или использовать провайдера без такой кнопки (GitHub), применяйте **authorization code flow**: перенаправьте к провайдеру со значением `state`, получите `?code=…&state=…` на своём callback, проверьте, что `state` совпадает, и обменяйте код на сервере с помощью client secret. Библиотеки вроде Passport.js, Auth.js или Supabase Auth берут на себя эти перенаправления для десятков провайдеров.
+
+<Warning>Держите client secret только на сервере, проверяйте параметр `state` в callback против CSRF и никогда не принимайте email или id пользователя из браузера как доказательство входа через Google — считается только проверенный ID-токен.</Warning>
