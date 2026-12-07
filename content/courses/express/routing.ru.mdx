@@ -1,0 +1,84 @@
+---
+title: "Маршрутизация"
+summary: "Маршрут — это метод, путь и обработчик: app.get('/drinks/:id', handler). Параметры маршрута забирают части URL в req.params, строка запроса попадает в req.query, а Express выбирает первый подходящий маршрут — поэтому порядок важен."
+takeaways:
+  - "app.get / post / put / patch / delete(path, handler). :name в пути становится req.params.name; ?sort=price становится req.query.sort (всегда строки)."
+  - "Express проверяет маршруты в порядке объявления и выполняет первый подходящий. Конкретные пути (/drinks/popular) ставьте перед путями с параметрами (/drinks/:id)."
+  - "Синтаксис путей Express 5: необязательные части в фигурных скобках /drinks{/:id}, wildcard должен иметь имя /*splat. Валидируйте параметры, а не полагайтесь на regex в пути."
+quiz:
+  - q: "Для маршрута /orders/:orderId/items/:itemId и URL /orders/42/items/7 что лежит в req.params?"
+    options: ["{ orderId: 42, itemId: 7 }", "{ orderId: '42', itemId: '7' }", "['42', '7']", "undefined"]
+  - q: "Вы объявили app.get('/drinks/:id') раньше app.get('/drinks/popular'). Что будет на GET /drinks/popular?"
+    options: ["Сработает маршрут popular", "Сработает маршрут :id с id = 'popular'", "Express выбросит ошибку", "Сработают оба"]
+  - q: "Куда попадёт ?page=2?"
+    options: ["req.params.page", "req.query.page (как строка '2')", "req.body.page", "req.page"]
+cards:
+  - q: "Какие методы соответствуют CRUD?"
+    a: "Create → POST, Read → GET, Update → PUT (замена) или PATCH (частично), Delete → DELETE."
+  - q: "Зачем преобразовывать значения query?"
+    a: "Значения req.query — строки (или массивы); превратите их в числа/булевы и проверьте перед использованием."
+---
+
+Маршрутизация — карта вашего API: какой URL и метод запускает какой код.
+
+<Analogy title="указатели в здании">
+
+Каждый маршрут — указатель: «Заказы — 2 этаж, кабинет :номер». Посетитель читает указатели сверху вниз и идёт к первому подходящему. Повесьте «Кабинет 201 — Менеджер» *ниже* «Кабинет :номер» — и к менеджеру никто не дойдёт.
+
+</Analogy>
+
+## Методы и пути
+
+```js
+app.get('/drinks', listDrinks);
+app.post('/drinks', createDrink);
+app.get('/drinks/:id', getDrink);
+app.patch('/drinks/:id', updateDrink);
+app.delete('/drinks/:id', deleteDrink);
+```
+
+## Параметры и query
+
+```js
+// GET /shops/tashkent-1/drinks?max=4&sort=price
+app.get('/shops/:shopId/drinks', (req, res) => {
+  const { shopId } = req.params;                 // 'tashkent-1'
+  const max = Number(req.query.max ?? Infinity); // '4' → 4
+  const sort = req.query.sort === 'price' ? 'price' : 'name';
+  res.json({ shopId, max, sort });
+});
+```
+
+Всё из URL — **строки**: преобразуйте и проверяйте (в одном из следующих уроков для этого используется zod).
+
+## Порядок важен
+
+```js
+app.get('/drinks/popular', listPopular);   // ✅ specific first
+app.get('/drinks/:id', getDrink);          // then the general one
+```
+
+## Синтаксис путей Express 5
+
+```js
+app.get('/files/*filepath', (req, res) => res.json(req.params.filepath)); // named wildcard → array of segments
+app.get('/drinks{/:id}', handler);   // optional segment
+```
+
+`/:id?` и голый `*` из Express 4 в Express 5 больше не работают — вы встретите их в старых туториалах.
+
+## 404 для всего остального
+
+Добавьте **после** всех маршрутов:
+
+```js
+app.use((req, res) => res.status(404).json({ error: `No route for ${req.method} ${req.path}` }));
+```
+
+## Советы по именованию REST
+
+- Существительные во множественном числе: `/drinks`, `/orders/:id/items`.
+- Действие задаёт метод — не `/getDrinks` и не `/deleteDrink/:id`.
+- Версионируйте публичные API: `/api/v1/...`.
+
+<Note>`app.all('/admin/*splat', …)` совпадает с любым методом — удобно для проверки на целую область, но лучше middleware на роутере (следующий урок).</Note>

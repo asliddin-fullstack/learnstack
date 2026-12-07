@@ -1,0 +1,92 @@
+---
+title: "Запрос и ответ"
+summary: "Всё, что нужно обработчику, есть в req: params, query, body, заголовки, cookies, ip. Всё, что он может сделать, есть в res: выставить статус, отправить JSON или текст, задать заголовки и cookies, сделать редирект, отдать файл. Проверяйте каждый ввод схемой, прежде чем использовать."
+takeaways:
+  - "req.params (путь), req.query (строка запроса), req.body (нужен express.json()), req.get('header'), req.ip, req.path, req.originalUrl. Всё это пользовательский ввод — проверяйте."
+  - "res.status(code).json(data), res.send(text), res.set(header, value), res.cookie / clearCookie, res.redirect(url), res.download(file), res.sendStatus(204). Ровно один ответ на запрос."
+  - "Проверяйте схемой (zod): safeParse для body и query, при ошибке возвращайте 400 с описанием проблем, а дальше используйте разобранный типизированный результат."
+quiz:
+  - q: "В обработчике POST req.body равен undefined. Наиболее вероятная причина?"
+    options: ["Клиент прислал слишком много данных", "express.json() не подключён (или клиент не отправил content-type: application/json)", "У POST нет тела", "Неверный маршрут"]
+  - q: "Что будет, если обработчик дважды вызовет res.json()?"
+    options: ["Отправятся оба", "Ошибка: headers already sent — один ответ на запрос", "Второй заменит первый", "Ничего"]
+  - q: "Зачем проверять req.body схемой?"
+    options: ["Так быстрее", "Его контролирует клиент: типы, отсутствующие и лишние поля нужно проверить до использования", "Этого требует Express", "Чтобы сжать его"]
+cards:
+  - q: "res.send или res.json?"
+    a: "res.json всегда сериализует в JSON с JSON content-type; res.send определяет тип по значению (строка → HTML/текст, объект → JSON, Buffer → бинарные данные)."
+  - q: "Для чего res.locals?"
+    a: "Данные только текущего запроса, общие для middleware и обработчиков (например, вошедший пользователь)."
+---
+
+Express прячет сырые потоки, но объекты запроса и ответа по-прежнему сердце каждого обработчика.
+
+<Analogy title="бланк заказа и поднос">
+
+`req` — бланк заказа: номер столика (params), пометки на полях (query), сам заказ (body) и кто спрашивает (заголовки, cookies, ip). `res` — поднос, который вы отправляете обратно: вы решаете, что на нём, подписываете (статус, заголовки) и отправляете ровно один поднос на бланк.
+
+</Analogy>
+
+## Читаем запрос
+
+```js
+// POST /api/shops/tashkent-1/orders?notify=true
+app.post('/api/shops/:shopId/orders', (req, res) => {
+  req.params.shopId;            // 'tashkent-1'
+  req.query.notify;             // 'true' (string!)
+  req.body;                     // { items: [...] } — needs express.json()
+  req.get('authorization');     // header value
+  req.ip;                       // client IP (set 'trust proxy' behind a proxy)
+  req.path;                     // '/api/shops/tashkent-1/orders'
+  req.originalUrl;              // includes the query string
+  req.cookies?.sid;             // with cookie-parser
+});
+```
+
+## Валидация с zod
+
+```js
+import { z } from 'zod';
+
+const OrderSchema = z.object({
+  items: z.array(z.object({
+    drinkId: z.string().min(1),
+    qty: z.number().int().min(1).max(20),
+  })).min(1),
+  note: z.string().max(200).optional(),
+});
+
+app.post('/api/orders', async (req, res) => {
+  const parsed = OrderSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid order', issues: parsed.error.issues });
+  }
+  const order = await orders.create(parsed.data);     // typed, trimmed of unknown keys
+  res.status(201).location(`/api/orders/${order.id}`).json(order);
+});
+```
+
+Небольшой переиспользуемый middleware: `validate(schema)`, который разбирает `req.body` и кладёт результат в `res.locals.body`.
+
+## Отправляем ответ
+
+```js
+res.status(201).json(order);              // JSON
+res.send('<h1>Hi</h1>');                  // HTML/text
+res.sendStatus(204);                      // status with no body
+res.set('Cache-Control', 'no-store');     // header
+res.cookie('sid', id, { httpOnly: true, secure: true, sameSite: 'lax' });
+res.clearCookie('sid');
+res.redirect(303, '/orders/42');          // after a form POST
+res.download('reports/may.csv');          // file as attachment
+res.sendFile(path.resolve('public/index.html'));
+res.locals.user = user;                   // pass data to later middleware
+```
+
+Только один ответ на запрос — после `res.json()` делайте `return`, чтобы никакой код не попытался отправить второй.
+
+## Загрузка файлов
+
+`multipart/form-data` (загрузка файлов) не разбирается через `express.json()`. Используйте **multer** — подробно, с хранилищем и лимитами, в уроке *Загрузка файлов и email*.
+
+<Warning>Никогда не передавайте `req.body` прямо в обновление базы (`db.user.update({ data: req.body })`). Клиент может добавить `"role": "admin"`. Разбирайте схемой и выбирайте только разрешённые поля.</Warning>

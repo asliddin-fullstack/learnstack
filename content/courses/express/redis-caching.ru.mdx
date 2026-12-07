@@ -1,0 +1,99 @@
+---
+title: "Redis и кеширование"
+summary: "Redis — хранилище данных в памяти, отвечающее быстрее миллисекунды. Бэкенды используют его, чтобы кешировать медленные чтения из базы, хранить сессии, считать запросы для rate limiting и координировать задачи. Самое сложное в кешировании — не сохранить данные, а понять, когда их выбросить."
+takeaways:
+  - "Ключи Redis хранят строки, хеши, списки, множества и отсортированные множества, у каждого — необязательный срок жизни (TTL). Команды атомарны: INCR, SET key value EX 60 NX."
+  - "Cache-aside: читаем кеш; при промахе читаем базу, сохраняем результат с TTL и возвращаем. При записи удаляем (инвалидируем) затронутые ключи."
+  - "Redis — также стандартное место для сессий, счётчиков rate limit, блокировок и очередей задач, общих для всех экземпляров API."
+quiz:
+  - q: "Что происходит при промахе кеша в схеме cache-aside?"
+    options: ["Вернуть ошибку", "Прочитать из базы, сохранить значение в Redis с TTL и вернуть его", "Ждать кеш", "Перезапустить Redis"]
+  - q: "Админ меняет цену напитка, но меню ещё 10 минут показывает старую. Чего не хватает?"
+    options: ["Более быстрой базы", "Инвалидации (удаления) закешированного ключа меню при обновлении напитка", "Большего TTL", "Больше памяти Redis"]
+  - q: "Почему счётчики rate limit хранят в Redis, а не в объекте JavaScript?"
+    options: ["Объекты медленные", "При нескольких экземплярах сервера у каждого был бы свой счётчик; Redis даёт один общий и атомарный", "Redis бесплатный", "JavaScript не умеет считать"]
+cards:
+  - q: "Что такое TTL?"
+    a: "Time to live: сколько ключ существует, прежде чем Redis автоматически его удалит (EX — секунды / PX — миллисекунды)."
+  - q: "Что такое cache stampede?"
+    a: "Множество запросов одновременно не находят значение в кеше (например, истёк популярный ключ) и вместе бьют в базу; спасают блокировки, разнесённые TTL или stale-while-revalidate."
+---
+
+«Сделайте быстрее» обычно значит «не делайте медленное дважды». Redis — место, где запоминают результат.
+
+<Analogy title="блокнот бариста">
+
+Каждый гость спрашивает: «Какой сегодня пирог?» Бариста может каждый раз ходить на кухню (база данных) или записать ответ в блокнот (кеш) и сначала смотреть туда. Блокнот быстрый — но если кухня сменила пирог, а блокнот никто не обновил, гости получат неверный ответ. Отсюда правило: записывайте с пометкой «действительно до» (TTL) и вычёркивайте, когда что-то меняется (инвалидация).
+
+</Analogy>
+
+## Запуск Redis
+
+```bash
+docker run -d --name redis -p 6379:6379 redis:7
+```
+
+Облачные варианты: Upstash, Redis Cloud, Render Key Value. Подключение — через `REDIS_URL`.
+
+```js
+import { createClient } from 'redis';
+export const redis = createClient({ url: process.env.REDIS_URL });
+await redis.connect();
+```
+
+## Типы данных за минуту
+
+```js
+await redis.set('menu:today', JSON.stringify(menu), { EX: 300 });  // string with 5-min TTL
+await redis.get('menu:today');
+await redis.incr('visits:2026-12-07');                             // atomic counter
+await redis.hSet('order:42', { status: 'brewing', table: '7' });   // hash = small object
+await redis.sAdd('order:42:tags', ['takeaway', 'oat-milk']);       // set = unique values
+await redis.zIncrBy('popular:drinks', 1, 'latte');                 // sorted set = leaderboard
+await redis.zRangeWithScores('popular:drinks', 0, 4, { REV: true });
+```
+
+Именуйте ключи через двоеточие: `resource:id:field`.
+
+## Cache-aside
+
+```js
+async function cached(key, ttlSeconds, load) {
+  const hit = await redis.get(key);
+  if (hit) return JSON.parse(hit);
+  const value = await load();
+  await redis.set(key, JSON.stringify(value), { EX: ttlSeconds });
+  return value;
+}
+
+app.get('/api/menu', async (req, res) => {
+  res.json(await cached('menu:v1', 300, () => db.drink.findMany({ where: { active: true } })));
+});
+
+app.patch('/api/drinks/:id', requireAdmin, async (req, res) => {
+  const drink = await db.drink.update({ where: { id: req.params.id }, data: res.locals.body });
+  await redis.del('menu:v1');                    // invalidate
+  res.json(drink);
+});
+```
+
+- Выбирайте TTL по тому, насколько данные могут устареть: меню — 5 мин, курсы валют — 1 мин, профиль пользователя — возможно, не кешировать вовсе.
+- Инвалидируйте при записи; TTL — страховка, если где-то забыли.
+- Кешируйте **вычисляемое** или **медленное**. Кеш для запроса по первичному ключу за 2 мс добавляет сложность впустую.
+
+## Сессии и rate limit
+
+```js
+// sliding-window-ish rate limit: 100 requests per minute per IP
+async function rateLimit(req, res, next) {
+  const key = `rl:${req.ip}:${Math.floor(Date.now() / 60_000)}`;
+  const count = await redis.incr(key);
+  if (count === 1) await redis.expire(key, 60);
+  if (count > 100) return res.status(429).set('Retry-After', '60').json({ error: 'Too many requests' });
+  next();
+}
+```
+
+На практике используйте `express-rate-limit` с `rate-limit-redis` и `express-session` с `connect-redis` для сессий — оба хранят данные в Redis, и все экземпляры сервера видят одно и то же состояние.
+
+<Warning>Redis держит данные в памяти и часто настроен вытеснять ключи при заполнении. Относитесь к нему как к кешу, а не к единственной копии важных данных — источник истины остаётся в базе. Никогда не открывайте Redis в интернет без пароля и TLS.</Warning>

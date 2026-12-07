@@ -1,0 +1,89 @@
+---
+title: "Знакомство с Express"
+summary: "Express — небольшой популярный фреймворк поверх модуля http из Node. Он даёт маршрутизацию, middleware, разбор JSON и помощники вроде res.json — тот же сервер, что вы писали вручную, но в разы меньше кода."
+takeaways:
+  - "npm install express, затем const app = express(); app.get('/', (req, res) => res.json({ ok: true })); app.listen(3000)."
+  - "Express 5 (текущий) сам ловит ошибки, брошенные в async-обработчиках, и использует более строгий синтаксис путей. Для автоперезапуска используйте node --watch."
+  - "Держите приложение и вызов listen() в разных файлах: app.js экспортирует app (для тестов), server.js его запускает."
+quiz:
+  - q: "Что Express добавляет к node:http?"
+    options: ["Более быстрый движок JavaScript", "Маршрутизацию, middleware, разбор тела и помощники для ответов", "Базу данных", "Фронтенд-фреймворк"]
+  - q: "Зачем экспортировать app из app.js и вызывать listen() в server.js?"
+    options: ["Этого требует Express", "Тесты могут импортировать app, не открывая настоящий порт", "Так быстрее", "Чтобы спрятать код"]
+  - q: "Какая строка отправит JSON с правильным content-type?"
+    options: ["res.end(data)", "res.json(data)", "res.write(data)", "return data"]
+cards:
+  - q: "Что такое app в Express?"
+    a: "Объект приложения: на нём регистрируют маршруты и middleware, а app.listen() запускает с ним http-сервер."
+  - q: "Что Express 5 изменил для async-кода?"
+    a: "Отклонённые промисы из async-обработчиков автоматически передаются в обработчик ошибок — не нужен try/catch только ради пересылки ошибок."
+---
+
+В прошлом курсе вы написали сервер на `node:http`. Express сохраняет те же идеи — запрос, ответ, коды статуса — и убирает рутину.
+
+<Analogy title="кафе со старшим официантом">
+
+С `node:http` вы сами встречали каждого гостя и вручную читали каждую анкету. Express — старший официант: он читает заказ (разбирает тело), провожает гостей к нужному столику (маршрутизация) и проводит всех через одни и те же проверки у двери (middleware). Готовите по-прежнему вы — но дверь больше не на вас.
+
+</Analogy>
+
+## Настройка
+
+```bash
+mkdir cafe-api && cd cafe-api
+npm init -y && npm pkg set type=module
+npm install express
+```
+
+```js
+// src/app.js
+import express from 'express';
+
+export const app = express();
+app.use(express.json());            // parse JSON bodies
+
+app.get('/health', (req, res) => {
+  res.json({ ok: true });
+});
+```
+
+```js
+// src/server.js
+import { app } from './app.js';
+
+const port = Number(process.env.PORT ?? 3000);
+app.listen(port, () => console.log(`API on http://localhost:${port}`));
+```
+
+```json
+"scripts": {
+  "dev": "node --watch --env-file=.env src/server.js",
+  "start": "node src/server.js"
+}
+```
+
+## Сравнение с node:http
+
+| node:http | Express |
+|---|---|
+| `if (req.method === 'GET' && url.pathname === '/drinks')` | `app.get('/drinks', …)` |
+| разбор `/drinks/:id` регулярным выражением | `req.params.id` |
+| сбор чанков тела + `JSON.parse` | `express.json()` → `req.body` |
+| `res.writeHead(200, …); res.end(JSON.stringify(x))` | `res.json(x)` |
+
+## Async-обработчики в Express 5
+
+```js
+app.get('/drinks', async (req, res) => {
+  const drinks = await db.drink.findMany();   // if this throws, Express 5 sends it to the error handler
+  res.json(drinks);
+});
+```
+
+В Express 4 в каждом async-маршруте нужен был `try/catch` + `next(err)` или обёртка. Express 5 делает это сам.
+
+## Альтернативы
+
+**Fastify** (быстрее, на схемах), **Hono** (крошечный, работает на edge-рантаймах) и **NestJS** (структурированный, поверх Express или Fastify — будет позже) решают ту же задачу. Express — самый распространённый и самый простой для начала.
+
+<Note>`express-generator` и старые туториалы используют `var`, колбэки и `body-parser`. В современном Express `express.json()` и `express.urlencoded()` встроены.</Note>

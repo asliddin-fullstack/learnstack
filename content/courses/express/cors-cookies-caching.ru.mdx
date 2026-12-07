@@ -1,0 +1,95 @@
+---
+title: "CORS, cookies и HTTP-кеширование"
+summary: "Три части HTTP, с которыми сталкивается любой веб-API: CORS решает, каким другим сайтам можно вызывать ваш API из браузера; cookies хранят на клиенте небольшие значения вроде id сессии, защищённые флагами; а заголовки кеширования позволяют браузерам и CDN переиспользовать ответы вместо повторных запросов."
+takeaways:
+  - "Браузер не даёт JavaScript с сайта A читать ответы API B, если B не отвечает с Access-Control-Allow-Origin. Используйте middleware cors с явным списком разрешённых origin — CORS это правило браузера, а не аутентификация."
+  - "Ставьте сессионные cookies с HttpOnly (нет доступа из JS), Secure (только HTTPS) и SameSite=Lax или Strict (реже отправляются в межсайтовых запросах). Межсайтовым cookies нужны SameSite=None; Secure и credentials с обеих сторон."
+  - "Cache-Control управляет повторным использованием (public, private, max-age, no-store); ETag позволяет клиенту перепроверить и получить 304 Not Modified. Никогда не кешируйте личные данные публично."
+quiz:
+  - q: "React-приложение на localhost:5173 вызывает API на localhost:3000, и браузер показывает ошибку CORS. Где исправлять?"
+    options: ["Только в fetch в React", "В API: разрешить origin http://localhost:5173 (например, cors({ origin: [...] }))", "В базе данных", "Отключить браузер"]
+  - q: "Какой флаг cookie не даёт JavaScript (и XSS-атакам) прочитать сессионную cookie?"
+    options: ["Secure", "HttpOnly", "SameSite", "Path"]
+  - q: "Какой заголовок подходит для личных данных дашборда пользователя?"
+    options: ["Cache-Control: public, max-age=86400", "Cache-Control: private, no-store", "Вообще без заголовков", "Expires: 2030"]
+cards:
+  - q: "Что такое CORS preflight?"
+    a: "Запрос OPTIONS, который браузер отправляет перед «непростыми» запросами (например, JSON с нестандартными заголовками), чтобы узнать, какие методы и заголовки разрешены."
+  - q: "Что значит 304 Not Modified?"
+    a: "Закешированная у клиента копия (определяемая по ETag или Last-Modified) всё ещё актуальна; сервер не отправляет тело."
+---
+
+Эти три темы чаще всего вызывают ситуацию «в Postman работает, а в браузере нет». Все три — просто HTTP-заголовки.
+
+<Analogy title="здание со списком гостей, браслетами и доской объявлений">
+
+**CORS** — список гостей на входе: браузер пускает страницу с другого сайта, только если в вашем списке она есть. **Cookies** — браслеты, которые сервер надевает посетителю; `HttpOnly` значит, что никто в толпе не может его снять. **Кеширование** — доска объявлений: если меню не изменилось, люди читают доску, а не спрашивают бариста снова.
+
+</Analogy>
+
+## CORS
+
+**Origin** — это схема + хост + порт: `https://beanthere.cafe` и `https://api.beanthere.cafe` — разные origin.
+
+```js
+import cors from 'cors';
+
+app.use(cors({
+  origin: ['http://localhost:5173', 'https://beanthere.cafe'],
+  credentials: true,            // allow cookies
+}));
+```
+
+- `origin: '*'` годится для действительно публичных API только на чтение — и не сочетается с credentials.
+- Не отражайте вслепую любой origin при включённых credentials.
+- CORS ограничивает только **браузеры**. curl, серверы и скрипты атакующих его игнорируют — аутентификация всё равно нужна.
+
+## Cookies
+
+```js
+res.cookie('sid', sessionId, {
+  httpOnly: true,
+  secure: true,               // HTTPS only (localhost is treated as secure in modern browsers)
+  sameSite: 'lax',            // 'strict' | 'lax' | 'none'
+  maxAge: 7 * 24 * 60 * 60 * 1000,
+  path: '/',
+});
+res.clearCookie('sid');
+```
+
+Читайте их через `cookie-parser` (`req.cookies.sid`) или подписанными (`req.signedCookies`) с секретом.
+
+| SameSite | Отправляется в межсайтовых запросах? |
+|---|---|
+| Strict | никогда |
+| Lax (по умолчанию) | только при переходах верхнего уровня (клик по ссылке) |
+| None | всегда — требует `Secure` |
+
+Фронтенду на другом сайте, вызывающему API с cookies, нужны `SameSite=None; Secure`, `credentials: true` в CORS и `fetch(url, { credentials: 'include' })`. Проще: раздавать фронтенд и API с одного сайта (`app.cafe` + `api.cafe`).
+
+## HTTP-кеширование
+
+```js
+app.get('/api/menu', async (req, res) => {
+  res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+  res.json(await menu.list());
+});
+
+app.get('/api/me', requireUser, (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  res.json(req.user);
+});
+```
+
+| Директива | Значение |
+|---|---|
+| `public` | кешировать могут CDN и браузеры |
+| `private` | кешировать может только браузер пользователя |
+| `max-age=60` | свежо 60 с |
+| `no-cache` | хранить можно, но сначала перепроверить |
+| `no-store` | никогда не хранить |
+| `stale-while-revalidate=300` | отдавать устаревшее, пока загружается свежее |
+
+Express автоматически добавляет слабый **ETag** к `res.send`/`res.json`; когда браузер присылает `If-None-Match` и ничего не изменилось, он отвечает `304` без тела. Статические файлы тоже получают `ETag` и `Last-Modified`.
+
+<Warning>Ошибочный `public` на персонализированном эндпоинте может через CDN показать данные одного пользователя другому. Для всего, что за логином, по умолчанию ставьте `private, no-store`.</Warning>

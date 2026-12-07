@@ -1,0 +1,105 @@
+---
+title: "Загрузка файлов и email"
+summary: "Принимайте загрузки безопасно через multer со строгими лимитами, храните файлы в S3-совместимом объектном хранилище, а не на диске сервера (или позвольте браузеру загружать напрямую по presigned URL), и отправляйте транзакционные письма через провайдера с шаблонами и очередью."
+takeaways:
+  - "multer разбирает multipart/form-data. Всегда задавайте лимиты (fileSize, files) и проверяйте настоящий тип по байтам файла — никогда не доверяйте имени файла и MIME-типу от браузера."
+  - "Не храните загрузки на диске сервера приложения: при передеплое они пропадут, и это не масштабируется. Кладите их в объектное хранилище (S3, R2, Supabase Storage) под случайным ключом; для больших файлов выдавайте клиенту короткоживущий presigned URL."
+  - "Отправляйте почту через провайдера (Resend, Postmark, SES) с подтверждённым доменом (SPF, DKIM). Отправляйте из фоновой задачи, держите шаблоны в коде и никогда не кладите в письма секреты или полные персональные данные."
+quiz:
+  - q: "Пользователь загружает evil.php, переименованный в cat.jpg. Что вас защищает?"
+    options: ["Проверка расширения .jpg", "Проверка реальных байтов файла (magic number), лимит размера, хранение под случайным именем вне веб-корня / в объектном хранилище", "Доверие к req.file.mimetype", "Ничего не нужно"]
+  - q: "Зачем presigned URL для больших загрузок?"
+    options: ["Они красивее", "Браузер загружает прямо в хранилище, и большие файлы не проходят через API-сервер и не блокируют его", "Они делают файлы публичными навсегда", "Они нужны для email"]
+  - q: "Письма для сброса пароля попадают в спам. Что проверить первым?"
+    options: ["Шрифт", "Что домен отправителя подтверждён записями SPF и DKIM у почтового провайдера", "Оперативную память сервера", "Только длину темы"]
+cards:
+  - q: "Что такое presigned URL?"
+    a: "Ограниченная по времени ссылка, подписанная вашими ключами хранилища, по которой можно загрузить или скачать один конкретный объект, не имея ключей."
+  - q: "Что такое транзакционное письмо?"
+    a: "Письмо, вызванное действием пользователя: подтверждение регистрации, сброс пароля, чек — в отличие от маркетинговых рассылок."
+---
+
+Фото профиля, чеки, импорт CSV, «подтвердите email» — файлы и почта нужны почти любому продукту. И то и другое — классические места для дыр в безопасности.
+
+<Analogy title="почтовое отделение">
+
+Загрузки — посылки на стойке: вы их взвешиваете (лимит размера), просвечиваете (проверяете байты) и отправляете на склад (объектное хранилище) с трек-номером — а не под стол сотрудника (диск сервера). Email — исходящая почта: она идёт через нормальную курьерскую службу (провайдер) с зарегистрированным обратным адресом (SPF/DKIM), иначе её выбросят как мусор.
+
+</Analogy>
+
+## Загрузки через multer
+
+```js
+import multer from 'multer';
+import { fileTypeFromBuffer } from 'file-type';
+
+const upload = multer({
+  storage: multer.memoryStorage(),               // keep in memory, we'll send it to S3
+  limits: { fileSize: 2 * 1024 * 1024, files: 1 }, // 2 MB, one file
+});
+
+const ALLOWED = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+app.post('/api/me/avatar', requireUser, upload.single('avatar'), async (req, res) => {
+  if (!req.file) throw new HttpError(400, 'No file');
+  const type = await fileTypeFromBuffer(req.file.buffer);   // real type from the bytes
+  if (!type || !ALLOWED.has(type.mime)) throw new HttpError(415, 'Only JPEG, PNG or WebP');
+
+  const key = `avatars/${req.user.id}/${crypto.randomUUID()}.${type.ext}`;
+  await storage.put(key, req.file.buffer, type.mime);
+  await users.update(req.user.id, { avatarKey: key });
+  res.status(201).json({ key });
+});
+```
+
+Браузер отправляет файл через `FormData`:
+
+```js
+const body = new FormData();
+body.append('avatar', fileInput.files[0]);
+await fetch('/api/me/avatar', { method: 'POST', body, credentials: 'include' });
+```
+
+Ошибки multer (слишком большой файл) приходят в обработчик ошибок как `MulterError` — сопоставьте `LIMIT_FILE_SIZE` с `413`.
+
+## Объектное хранилище
+
+```js
+import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+
+const s3 = new S3Client({ region: 'auto', endpoint: process.env.S3_ENDPOINT });   // works with R2, MinIO, etc.
+
+export const storage = {
+  put: (Key, Body, ContentType) =>
+    s3.send(new PutObjectCommand({ Bucket: process.env.S3_BUCKET, Key, Body, ContentType })),
+  downloadUrl: (Key) =>
+    getSignedUrl(s3, new GetObjectCommand({ Bucket: process.env.S3_BUCKET, Key }), { expiresIn: 300 }),
+};
+```
+
+Для больших файлов (видео, импорт) обходите сервер полностью: API возвращает presigned **PUT** URL, браузер загружает прямо в бакет и сообщает API «готово, ключ = …». По умолчанию держите бакеты приватными; отдавайте файлы через подписанные ссылки или CDN.
+
+## Email
+
+```js
+import { Resend } from 'resend';
+const resend = new Resend(process.env.RESEND_API_KEY);
+
+export async function sendOrderReady({ to, name, orderId }) {
+  await resend.emails.send({
+    from: 'Bean There <orders@mail.beanthere.cafe>',
+    to,
+    subject: `Order #${orderId} is ready ☕`,
+    html: `<p>Hi ${escapeHtml(name)}, your order #${orderId} is ready for pickup.</p>`,
+    text: `Hi ${name}, your order #${orderId} is ready for pickup.`,
+  });
+}
+```
+
+- **Подтвердите домен** DNS-записями SPF, DKIM (и желательно DMARC), иначе почта уйдёт в спам.
+- **Отправляйте из фоновой задачи** (следующие уроки) — медленный провайдер не должен тормозить запрос, а неудачные отправки можно повторить.
+- **Шаблоны** в коде (React Email, MJML или обычные функции), всегда с текстовой версией.
+- В разработке используйте песочницу (тестовый режим провайдера, Mailpit), чтобы никогда не писать реальным людям.
+
+<Warning>Экранируйте пользовательский контент в HTML-письмах, никогда не отправляйте пароли и полные номера карт/документов, делайте ссылки сброса одноразовыми и короткоживущими. Ограничивайте частоту эндпоинтов «пришлите мне код», чтобы их нельзя было использовать для спама.</Warning>
