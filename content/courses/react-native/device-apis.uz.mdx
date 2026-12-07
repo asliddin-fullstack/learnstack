@@ -1,0 +1,87 @@
+---
+title: "Qurilma APIʼlari va ruxsatlar"
+summary: "Nativ ilovalar Expo modullari orqali kamera, galereya, joylashuv, bildirishnomalar va boshqalardan foydalana oladi. Har bir nozik funksiyaga foydalanuvchi ruxsati kerak: nega ekanini tushuntiring, kerak boʻlgan paytda soʻrang va “yoʻq” javobini toʻgʻri qayta ishlang."
+takeaways:
+  - "Expo modullari qurilma imkoniyatlarini oʻraydi: expo-image-picker / expo-camera, expo-location, expo-notifications, expo-haptics va boshqalar."
+  - "Ruxsatni faqat foydalanuvchi funksiyani boshlaganda soʻrang (“Rasm qoʻshish” ni bosganda), sababini UIʼda va app.json dagi ruxsat matnlarida tushuntiring, rad etilsa muqobil yoʻl yoki Sozlamalarga havola taklif qiling."
+  - "Push-bildirishnomalarga serveringizga yuborilgan qurilma tokeni kerak; server xabarlarni Expo push xizmati (yoki toʻgʻridan-toʻgʻri APNs/FCM) orqali yuboradi. Ular hamma simulyatorlarda ishlamaydi — haqiqiy qurilmada sinang."
+quiz:
+  - q: "Kameraga ruxsat soʻrashning eng yaxshi payti qachon?"
+    options: ["Ilova birinchi ochilganda, hammasidan oldin", "Foydalanuvchi kamera kerak boʻlgan tugmani bosganda", "Hech qachon — bu avtomatik", "Ilova oʻchirilgandan keyin"]
+  - q: "Foydalanuvchi joylashuvni rad etdi. Ilova nima qilishi kerak?"
+    options: ["Tsiklda qayta-qayta soʻrash", "Ishdan chiqish", "Usiz ishlashda davom etish (masalan, manzilni qoʻlda kiritish) va uni Sozlamalarda qanday yoqishni tushuntirish", "Foydalanuvchini tizimdan chiqarish"]
+  - q: "Telefonga push-bildirishnomani kim yuboradi?"
+    options: ["Telefonning oʻzi", "Serveringiz, qurilmaning push tokenidan foydalanib, push xizmati orqali", "App Store", "Boshqa foydalanuvchining telefoni toʻgʻridan-toʻgʻri"]
+cards:
+  - q: "Expoʻda galereyadan rasm qanday tanlanadi?"
+    a: "const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'] }); if (!result.canceled) result.assets[0].uri dan foydalaning."
+  - q: "Expoʻda iOS ruxsat tushuntirishlari qayerda belgilanadi?"
+    a: "app.json / app.config da modulning config plugini (masalan, photosPermission) yoki ios.infoPlist dagi usage tavsiflari orqali."
+---
+
+Sayt oʻrniga nativ ilova qurishning sababi koʻpincha qurilmaning oʻzi: chekni suratga olish, eng yaqin kafeni topish, qahva tayyor boʻlganda titrash.
+
+<Analogy title="kirishdan oldin eshik qoqish">
+
+Ilovangiz — birovning telefonidagi mehmon. Kamerani ochish yoki joylashuvni oʻqishdan oldin u eshikni qoqadi va sababini aytadi (“sodiqlik kartangizni skanerlash uchun”). Javob “yoʻq” boʻlsa, yaxshi mehmon qayta-qayta qoqmaydi — boshqa yoʻl topadi.
+
+</Analogy>
+
+## Rasmlar
+
+```tsx
+import * as ImagePicker from 'expo-image-picker';
+
+async function pickAvatar() {
+  const result = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ['images'],
+    allowsEditing: true,
+    aspect: [1, 1],
+    quality: 0.7,
+  });
+  if (!result.canceled) setAvatar(result.assets[0].uri);
+}
+```
+
+Jonli kamera koʻrinishi uchun (QR-kodlarni skanerlash, maxsus suratga olish) `useCameraPermissions()` bilan `expo-camera` dan foydalaning.
+
+## Joylashuv
+
+```tsx
+import * as Location from 'expo-location';
+
+async function findNearestCafe() {
+  const { status } = await Location.requestForegroundPermissionsAsync();
+  if (status !== 'granted') {
+    setError('Location is off — enter your address instead.');
+    return;
+  }
+  const { coords } = await Location.getCurrentPositionAsync({});
+  setNearest(await fetchNearest(coords.latitude, coords.longitude));
+}
+```
+
+“Ilovadan foydalanayotganda” joylashuvini soʻrang; fon rejimidagi joylashuv jiddiy asoslashni va doʻkonlarning qoʻshimcha tekshiruvini talab qiladi.
+
+## Bildirishnomalar
+
+```tsx
+import * as Notifications from 'expo-notifications';
+
+const { status } = await Notifications.requestPermissionsAsync();
+if (status === 'granted') {
+  const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+  await api.savePushToken(token);        // your server stores it per user
+}
+```
+
+Keyinroq serveringiz Expo push APIʼsiga `{ to: token, title: 'Your latte is ready ☕' }` yuboradi. Lokal bildirishnomalar (`scheduleNotificationAsync`) serversiz ishlaydi — eslatmalar uchun qulay.
+
+## Ruxsatlar UX roʻyxati
+
+1. Kontekstda, foydalanuvchi harakatidan keyin soʻrang.
+2. Tizim dialogidan oldin foydasini tushuntiradigan qisqa ekran koʻrsating.
+3. `app.json` dagi ruxsat matnlarini toʻldiring — doʻkonlar noaniqlarini rad etadi.
+4. Rad etishni qayta ishlang: muqobil yoʻl va keyinroq oʻzgartirish uchun `Linking.openSettings()`.
+
+<Note>`expo-haptics` kabi kichik detallar (“Savatga qoʻshish”da yengil titrash) ilovani haqiqiy nativ his qildiradi — ulardan meʼyorida foydalaning.</Note>

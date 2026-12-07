@@ -1,17 +1,92 @@
 ---
-title: "Data & storage"
-summary: "fetch / React Query in a mobile app"
-stub: true
-minutes: 8
-xp: 20
+title: "Data, storage & offline"
+summary: "Mobile apps talk to the same APIs as web apps — fetch and React Query work as before. On the device, AsyncStorage keeps small non-secret data, SecureStore keeps tokens in the Keychain/Keystore, and a local database such as SQLite handles bigger data. Networks drop, so plan for offline states."
+minutes: 14
+xp: 50
+takeaways:
+  - "Use React Query (or similar) for server data: caching, retries, refetch on focus and reconnect. Point it at your API's real URL — localhost on your laptop is not the phone's localhost."
+  - "AsyncStorage: small key–value data (settings, last tab), not encrypted. SecureStore: tokens and secrets, stored in the iOS Keychain / Android Keystore. SQLite: larger structured data."
+  - "Detect connectivity with @react-native-community/netinfo, show an offline banner, keep cached data visible, and queue or disable writes until the connection returns."
+quiz:
+  - q: Where should an auth token be stored on the phone?
+    options: ["AsyncStorage", "SecureStore (Keychain/Keystore)", "A global variable", "In the app's source code"]
+    answer: 1
+  - q: The app calls http://localhost:3000 and fails on the phone. Why?
+    options: ["Phones can't use HTTP", "localhost on the phone is the phone itself, not your computer", "fetch doesn't exist in React Native", "Port 3000 is banned"]
+    answer: 1
+  - q: What's a good offline behaviour for a menu screen?
+    options: ["Crash", "Show the cached menu with an 'offline' banner and retry when back online", "Show a blank screen", "Log the user out"]
+    answer: 1
 cards:
-  - q: "Where do you store a login token on mobile?"
-    a: "SecureStore (encrypted), not AsyncStorage."
+  - q: AsyncStorage vs SecureStore?
+    a: "AsyncStorage: plain, unencrypted key–value storage for non-sensitive data. SecureStore: encrypted storage for tokens and secrets."
+  - q: How do you reach your dev API from a phone?
+    a: "Use your computer's LAN IP (e.g. http://192.168.1.20:3000) or a deployed URL, via an env var like EXPO_PUBLIC_API_URL."
 ---
-<Draft />
 
-## What you'll learn
+A phone app is a client like a browser: it fetches from an API, keeps some data locally, and has to survive tunnels, lifts and bad Wi-Fi.
 
-- fetch / React Query in a mobile app
-- AsyncStorage and SecureStore
-- offline states
+<Analogy title="a travel notebook">
+
+You plan the trip online (the API), but you copy the important bits into a notebook (local storage) so they're there without signal. Your passport goes in a locked pouch (SecureStore), not the notebook.
+
+</Analogy>
+
+## Fetching
+
+```tsx
+const API = process.env.EXPO_PUBLIC_API_URL;   // e.g. https://api.beanthere.cafe
+
+export function useMenu() {
+  return useQuery({
+    queryKey: ['menu'],
+    queryFn: async () => {
+      const res = await fetch(`${API}/drinks`);
+      if (!res.ok) throw new Error('Failed to load menu');
+      return res.json() as Promise<Drink[]>;
+    },
+  });
+}
+```
+
+React Query works as in React. In React Native, tell it about app focus and connectivity so it refetches when the user returns:
+
+```tsx
+import { AppState } from 'react-native';
+import NetInfo from '@react-native-community/netinfo';
+import { focusManager, onlineManager } from '@tanstack/react-query';
+
+onlineManager.setEventListener((setOnline) => NetInfo.addEventListener((s) => setOnline(!!s.isConnected)));
+AppState.addEventListener('change', (s) => focusManager.setFocused(s === 'active'));
+```
+
+## Storing on the device
+
+```tsx
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as SecureStore from 'expo-secure-store';
+
+await AsyncStorage.setItem('theme', 'dark');            // settings
+const theme = await AsyncStorage.getItem('theme');
+
+await SecureStore.setItemAsync('token', token);         // secrets
+const saved = await SecureStore.getItemAsync('token');
+```
+
+- Values are strings: `JSON.stringify` objects.
+- For offline lists, carts with many items or search, use **expo-sqlite** (optionally with Drizzle) — real queries instead of one big JSON blob.
+- Zustand's `persist` middleware can save a store to AsyncStorage automatically.
+
+## Offline states
+
+```tsx
+const { isConnected } = useNetInfo();
+
+{isConnected === false && <Text style={banner}>You're offline — showing saved menu</Text>}
+```
+
+- Keep showing cached data; don't replace it with a spinner.
+- Disable "Order" while offline, or save the action in a queue and send it later.
+- Show clear errors with a Retry button instead of silent failures.
+
+<Warning>Anything in the app bundle or AsyncStorage can be read by someone with the device or the app file. Never ship API secrets in the app — keep them on your server.</Warning>

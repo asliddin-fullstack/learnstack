@@ -1,0 +1,87 @@
+---
+title: "API устройства и разрешения"
+summary: "Нативные приложения могут использовать камеру, галерею, геолокацию, уведомления и многое другое через модули Expo. Каждой чувствительной функции нужно разрешение пользователя: объясните зачем, спросите в момент, когда это нужно, и корректно обработайте отказ."
+takeaways:
+  - "Модули Expo оборачивают возможности устройства: expo-image-picker / expo-camera, expo-location, expo-notifications, expo-haptics и другие."
+  - "Запрашивайте разрешение только когда пользователь запускает функцию (нажал «Добавить фото»), объясняйте причину в интерфейсе и в текстах разрешений app.json и предлагайте запасной вариант или ссылку в Настройки при отказе."
+  - "Push-уведомлениям нужен токен устройства, отправленный на ваш сервер, который рассылает сообщения через push-сервис Expo (или напрямую APNs/FCM). Они работают не во всех симуляторах — тестируйте на реальном устройстве."
+quiz:
+  - q: "Когда лучше всего запрашивать доступ к камере?"
+    options: ["При первом запуске, раньше всего остального", "Когда пользователь нажимает кнопку, которой нужна камера", "Никогда — это автоматически", "После удаления приложения"]
+  - q: "Пользователь запретил геолокацию. Что должно делать приложение?"
+    options: ["Спрашивать снова в цикле", "Упасть", "Работать без неё (например, ручной ввод адреса) и объяснить, как включить её в Настройках", "Разлогинить пользователя"]
+  - q: "Кто отправляет push-уведомление на телефон?"
+    options: ["Сам телефон", "Ваш сервер через push-сервис, используя push-токен устройства", "App Store", "Телефон другого пользователя напрямую"]
+cards:
+  - q: "Как выбрать фото из галереи в Expo?"
+    a: "const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'] }); if (!result.canceled) используйте result.assets[0].uri."
+  - q: "Где в Expo задаются пояснения к разрешениям для iOS?"
+    a: "В app.json / app.config через config plugin модуля (например, photosPermission) или описания usage в ios.infoPlist."
+---
+
+Часто нативное приложение делают вместо сайта именно ради устройства: сфотографировать чек, найти ближайшее кафе, вибрировать, когда кофе готов.
+
+<Analogy title="постучать, прежде чем войти">
+
+Ваше приложение — гость в чужом телефоне. Прежде чем открыть камеру или прочитать геолокацию, оно стучится и объясняет зачем («чтобы отсканировать карту лояльности»). Если ответ «нет», хороший гость не стучит снова и снова — он находит другой путь.
+
+</Analogy>
+
+## Фото
+
+```tsx
+import * as ImagePicker from 'expo-image-picker';
+
+async function pickAvatar() {
+  const result = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ['images'],
+    allowsEditing: true,
+    aspect: [1, 1],
+    quality: 0.7,
+  });
+  if (!result.canceled) setAvatar(result.assets[0].uri);
+}
+```
+
+Для живой камеры (сканирование QR-кодов, своя съёмка) используйте `expo-camera` с `useCameraPermissions()`.
+
+## Геолокация
+
+```tsx
+import * as Location from 'expo-location';
+
+async function findNearestCafe() {
+  const { status } = await Location.requestForegroundPermissionsAsync();
+  if (status !== 'granted') {
+    setError('Location is off — enter your address instead.');
+    return;
+  }
+  const { coords } = await Location.getCurrentPositionAsync({});
+  setNearest(await fetchNearest(coords.latitude, coords.longitude));
+}
+```
+
+Запрашивайте геолокацию «при использовании приложения»; фоновой геолокации нужно серьёзное обоснование и дополнительная проверка магазинами.
+
+## Уведомления
+
+```tsx
+import * as Notifications from 'expo-notifications';
+
+const { status } = await Notifications.requestPermissionsAsync();
+if (status === 'granted') {
+  const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+  await api.savePushToken(token);        // your server stores it per user
+}
+```
+
+Позже сервер отправляет `{ to: token, title: 'Your latte is ready ☕' }` в push-API Expo. Локальным уведомлениям (`scheduleNotificationAsync`) сервер не нужен — подходят для напоминаний.
+
+## Чек-лист UX разрешений
+
+1. Спрашивайте в контексте, после действия пользователя.
+2. Перед системным диалогом покажите короткий экран с объяснением пользы.
+3. Заполните тексты разрешений в `app.json` — магазины отклоняют расплывчатые.
+4. Обработайте отказ: запасной вариант и `Linking.openSettings()`, чтобы изменить решение позже.
+
+<Note>Небольшие детали вроде `expo-haptics` (лёгкая вибрация при «В корзину») делают приложение по-настоящему нативным — используйте их умеренно.</Note>

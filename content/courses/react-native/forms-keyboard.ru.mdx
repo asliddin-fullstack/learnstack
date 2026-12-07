@@ -1,0 +1,107 @@
+---
+title: "Формы и клавиатура"
+summary: "TextInput — мобильное поле ввода: управляется через value и onChangeText, настраивается keyboardType, autoComplete и secureTextEntry. KeyboardAvoidingView и ScrollView не дают клавиатуре закрыть поля, а валидация работает как в React — часто с react-hook-form и zod."
+takeaways:
+  - "<TextInput value={email} onChangeText={setEmail} /> — обратите внимание: onChangeText сразу даёт строку. Тега <form> нет; отправляет onPress кнопки."
+  - "Выбирайте нужную клавиатуру и подсказки: keyboardType=\"email-address\", autoCapitalize=\"none\", autoComplete=\"email\", secureTextEntry для паролей, returnKeyType=\"next\" с onSubmitEditing для перехода между полями."
+  - "Оберните форму в KeyboardAvoidingView (behavior=\"padding\" на iOS) внутри ScrollView с keyboardShouldPersistTaps=\"handled\", чтобы поля и кнопки оставались доступными."
+quiz:
+  - q: "Какой проп TextInput даёт новый текст строкой?"
+    options: ["onChange", "onChangeText", "onInput", "onKeyUp"]
+  - q: "Как показать клавиатуру с клавишей @ для поля email?"
+    options: ["type=\"email\"", "keyboardType=\"email-address\"", "inputMode=\"at\"", "Это происходит автоматически"]
+  - q: "Клавиатура закрывает кнопку Submit. Что поможет?"
+    options: ["Уменьшить шрифт", "KeyboardAvoidingView вокруг формы (и ScrollView)", "Убрать кнопку", "position: absolute"]
+cards:
+  - q: "Как скрыть символы пароля?"
+    a: "<TextInput secureTextEntry />"
+  - q: "Как перейти к следующему полю по Return?"
+    a: "Дайте следующему полю ref; у первого задайте returnKeyType=\"next\" и onSubmitEditing={() => nextRef.current?.focus()}."
+---
+
+Печатать на телефоне медленнее и ошибиться проще, чем на ноутбуке. Хорошие мобильные формы делают за пользователя как можно больше: нужная клавиатура, автозаполнение и поля, которые никогда не прячутся за клавиатурой.
+
+<Analogy title="внимательный продавец">
+
+Хороший продавец подаёт нужную ручку для бланка, заполняет то, что уже знает, и поднимает планшет, когда ваша рука мешает. Пропсы TextInput — это ручка и автозаполнение; KeyboardAvoidingView поднимает планшет.
+
+</Analogy>
+
+## Управляемое поле
+
+```tsx
+import { useState } from 'react';
+import { Pressable, Text, TextInput, View } from 'react-native';
+
+export function LoginForm({ onSubmit }: { onSubmit: (email: string, password: string) => void }) {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+
+  return (
+    <View style={{ gap: 12 }}>
+      <TextInput
+        value={email}
+        onChangeText={setEmail}
+        placeholder="Email"
+        keyboardType="email-address"
+        autoCapitalize="none"
+        autoComplete="email"
+        textContentType="emailAddress"
+        style={input}
+      />
+      <TextInput
+        value={password}
+        onChangeText={setPassword}
+        placeholder="Password"
+        secureTextEntry
+        autoComplete="password"
+        style={input}
+      />
+      <Pressable onPress={() => onSubmit(email, password)} accessibilityRole="button">
+        <Text>Sign in</Text>
+      </Pressable>
+    </View>
+  );
+}
+```
+
+`placeholder` — не подпись для скринридеров: добавьте `accessibilityLabel` или видимую подпись `<Text>` над каждым полем.
+
+## Полезные пропсы
+
+| Проп | Зачем |
+|---|---|
+| `keyboardType` | `numeric`, `decimal-pad`, `phone-pad`, `email-address`, `url` |
+| `autoComplete` / `textContentType` | автозаполнение и менеджеры паролей |
+| `returnKeyType` + `onSubmitEditing` | «Далее» переводит фокус; «Готово» отправляет |
+| `multiline` | заметки, комментарии |
+| `maxLength` | ограничить ввод |
+
+## Поля остаются видимыми
+
+```tsx
+import { KeyboardAvoidingView, Platform, ScrollView } from 'react-native';
+
+<KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+  <ScrollView contentContainerStyle={{ padding: 16 }} keyboardShouldPersistTaps="handled">
+    <LoginForm onSubmit={signIn} />
+  </ScrollView>
+</KeyboardAvoidingView>
+```
+
+`keyboardShouldPersistTaps="handled"` позволяет первому нажатию на кнопку сработать, пока клавиатура открыта. `Keyboard.dismiss()` закрывает её из кода.
+
+## Валидация
+
+Те же инструменты, что и в вебе:
+
+```tsx
+const schema = z.object({ email: z.string().email(), qty: z.coerce.number().int().min(1) });
+const { control, handleSubmit, formState: { errors } } = useForm({ resolver: zodResolver(schema) });
+
+<Controller control={control} name="email"
+  render={({ field }) => <TextInput value={field.value} onChangeText={field.onChange} onBlur={field.onBlur} />} />
+{errors.email && <Text style={{ color: 'crimson' }}>{errors.email.message}</Text>}
+```
+
+<Note>Проверяйте на клиенте для быстрого отклика и ещё раз на сервере — мобильное приложение можно модифицировать, поэтому API никогда не должен доверять его вводу.</Note>

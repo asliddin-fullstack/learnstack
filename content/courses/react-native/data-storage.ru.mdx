@@ -1,0 +1,87 @@
+---
+title: "Данные, хранилище и офлайн"
+summary: "Мобильные приложения обращаются к тем же API, что и веб, — fetch и React Query работают как раньше. На устройстве AsyncStorage хранит небольшие несекретные данные, SecureStore — токены в Keychain/Keystore, а локальная база вроде SQLite — большие объёмы. Сеть пропадает, поэтому продумайте офлайн-состояния."
+takeaways:
+  - "Для серверных данных используйте React Query (или аналог): кеш, повторы, перезапрос при фокусе и восстановлении сети. Указывайте настоящий URL API — localhost на ноутбуке не равен localhost телефона."
+  - "AsyncStorage: небольшие данные ключ–значение (настройки, последняя вкладка), без шифрования. SecureStore: токены и секреты в iOS Keychain / Android Keystore. SQLite: большие структурированные данные."
+  - "Определяйте подключение через @react-native-community/netinfo, показывайте баннер «офлайн», оставляйте кешированные данные на экране и откладывайте или блокируйте запись, пока связь не вернётся."
+quiz:
+  - q: "Где хранить токен авторизации на телефоне?"
+    options: ["AsyncStorage", "SecureStore (Keychain/Keystore)", "Глобальная переменная", "В исходном коде приложения"]
+  - q: "Приложение обращается к http://localhost:3000, и на телефоне это не работает. Почему?"
+    options: ["Телефоны не умеют HTTP", "localhost на телефоне — это сам телефон, а не ваш компьютер", "В React Native нет fetch", "Порт 3000 запрещён"]
+  - q: "Какое офлайн-поведение хорошо для экрана меню?"
+    options: ["Упасть", "Показать кешированное меню с баннером «офлайн» и повторить запрос, когда сеть вернётся", "Показать пустой экран", "Разлогинить пользователя"]
+cards:
+  - q: "AsyncStorage или SecureStore?"
+    a: "AsyncStorage: обычное незашифрованное хранилище ключ–значение для нечувствительных данных. SecureStore: зашифрованное хранилище для токенов и секретов."
+  - q: "Как достучаться до dev-API с телефона?"
+    a: "Используйте IP компьютера в локальной сети (например, http://192.168.1.20:3000) или задеплоенный URL через переменную вроде EXPO_PUBLIC_API_URL."
+---
+
+Мобильное приложение — такой же клиент, как браузер: оно загружает данные из API, хранит часть локально и должно переживать тоннели, лифты и плохой Wi-Fi.
+
+<Analogy title="дорожный блокнот">
+
+Поездку вы планируете онлайн (API), но важное переписываете в блокнот (локальное хранилище), чтобы оно было под рукой без связи. Паспорт же лежит в запирающемся чехле (SecureStore), а не в блокноте.
+
+</Analogy>
+
+## Загрузка данных
+
+```tsx
+const API = process.env.EXPO_PUBLIC_API_URL;   // e.g. https://api.beanthere.cafe
+
+export function useMenu() {
+  return useQuery({
+    queryKey: ['menu'],
+    queryFn: async () => {
+      const res = await fetch(`${API}/drinks`);
+      if (!res.ok) throw new Error('Failed to load menu');
+      return res.json() as Promise<Drink[]>;
+    },
+  });
+}
+```
+
+React Query работает как в React. В React Native сообщите ему о фокусе приложения и подключении, чтобы он перезапрашивал данные, когда пользователь возвращается:
+
+```tsx
+import { AppState } from 'react-native';
+import NetInfo from '@react-native-community/netinfo';
+import { focusManager, onlineManager } from '@tanstack/react-query';
+
+onlineManager.setEventListener((setOnline) => NetInfo.addEventListener((s) => setOnline(!!s.isConnected)));
+AppState.addEventListener('change', (s) => focusManager.setFocused(s === 'active'));
+```
+
+## Хранение на устройстве
+
+```tsx
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as SecureStore from 'expo-secure-store';
+
+await AsyncStorage.setItem('theme', 'dark');            // settings
+const theme = await AsyncStorage.getItem('theme');
+
+await SecureStore.setItemAsync('token', token);         // secrets
+const saved = await SecureStore.getItemAsync('token');
+```
+
+- Значения — строки: объекты прогоняйте через `JSON.stringify`.
+- Для офлайн-списков, корзин с множеством позиций или поиска берите **expo-sqlite** (можно с Drizzle) — настоящие запросы вместо одного большого JSON.
+- Middleware `persist` в Zustand умеет сам сохранять стор в AsyncStorage.
+
+## Офлайн-состояния
+
+```tsx
+const { isConnected } = useNetInfo();
+
+{isConnected === false && <Text style={banner}>You're offline — showing saved menu</Text>}
+```
+
+- Продолжайте показывать кешированные данные, не заменяйте их спиннером.
+- Блокируйте «Заказать» офлайн или складывайте действие в очередь и отправляйте позже.
+- Показывайте понятные ошибки с кнопкой «Повторить» вместо тихих сбоев.
+
+<Warning>Всё, что лежит в бандле приложения или в AsyncStorage, может прочитать тот, у кого есть устройство или файл приложения. Никогда не кладите API-секреты в приложение — держите их на сервере.</Warning>

@@ -1,0 +1,87 @@
+---
+title: "Maʼlumot, xotira va oflayn"
+summary: "Mobil ilovalar veb ilovalar bilan bir xil APIʼlarga murojaat qiladi — fetch va React Query avvalgidek ishlaydi. Qurilmada AsyncStorage kichik, maxfiy boʻlmagan maʼlumotni, SecureStore tokenlarni Keychain/Keystoreʼda, SQLite kabi lokal baza esa kattaroq maʼlumotni saqlaydi. Tarmoq uziladi, shuning uchun oflayn holatlarni rejalashtiring."
+takeaways:
+  - "Server maʼlumotlari uchun React Query (yoki shunga oʻxshash) ishlating: keshlash, qayta urinish, fokus va ulanish tiklanganda qayta soʻrash. Uni APIʼning haqiqiy URLʼiga yoʻnaltiring — noutbukdagi localhost telefonning localhostʼi emas."
+  - "AsyncStorage: kichik kalit–qiymat maʼlumotlari (sozlamalar, oxirgi tab), shifrlanmagan. SecureStore: tokenlar va sirlar, iOS Keychain / Android Keystoreʼda saqlanadi. SQLite: kattaroq tuzilgan maʼlumotlar."
+  - "Ulanishni @react-native-community/netinfo bilan aniqlang, “oflayn” bannerini koʻrsating, keshlangan maʼlumotni ekranda qoldiring va ulanish qaytguncha yozishni navbatga qoʻying yoki oʻchirib qoʻying."
+quiz:
+  - q: "Telefonda avtorizatsiya tokeni qayerda saqlanishi kerak?"
+    options: ["AsyncStorage", "SecureStore (Keychain/Keystore)", "Global oʻzgaruvchi", "Ilovaning manba kodida"]
+  - q: "Ilova http://localhost:3000 ga murojaat qiladi va telefonda ishlamaydi. Nega?"
+    options: ["Telefonlar HTTP ishlata olmaydi", "Telefondagi localhost — telefonning oʻzi, kompyuteringiz emas", "React Nativeʼda fetch yoʻq", "3000-port taqiqlangan"]
+  - q: "Menyu ekrani uchun yaxshi oflayn xatti-harakat qaysi?"
+    options: ["Ishdan chiqish", "Keshlangan menyuni “oflayn” banneri bilan koʻrsatish va tarmoq qaytganda qayta urinish", "Boʻsh ekran koʻrsatish", "Foydalanuvchini tizimdan chiqarish"]
+cards:
+  - q: "AsyncStorage yoki SecureStore?"
+    a: "AsyncStorage: nozik boʻlmagan maʼlumotlar uchun oddiy, shifrlanmagan kalit–qiymat xotirasi. SecureStore: tokenlar va sirlar uchun shifrlangan xotira."
+  - q: "Telefondan dev APIʼga qanday ulanish mumkin?"
+    a: "Kompyuteringizning lokal tarmoqdagi IP manzilini (masalan, http://192.168.1.20:3000) yoki deploy qilingan URLʼni EXPO_PUBLIC_API_URL kabi oʻzgaruvchi orqali ishlating."
+---
+
+Telefon ilovasi brauzer kabi mijoz: u APIʼdan maʼlumot oladi, bir qismini lokal saqlaydi va tunnellar, liftlar hamda yomon Wi-Fiʼdan omon chiqishi kerak.
+
+<Analogy title="sayohat daftari">
+
+Sayohatni onlayn rejalashtirasiz (API), lekin muhim joylarini daftarga (lokal xotira) koʻchirib olasiz, shunda ular aloqa boʻlmasa ham qoʻl ostida boʻladi. Pasportingiz esa daftarda emas, qulflanadigan gʻilofda (SecureStore) turadi.
+
+</Analogy>
+
+## Maʼlumot yuklash
+
+```tsx
+const API = process.env.EXPO_PUBLIC_API_URL;   // e.g. https://api.beanthere.cafe
+
+export function useMenu() {
+  return useQuery({
+    queryKey: ['menu'],
+    queryFn: async () => {
+      const res = await fetch(`${API}/drinks`);
+      if (!res.ok) throw new Error('Failed to load menu');
+      return res.json() as Promise<Drink[]>;
+    },
+  });
+}
+```
+
+React Query Reactʼdagidek ishlaydi. React Nativeʼda foydalanuvchi qaytganda qayta soʻrashi uchun unga ilova fokusi va ulanish haqida xabar bering:
+
+```tsx
+import { AppState } from 'react-native';
+import NetInfo from '@react-native-community/netinfo';
+import { focusManager, onlineManager } from '@tanstack/react-query';
+
+onlineManager.setEventListener((setOnline) => NetInfo.addEventListener((s) => setOnline(!!s.isConnected)));
+AppState.addEventListener('change', (s) => focusManager.setFocused(s === 'active'));
+```
+
+## Qurilmada saqlash
+
+```tsx
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as SecureStore from 'expo-secure-store';
+
+await AsyncStorage.setItem('theme', 'dark');            // settings
+const theme = await AsyncStorage.getItem('theme');
+
+await SecureStore.setItemAsync('token', token);         // secrets
+const saved = await SecureStore.getItemAsync('token');
+```
+
+- Qiymatlar satr: obyektlarni `JSON.stringify` qiling.
+- Oflayn roʻyxatlar, koʻp pozitsiyali savatlar yoki qidiruv uchun **expo-sqlite** (xohlasangiz Drizzle bilan) ishlating — bitta katta JSON oʻrniga haqiqiy soʻrovlar.
+- Zustandʼning `persist` middlewareʼi storeʼni AsyncStorageʼga avtomatik saqlay oladi.
+
+## Oflayn holatlar
+
+```tsx
+const { isConnected } = useNetInfo();
+
+{isConnected === false && <Text style={banner}>You're offline — showing saved menu</Text>}
+```
+
+- Keshlangan maʼlumotni koʻrsatishda davom eting, uni spinner bilan almashtirmang.
+- Oflayn paytda “Buyurtma”ni oʻchirib qoʻying yoki amalni navbatga saqlab, keyin yuboring.
+- Jim nosozliklar oʻrniga “Qayta urinish” tugmali aniq xatolarni koʻrsating.
+
+<Warning>Ilova bandleʼi yoki AsyncStorageʼdagi har qanday narsani qurilma yoki ilova fayliga ega boʻlgan odam oʻqiy oladi. API sirlarini hech qachon ilovaga qoʻymang — ularni serveringizda saqlang.</Warning>

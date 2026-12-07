@@ -1,18 +1,90 @@
 ---
 title: "Build & publish"
-summary: "EAS Build"
-stub: true
-minutes: 8
-xp: 20
+summary: "EAS Build compiles your app in the cloud into an .ipa for iOS and an .aab for Android, without needing Xcode or Android Studio on your machine. You set the icon, splash screen and identifiers in app.json, test through TestFlight and Google Play internal testing, then submit for review. EAS Update ships JavaScript fixes over the air."
+minutes: 14
+xp: 50
+takeaways:
+  - "app.json sets name, icon, splash, version, ios.bundleIdentifier and android.package — the identifiers can't change after release."
+  - "eas build --platform all creates store builds in the cloud; eas submit uploads them. Test with TestFlight (iOS) and an internal testing track (Android) before public release."
+  - "eas update pushes JS and asset changes to installed apps without store review. Native changes (new native modules, permissions, SDK upgrades) need a new build."
+quiz:
+  - q: Which change can be shipped with an over-the-air update?
+    options: ["Adding a new native camera library", "Fixing a typo and a bug in a JavaScript screen", "Changing the bundle identifier", "Adding a new permission"]
+    answer: 1
+  - q: How do you let testers install an iOS build before release?
+    options: ["Email them the .ipa", "TestFlight", "Expo Go only", "Upload to GitHub"]
+    answer: 1
+  - q: What does EAS Build do?
+    options: ["Writes your code", "Compiles native iOS/Android binaries in the cloud", "Hosts your API", "Designs the icon"]
+    answer: 1
 cards:
-  - q: "What is an OTA update?"
-    a: "Shipping new JavaScript to installed apps without a store release."
+  - q: What do you need to publish to the stores?
+    a: "An Apple Developer account (yearly fee) and a Google Play Console account (one-time fee), plus icons, screenshots, a privacy policy and store descriptions."
+  - q: What is a development build?
+    a: "Your own debug app (like a custom Expo Go) that includes your native libraries, made with eas build --profile development."
 ---
-<Draft />
 
-## What you'll learn
+Expo Go is for development. To reach real users you build proper app binaries and go through the App Store and Google Play.
 
-- EAS Build
-- app icons and splash screen
-- TestFlight and Google Play internal testing
-- over-the-air updates
+<Analogy title="printing a book vs fixing the website">
+
+A store build is a printed book: changing the cover or adding a chapter means a new print run and a new review. An over-the-air update is like fixing a typo on the book's companion website — readers see it next time they open it, no reprint needed. But you can't add new pages to the printed book that way.
+
+</Analogy>
+
+## Configure the app
+
+```json
+{
+  "expo": {
+    "name": "Bean There",
+    "slug": "bean-there",
+    "version": "1.0.0",
+    "icon": "./assets/icon.png",
+    "splash": { "image": "./assets/splash.png", "backgroundColor": "#6b3e26" },
+    "ios": { "bundleIdentifier": "cafe.beanthere.app" },
+    "android": { "package": "cafe.beanthere.app", "adaptiveIcon": { "foregroundImage": "./assets/adaptive-icon.png" } }
+  }
+}
+```
+
+The identifiers (`cafe.beanthere.app`) are permanent — pick them carefully.
+
+## Build in the cloud
+
+```bash
+npm install -g eas-cli
+eas login
+eas build:configure                 # creates eas.json with build profiles
+eas build --profile development     # dev build with your native modules
+eas build --platform all            # production .ipa + .aab
+```
+
+EAS handles signing certificates and keystores for you. Builds run on Expo's servers, so you can build for iOS from Windows.
+
+## Test, then submit
+
+```bash
+eas submit --platform ios           # to App Store Connect → TestFlight
+eas submit --platform android       # to Google Play → internal testing
+```
+
+1. Invite testers via TestFlight / internal testing; fix crashes and feedback.
+2. Prepare the store listing: screenshots, description, privacy policy, data-safety answers.
+3. Submit for review. Apple usually reviews within a day or two; rejections are common for missing privacy texts or broken login for the reviewer — give them a test account.
+
+## Over-the-air updates
+
+```bash
+eas update --branch production --message "Fix price rounding"
+```
+
+Installed apps download the new JavaScript on next launch. Use it for bug fixes and small UI changes; anything native needs a new store build. Bump `version` (and `runtimeVersion`) when native code changes so old binaries don't receive incompatible updates.
+
+## After launch
+
+- Crash and error reporting (Sentry), analytics for key flows.
+- Automate builds from CI on tags (`eas build --non-interactive`).
+- Keep the Expo SDK up to date — roughly yearly upgrades.
+
+<Note>Both stores review against their guidelines. Read the sections on login, payments and user data before you build — selling digital goods inside an iOS app, for example, usually requires Apple's in-app purchase.</Note>

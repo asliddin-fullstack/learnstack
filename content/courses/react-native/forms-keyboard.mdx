@@ -1,17 +1,112 @@
 ---
 title: "Forms & the keyboard"
-summary: "TextInput, controlled inputs"
-stub: true
-minutes: 8
-xp: 20
+summary: "TextInput is the mobile input field: controlled with value and onChangeText, tuned with keyboardType, autoComplete and secureTextEntry. KeyboardAvoidingView and a ScrollView keep fields visible when the keyboard opens, and validation works as in React — often with react-hook-form and zod."
+minutes: 14
+xp: 50
+takeaways:
+  - "<TextInput value={email} onChangeText={setEmail} /> — note onChangeText gives the string directly. There is no <form>; a button's onPress submits."
+  - "Choose the right keyboard and hints: keyboardType=\"email-address\", autoCapitalize=\"none\", autoComplete=\"email\", secureTextEntry for passwords, returnKeyType=\"next\" with onSubmitEditing to move between fields."
+  - "Wrap the form in KeyboardAvoidingView (behavior=\"padding\" on iOS) inside a ScrollView with keyboardShouldPersistTaps=\"handled\" so fields and buttons stay reachable."
+quiz:
+  - q: Which TextInput prop gives you the new text as a string?
+    options: ["onChange", "onChangeText", "onInput", "onKeyUp"]
+    answer: 1
+  - q: How do you show a keyboard with an @ key for an email field?
+    options: ["type=\"email\"", "keyboardType=\"email-address\"", "inputMode=\"at\"", "It's automatic"]
+    answer: 1
+  - q: The keyboard covers the Submit button. What helps?
+    options: ["Make the font smaller", "KeyboardAvoidingView around the form (and a ScrollView)", "Remove the button", "Use position: absolute"]
+    answer: 1
 cards:
-  - q: "Which component keeps inputs visible above the keyboard?"
-    a: "KeyboardAvoidingView"
+  - q: How do you hide password characters?
+    a: "<TextInput secureTextEntry />"
+  - q: How do you jump to the next field on Return?
+    a: "Give the next input a ref; on the first one set returnKeyType=\"next\" and onSubmitEditing={() => nextRef.current?.focus()}."
 ---
-<Draft />
 
-## What you'll learn
+Typing on a phone is slower and more error-prone than on a laptop. Good mobile forms do as much work for the user as possible: the right keyboard, autofill, and fields that never hide behind the keyboard.
 
-- TextInput, controlled inputs
-- KeyboardAvoidingView
-- validation
+<Analogy title="a helpful shop assistant">
+
+A good assistant hands you the right pen for the form, fills in what they already know, and moves the clipboard up when your hand is in the way. TextInput props are the pen and the autofill; KeyboardAvoidingView moves the clipboard.
+
+</Analogy>
+
+## A controlled input
+
+```tsx
+import { useState } from 'react';
+import { Pressable, Text, TextInput, View } from 'react-native';
+
+export function LoginForm({ onSubmit }: { onSubmit: (email: string, password: string) => void }) {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+
+  return (
+    <View style={{ gap: 12 }}>
+      <TextInput
+        value={email}
+        onChangeText={setEmail}
+        placeholder="Email"
+        keyboardType="email-address"
+        autoCapitalize="none"
+        autoComplete="email"
+        textContentType="emailAddress"
+        style={input}
+      />
+      <TextInput
+        value={password}
+        onChangeText={setPassword}
+        placeholder="Password"
+        secureTextEntry
+        autoComplete="password"
+        style={input}
+      />
+      <Pressable onPress={() => onSubmit(email, password)} accessibilityRole="button">
+        <Text>Sign in</Text>
+      </Pressable>
+    </View>
+  );
+}
+```
+
+`placeholder` isn't a label for screen readers — add `accessibilityLabel` or a visible `<Text>` label above each field.
+
+## Useful props
+
+| Prop | Use |
+|---|---|
+| `keyboardType` | `numeric`, `decimal-pad`, `phone-pad`, `email-address`, `url` |
+| `autoComplete` / `textContentType` | enable autofill and password managers |
+| `returnKeyType` + `onSubmitEditing` | "Next" moves focus; "Done" submits |
+| `multiline` | notes, comments |
+| `maxLength` | limit input |
+
+## Keeping fields visible
+
+```tsx
+import { KeyboardAvoidingView, Platform, ScrollView } from 'react-native';
+
+<KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+  <ScrollView contentContainerStyle={{ padding: 16 }} keyboardShouldPersistTaps="handled">
+    <LoginForm onSubmit={signIn} />
+  </ScrollView>
+</KeyboardAvoidingView>
+```
+
+`keyboardShouldPersistTaps="handled"` lets the first tap on a button work while the keyboard is open. `Keyboard.dismiss()` closes it from code.
+
+## Validation
+
+Same tools as on the web:
+
+```tsx
+const schema = z.object({ email: z.string().email(), qty: z.coerce.number().int().min(1) });
+const { control, handleSubmit, formState: { errors } } = useForm({ resolver: zodResolver(schema) });
+
+<Controller control={control} name="email"
+  render={({ field }) => <TextInput value={field.value} onChangeText={field.onChange} onBlur={field.onBlur} />} />
+{errors.email && <Text style={{ color: 'crimson' }}>{errors.email.message}</Text>}
+```
+
+<Note>Validate on the client for quick feedback, and again on the server — a mobile app can be modified, so the API must never trust its input.</Note>

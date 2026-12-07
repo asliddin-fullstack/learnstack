@@ -1,18 +1,92 @@
 ---
-title: "Device APIs"
-summary: "camera and image picker"
-stub: true
-minutes: 8
-xp: 20
+title: "Device APIs & permissions"
+summary: "Native apps can use the camera, photo library, location, notifications and more through Expo modules. Each sensitive feature needs the user's permission: explain why, ask at the moment it's needed, and handle 'no' gracefully."
+minutes: 14
+xp: 50
+takeaways:
+  - "Expo modules wrap device features: expo-image-picker / expo-camera, expo-location, expo-notifications, expo-haptics and more."
+  - "Ask for permission only when the user starts the feature (tap 'Add photo'), explain why in the UI and in app.json's permission texts, and offer a fallback or a link to Settings if they refuse."
+  - "Push notifications need a device token sent to your server, which sends messages through Expo's push service (or APNs/FCM directly). They don't work in all simulators — test on a real device."
+quiz:
+  - q: When is the best moment to ask for camera permission?
+    options: ["On the first app launch, before anything else", "When the user taps a button that needs the camera", "Never — it's automatic", "After they uninstall"]
+    answer: 1
+  - q: The user denied location. What should the app do?
+    options: ["Ask again in a loop", "Crash", "Keep working without it (e.g. manual address) and explain how to enable it in Settings", "Log them out"]
+    answer: 2
+  - q: Who sends a push notification to a phone?
+    options: ["The phone itself", "Your server, via a push service, using the device's push token", "The App Store", "Another user's phone directly"]
+    answer: 1
 cards:
-  - q: "What must you do before using the camera?"
-    a: "Ask the user for permission."
+  - q: How do you pick a photo from the library in Expo?
+    a: "const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'] }); if (!result.canceled) use result.assets[0].uri."
+  - q: Where are iOS permission explanations set in Expo?
+    a: "In app.json / app.config via the module's config plugin (e.g. photosPermission) or ios.infoPlist usage descriptions."
 ---
-<Draft />
 
-## What you'll learn
+The reason to build a native app instead of a website is often the device itself: snap a receipt, find the nearest café, buzz when the coffee is ready.
 
-- camera and image picker
-- location
-- push notifications
-- asking for permissions
+<Analogy title="knocking before you enter">
+
+Your app is a guest in someone's phone. Before opening the camera or reading the location, it knocks and says why ("to scan your loyalty card"). If the answer is no, a good guest doesn't keep knocking — it finds another way.
+
+</Analogy>
+
+## Photos
+
+```tsx
+import * as ImagePicker from 'expo-image-picker';
+
+async function pickAvatar() {
+  const result = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ['images'],
+    allowsEditing: true,
+    aspect: [1, 1],
+    quality: 0.7,
+  });
+  if (!result.canceled) setAvatar(result.assets[0].uri);
+}
+```
+
+For a live camera view (scanning QR codes, custom capture) use `expo-camera` with `useCameraPermissions()`.
+
+## Location
+
+```tsx
+import * as Location from 'expo-location';
+
+async function findNearestCafe() {
+  const { status } = await Location.requestForegroundPermissionsAsync();
+  if (status !== 'granted') {
+    setError('Location is off — enter your address instead.');
+    return;
+  }
+  const { coords } = await Location.getCurrentPositionAsync({});
+  setNearest(await fetchNearest(coords.latitude, coords.longitude));
+}
+```
+
+Ask for "while using the app" location; background location needs strong justification and extra review by the stores.
+
+## Notifications
+
+```tsx
+import * as Notifications from 'expo-notifications';
+
+const { status } = await Notifications.requestPermissionsAsync();
+if (status === 'granted') {
+  const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+  await api.savePushToken(token);        // your server stores it per user
+}
+```
+
+Your server later sends `{ to: token, title: 'Your latte is ready ☕' }` to Expo's push API. Local notifications (`scheduleNotificationAsync`) need no server — good for reminders.
+
+## Permission UX checklist
+
+1. Ask in context, after the user's action.
+2. Show a short screen explaining the benefit before the system dialog.
+3. Fill in the permission texts in `app.json` — the stores reject vague ones.
+4. Handle denial: fallback, and `Linking.openSettings()` to change it later.
+
+<Note>Small touches like `expo-haptics` (a light vibration on "Add to cart") make an app feel native — use them sparingly.</Note>
