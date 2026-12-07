@@ -1,16 +1,148 @@
 ---
 title: "Modules"
-summary: "feature modules, imports and exports"
-stub: true
-minutes: 8
-xp: 20
+summary: "A module is a box that groups one feature's controllers and providers. Modules import other modules to use what those modules export, so the app becomes a graph of small, well-bounded features instead of one big folder. Learn feature modules, imports and exports, shared modules, global modules and dynamic modules such as ConfigModule.forRoot()."
+minutes: 12
+xp: 40
+takeaways:
+  - "@Module({ imports, controllers, providers, exports }): providers are private to the module unless you list them in exports. Another module must import the module to inject its exported providers."
+  - "One module per feature (DrinksModule, OrdersModule, UsersModule), plus shared modules for things many features need (PrismaModule, MailModule). The root AppModule just imports them."
+  - "@Global() makes a module's exports available everywhere without importing — use it sparingly, for true infrastructure like config or the database. Dynamic modules (forRoot/register) take options at import time."
+quiz:
+  - q: "OrdersService injects DrinksService and Nest says it can't resolve the dependency. The most likely fix?"
+    options: ["Make DrinksService a global variable", "Export DrinksService from DrinksModule and import DrinksModule in OrdersModule", "Copy DrinksService into OrdersModule's providers", "Restart the server"]
+    answer: 1
+  - q: "What does exports do in @Module?"
+    options: ["Exports the module to npm", "Lists the providers other modules may use when they import this module", "Makes routes public", "Exports the database schema"]
+    answer: 1
+  - q: "What is ConfigModule.forRoot({ isGlobal: true }) an example of?"
+    options: ["A controller", "A dynamic module configured at import time and made global", "A guard", "A DTO"]
+    answer: 1
 cards:
-  - q: "What is a Nest module for?"
-    a: "Grouping the controllers and providers of one feature."
+  - q: "Why not list the same service in two modules' providers?"
+    a: "Each module would get its own separate instance, so state and caches would not be shared. Export it from one module and import that module instead."
+  - q: "What is the root module?"
+    a: "The module passed to NestFactory.create (usually AppModule); Nest builds the whole dependency graph starting from it."
 ---
-<Draft />
 
-## What you'll learn
+Nest asks one question about every class: which module does it belong to? Answering it keeps features separate and makes their dependencies visible.
 
-- feature modules, imports and exports
-- shared and global modules
+<Analogy title="departments in a company">
+
+The kitchen, the cash desk and the delivery team are departments. Each has its own staff (providers) and its own counter for customers (controllers). The kitchen doesn't borrow the cashier whenever it likes — the cash desk offers specific services to other departments (exports), and the kitchen has to sign up for them (imports). The org chart is your module graph.
+
+</Analogy>
+
+## A feature module
+
+```ts
+// src/drinks/drinks.module.ts
+import { Module } from '@nestjs/common';
+import { DrinksController } from './drinks.controller';
+import { DrinksService } from './drinks.service';
+
+@Module({
+  controllers: [DrinksController],
+  providers: [DrinksService],
+  exports: [DrinksService],          // other modules may inject DrinksService
+})
+export class DrinksModule {}
+```
+
+| Key | Meaning |
+|---|---|
+| `imports` | modules whose exported providers this module needs |
+| `controllers` | classes that handle HTTP routes |
+| `providers` | services, repositories, helpers created by Nest |
+| `exports` | the subset of providers (or imported modules) others can use |
+
+## Using another module
+
+```ts
+// src/orders/orders.module.ts
+@Module({
+  imports: [DrinksModule],            // brings in DrinksService
+  controllers: [OrdersController],
+  providers: [OrdersService],
+})
+export class OrdersModule {}
+
+// src/orders/orders.service.ts
+@Injectable()
+export class OrdersService {
+  constructor(private readonly drinks: DrinksService) {}
+
+  async place(items: { drinkId: string; qty: number }[]) {
+    for (const item of items) await this.drinks.findOne(item.drinkId);   // throws 404 if missing
+    // …
+  }
+}
+```
+
+Forget the import and Nest fails at start-up with *"Nest can't resolve dependencies of the OrdersService (?)"* — a helpful error, because it happens before any user hits the bug.
+
+## The root module
+
+```ts
+// src/app.module.ts
+@Module({
+  imports: [
+    ConfigModule.forRoot({ isGlobal: true }),   // reads .env once, available everywhere
+    PrismaModule,
+    DrinksModule,
+    OrdersModule,
+    UsersModule,
+    AuthModule,
+  ],
+})
+export class AppModule {}
+```
+
+## Shared and global modules
+
+```ts
+// src/prisma/prisma.module.ts
+@Global()                                  // no need to import it in every feature
+@Module({
+  providers: [PrismaService],
+  exports: [PrismaService],
+})
+export class PrismaModule {}
+```
+
+Use `@Global()` only for infrastructure nearly every module needs (config, database, logging). For everything else, explicit imports document who depends on whom.
+
+## Dynamic modules
+
+Some modules need options when you import them:
+
+```ts
+JwtModule.register({ secret: process.env.JWT_SECRET, signOptions: { expiresIn: '15m' } })
+
+// async version: wait for ConfigService
+JwtModule.registerAsync({
+  inject: [ConfigService],
+  useFactory: (config: ConfigService) => ({
+    secret: config.getOrThrow('JWT_SECRET'),
+    signOptions: { expiresIn: '15m' },
+  }),
+})
+```
+
+By convention `forRoot` configures something once for the whole app, `register` configures it per import, and `forFeature` adds feature-specific bits (for example, which entities a module uses).
+
+## A sensible layout
+
+```
+src/
+  app.module.ts
+  main.ts
+  config/            env validation
+  prisma/            PrismaModule (global)
+  common/            guards, decorators, filters, pipes shared by features
+  auth/              AuthModule
+  users/             UsersModule
+  drinks/            DrinksModule
+  orders/            OrdersModule
+```
+
+<Warning>Two modules that import each other create a circular dependency. Nest can work around it with `forwardRef(() => OtherModule)`, but it's usually a sign that the shared logic belongs in a third module both can import.</Warning>

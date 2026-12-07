@@ -1,18 +1,121 @@
 ---
 title: "Backend capstone"
-summary: "A multi-week project: a production-ready API with auth, database, cache, background jobs, tests, docs and CI/CD"
-stub: true
-minutes: 30
-xp: 20
+summary: "A multi-week project that pulls the whole back-end track together: a production-ready orders/booking API used by a real frontend. Auth with refresh tokens and roles, Postgres with Prisma, Redis caching, a background job queue, file uploads, tests, OpenAPI docs, Docker, CI/CD and a deployed URL — built in milestones, with a clear definition of done."
+minutes: 60
+xp: 150
+takeaways:
+  - "Scope it like a product: a short brief, the data model, the list of endpoints and who may call them — before writing code. Ship in milestones, each deployed and usable."
+  - "Production-ready means more than working routes: validation everywhere, consistent errors, auth with roles and ownership checks, pagination, caching where it pays, jobs for slow work, tests, docs, logs and a health check."
+  - "Finish like a professional: OpenAPI docs at /docs, a README with the live URL and architecture diagram, seed data and a demo account, and a short write-up of the trade-offs you made."
+quiz:
+  - q: "Sending the order receipt email takes 2 seconds. Where should it happen?"
+    options: ["Inside the POST /orders handler before responding", "In a background job queued after the order is saved, so the response returns immediately", "In the frontend", "In a database trigger"]
+    answer: 1
+  - q: "What's a good candidate for Redis caching in the café API?"
+    options: ["A customer's own order history", "The public menu (GET /drinks), invalidated when an admin edits a drink", "The login endpoint", "Payment results"]
+    answer: 1
+  - q: "Which milestone should come first?"
+    options: ["Redis and queues", "A deployed skeleton: Nest app, Prisma, health check, CI and one real endpoint", "Perfect OpenAPI docs", "File uploads"]
+    answer: 1
 cards:
-  - q: "What makes a backend portfolio project convincing?"
-    a: "A deployed API with docs, tests, auth, sensible errors and a clear README."
+  - q: "What is a 'walking skeleton'?"
+    a: "The thinnest end-to-end version of the system — one real feature through every layer, deployed — that you then grow milestone by milestone."
+  - q: "What belongs in a capstone README?"
+    a: "What it does, the live URL and docs link, a demo login, the stack and architecture, how to run it locally (.env.example), how to test and deploy, and what you'd do next."
 ---
-<Draft />
 
-## What you'll learn
+This is the project you show in interviews. It's not about clever code — it's about delivering a complete, reliable back end that a frontend team could actually build on.
 
-- brief: an orders/booking API used by a real frontend
-- auth with refresh tokens and roles, Postgres with Prisma
-- Redis cache, a job queue, file uploads
-- tests, OpenAPI docs, Docker, CI/CD and a deployed URL
+<Analogy title="opening a real café">
+
+Every lesson was one skill: making coffee, using the till, cleaning the machine. The capstone is opening the café: menu, staff rota, suppliers, health inspection, the doors open at 8 every morning and stay open. Customers don't care how clever the espresso machine is — they care that their order is right and on time.
+
+</Analogy>
+
+## The brief: Bean There orders API
+
+Customers browse the menu, place orders for pick-up at a time slot, and pay. Baristas see a live queue and move orders through statuses. Admins manage the menu, slots and staff. A web or mobile frontend (yours from the Next.js course, or a teammate's) uses the API.
+
+| Role | Can |
+|---|---|
+| guest | read the menu, sign up, log in |
+| customer | place and cancel own orders, book a pick-up slot, see own history, upload an avatar |
+| barista | see today's queue, change order status |
+| admin | manage drinks (with photos), slots, users' roles; see reports |
+
+## Data model (starting point)
+
+```
+User(id, email, passwordHash, role, avatarUrl, createdAt)
+RefreshToken(id, userId, tokenHash, family, expiresAt, usedAt, revokedAt)
+Drink(id, name, price, active, photoUrl)
+Slot(id, startsAt, capacity)
+Order(id, userId, slotId, status, total, createdAt)
+OrderItem(orderId, drinkId, qty, price)
+AuditLog(id, userId, action, entity, entityId, createdAt)
+```
+
+## Requirements
+
+**Must have**
+
+- Auth: sign-up, login, short-lived access token + rotating refresh token in an httpOnly cookie, logout, `GET /me`.
+- Roles guard and ownership checks (customers only ever see their own orders → 404 otherwise).
+- Validation on every input (DTOs + global `ValidationPipe`), one error format, correct status codes.
+- Orders: create with price snapshot, cancel only while `NEW`, slot capacity enforced inside a transaction.
+- Cursor pagination and filters on lists.
+- Redis cache for the public menu, invalidated on admin edits; rate limiting on auth routes (`@nestjs/throttler`).
+- A queue (BullMQ via `@nestjs/bullmq`) for receipt emails and image resizing.
+- Drink photos and avatars uploaded to object storage (S3/R2/Supabase Storage) with size and type limits.
+- Tests: unit tests for order rules, e2e tests for auth, orders and permissions; CI on every push.
+- OpenAPI docs with `@nestjs/swagger` at `/docs`.
+- Docker image, deployed with migrations on deploy, health check, structured logs.
+
+**Nice to have**
+
+- Real-time order status for baristas and customers (WebSockets — next course).
+- Payments in test mode (Stripe Checkout + webhook).
+- Daily sales report job (cron) and an admin reports endpoint.
+- Soft deletes and an audit log of admin actions.
+
+## Milestones
+
+| Week | Deliverable (deployed) |
+|---|---|
+| 1 | Walking skeleton: Nest + Prisma + Postgres, `/health`, CI, Docker, deployed; `GET /drinks` with seed data |
+| 2 | Auth with refresh tokens, roles, `/me`; admin drink management; e2e tests for auth |
+| 3 | Orders and slots with transactions, pagination, ownership; barista queue |
+| 4 | Redis cache, throttling, BullMQ jobs (emails, image resize), uploads |
+| 5 | OpenAPI docs, more tests, logging, README, polish; connect the frontend |
+
+Keep a `CHANGELOG.md` or GitHub milestones/issues — it's evidence of how you work.
+
+## Architecture sketch
+
+```
+frontend ──HTTPS──▶ Nest API ──▶ Postgres (Prisma)
+                      │  ├──▶ Redis (cache, throttling, BullMQ)
+                      │  └──▶ object storage (photos)
+                      └── worker (same codebase, processes queue jobs) ──▶ email provider
+```
+
+Run the queue worker as a second process (a Render background worker) from the same repository, so slow jobs never slow down requests.
+
+## Definition of done
+
+- [ ] Live API URL and `/docs` work; a demo customer and admin account are listed in the README
+- [ ] All "must have" requirements done, with e2e tests for permissions
+- [ ] CI green on `main`; deploy is automatic and applies migrations
+- [ ] No secrets in the repo; `.env.example` lists every variable
+- [ ] Errors are consistent JSON; logs show request id, route, status and duration
+- [ ] README: overview, architecture diagram, local setup, testing, deploy, trade-offs and next steps
+
+## Review yourself like a senior would
+
+- Can a customer read or change someone else's data by changing an id?
+- What happens if two people book the last place in a slot at the same moment?
+- What happens when the email provider is down?
+- Which endpoint gets slow with 100 000 orders, and which index fixes it?
+- If you had to roll back the last deploy, could you, and would the database still match?
+
+<Note>Scope creep is the main reason capstones never ship. Finish the "must have" list, deploy, then add one "nice to have" at a time — a smaller project that's live and solid beats a bigger one that only runs on your laptop.</Note>

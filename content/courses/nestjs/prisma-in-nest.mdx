@@ -1,17 +1,193 @@
 ---
 title: "Database with Prisma"
-summary: "a PrismaService provider"
-stub: true
-minutes: 8
-xp: 20
+summary: "Plug the Prisma ORM from the SQL course into Nest: a PrismaService provider that connects once, a global PrismaModule, services that query through it, transactions, mapping Prisma errors to HTTP exceptions, and running migrations in development and production. The result: typed database access injected wherever you need it."
+minutes: 15
+xp: 50
+takeaways:
+  - "PrismaService extends PrismaClient and implements OnModuleInit to connect at start-up. Export it from a @Global() PrismaModule so every feature service can inject it."
+  - "Services own the queries: findMany with where/select/include, create with nested writes, $transaction for several writes that must succeed together. Keep Prisma out of controllers."
+  - "Map known Prisma errors once: P2002 (unique) → 409, P2025 (record not found) → 404 — in the service or a global exception filter. Run prisma migrate dev locally and prisma migrate deploy on the server, never the other way round."
+quiz:
+  - q: "Where should prisma.order.findMany(...) be called?"
+    options: ["In the controller", "In OrdersService (or a repository it uses), injected with PrismaService", "In main.ts", "In the DTO"]
+    answer: 1
+  - q: "Creating a user throws PrismaClientKnownRequestError with code P2002. What should the API answer?"
+    options: ["500 Internal Server Error", "409 Conflict — e.g. 'Email already registered'", "200 OK", "404 Not Found"]
+    answer: 1
+  - q: "Which command belongs in the production deploy?"
+    options: ["prisma migrate dev", "prisma migrate deploy", "prisma db push --force-reset", "prisma studio"]
+    answer: 1
 cards:
-  - q: "Where does Prisma live in a Nest app?"
-    a: "In a PrismaService provider that services inject."
+  - q: "What does $transaction do?"
+    a: "Runs several queries as one database transaction: if any fails, all are rolled back, so you never save half an order."
+  - q: "Why one PrismaService for the whole app?"
+    a: "Each PrismaClient opens its own connection pool; a single shared instance avoids running out of database connections."
 ---
-<Draft />
 
-## What you'll learn
+You already know Prisma from the SQL course. In Nest it becomes just another provider — created once, injected everywhere.
 
-- a PrismaService provider
-- repositories in services
-- migrations
+<Analogy title="the building's water main">
+
+Every flat needs water, but nobody digs their own well. The building has one main connection (PrismaService) and pipes to every flat (injection). Taps in each flat (services) decide how much to use, and the plumber only ever works on the main.
+
+</Analogy>
+
+## Set up Prisma
+
+```bash
+npm i @prisma/client
+npm i -D prisma
+npx prisma init                 # prisma/schema.prisma + DATABASE_URL in .env
+```
+
+```prisma
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  role         Role     @default(CUSTOMER)
+  orders       Order[]
+  createdAt    DateTime @default(now())
+}
+
+model Drink {
+  id     String      @id
+  name   String
+  price  Decimal     @db.Decimal(6, 2)
+  active Boolean     @default(true)
+  items  OrderItem[]
+}
+
+model Order {
+  id        String      @id @default(uuid())
+  user      User        @relation(fields: [userId], references: [id])
+  userId    String
+  status    OrderStatus @default(NEW)
+  items     OrderItem[]
+  createdAt DateTime    @default(now())
+
+  @@index([userId, createdAt])
+}
+
+model OrderItem {
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId String
+  drink   Drink  @relation(fields: [drinkId], references: [id])
+  drinkId String
+  qty     Int
+  price   Decimal @db.Decimal(6, 2)     // price at the time of the order
+
+  @@id([orderId, drinkId])
+}
+
+enum Role { CUSTOMER BARISTA ADMIN }
+enum OrderStatus { NEW BREWING READY DONE CANCELLED }
+```
+
+```bash
+npx prisma migrate dev --name init      # creates SQL, applies it, generates the client
+```
+
+## PrismaService and PrismaModule
+
+```ts
+// src/prisma/prisma.service.ts
+import { Injectable, OnModuleInit } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
+
+@Injectable()
+export class PrismaService extends PrismaClient implements OnModuleInit {
+  async onModuleInit() {
+    await this.$connect();
+  }
+}
+
+// src/prisma/prisma.module.ts
+@Global()
+@Module({ providers: [PrismaService], exports: [PrismaService] })
+export class PrismaModule {}
+```
+
+Add `PrismaModule` to `AppModule.imports`, and call `app.enableShutdownHooks()` in `main.ts` so connections close cleanly when the process stops.
+
+## Queries in a service
+
+```ts
+@Injectable()
+export class OrdersService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  list(userId: string, { status, limit }: ListOrdersQuery) {
+    return this.prisma.order.findMany({
+      where: { userId, ...(status && { status: status as OrderStatus }) },
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+      include: { items: { include: { drink: { select: { name: true } } } } },
+    });
+  }
+
+  async place(userId: string, dto: PlaceOrderDto) {
+    const ids = dto.items.map((i) => i.drinkId);
+    const drinks = await this.prisma.drink.findMany({ where: { id: { in: ids }, active: true } });
+    if (drinks.length !== new Set(ids).size) throw new BadRequestException('Unknown or inactive drink');
+
+    const price = new Map(drinks.map((d) => [d.id, d.price]));
+    return this.prisma.order.create({
+      data: {
+        userId,
+        items: { create: dto.items.map((i) => ({ drinkId: i.drinkId, qty: i.qty, price: price.get(i.drinkId)! })) },
+      },
+      include: { items: true },
+    });
+  }
+}
+```
+
+## Transactions
+
+```ts
+async complete(orderId: string) {
+  return this.prisma.$transaction(async (tx) => {
+    const order = await tx.order.update({ where: { id: orderId }, data: { status: 'DONE' } });
+    await tx.loyaltyPoint.create({ data: { userId: order.userId, points: 10 } });
+    return order;
+  });   // both writes or neither
+}
+```
+
+## Prisma errors → HTTP
+
+```ts
+// src/common/prisma-exception.filter.ts
+import { ArgumentsHost, Catch, ConflictException, ExceptionFilter, NotFoundException } from '@nestjs/common';
+import { BaseExceptionFilter } from '@nestjs/core';
+import { Prisma } from '@prisma/client';
+
+@Catch(Prisma.PrismaClientKnownRequestError)
+export class PrismaExceptionFilter extends BaseExceptionFilter {
+  catch(e: Prisma.PrismaClientKnownRequestError, host: ArgumentsHost) {
+    if (e.code === 'P2002') return super.catch(new ConflictException('Already exists'), host);
+    if (e.code === 'P2025') return super.catch(new NotFoundException('Not found'), host);
+    return super.catch(e, host);
+  }
+}
+
+// main.ts
+const { httpAdapter } = app.get(HttpAdapterHost);
+app.useGlobalFilters(new PrismaExceptionFilter(httpAdapter));
+```
+
+## Migrations in practice
+
+| Where | Command |
+|---|---|
+| your laptop, after editing the schema | `npx prisma migrate dev --name add-loyalty` |
+| CI / the server, on deploy | `npx prisma migrate deploy` |
+| after `npm ci` on any machine | `npx prisma generate` (often in `postinstall`) |
+| seed demo data | `npx prisma db seed` with a `prisma/seed.ts` |
+
+Commit `prisma/migrations/` with the code that needs it.
+
+<Warning>`prisma migrate dev` and `prisma db push` may reset a database whose history doesn't match — they're for your local database only. Production only ever gets `prisma migrate deploy`, and you back up before migrations that rename or drop columns.</Warning>
+
+<Note>Prefer TypeORM, MikroORM or Drizzle? Nest has integrations for them too (`@nestjs/typeorm`, `@mikro-orm/nestjs`). The pattern is the same: a provider for the connection, injected into services.</Note>

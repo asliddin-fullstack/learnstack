@@ -1,17 +1,153 @@
 ---
 title: "CI/CD & deploy (practice)"
-summary: "GitHub Actions: lint, test, build on every push"
-stub: true
-minutes: 8
-xp: 20
+summary: "Ship the Nest café API like a real team: a GitHub Actions pipeline that lints, type-checks, runs unit and e2e tests against a Postgres service on every push, a small multi-stage Docker image, and a deploy to Render with environment variables, a health check and migrations applied automatically before the new version goes live."
+minutes: 30
+xp: 80
+takeaways:
+  - "CI runs on every push and pull request: npm ci → lint → build → unit tests → e2e tests with a Postgres service container. Protect main so nothing merges with a red pipeline."
+  - "A multi-stage Dockerfile builds with dev dependencies and ships only dist/, production node_modules and the Prisma client, running as a non-root user. The same image runs locally, in CI and in production."
+  - "On Render (or any host): secrets in environment variables, a /health endpoint, prisma migrate deploy as the pre-deploy command, and auto-deploy only after CI passes. Roll back by redeploying the previous image."
+quiz:
+  - q: "Where should prisma migrate deploy run?"
+    options: ["On every developer laptop before pushing", "As a pre-deploy (release) step on the host, before the new version starts serving", "Inside every request", "Never — edit production tables by hand"]
+    answer: 1
+  - q: "Why a multi-stage Docker build?"
+    options: ["It's required by Docker", "The final image skips compilers, dev dependencies and source, so it's smaller and has less to attack", "It runs tests faster", "It makes the API respond faster"]
+    answer: 1
+  - q: "The deployed app crashes on boot with 'JWT_SECRET is required'. What's the fix?"
+    options: ["Hard-code the secret in the code", "Set JWT_SECRET in the host's environment variables (and keep the getOrThrow check)", "Remove the check", "Commit the .env file"]
+    answer: 1
 cards:
-  - q: "What should a CI pipeline run before deploy?"
-    a: "Lint, tests and the build."
+  - q: "What does a health check endpoint do?"
+    a: "Returns 200 when the app (and ideally its database) is ready; the host uses it to decide when to route traffic and when to restart."
+  - q: "CI vs CD?"
+    a: "Continuous integration builds and tests every change; continuous delivery/deployment automatically releases changes that passed."
 ---
-<Draft />
 
-## What you'll learn
+Your API works on your laptop. This practice makes it work — repeatably — everywhere else.
 
-- GitHub Actions: lint, test, build on every push
-- Docker image
-- deploy to Render and run migrations
+<Analogy title="an airport's departure process">
+
+Bags are scanned (lint and type-check), passengers go through security (tests), everyone boards the same aircraft model (Docker image), the tower checks the runway (health check) and only then does the plane take off (deploy). If something's wrong at any step, the flight doesn't leave — and the previous flight is still flying.
+
+</Analogy>
+
+## Step 1 — a health endpoint
+
+```ts
+@Controller('health')
+export class HealthController {
+  constructor(private readonly prisma: PrismaService) {}
+
+  @Public() @Get()
+  async check() {
+    await this.prisma.$queryRaw`SELECT 1`;
+    return { status: 'ok' };
+  }
+}
+```
+
+(`@nestjs/terminus` offers ready-made indicators if you want more.)
+
+## Step 2 — the CI pipeline
+
+```yaml
+# .github/workflows/ci.yml
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: test, POSTGRES_DB: cafe_test }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:test@localhost:5432/cafe_test
+      JWT_SECRET: ci-only-secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npm test -- --ci
+      - run: npx prisma migrate deploy
+      - run: npm run test:e2e -- --ci --runInBand
+```
+
+In GitHub → Settings → Branches, require the `ci / test` check before merging to `main`.
+
+## Step 3 — the Docker image
+
+```dockerfile
+# Dockerfile
+FROM node:22-alpine AS build
+WORKDIR /app
+COPY package*.json prisma ./
+RUN npm ci
+COPY . .
+RUN npx prisma generate && npm run build && npm prune --omit=dev
+
+FROM node:22-alpine
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+COPY --from=build /app/prisma ./prisma
+COPY package.json ./
+USER node
+EXPOSE 3000
+CMD ["node", "dist/main.js"]
+```
+
+```
+# .dockerignore
+node_modules
+dist
+.env
+.git
+coverage
+```
+
+Try it locally:
+
+```bash
+docker build -t cafe-api .
+docker run --rm -p 3000:3000 --env-file .env cafe-api
+curl localhost:3000/v1/health
+```
+
+## Step 4 — deploy to Render
+
+1. Create a **PostgreSQL** instance; copy its internal connection string.
+2. Create a **Web Service** from the GitHub repo, runtime **Docker**.
+3. **Environment**: `DATABASE_URL`, `JWT_SECRET` (long random value), `NODE_ENV=production`, `CORS_ORIGIN`.
+4. **Pre-deploy command**: `npx prisma migrate deploy`.
+5. **Health check path**: `/v1/health`.
+6. **Auto-deploy**: "After CI checks pass".
+
+Every merge to `main` now runs CI, builds the image, migrates the database, waits for the health check and switches traffic. If the health check fails, the old version keeps serving.
+
+## Step 5 — after the deploy
+
+- Smoke-test the live URL with your Postman/Bruno collection.
+- Watch the logs for errors on the first requests.
+- Write down how to roll back: Render → Deploys → pick the previous one → **Redeploy**. Database migrations don't roll back automatically, so make them backward-compatible (add columns first, remove old ones in a later release).
+
+## Checklist
+
+- [ ] CI green on a pull request and required for merging
+- [ ] Image builds locally and runs as a non-root user
+- [ ] No secrets in the repo or the image — only in the host's environment
+- [ ] `/v1/health` returns 200 on the live URL
+- [ ] Migrations applied by the pre-deploy step
+- [ ] README has the live URL, how to run locally and how to deploy
+
+<Warning>Never put real secrets in GitHub Actions YAML, the Dockerfile or `.env` files you commit. Use repository secrets for CI and the host's environment settings for production, and rotate anything that leaks.</Warning>

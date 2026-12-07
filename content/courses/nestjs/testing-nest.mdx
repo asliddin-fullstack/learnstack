@@ -1,17 +1,161 @@
 ---
 title: "Testing: unit & e2e"
-summary: "Jest and the Nest testing module"
-stub: true
-minutes: 8
-xp: 20
+summary: "Nest projects come with Jest and a testing module that builds a mini-app from just the providers you list. Write unit tests for services with mocked dependencies, override providers and guards in larger tests, and run e2e tests that boot the whole app and call it over HTTP with Supertest against a real test database."
+minutes: 15
+xp: 50
+takeaways:
+  - "Test.createTestingModule({ providers: [OrdersService, { provide: PrismaService, useValue: prismaMock }] }).compile() builds only what you need; module.get(OrdersService) returns the instance with fakes injected."
+  - "overrideProvider(X).useValue(fake) and overrideGuard(JwtAuthGuard).useValue({ canActivate: () => true }) swap pieces inside a real module — useful for payments, mail and auth in e2e tests."
+  - "E2E tests import AppModule, apply the same global pipes and filters as main.ts, call app.init() and use request(app.getHttpServer()). Point them at a separate test database and reset it between tests."
+quiz:
+  - q: "A unit test for OrdersService should not touch the real database. How do you supply PrismaService?"
+    options: ["Don't — skip the test", "Register { provide: PrismaService, useValue: mock } in the testing module", "Edit OrdersService to accept null", "Use the production database"]
+    answer: 1
+  - q: "Your e2e test sends an invalid body but gets 201 instead of 400. Most likely cause?"
+    options: ["Jest is broken", "The test app doesn't call app.useGlobalPipes(new ValidationPipe(...)) like main.ts does", "Supertest ignores bodies", "Nest has no validation"]
+    answer: 1
+  - q: "What does jest.fn().mockResolvedValue(x) create?"
+    options: ["A real database call", "A fake async function that resolves to x and records how it was called", "A snapshot", "A guard"]
+    answer: 1
 cards:
-  - q: "How do you replace a real service in a test?"
-    a: "Override the provider with a mock in Test.createTestingModule."
+  - q: "Where do Nest's two kinds of tests live by default?"
+    a: "Unit tests next to the code as *.spec.ts (npm test); e2e tests in test/*.e2e-spec.ts (npm run test:e2e)."
+  - q: "How do you keep main.ts and e2e setup in sync?"
+    a: "Move global setup into a function such as configureApp(app) and call it from both main.ts and the test."
 ---
-<Draft />
 
-## What you'll learn
+The testing ideas from the APIs & testing course — the pyramid, mocks at the boundaries, a separate test database — carry over unchanged. Nest just gives you better tools for assembling the pieces.
 
-- Jest and the Nest testing module
-- mocking providers
-- e2e tests with Supertest
+<Analogy title="a stage rehearsal">
+
+For a scene rehearsal you only bring the actors in that scene and use cardboard props (unit test with mocks). For the dress rehearsal everyone is on stage with real costumes and lights (e2e), though the "audience" is still the crew. The testing module is the stage manager who decides who and what shows up.
+
+</Analogy>
+
+## A service unit test
+
+```ts
+// src/orders/orders.service.spec.ts
+import { Test } from '@nestjs/testing';
+import { ConflictException, NotFoundException } from '@nestjs/common';
+
+describe('OrdersService', () => {
+  let service: OrdersService;
+  const prisma = {
+    order: { findUnique: jest.fn(), update: jest.fn() },
+  };
+
+  beforeEach(async () => {
+    jest.resetAllMocks();
+    const moduleRef = await Test.createTestingModule({
+      providers: [OrdersService, { provide: PrismaService, useValue: prisma }],
+    }).compile();
+    service = moduleRef.get(OrdersService);
+  });
+
+  it('cancels a new order', async () => {
+    prisma.order.findUnique.mockResolvedValue({ id: 'o1', status: 'NEW', items: [] });
+    prisma.order.update.mockResolvedValue({ id: 'o1', status: 'CANCELLED' });
+
+    await expect(service.cancel('o1')).resolves.toMatchObject({ status: 'CANCELLED' });
+    expect(prisma.order.update).toHaveBeenCalledWith({ where: { id: 'o1' }, data: { status: 'CANCELLED' } });
+  });
+
+  it('refuses to cancel an order being brewed', async () => {
+    prisma.order.findUnique.mockResolvedValue({ id: 'o1', status: 'BREWING', items: [] });
+    await expect(service.cancel('o1')).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('404s for a missing order', async () => {
+    prisma.order.findUnique.mockResolvedValue(null);
+    await expect(service.cancel('nope')).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+```
+
+Only the provider list changes between tests and production — the `OrdersService` code is identical. That's the payoff of dependency injection.
+
+## Controller tests
+
+Controllers are thin, so a short test with a mocked service is enough — or skip them and cover routes in e2e tests, which also check pipes and guards.
+
+```ts
+const moduleRef = await Test.createTestingModule({
+  controllers: [OrdersController],
+  providers: [{ provide: OrdersService, useValue: { list: jest.fn().mockResolvedValue([]) } }],
+}).compile();
+```
+
+## Shared app setup
+
+```ts
+// src/configure-app.ts
+export function configureApp(app: INestApplication) {
+  app.setGlobalPrefix('v1');
+  app.use(cookieParser());
+  app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+  const { httpAdapter } = app.get(HttpAdapterHost);
+  app.useGlobalFilters(new PrismaExceptionFilter(httpAdapter));
+}
+// main.ts: const app = await NestFactory.create(AppModule); configureApp(app); await app.listen(…)
+```
+
+## E2E tests
+
+```ts
+// test/orders.e2e-spec.ts
+import request from 'supertest';
+
+describe('Orders (e2e)', () => {
+  let app: INestApplication;
+  let prisma: PrismaService;
+  let token: string;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(MailService).useValue({ sendReceipt: jest.fn() })   // no real emails
+      .compile();
+    app = moduleRef.createNestApplication();
+    configureApp(app);
+    await app.init();
+    prisma = app.get(PrismaService);
+  });
+
+  beforeEach(async () => {
+    await resetDatabase(prisma);             // truncate tables, seed drinks
+    const res = await request(app.getHttpServer())
+      .post('/v1/auth/signup').send({ email: 'aziz@example.com', password: 'long-enough-pass' }).expect(201);
+    token = res.body.accessToken;
+  });
+
+  afterAll(() => app.close());
+
+  it('places an order', () =>
+    request(app.getHttpServer())
+      .post('/v1/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ items: [{ drinkId: 'latte', qty: 2 }] })
+      .expect(201)
+      .expect(({ body }) => expect(body.items).toHaveLength(1)));
+
+  it('rejects unknown fields', () =>
+    request(app.getHttpServer())
+      .post('/v1/orders').set('Authorization', `Bearer ${token}`)
+      .send({ items: [{ drinkId: 'latte', qty: 2 }], discount: 100 })
+      .expect(400));
+
+  it('requires a token', () => request(app.getHttpServer()).get('/v1/orders').expect(401));
+});
+```
+
+Run with a test database: `DATABASE_URL=postgres://…/cafe_test npx prisma migrate deploy && npm run test:e2e`. Use `--runInBand` so e2e files don't fight over the same tables.
+
+## What to test where
+
+| Unit (fast, many) | E2E (slower, fewer) |
+|---|---|
+| business rules in services: totals, status transitions, permissions | routes, status codes, response shapes |
+| edge cases and errors | validation, guards, filters wired correctly |
+| helpers and pipes | the database and migrations really work |
+
+<Note>Vitest works with Nest too (with the SWC plugin for decorator metadata), but the CLI defaults to Jest — stick with Jest unless the team already uses Vitest elsewhere.</Note>

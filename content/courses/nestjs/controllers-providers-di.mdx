@@ -1,17 +1,149 @@
 ---
 title: "Controllers, providers & dependency injection"
-summary: "@Controller, @Get, @Post, @Param, @Body"
-stub: true
-minutes: 8
-xp: 20
+summary: "Controllers map HTTP routes to methods with decorators like @Get, @Post, @Param, @Query and @Body. Providers — usually services marked @Injectable — hold the logic. Dependency injection connects them: a class asks for what it needs in its constructor and Nest creates and passes it. Learn routing, status codes, exceptions, and the provider options (useClass, useValue, useFactory) that make swapping and testing easy."
+minutes: 15
+xp: 50
+takeaways:
+  - "Controllers stay thin: read the request with @Param/@Query/@Body, call a service, return the result. Use @HttpCode, @Header and the built-in HttpExceptions (NotFoundException, ConflictException…) instead of touching res."
+  - "A provider is any class Nest can create and inject — mark it @Injectable(), list it in a module's providers and ask for it in a constructor. Nest creates one shared instance (singleton) by default."
+  - "Custom providers let you inject values and factories: { provide: CLOCK, useValue: () => new Date() }, useFactory with inject, useClass for swapping implementations. Tests use the same mechanism to replace real services with fakes."
+quiz:
+  - q: "How do you read the id in GET /orders/42?"
+    options: ["@Body('id')", "@Param('id') id: string, with the route @Get(':id')", "@Query('id')", "req.id"]
+    answer: 1
+  - q: "Why inject DrinksService instead of writing new DrinksService() in the controller?"
+    options: ["new is not allowed in TypeScript", "Nest manages one shared instance with its own dependencies, and tests can replace it with a fake", "It's faster to type", "Controllers can't import classes"]
+    answer: 1
+  - q: "A POST that creates something returns 201 by default. How do you make a POST /orders/42/cancel return 200?"
+    options: ["res.status(200)", "Add @HttpCode(200) to the method", "Return { status: 200 }", "It's impossible"]
+    answer: 1
 cards:
-  - q: "How does a controller get a service?"
-    a: "It asks for it in its constructor and Nest injects it."
+  - q: "What is dependency injection?"
+    a: "A class declares what it needs (constructor parameters) instead of creating it; a container builds the objects and passes them in. It decouples classes and makes them easy to test."
+  - q: "What is the default provider scope in Nest?"
+    a: "Singleton — one instance for the whole app. Request scope (one per request) exists but is slower; use it only when you must."
 ---
-<Draft />
 
-## What you'll learn
+A Nest feature is mostly two classes: a controller that speaks HTTP and a service that knows the business. Dependency injection is how they meet.
 
-- @Controller, @Get, @Post, @Param, @Body
-- services as providers
-- dependency injection through the constructor
+<Analogy title="waiter and kitchen">
+
+The waiter (controller) takes the order at the table, writes it down in a standard form and brings back the plate. The waiter never cooks. The kitchen (service) cooks but never talks to guests. The restaurant manager (Nest's DI container) assigns a kitchen to every waiter — the waiter just says "I need a kitchen" and one appears.
+
+</Analogy>
+
+## A controller
+
+```ts
+// src/orders/orders.controller.ts
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+
+@Controller('orders')
+export class OrdersController {
+  constructor(private readonly orders: OrdersService) {}
+
+  @Get()                                          // GET /v1/orders?status=new
+  list(@Query('status') status?: string) {
+    return this.orders.list({ status });
+  }
+
+  @Get(':id')                                     // GET /v1/orders/3f1c…
+  get(@Param('id', ParseUUIDPipe) id: string) {   // 400 if not a uuid
+    return this.orders.get(id);
+  }
+
+  @Post()                                         // 201 by default
+  place(@Body() dto: PlaceOrderDto) {
+    return this.orders.place(dto);
+  }
+
+  @Patch(':id/status')
+  setStatus(@Param('id', ParseUUIDPipe) id: string, @Body('status') status: string) {
+    return this.orders.setStatus(id, status);
+  }
+
+  @Post(':id/cancel')
+  @HttpCode(200)                                  // an action, not a creation
+  cancel(@Param('id', ParseUUIDPipe) id: string) {
+    return this.orders.cancel(id);
+  }
+}
+```
+
+| Decorator | Reads |
+|---|---|
+| `@Param('id')` | path segment `:id` |
+| `@Query('status')` / `@Query()` | one query value / all of them |
+| `@Body()` / `@Body('status')` | the JSON body / one field of it |
+| `@Headers('authorization')` | a request header |
+| `@Req()`, `@Res()` | raw Express objects — avoid unless you must |
+
+<Warning>If you inject `@Res()`, Nest stops sending the response for you and your return value is ignored. Prefer returning values, `@HttpCode`, `@Header` and exceptions; use `@Res({ passthrough: true })` when you only need to set a cookie.</Warning>
+
+## A service
+
+```ts
+// src/orders/orders.service.ts
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+
+@Injectable()
+export class OrdersService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly drinks: DrinksService,
+  ) {}
+
+  async get(id: string) {
+    const order = await this.prisma.order.findUnique({ where: { id }, include: { items: true } });
+    if (!order) throw new NotFoundException('Order not found');
+    return order;
+  }
+
+  async cancel(id: string) {
+    const order = await this.get(id);
+    if (order.status !== 'NEW') throw new ConflictException('Only new orders can be cancelled');
+    return this.prisma.order.update({ where: { id }, data: { status: 'CANCELLED' } });
+  }
+}
+```
+
+Built-in exceptions map to status codes: `BadRequestException` 400, `UnauthorizedException` 401, `ForbiddenException` 403, `NotFoundException` 404, `ConflictException` 409. Any other thrown error becomes a 500 and its message is hidden from the client.
+
+## How injection works
+
+1. `@Injectable()` plus `emitDecoratorMetadata` lets Nest read the constructor's parameter types.
+2. When it builds `OrdersService`, it sees it needs `PrismaService` and `DrinksService`, finds them among the module's providers (or imported exports), builds those first, and passes them in.
+3. Everything is built once at start-up. A missing provider fails the boot, not a request.
+
+## Custom providers
+
+```ts
+export const CLOCK = Symbol('CLOCK');
+
+@Module({
+  providers: [
+    OrdersService,
+    { provide: CLOCK, useValue: () => new Date() },                       // a value
+    {
+      provide: 'PAYMENTS',
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) =>                               // built from config
+        config.get('PAYMENTS_FAKE') === '1' ? new FakePayments() : new StripePayments(config.getOrThrow('STRIPE_KEY')),
+    },
+    { provide: MailService, useClass: process.env.NODE_ENV === 'test' ? ConsoleMail : SmtpMail },
+  ],
+})
+export class OrdersModule {}
+
+@Injectable()
+export class OrdersService {
+  constructor(
+    @Inject(CLOCK) private readonly now: () => Date,
+    @Inject('PAYMENTS') private readonly payments: Payments,
+  ) {}
+}
+```
+
+Tokens that aren't classes (strings, symbols) need `@Inject(token)`. Symbols avoid name clashes.
+
+<Note>Keep business rules in services, not controllers. The same `OrdersService.place()` can then be called from an HTTP controller, a GraphQL resolver, a queue worker or a CLI script.</Note>

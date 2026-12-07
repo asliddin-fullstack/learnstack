@@ -1,17 +1,186 @@
 ---
 title: "Auth with guards & JWT"
-summary: "@nestjs/jwt and Passport"
-stub: true
-minutes: 8
-xp: 20
+summary: "Guards decide whether a request may reach a route. Build sign-up and login with bcrypt and @nestjs/jwt, a JWT guard that reads the token from the Authorization header or a cookie, a @CurrentUser() decorator that hands the user to your handler, a @Public() escape hatch for a global guard, and a roles guard with @Roles('ADMIN'). Passport strategies are covered as the common alternative."
+minutes: 18
+xp: 60
+takeaways:
+  - "A guard implements canActivate(context) and returns true or throws (UnauthorizedException 401, ForbiddenException 403). Apply it with @UseGuards() on a route or controller, or register it globally with APP_GUARD."
+  - "AuthService hashes with bcrypt and signs short-lived access tokens with JwtService.signAsync({ sub: user.id, role }). The JWT guard verifies the token and puts the payload on request.user; @CurrentUser() reads it."
+  - "Metadata drives behaviour: @Public() marks open routes for a global auth guard, @Roles('ADMIN') is read by a RolesGuard via Reflector. Ownership checks (is this my order?) still live in services."
+quiz:
+  - q: "A logged-in customer calls an admin-only route. Which status should the roles guard produce?"
+    options: ["401 Unauthorized", "403 Forbidden", "404 Not Found", "500"]
+    answer: 1
+  - q: "How does RolesGuard know which roles a route requires?"
+    options: ["It reads the URL", "It reads metadata set by @Roles(...) using the Reflector", "It asks the database for the route", "Roles are hard-coded in the guard"]
+    answer: 1
+  - q: "With a global JWT guard (APP_GUARD), how do you keep POST /auth/login reachable without a token?"
+    options: ["Remove the guard", "Mark the handler with a @Public() decorator that the guard checks", "Put login in a different app", "Send a fake token"]
+    answer: 1
 cards:
-  - q: "What does a guard decide?"
-    a: "Whether a request may reach the route handler."
+  - q: "What is ExecutionContext in a guard?"
+    a: "An object describing the current call: switchToHttp().getRequest() gives the request, getHandler()/getClass() give the route method and controller for reading metadata."
+  - q: "Guard or middleware for authorisation?"
+    a: "Guards: they run after middleware, know exactly which handler will run and can read its metadata (@Public, @Roles)."
 ---
-<Draft />
 
-## What you'll learn
+The Auth course built all of this in Express by hand. Nest gives each piece a named place: services sign and check, guards gate, decorators label.
 
-- @nestjs/jwt and Passport
-- guards and custom decorators (@CurrentUser)
-- roles guard
+<Analogy title="the club entrance">
+
+The bouncer (guard) stands at each door. He checks the wristband (JWT) — no wristband, no entry (401). Some doors have a sign "staff only" (@Roles) — a guest wristband gets you turned away (403). The front lobby is marked "open to all" (@Public), so the bouncer waves everyone through. Once inside, the bartender reads your name from the wristband (@CurrentUser) without asking for ID again.
+
+</Analogy>
+
+## Packages
+
+```bash
+npm i @nestjs/jwt bcrypt cookie-parser
+npm i -D @types/bcrypt @types/cookie-parser
+```
+
+## AuthService
+
+```ts
+@Injectable()
+export class AuthService {
+  constructor(private readonly prisma: PrismaService, private readonly jwt: JwtService) {}
+
+  async signup(dto: SignupDto) {
+    const passwordHash = await bcrypt.hash(dto.password, 12);
+    const user = await this.prisma.user.create({ data: { email: dto.email.toLowerCase(), passwordHash } });
+    return this.issue(user);                     // P2002 → 409 via the Prisma filter
+  }
+
+  async login(dto: LoginDto) {
+    const user = await this.prisma.user.findUnique({ where: { email: dto.email.toLowerCase() } });
+    const ok = user && (await bcrypt.compare(dto.password, user.passwordHash));
+    if (!ok) throw new UnauthorizedException('Incorrect email or password');   // same message for both cases
+    return this.issue(user);
+  }
+
+  private async issue(user: { id: string; role: Role }) {
+    return { accessToken: await this.jwt.signAsync({ sub: user.id, role: user.role }) };
+  }
+}
+```
+
+```ts
+// auth.module.ts
+@Module({
+  imports: [
+    JwtModule.registerAsync({
+      global: true,
+      inject: [ConfigService],
+      useFactory: (c: ConfigService) => ({ secret: c.getOrThrow('JWT_SECRET'), signOptions: { expiresIn: '15m' } }),
+    }),
+  ],
+  controllers: [AuthController],
+  providers: [AuthService],
+})
+export class AuthModule {}
+```
+
+## Metadata decorators
+
+```ts
+// src/common/auth.decorators.ts
+import { createParamDecorator, ExecutionContext, SetMetadata } from '@nestjs/common';
+
+export const IS_PUBLIC = 'isPublic';
+export const Public = () => SetMetadata(IS_PUBLIC, true);
+
+export const ROLES = 'roles';
+export const Roles = (...roles: Role[]) => SetMetadata(ROLES, roles);
+
+export type JwtUser = { sub: string; role: Role };
+export const CurrentUser = createParamDecorator(
+  (_: unknown, ctx: ExecutionContext): JwtUser => ctx.switchToHttp().getRequest().user,
+);
+```
+
+## The JWT guard
+
+```ts
+@Injectable()
+export class JwtAuthGuard implements CanActivate {
+  constructor(private readonly jwt: JwtService, private readonly reflector: Reflector) {}
+
+  async canActivate(ctx: ExecutionContext) {
+    const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC, [ctx.getHandler(), ctx.getClass()]);
+    if (isPublic) return true;
+
+    const req = ctx.switchToHttp().getRequest();
+    const header = req.headers.authorization ?? '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : req.cookies?.access;
+    if (!token) throw new UnauthorizedException();
+
+    try {
+      req.user = await this.jwt.verifyAsync(token);
+      return true;
+    } catch {
+      throw new UnauthorizedException('Invalid or expired token');
+    }
+  }
+}
+```
+
+## The roles guard
+
+```ts
+@Injectable()
+export class RolesGuard implements CanActivate {
+  constructor(private readonly reflector: Reflector) {}
+
+  canActivate(ctx: ExecutionContext) {
+    const roles = this.reflector.getAllAndOverride<Role[]>(ROLES, [ctx.getHandler(), ctx.getClass()]);
+    if (!roles?.length) return true;
+    const { user } = ctx.switchToHttp().getRequest();
+    if (!roles.includes(user?.role)) throw new ForbiddenException();
+    return true;
+  }
+}
+```
+
+Register both globally — order matters, authentication first:
+
+```ts
+// app.module.ts
+providers: [
+  { provide: APP_GUARD, useClass: JwtAuthGuard },
+  { provide: APP_GUARD, useClass: RolesGuard },
+],
+```
+
+## Using it
+
+```ts
+@Controller('auth')
+export class AuthController {
+  constructor(private readonly auth: AuthService) {}
+
+  @Public() @Post('signup')
+  signup(@Body() dto: SignupDto) { return this.auth.signup(dto); }
+
+  @Public() @Post('login') @HttpCode(200)
+  login(@Body() dto: LoginDto) { return this.auth.login(dto); }
+
+  @Get('me')
+  me(@CurrentUser() user: JwtUser) { return this.users.profile(user.sub); }
+}
+
+@Controller('admin/drinks')
+@Roles('ADMIN')                                   // every route in this controller
+export class AdminDrinksController { /* … */ }
+
+@Get('orders/:id')
+get(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: JwtUser) {
+  return this.orders.getForUser(id, user);        // service returns 404 for other people's orders
+}
+```
+
+## The Passport alternative
+
+Many Nest projects use `@nestjs/passport` with `passport-jwt`: a `JwtStrategy` whose `validate(payload)` returns the user, and `AuthGuard('jwt')` on routes. It's handy when you also need Google or GitHub login strategies. The ideas — strategy verifies, guard gates, decorator reads — are the same.
+
+<Warning>Keep access tokens short-lived (5–15 minutes) and add refresh tokens with rotation as in the Auth course. Put `JWT_SECRET` in environment variables, load it with `getOrThrow` so the app refuses to start without it, and never log tokens.</Warning>

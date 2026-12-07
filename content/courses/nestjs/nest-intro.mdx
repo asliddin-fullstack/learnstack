@@ -1,17 +1,133 @@
 ---
 title: "NestJS: why and how"
-summary: "an opinionated Node framework on top of Express"
-stub: true
-minutes: 8
-xp: 20
+summary: "NestJS is an opinionated Node.js framework that runs on top of Express (or Fastify) and adds structure: modules to group features, controllers for routes, providers for logic, dependency injection to wire them together, and decorators to describe it all. Learn why teams pick it, how to start a project with the Nest CLI, and how a request flows through a Nest app."
+minutes: 12
+xp: 40
+takeaways:
+  - "Nest gives a large Express app a fixed shape: every feature is a module with a controller (HTTP), a service (logic) and DTOs (input). New developers know where things go."
+  - "The Nest CLI scaffolds everything: nest new cafe-api creates the project, nest g resource drinks generates a module, controller, service, DTOs and tests in one go."
+  - "Decorators (@Module, @Controller, @Get, @Injectable, @Body) are metadata. Nest reads them at start-up to build the routes and the dependency graph — you describe, Nest wires."
+quiz:
+  - q: "What does NestJS use under the hood to handle HTTP by default?"
+    options: ["Its own HTTP server written in C", "Express (Fastify is an option)", "Django", "Nothing — it only works with GraphQL"]
+    answer: 1
+  - q: "Which CLI command generates a module, controller, service and DTOs for 'orders'?"
+    options: ["nest new orders", "nest g resource orders", "npm install orders", "nest build orders"]
+    answer: 1
+  - q: "When is plain Express a reasonable choice over Nest?"
+    options: ["Never", "For a small service or prototype where Nest's structure would be more ceremony than help", "When you need TypeScript", "When you need a database"]
+    answer: 1
 cards:
   - q: "What does Nest add on top of Express?"
-    a: "Structure: modules, dependency injection, decorators and conventions."
+    a: "Structure: modules, dependency injection, decorators and conventions — plus built-in pipes, guards, interceptors and testing tools."
+  - q: "What is a decorator in TypeScript?"
+    a: "A function written as @Name above a class, method or parameter that attaches metadata or behaviour to it."
 ---
-<Draft />
 
-## What you'll learn
+In the Express course you chose your own folders, wired your own middleware and passed dependencies around by hand. That's fine for ten routes. At a hundred, with five developers, every project looks different. Nest makes them all look the same.
 
-- an opinionated Node framework on top of Express
-- Nest CLI and project structure
-- decorators
+<Analogy title="a franchise kitchen">
+
+An independent café can put the fridge anywhere. A franchise kitchen has a manual: grill on the left, prep station in the middle, every station labelled. A new cook from another branch is productive on day one. Nest is the franchise manual for Node back ends — modules are stations, services are cooks, and the head chef (the DI container) makes sure every station gets the ingredients it asks for.
+
+</Analogy>
+
+## Start a project
+
+```bash
+npm i -g @nestjs/cli
+nest new cafe-api          # pick npm, pnpm or yarn
+cd cafe-api
+npm run start:dev          # watch mode on http://localhost:3000
+```
+
+```
+src/
+  app.module.ts        root module — imports every feature module
+  app.controller.ts    GET / → "Hello World!"
+  app.service.ts
+  main.ts              bootstraps the app
+test/
+  app.e2e-spec.ts
+```
+
+```ts
+// src/main.ts
+import { NestFactory } from '@nestjs/core';
+import { AppModule } from './app.module';
+
+async function bootstrap() {
+  const app = await NestFactory.create(AppModule);
+  app.setGlobalPrefix('v1');
+  await app.listen(process.env.PORT ?? 3000);
+}
+bootstrap();
+```
+
+## Generate a feature
+
+```bash
+nest g resource drinks     # REST API, generate CRUD entry points: yes
+```
+
+```
+src/drinks/
+  drinks.module.ts
+  drinks.controller.ts       routes
+  drinks.service.ts          logic
+  dto/create-drink.dto.ts
+  dto/update-drink.dto.ts
+  entities/drink.entity.ts
+  drinks.controller.spec.ts
+  drinks.service.spec.ts
+```
+
+The CLI also adds `DrinksModule` to the `imports` of `AppModule`.
+
+## Decorators describe, Nest wires
+
+```ts
+@Controller('drinks')                       // routes start with /drinks
+export class DrinksController {
+  constructor(private readonly drinks: DrinksService) {}   // injected for you
+
+  @Get()                                     // GET /v1/drinks
+  findAll() {
+    return this.drinks.findAll();            // objects become JSON automatically
+  }
+
+  @Get(':id')                                // GET /v1/drinks/latte
+  findOne(@Param('id') id: string) {
+    return this.drinks.findOne(id);
+  }
+}
+```
+
+You never write `new DrinksService()` and never call `res.json()`. Return a value (or a promise) and Nest sends it with the right status.
+
+## The request lifecycle
+
+```
+request
+  → middleware          (like Express: logging, cookies, CORS)
+  → guards              (may this user call this route?)        — lesson 6
+  → interceptors before (timing, caching, transform)
+  → pipes               (validate and convert params/body)      — lesson 4
+  → controller method → service → database
+  → interceptors after
+  → exception filters   (turn thrown errors into HTTP responses)
+response
+```
+
+Throw `new NotFoundException('Drink not found')` anywhere and the built-in filter answers `404` with a JSON body.
+
+## Why teams choose Nest — and when not to
+
+| Nest shines when | Plain Express is enough when |
+|---|---|
+| the API is large and long-lived | it's a small service or a prototype |
+| several developers share the code | you're one person who likes freedom |
+| you want TypeScript, DI and testing built in | you need the smallest possible footprint |
+| you'll add GraphQL, WebSockets, queues, microservices | you only serve a few routes |
+
+<Note>Nest is TypeScript-first and uses experimental decorators (`"experimentalDecorators": true` and `"emitDecoratorMetadata": true` in `tsconfig.json`). The CLI sets this up for you — don't remove those flags, or dependency injection stops working.</Note>

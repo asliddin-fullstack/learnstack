@@ -1,17 +1,167 @@
 ---
 title: "DTOs & validation pipes"
-summary: "DTO classes"
-stub: true
-minutes: 8
-xp: 20
+summary: "A DTO (data transfer object) is a class that describes the shape of incoming data. With class-validator decorators on its properties and a global ValidationPipe, Nest rejects bad requests with a 400 before your controller runs. Learn writing DTOs, nested and array validation, whitelist and forbidNonWhitelisted against mass assignment, transform for typed params, and PartialType for update DTOs."
+minutes: 14
+xp: 50
+takeaways:
+  - "A DTO is a class with decorators: @IsString(), @IsInt(), @Min(1), @IsEmail(), @IsOptional(), @ValidateNested() + @Type(). Classes (not interfaces) are needed because decorators and runtime checks need something that exists at runtime."
+  - "app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true })) validates every @Body/@Query/@Param, strips or rejects unknown fields, and converts payloads into DTO instances with real types."
+  - "Update DTOs come from create DTOs: PartialType(CreateDrinkDto) makes every field optional; PickType/OmitType select fields. Built-in pipes like ParseIntPipe and ParseUUIDPipe handle single params."
+quiz:
+  - q: "A client sends { \"name\": \"Latte\", \"price\": 3.4, \"isAdmin\": true } and CreateDrinkDto has no isAdmin. With whitelist and forbidNonWhitelisted, what happens?"
+    options: ["isAdmin is saved", "The request is rejected with 400: property isAdmin should not exist", "isAdmin is silently ignored but logged", "The server crashes"]
+    answer: 1
+  - q: "Why must a DTO be a class rather than a TypeScript interface?"
+    options: ["Interfaces are slower", "Interfaces vanish at compile time, so there is nothing for validation decorators and the ValidationPipe to read at runtime", "Nest doesn't support TypeScript", "Classes are shorter"]
+    answer: 1
+  - q: "What does transform: true do for @Query('limit') limit: number?"
+    options: ["Nothing", "Converts the query string '20' into the number 20 based on the declared type", "Rounds numbers", "Encrypts the value"]
+    answer: 1
 cards:
-  - q: "What does ValidationPipe with whitelist do?"
-    a: "Strips properties that are not in the DTO."
+  - q: "How do you validate an array of nested objects?"
+    a: "@ValidateNested({ each: true }) and @Type(() => ItemDto) on the property, plus @ArrayMinSize/@ArrayMaxSize for its length."
+  - q: "What does PartialType(CreateDrinkDto) produce?"
+    a: "A new class with the same fields and validation rules, but every field optional — ideal for PATCH bodies."
 ---
-<Draft />
 
-## What you'll learn
+The Express course had you write a `validate(schema)` middleware by hand. In Nest the same idea is built in: describe the input as a class, and a pipe enforces it.
 
-- DTO classes
-- class-validator and ValidationPipe
-- whitelist and transform
+<Analogy title="a customs form">
+
+Every parcel crossing the border needs a customs form with fixed boxes: sender, contents, weight, value. An officer (the pipe) checks the form before the parcel goes further: weight must be a number, value can't be negative, no extra items not declared on the form. A parcel with a wrong form never reaches the warehouse (your controller).
+
+</Analogy>
+
+## Install and switch it on
+
+```bash
+npm i class-validator class-transformer
+```
+
+```ts
+// src/main.ts
+app.useGlobalPipes(
+  new ValidationPipe({
+    whitelist: true,              // strip properties without decorators
+    forbidNonWhitelisted: true,   // …or reject them with 400
+    transform: true,              // turn plain JSON into DTO instances, convert primitive types
+  }),
+);
+```
+
+## A DTO
+
+```ts
+// src/drinks/dto/create-drink.dto.ts
+import { IsBoolean, IsNumber, IsOptional, IsString, Length, Matches, Max, Min } from 'class-validator';
+
+export class CreateDrinkDto {
+  @Matches(/^[a-z0-9-]{2,40}$/)
+  id: string;                       // 'latte', 'flat-white'
+
+  @IsString()
+  @Length(2, 60)
+  name: string;
+
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.5)
+  @Max(50)
+  price: number;
+
+  @IsOptional()
+  @IsBoolean()
+  active?: boolean;
+}
+```
+
+```ts
+@Post()
+create(@Body() dto: CreateDrinkDto) {   // already validated and typed
+  return this.drinks.create(dto);
+}
+```
+
+A bad request gets an automatic answer:
+
+```json
+{
+  "statusCode": 400,
+  "message": ["price must not be less than 0.5", "name must be longer than or equal to 2 characters"],
+  "error": "Bad Request"
+}
+```
+
+## Nested objects and arrays
+
+```ts
+import { Type } from 'class-transformer';
+import { ArrayMaxSize, ArrayMinSize, IsInt, IsOptional, IsString, MaxLength, Max, Min, ValidateNested } from 'class-validator';
+
+class OrderItemDto {
+  @IsString()
+  drinkId: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(20)
+  qty: number;
+}
+
+export class PlaceOrderDto {
+  @ValidateNested({ each: true })
+  @Type(() => OrderItemDto)          // tells class-transformer which class to build
+  @ArrayMinSize(1)
+  @ArrayMaxSize(30)
+  items: OrderItemDto[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  note?: string;
+}
+```
+
+## Query DTOs and transform
+
+```ts
+export class ListOrdersQuery {
+  @IsOptional()
+  @IsIn(['NEW', 'BREWING', 'READY', 'DONE'])
+  status?: string;
+
+  @IsOptional()
+  @Type(() => Number)                // '20' → 20
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit = 20;                        // default
+}
+
+@Get()
+list(@Query() query: ListOrdersQuery) {
+  return this.orders.list(query);    // query.limit is a number
+}
+```
+
+## Update DTOs without repetition
+
+```ts
+import { OmitType, PartialType } from '@nestjs/mapped-types';   // or @nestjs/swagger
+
+export class UpdateDrinkDto extends PartialType(OmitType(CreateDrinkDto, ['id'] as const)) {}
+// name?, price?, active? — same rules, all optional, id can't be changed
+```
+
+## Pipes for single values
+
+```ts
+@Get(':id')
+get(@Param('id', ParseUUIDPipe) id: string) {}
+
+@Get()
+page(@Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number) {}
+```
+
+Write your own pipe by implementing `PipeTransform` — for example, a `ZodValidationPipe` if your team prefers zod schemas over decorators.
+
+<Note>DTOs validate shape. Rules that need the database — "does this drink exist?", "is this email taken?" — belong in the service, which throws `NotFoundException` or `ConflictException`. Keep a unique index in the database as the final guard.</Note>
