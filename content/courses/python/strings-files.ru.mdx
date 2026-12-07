@@ -1,0 +1,134 @@
+---
+title: "Строки и файлы"
+summary: "Уверенно работайте с текстом и файлами: методы строк для очистки и разбиения, форматирование чисел и дат в f-строках, кодировки и Unicode, чтение и запись текстовых файлов в блоках with, pathlib для путей, а также модули csv и json для форматов, которые встречаются каждый день."
+takeaways:
+  - "Строки неизменяемы; методы возвращают новые строки: strip, lower, replace, split, join, startswith. f-строки форматируют значения на месте: f'{price:.2f}', f'{qty:>3}', f'{when:%Y-%m-%d}'."
+  - "Открывайте файлы через with open(path, encoding='utf-8') as f: — файл закроется автоматически даже при ошибке. Режим 'r' читает, 'w' заменяет весь файл, 'a' дописывает. Для путей, работающих в любой ОС, используйте pathlib.Path."
+  - "csv.DictReader / DictWriter превращают строки таблицы в словари и обратно; json.load / json.dump читают и пишут JSON-файлы, json.loads / dumps работают со строками. Всегда указывайте encoding='utf-8' (и newline='' для csv)."
+quiz:
+  - q: "Зачем открывать файлы через with?"
+    options: ["Так быстрее", "Файл закрывается автоматически, даже если произошла ошибка", "Без этого нельзя читать", "Это шифрует файл"]
+  - q: "Что вернёт ', '.join(['latte', 'tea'])?"
+    options: ["['latte', 'tea']", "'latte, tea'", "'latte tea'", "Ошибку"]
+  - q: "Вы открываете orders.txt в режиме 'w', чтобы добавить одну строку. Что станет с существующим содержимым?"
+    options: ["Строка допишется", "Файл опустошится и заменится — для дописывания используйте 'a'", "Python спросит подтверждение", "Ничего, 'w' только читает"]
+cards:
+  - q: "Зачем открывать файлы через \"with\"?"
+    a: "Файл закрывается автоматически, даже при ошибках."
+  - q: "json.load или json.loads?"
+    a: "load читает из файлового объекта; loads (load string) разбирает строку str. То же для dump / dumps."
+---
+
+Настоящие программы читают выгрузки CSV, пишут логи, разбирают JSON от API и чистят неаккуратный ввод пользователей. Python делает всё это коротко.
+
+<Analogy title="бумаги кафе">
+
+Строки — слова на бланках заказов: их можно переписать и скопировать, но чернила на оригинале не стереть (неизменяемость). Файлы — папки на полке: снимаешь одну, читаешь или пишешь и ставишь обратно (with закрывает за вас). CSV — распечатка таблицы; JSON — структурированная форма, которую присылает служба доставки.
+
+</Analogy>
+
+## Методы строк
+
+```python
+raw = "  Oat Latte \n"
+raw.strip()                    # 'Oat Latte'
+raw.strip().lower()            # 'oat latte'
+"latte,tea,mocha".split(",")   # ['latte', 'tea', 'mocha']
+" | ".join(["latte", "tea"])   # 'latte | tea'
+"oat latte".replace("oat", "soy")
+"latte".startswith("lat"), "latte".endswith("te")
+"Latte".center(11, "*")        # '***Latte***'
+"42".isdigit()                 # True
+"ORDER-81".removeprefix("ORDER-")   # '81'
+```
+
+## Форматирование f-строками
+
+```python
+price, qty = 3.5, 2
+f"{price:.2f}"                 # '3.50'
+f"{qty:>3}"                    # '  2'   right-aligned width 3
+f"{1234567:,}"                 # '1,234,567'
+f"{0.125:.1%}"                 # '12.5%'
+f"{price=}"                    # 'price=3.5'  handy for debugging
+
+from datetime import datetime
+f"{datetime.now():%Y-%m-%d %H:%M}"   # '2026-12-07 09:30'
+```
+
+## Unicode и кодировки
+
+Строки Python — это Unicode: `"Oʻzbekiston"`, `"кофе"` и `"☕"` просто работают. Байты появляются только на границах (файлы, сеть):
+
+```python
+data = "кофе".encode("utf-8")      # b'\xd0\xba...'
+text = data.decode("utf-8")
+```
+
+Всегда передавайте `encoding="utf-8"` при открытии текстовых файлов — кодировка по умолчанию различается между операционными системами.
+
+## Чтение и запись файлов
+
+```python
+from pathlib import Path
+
+path = Path("data") / "orders.txt"          # works on Windows and Unix
+path.parent.mkdir(exist_ok=True)
+
+with open(path, "w", encoding="utf-8") as f:   # 'w' replaces the file
+    f.write("o81 latte 2\n")
+
+with open(path, "a", encoding="utf-8") as f:   # 'a' appends
+    f.write("o82 tea 1\n")
+
+with open(path, encoding="utf-8") as f:
+    for line in f:                              # one line at a time, memory-friendly
+        order_id, drink, qty = line.split()
+        print(order_id, drink, int(qty))
+
+text = path.read_text(encoding="utf-8")         # small files in one go
+path.exists(), path.suffix, path.stem           # True, '.txt', 'orders'
+list(Path("data").glob("*.csv"))                # find files
+```
+
+## CSV
+
+```python
+import csv
+
+with open("menu.csv", newline="", encoding="utf-8") as f:
+    menu = [row for row in csv.DictReader(f)]   # [{'name': 'latte', 'price': '3.5'}, …]
+
+for item in menu:
+    item["price"] = float(item["price"])        # csv values are always strings
+
+with open("report.csv", "w", newline="", encoding="utf-8") as f:
+    writer = csv.DictWriter(f, fieldnames=["name", "price"])
+    writer.writeheader()
+    writer.writerows(menu)
+```
+
+## JSON
+
+```python
+import json
+
+with open("config.json", encoding="utf-8") as f:
+    config = json.load(f)                       # dict
+
+payload = json.dumps({"drink": "latte", "qty": 2})          # str
+order = json.loads('{"drink": "latte", "qty": 2}')          # dict
+
+with open("orders.json", "w", encoding="utf-8") as f:
+    json.dump(orders, f, ensure_ascii=False, indent=2)       # keep ʻ and кофе readable
+```
+
+| JSON | Python |
+|---|---|
+| object | `dict` |
+| array | `list` |
+| string | `str` |
+| number | `int` / `float` |
+| `true` / `false` / `null` | `True` / `False` / `None` |
+
+<Warning>Режим `"w"` опустошает файл в момент открытия — даже если код упадёт до записи. Чтобы безопасно обновить файл, запишите временный файл рядом, а затем замените им оригинал через `Path.replace()`.</Warning>

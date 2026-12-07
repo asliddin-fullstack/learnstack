@@ -1,0 +1,149 @@
+---
+title: "Модули и пакеты"
+summary: "Разделяйте код по файлам и папкам: как работает import, абсолютные и относительные импорты, пакеты с __init__.py, защита if __name__ == '__main__', самые нужные части стандартной библиотеки, установка сторонних пакетов вроде requests и httpx, переменные окружения для конфигурации и структура проекта, которая масштабируется."
+takeaways:
+  - "Каждый .py-файл — модуль; папка модулей (обычно с __init__.py) — пакет. import cafe.orders или from cafe.orders import place_order — предпочитайте явные импорты, а не from x import *."
+  - "if __name__ == '__main__': выполняет код, только когда файл запущен напрямую, а не импортирован, — а python -m cafe.cli запускает модуль внутри пакета с правильными импортами."
+  - "Стандартная библиотека покрывает многое (pathlib, json, csv, datetime, logging, argparse, collections, itertools). Для остального ставьте пакеты в venv: httpx или requests для HTTP, python-dotenv или pydantic-settings для конфигурации."
+quiz:
+  - q: "Что делает if __name__ == '__main__'?"
+    options: ["Объявляет функцию main", "Выполняет блок, только когда файл запущен напрямую, а не импортирован", "Делает модуль приватным", "Обязателен в каждом файле"]
+  - q: "В пакете cafe файлу orders.py нужна функция из cafe/pricing.py. Какой импорт понятнее всего?"
+    options: ["from pricing import *", "from cafe.pricing import line_total", "import ../pricing", "require('./pricing')"]
+  - q: "Откуда должен браться API-ключ платёжного сервиса?"
+    options: ["Константа в settings.py, закоммиченная в git", "Переменная окружения (в разработке — из .env, игнорируемого git)", "README", "Комментарий в коде"]
+cards:
+  - q: "Что делает if __name__ == \"__main__\"?"
+    a: "Выполняет код, только когда файл запущен напрямую, а не импортирован."
+  - q: "Какая библиотека — обычный выбор для HTTP-запросов?"
+    a: "requests (или httpx)."
+---
+
+Для скрипта хватает одного файла. Всему, что больше, нужны модули — а система импорта Python проста, когда понимаешь, как она ищет файлы.
+
+<Analogy title="папки кафе">
+
+Модуль — одна папка с бумагами («pricing»), пакет — полка папок («cafe»: pricing, orders, menu). import — просьба коллеге принести папку: он смотрит сначала на вашей полке, потом в общей библиотеке (стандартная библиотека), потом в купленных коробках (установленные пакеты). Проверка __main__ — записка на папке: «выполняй эти шаги, только если открыл меня сам, а не если кто-то одолжил страницу».
+
+</Analogy>
+
+## Модули и импорты
+
+```python
+# pricing.py
+TAX = 0.12
+
+def line_total(price, qty):
+    return round(price * qty * (1 + TAX), 2)
+```
+
+```python
+# main.py
+import pricing
+from pricing import line_total
+from pricing import line_total as total     # alias
+import datetime as dt
+
+print(pricing.TAX, line_total(3.5, 2), dt.date.today())
+```
+
+Python ищет модули в папке скрипта, в стандартной библиотеке, затем в `site-packages` активного окружения.
+
+## Защита main
+
+```python
+# pricing.py
+def line_total(price, qty): ...
+
+if __name__ == "__main__":        # only when run as `python pricing.py`
+    print(line_total(3.5, 2))     # a quick manual check
+```
+
+Когда другой файл импортирует `pricing`, `__name__` равно `"pricing"`, и блок пропускается.
+
+## Пакеты и структура проекта
+
+```
+cafe-tools/
+├── pyproject.toml
+├── .env                  # git-ignored
+├── src/
+│   └── cafe/
+│       ├── __init__.py
+│       ├── __main__.py   # python -m cafe
+│       ├── config.py
+│       ├── pricing.py
+│       └── orders/
+│           ├── __init__.py
+│           └── service.py
+└── tests/
+    └── test_pricing.py
+```
+
+```python
+# src/cafe/orders/service.py
+from cafe.pricing import line_total        # absolute — clearest
+from ..pricing import line_total           # relative — also fine inside a package
+```
+
+Запускайте модули через `python -m cafe` (выполняет `cafe/__main__.py`) или `python -m cafe.orders.service` — тогда импорты разрешаются от корня пакета. `uv` и `pip install -e .` делают пакет из `src/` импортируемым во всём проекте.
+
+`__init__.py` может переэкспортировать публичный API:
+
+```python
+# src/cafe/__init__.py
+from .pricing import line_total
+__all__ = ["line_total"]
+```
+
+## Главное из стандартной библиотеки
+
+| Модуль | Для чего |
+|---|---|
+| `pathlib` | пути к файлам |
+| `json`, `csv`, `tomllib` | форматы данных |
+| `datetime`, `zoneinfo` | даты и часовые пояса |
+| `logging` | логи с уровнями |
+| `argparse` | аргументы командной строки |
+| `collections`, `itertools`, `functools` | помощники для данных |
+| `re` | регулярные выражения |
+| `subprocess`, `shutil` | запуск программ, копирование файлов |
+| `sqlite3` | база данных в файле |
+| `uuid`, `secrets`, `hashlib` | id, токены, хеши |
+
+## Сторонние пакеты
+
+```bash
+uv add httpx python-dotenv        # or: python -m pip install httpx python-dotenv
+```
+
+```python
+import httpx
+
+resp = httpx.get("https://api.example.com/menu", timeout=10)
+resp.raise_for_status()           # raises for 4xx/5xx
+menu = resp.json()
+
+resp = httpx.post("https://api.example.com/orders", json={"drink": "latte", "qty": 2},
+                  headers={"Authorization": f"Bearer {token}"})
+```
+
+У `requests` такой же интерфейс; `httpx` добавляет поддержку async, которая пригодится с FastAPI.
+
+## Конфигурация из окружения
+
+```python
+# src/cafe/config.py
+import os
+from dotenv import load_dotenv
+
+load_dotenv()                                   # reads .env in development
+
+DATABASE_URL = os.environ["DATABASE_URL"]       # required: fail fast if missing
+DEBUG = os.getenv("DEBUG", "false").lower() == "true"
+PAYMENT_KEY = os.environ["PAYMENT_KEY"]
+```
+
+Позже pydantic-settings превратит это в типизированный, проверяемый класс `Settings`.
+
+<Warning>Никогда не называйте свой файл так же, как импортируемый модуль: `random.py` или `json.py` в проекте перекрывают стандартную библиотеку и дают загадочные ошибки вроде «module 'json' has no attribute 'load'».</Warning>

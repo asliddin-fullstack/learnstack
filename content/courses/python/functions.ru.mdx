@@ -1,0 +1,158 @@
+---
+title: "Функции"
+summary: "Определяйте функции через def, возвращайте значения (в том числе несколько сразу) и используйте гибкие параметры Python: значения по умолчанию, именованные аргументы, *args и **kwargs, параметры только по имени и только по позиции. Разберитесь с областями видимости, замыканиями, лямбдами, функциями как значениями, декораторами и ловушкой изменяемого значения по умолчанию."
+takeaways:
+  - "def name(params): с телом с отступом; return возвращает значение (None, если его нет). Несколько значений возвращаются кортежем и распаковываются: total, tax = calc(order)."
+  - "Вызывайте с позиционными или именованными аргументами (price(drink='latte', size='L')). *args собирает лишние позиционные аргументы в кортеж, **kwargs — лишние именованные в словарь; параметры после * передаются только по имени."
+  - "Никогда не используйте изменяемое значение по умолчанию (def f(items=[])) — оно общее для всех вызовов; используйте None и создавайте список внутри. Функции — это значения: передавайте их, оборачивайте декораторами, используйте lambda для крошечных однострочников."
+quiz:
+  - q: "Что собирает **kwargs?"
+    options: ["Лишние позиционные аргументы в список", "Лишние именованные аргументы в словарь", "Все аргументы в кортеж", "Только обязательные аргументы"]
+  - q: "def add(item, cart=[]): cart.append(item); return cart. Что вернёт второй вызов add('a')?"
+    options: ["['a']", "['a', 'a'] — список по умолчанию создаётся один раз и общий для вызовов", "Ошибку", "[]"]
+  - q: "Что такое декоратор?"
+    options: ["Возможность CSS", "Функция, которая принимает функцию и возвращает обёрнутую версию; применяется через @name над def", "Аннотация типа", "Стиль комментариев"]
+cards:
+  - q: "Что собирает **kwargs?"
+    a: "Лишние именованные аргументы в словарь."
+  - q: "Как заставить передавать аргументы только по имени?"
+    a: "Поставьте их после одиночной * : def order(drink, *, size='M', milk='whole') — order('latte', size='L')."
+---
+
+Функции в Python похожи на функции JS с меньшим количеством знаков препинания — но система аргументов богаче, и о паре ловушек стоит знать с первого дня.
+
+<Analogy title="бланк заказа">
+
+Функция — напечатанный бланк заказа. Некоторые поля обязательны (обязательные параметры), некоторые уже заполнены «средний», пока вы их не зачеркнёте (значения по умолчанию), а поля можно заполнять по подписи, а не по порядку («размер: большой») — именованные аргументы. *args — строка «что-нибудь ещё?», где можно перечислить сколько угодно дополнений.
+
+</Analogy>
+
+## Определение и возврат
+
+```python
+def line_total(price: float, qty: int) -> float:
+    """Price of one order line."""          # docstring: shown by help() and editors
+    return price * qty
+
+def split_bill(total, people):
+    each = total / people
+    return round(each, 2), round(total - each * (people - 1), 2)   # a tuple
+
+each, last = split_bill(10, 3)               # unpacking
+```
+
+Функция без `return` возвращает `None`.
+
+## Аргументы
+
+```python
+def order(drink, size="M", milk="whole"):
+    return f"{size} {drink} with {milk} milk"
+
+order("latte")                          # defaults
+order("latte", "L")                     # positional
+order("latte", milk="oat")              # keyword — skip size
+order(milk="oat", drink="latte")        # any order by name
+```
+
+### *args и **kwargs
+
+```python
+def total(*prices):                     # prices is a tuple
+    return sum(prices)
+
+total(3.5, 2.0, 1.2)                    # 6.7
+
+def log(event, **fields):               # fields is a dict
+    print(event, fields)
+
+log("order_placed", order_id="o81", qty=2)   # order_placed {'order_id': 'o81', 'qty': 2}
+
+items = [3.5, 2.0]
+total(*items)                           # unpack a list into arguments
+opts = {"size": "L", "milk": "oat"}
+order("latte", **opts)                  # unpack a dict into keyword arguments
+```
+
+### Только по имени и только по позиции
+
+```python
+def make(drink, /, *, size="M", extra_shot=False):
+    ...
+
+make("latte", size="L")      # ok
+make("latte", "L")           # TypeError: size must be passed by name
+```
+
+Аргументы только по имени делают вызовы самоочевидными, особенно для булевых флагов.
+
+## Ловушка изменяемого значения по умолчанию
+
+```python
+def add_item(item, cart=[]):     # ❌ the same list every call
+    cart.append(item)
+    return cart
+
+def add_item(item, cart=None):   # ✅
+    if cart is None:
+        cart = []
+    cart.append(item)
+    return cart
+```
+
+Значения по умолчанию вычисляются **один раз** — при определении функции.
+
+## Области видимости и замыкания
+
+```python
+discount = 0.1                    # module (global) scope
+
+def price_after(p):
+    return p * (1 - discount)     # reads the global
+
+def make_counter():
+    count = 0
+    def next_number():
+        nonlocal count            # modify the enclosing variable
+        count += 1
+        return count
+    return next_number
+
+ticket = make_counter()
+ticket(), ticket()                # 1, 2
+```
+
+## Функции как значения, lambda
+
+```python
+drinks = [("latte", 3.5), ("tea", 2.0), ("mocha", 4.2)]
+sorted(drinks, key=lambda d: d[1])            # by price
+max(drinks, key=lambda d: d[1])               # ('mocha', 4.2)
+```
+
+Лямбда — это одно выражение; всё, что длиннее, заслуживает `def`.
+
+## Декораторы
+
+```python
+import functools, time
+
+def timed(fn):
+    @functools.wraps(fn)                       # keep the name and docstring
+    def wrapper(*args, **kwargs):
+        start = time.perf_counter()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            print(f"{fn.__name__} took {time.perf_counter() - start:.3f}s")
+    return wrapper
+
+@timed
+def brew(drink):
+    time.sleep(0.2)
+    return f"{drink} ready"
+```
+
+`@timed` — сокращение для `brew = timed(brew)`. Маршруты FastAPI (`@app.get`), фикстуры pytest и представления Django — всё это декораторы.
+
+<Note>Предпочитайте небольшие функции, которые принимают входные данные и возвращают результат, а не меняют глобальные переменные: их проще тестировать, и pytest (дальше в этом курсе) скажет вам спасибо.</Note>

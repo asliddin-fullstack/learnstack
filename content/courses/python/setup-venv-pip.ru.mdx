@@ -1,0 +1,111 @@
+---
+title: "Установка Python, venv и pip"
+summary: "Правильно установите Python 3.13 на Windows, macOS и Linux, запускайте код в REPL и из файлов и дайте каждому проекту собственное виртуальное окружение. Изучите pip, файлы requirements и современный инструмент uv, а также настройку редактора с Ruff, чтобы код форматировался и проверялся линтером с первого дня."
+takeaways:
+  - "Установите актуальный Python 3 (python.org, установщик Windows с галочкой «Add to PATH», Homebrew или пакетный менеджер Linux / pyenv). Проверьте командой python --version (py на Windows). Никогда не ставьте пакеты в системный Python."
+  - "python -m venv .venv создаёт изолированное окружение; активируйте его (.venv\\Scripts\\activate на Windows, source .venv/bin/activate в остальных системах), и pip install будет ставить пакеты только в этот проект. Коммитьте requirements.txt или pyproject.toml, но никогда не папку .venv."
+  - "uv — быстрая замена «всё в одном»: uv init, uv add requests, uv run main.py сами управляют окружением и lock-файлом. Ruff форматирует и проверяет код; настройте запуск при сохранении."
+quiz:
+  - q: "Зачем каждому проекту виртуальное окружение?"
+    options: ["Python работает быстрее", "У каждого проекта свои пакеты и версии, и обновление одного проекта не сломает другой", "Без него нельзя запустить .py-файл", "Оно шифрует код"]
+  - q: "Что должно попасть в git?"
+    options: ["Папка .venv", "requirements.txt / pyproject.toml (и lock-файл), но не .venv", "И то и другое", "Ничего"]
+  - q: "Вы выполнили pip install requests, но import requests в скрипте падает. Самая вероятная причина?"
+    options: ["requests сломан", "pip поставил пакет в другой интерпретатор, не тот, что запускает скрипт, — активируйте venv или используйте python -m pip", "Python не умеет импортировать библиотеки", "Нужно перезагрузить компьютер"]
+cards:
+  - q: "Зачем нужно виртуальное окружение?"
+    a: "У каждого проекта свои пакеты и версии."
+  - q: "Почему python -m pip, а не pip?"
+    a: "Так pip гарантированно ставит пакеты в тот же интерпретатор, на который указывает python, — без путаницы между несколькими Python."
+---
+
+Вы написали много JavaScript. Python — второй язык, который встречает каждый бэкенд-разработчик: скрипты, API (FastAPI, Django), данные и AI. Хорошая новость: большинство идей переносятся. Курс идёт быстро и сравнивает с JS там, где это помогает.
+
+<Analogy title="отдельные ящики с инструментами">
+
+Представьте, что все работы в мастерской делят один огромный ящик с инструментами. Одна работа меняет ключ на 10 мм на ключ на 12 мм — и у другой вдруг перестают подходить болты. Виртуальное окружение даёт каждому проекту свой ящик ровно с теми инструментами (пакетами) и размерами (версиями), которые ему нужны. Системный Python — личный ящик хозяина мастерской: его не трогают.
+
+</Analogy>
+
+## Установка Python
+
+| ОС | Рекомендуется |
+|---|---|
+| Windows | установщик с python.org — отметьте **Add python.exe to PATH**; лаунчер `py` выбирает версии |
+| macOS | `brew install python@3.13` (или uv, см. ниже) |
+| Linux | пакет дистрибутива (`sudo apt install python3 python3-venv`) или pyenv для нескольких версий |
+
+```bash
+python --version        # Python 3.13.x   (Windows: py --version)
+python                  # opens the REPL
+>>> 2 ** 10
+1024
+>>> exit()
+```
+
+## Первый скрипт
+
+```python
+# hello.py
+name = input("Your name: ")
+print(f"Hello, {name}! Welcome to Route Café.")
+```
+
+```bash
+python hello.py
+```
+
+Ни точек с запятой, ни фигурных скобок — блоки задаются отступами (4 пробела).
+
+## Виртуальные окружения
+
+```bash
+mkdir cafe-tools && cd cafe-tools
+python -m venv .venv
+
+# activate
+.venv\Scripts\activate          # Windows (PowerShell)
+source .venv/bin/activate       # macOS / Linux
+
+python -m pip install requests rich
+python -m pip freeze > requirements.txt
+deactivate
+```
+
+На другой машине:
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+Добавьте `.venv/` и `__pycache__/` в `.gitignore`.
+
+## pyproject.toml и uv
+
+Современные проекты описывают себя в `pyproject.toml` — это `package.json` мира Python. **uv** (от Astral) управляет версиями Python, окружениями, зависимостями и lock-файлом и работает намного быстрее pip:
+
+```bash
+pip install uv            # or the standalone installer from astral.sh
+uv init cafe-tools && cd cafe-tools
+uv add requests rich      # updates pyproject.toml and uv.lock, creates .venv
+uv add --dev pytest ruff
+uv run main.py            # runs inside the project's environment
+uv sync                   # recreate the environment from the lock file
+```
+
+| npm | uv / pip |
+|---|---|
+| `package.json` | `pyproject.toml` |
+| `package-lock.json` | `uv.lock` (или закреплённый `requirements.txt`) |
+| `node_modules/` | `.venv/` |
+| `npm install x` | `uv add x` / `pip install x` |
+| `npx tool` | `uvx tool` |
+
+## Настройка редактора
+
+- VS Code + расширение **Python**; выберите интерпретатор из `.venv` (Ctrl+Shift+P → «Python: Select Interpreter»).
+- Расширение **Ruff**: форматирование при сохранении и линтинг (`ruff format`, `ruff check --fix`).
+- Включите проверку типов («basic») в Pylance — она рано ловит ошибки.
+
+<Warning>Избегайте `sudo pip install` и установки в системный Python — это может сломать инструменты ОС, которые от него зависят. Если pip пишет «externally managed environment», это ОС защищает себя: создайте venv, а не обходите защиту.</Warning>

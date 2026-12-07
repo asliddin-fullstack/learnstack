@@ -1,0 +1,145 @@
+---
+title: "Асинхронный Python"
+summary: "Разберитесь с async/await в Python: корутины, цикл событий, asyncio.run, параллельная работа через gather и TaskGroup, тайм-ауты и отмена, асинхронный HTTP с httpx, ограничение параллельности семафорами, асинхронные генераторы и контекстные менеджеры — и когда лучше подходят потоки или процессы."
+takeaways:
+  - "async def создаёт корутину; await приостанавливает её, пока ожидаемый ввод-вывод не завершится, и даёт циклу событий выполнять другие задачи. asyncio.run(main()) запускает цикл. Вызов async-функции без await лишь создаёт объект корутины и ничего не делает."
+  - "Запускайте независимый ввод-вывод параллельно через asyncio.gather(...) или async with asyncio.TaskGroup(); ограничивайте его asyncio.timeout(5) и asyncio.Semaphore(10). Используйте асинхронные библиотеки (httpx.AsyncClient, asyncpg, SQLAlchemy async) — блокирующий вызов вроде time.sleep или requests.get замораживает всё."
+  - "Async помогает, когда программа ждёт ввода-вывода: много HTTP-запросов, запросы к базе, сокеты. Тяжёлым для CPU задачам (обработка изображений, вычисления) нужны процессы (ProcessPoolExecutor), а блокирующие библиотеки можно вынести в поток через asyncio.to_thread."
+quiz:
+  - q: "Когда помогает async?"
+    options: ["При тяжёлых вычислениях на CPU", "Когда программа тратит время на ожидание ввода-вывода — сеть, база, файлы", "Всегда — он ускоряет любой код", "Только на Windows"]
+  - q: "Внутри async-функции вы вызываете time.sleep(2). Что произойдёт?"
+    options: ["Подождёт только эта задача", "Весь цикл событий заблокируется на 2 секунды — используйте await asyncio.sleep(2)", "Python сам превратит его в async", "Будет ошибка"]
+  - q: "Три вызова API длятся по 1 секунде. С asyncio.gather они займут примерно…"
+    options: ["3 секунды", "1 секунду", "0 секунд", "6 секунд"]
+cards:
+  - q: "Когда помогает async?"
+    a: "Когда программа ждёт ввода-вывода — сети, базы, файлов, — а не для тяжёлой работы на CPU."
+  - q: "Как вызвать блокирующий код из асинхронного?"
+    a: "await asyncio.to_thread(blocking_func, args) выполнит его в рабочем потоке, и цикл событий продолжит работу."
+---
+
+Вы знаете `async`/`await` по JavaScript. В Python они выглядят почти так же — но здесь async выбирают явно, а смешивание его с блокирующим кодом — классическая ошибка.
+
+<Analogy title="один бариста, много заказов">
+
+Синхронный бариста ставит молоко взбиваться и смотрит на него, пока оно не будет готово, потом мелет зёрна, потом наливает. Асинхронный бариста ставит молоко и, пока оно взбивается (ожидание ввода-вывода), мелет зёрна для следующего заказа, а наливает, когда молоко готово, — один человек, много напитков в работе. Но если бариста решит пять минут взбивать безе вручную (тяжёлая или блокирующая работа), остановятся все заказы.
+
+</Analogy>
+
+## Корутины и цикл событий
+
+```python
+import asyncio
+
+async def brew(drink: str, seconds: float) -> str:
+    await asyncio.sleep(seconds)          # pretend I/O — yields control to the loop
+    return f"{drink} ready"
+
+async def main():
+    result = await brew("latte", 1)
+    print(result)
+
+asyncio.run(main())                        # start the loop, run main, close the loop
+```
+
+`brew("latte", 1)` сам по себе возвращает объект корутины и ничего не делает — его нужно `await` (или запланировать как задачу).
+
+| JavaScript | Python |
+|---|---|
+| `async function f()` | `async def f():` |
+| `await promise` | `await coroutine` |
+| `Promise.all([...])` | `asyncio.gather(...)` / `TaskGroup` |
+| `setTimeout(r, ms)` | `await asyncio.sleep(seconds)` |
+| цикл событий всегда запущен | `asyncio.run(main())` |
+
+## Запуск параллельно
+
+```python
+async def main():
+    # gather: run together, results in order
+    results = await asyncio.gather(
+        brew("latte", 1), brew("tea", 1), brew("mocha", 1),
+    )
+    print(results)                         # about 1 second total, not 3
+
+    # TaskGroup (3.11+): structured — if one fails, the others are cancelled
+    async with asyncio.TaskGroup() as tg:
+        t1 = tg.create_task(brew("latte", 1))
+        t2 = tg.create_task(brew("tea", 2))
+    print(t1.result(), t2.result())
+```
+
+## Тайм-ауты и отмена
+
+```python
+async def main():
+    try:
+        async with asyncio.timeout(1.5):
+            await brew("slow cold brew", 10)
+    except TimeoutError:
+        print("gave up after 1.5s")
+```
+
+Отменённые задачи получают `CancelledError` на текущем `await`; прибирайтесь в `finally` и пропускайте исключение дальше.
+
+## Асинхронный HTTP
+
+```python
+import httpx
+
+async def fetch_prices(drink_ids: list[str]) -> dict[str, float]:
+    limit = asyncio.Semaphore(10)                    # at most 10 requests at once
+    async with httpx.AsyncClient(base_url="https://api.example.com", timeout=10) as client:
+
+        async def one(drink_id: str) -> tuple[str, float]:
+            async with limit:
+                resp = await client.get(f"/drinks/{drink_id}")
+                resp.raise_for_status()
+                return drink_id, resp.json()["price"]
+
+        pairs = await asyncio.gather(*(one(d) for d in drink_ids))
+    return dict(pairs)
+```
+
+Переиспользуйте один клиент (пул соединений), ограничивайте параллельность из уважения к чужому серверу и всегда задавайте тайм-ауты.
+
+## Асинхронная итерация и контекстные менеджеры
+
+```python
+async def order_events():
+    for i in range(3):
+        await asyncio.sleep(0.5)
+        yield {"order": f"o{i}", "status": "ready"}
+
+async def main():
+    async for event in order_events():
+        print(event)
+```
+
+`async with` используют для ресурсов, чья настройка или освобождение — ввод-вывод: соединения с базой, HTTP-клиенты, блокировки.
+
+## Не блокируйте цикл
+
+```python
+import time
+
+async def bad():
+    time.sleep(2)                          # ❌ freezes every task
+    requests.get("https://...")            # ❌ blocking library
+
+async def good():
+    await asyncio.sleep(2)                 # ✅
+    await asyncio.to_thread(legacy_sync_call, "arg")   # ✅ blocking code in a thread
+```
+
+## Async, потоки или процессы?
+
+| Нагрузка | Инструмент |
+|---|---|
+| много ожиданий сети/базы | `asyncio` с асинхронными библиотеками |
+| несколько блокирующих вызовов синхронной библиотеки | потоки (`to_thread`, `ThreadPoolExecutor`) |
+| тяжёлая работа на CPU (сжатие изображений, вычисления) | процессы (`ProcessPoolExecutor`) или очередь задач вроде Celery |
+| простой скрипт, делающий одно дело за раз | обычный синхронный код |
+
+<Note>FastAPI выполняет эндпоинты `async def` в цикле событий, а обычные `def` — в пуле потоков. Если библиотека синхронная (многие драйверы баз, `requests`), пишите обычный эндпоинт `def`, а не `async def`, который блокирует.</Note>

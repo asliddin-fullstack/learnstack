@@ -1,0 +1,155 @@
+---
+title: "Исключения"
+summary: "Обрабатывайте ошибки по-питоновски: try/except/else/finally, перехват конкретных исключений, чтение трассировок, выбрасывание собственных ошибок с понятными сообщениями, свои классы исключений, цепочки причин через raise from и контекстные менеджеры, которые прибирают за вами. Изучите стиль EAFP и то, что перехватывать не стоит."
+takeaways:
+  - "try: рискованный код, except SpecificError as e: обработка, else: выполняется, если ничего не упало, finally: выполняется всегда. Ловите самое узкое ожидаемое исключение (KeyError, ValueError) — никогда не голый except:, который прячет баги и даже Ctrl+C."
+  - "raise ValueError('qty must be 1–20') сообщает о неверном вводе; объявите class OutOfStock(CafeError) для ошибок предметной области, которые вызывающий код сможет поймать. raise NewError(...) from e сохраняет исходную причину в трассировке."
+  - "Читайте трассировки снизу вверх: последняя строка — ошибка, строки выше — путь вызовов. Python предпочитает EAFP — попробовать операцию и обработать неудачу — вместо проверки каждого условия заранее."
+quiz:
+  - q: "Как поймать только отсутствующий ключ?"
+    options: ["except:", "except KeyError:", "except Exception:", "catch (KeyError)"]
+  - q: "Когда выполняется блок else у try?"
+    options: ["Всегда", "Только если блок try не вызвал исключения", "Только после исключения", "Никогда — это синтаксическая ошибка"]
+  - q: "Чем опасен голый except:?"
+    options: ["Он медленный", "Он ловит всё, включая опечатки (NameError) и KeyboardInterrupt, скрывая настоящие баги", "Он ловит только KeyError", "Он автоматически пробрасывает ошибку дальше"]
+cards:
+  - q: "Как поймать только отсутствующий ключ?"
+    a: "except KeyError:"
+  - q: "Что делает raise ... from e?"
+    a: "Выбрасывает новое исключение, записывая исходное как его причину, поэтому трассировка показывает оба — «The above exception was the direct cause of…»."
+---
+
+Всякое случается: файлов нет, пользователи пишут «два» вместо 2, API не отвечают. Исключения позволяют обрабатывать проблемы там, где с ними можно что-то сделать, а всё остальное — громко показывать.
+
+<Analogy title="журнал происшествий на кухне">
+
+Когда заканчивается молоко, бариста не замирает. Он знает эту конкретную проблему («кончилось овсяное») и имеет план: предложить соевое. Пожарная тревога — другое дело: никто за стойкой не должен «обрабатывать» её, игнорируя. Ловите проблемы, для которых у вас есть план; тревоги пусть звенят.
+
+</Analogy>
+
+## try / except / else / finally
+
+```python
+def parse_qty(text: str) -> int:
+    try:
+        qty = int(text)
+    except ValueError:
+        print(f"'{text}' is not a number")
+        return 1
+    else:
+        return max(1, min(qty, 20))      # runs only if int() succeeded
+    finally:
+        print("parse attempt done")      # always runs
+
+prices = {"latte": 3.5}
+try:
+    price = prices[drink]
+except KeyError:
+    price = None
+```
+
+Несколько типов сразу: `except (ValueError, TypeError) as e:`.
+
+## Читаем трассировку
+
+```
+Traceback (most recent call last):
+  File "app.py", line 12, in <module>
+    total = order_total(cart)
+  File "app.py", line 7, in order_total
+    return sum(PRICES[i] for i in items)
+KeyError: 'cocoa'
+```
+
+Начинайте **снизу**: `KeyError: 'cocoa'`. Затем поднимитесь, чтобы найти свой код (строка 7) и то, как его вызвали (строка 12).
+
+## Выбрасываем ошибки
+
+```python
+def order(drink: str, qty: int):
+    if not 1 <= qty <= 20:
+        raise ValueError(f"qty must be 1–20, got {qty}")
+    ...
+```
+
+Частые встроенные: `ValueError` (тип верный, значение плохое), `TypeError` (неверный тип), `KeyError`, `IndexError`, `FileNotFoundError`, `PermissionError`, `TimeoutError`, `NotImplementedError`.
+
+## Свои исключения
+
+```python
+class CafeError(Exception):
+    """Base class for our domain errors."""
+
+class OutOfStock(CafeError):
+    def __init__(self, drink: str):
+        super().__init__(f"{drink} is out of stock")
+        self.drink = drink
+
+class PaymentFailed(CafeError):
+    pass
+
+try:
+    place_order("mocha", 2)
+except OutOfStock as e:
+    suggest_alternative(e.drink)
+except CafeError as e:          # any other domain error
+    show_message(str(e))
+```
+
+Небольшая иерархия позволяет вызывающему коду ловить ровно то, с чем он справится, — FastAPI и Django превращают такие ошибки в HTTP-ответы.
+
+## Цепочки
+
+```python
+import json
+
+def load_config(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        raise RuntimeError(f"Can't load config from {path}") from e
+```
+
+Трассировка покажет и исходную ошибку, и вашу.
+
+## EAFP и LBYL
+
+```python
+# LBYL — look before you leap
+if "latte" in prices:
+    price = prices["latte"]
+
+# EAFP — easier to ask forgiveness than permission (idiomatic Python)
+try:
+    price = prices["latte"]
+except KeyError:
+    price = None
+
+# often simplest of all
+price = prices.get("latte")
+```
+
+EAFP избегает гонок (файл может исчезнуть между «существует?» и «открыть»).
+
+## Контекстные менеджеры
+
+`with` гарантирует уборку — файлы, блокировки, транзакции базы:
+
+```python
+from contextlib import contextmanager
+import time
+
+@contextmanager
+def timer(label):
+    start = time.perf_counter()
+    try:
+        yield
+    finally:
+        print(f"{label}: {time.perf_counter() - start:.2f}s")
+
+with timer("report"):
+    build_report()
+```
+
+<Warning>Не глотайте ошибки через `except Exception: pass`. Если действительно нужно ловить широко (цикл воркера верхнего уровня), записывайте полную трассировку через `logging.exception(...)`, чтобы сбой был виден, — тихие сбои труднее всего найти.</Warning>

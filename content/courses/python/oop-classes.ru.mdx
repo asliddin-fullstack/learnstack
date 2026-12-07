@@ -1,0 +1,171 @@
+---
+title: "Классы и ООП"
+summary: "Моделируйте предметную область классами: __init__ и self, атрибуты экземпляра и класса, методы, свойства для вычисляемых значений и проверки, dunder-методы вроде __repr__ и __eq__, наследование и super(), композиция, абстрактные базовые классы и протоколы — и dataclasses, которые убирают большую часть шаблонного кода."
+takeaways:
+  - "class Order: с def __init__(self, …) для задания атрибутов; self — это экземпляр (как this в JS, но явный). Методы — функции, объявленные в теле класса, и первым параметром всегда принимают self."
+  - "@dataclass генерирует __init__, __repr__ и __eq__ из аннотированных полей — используйте его для большинства классов с данными. frozen=True делает экземпляры неизменяемыми; field(default_factory=list) даёт каждому экземпляру свой список."
+  - "@property — для вычисляемых или проверяемых атрибутов, наследование — для настоящих отношений «является», композиция (объект, содержащий другие) — для всего остального. Dunder-методы (__repr__, __len__, __lt__) позволяют объектам работать со встроенными функциями Python."
+quiz:
+  - q: "Что такое self?"
+    options: ["Сам класс", "Экземпляр, у которого вызван метод", "Глобальная переменная", "Необязательное ключевое слово, как this"]
+  - q: "Что даёт @dataclass бесплатно?"
+    options: ["Таблицу в базе данных", "__init__, __repr__ и __eq__, сгенерированные из аннотированных полей", "Автоматические JSON API", "Приватные атрибуты"]
+  - q: "class Order: items = [] — все заказы делят один и тот же список items. Почему?"
+    options: ["Баг Python", "items — атрибут класса, он создаётся один раз и общий для всех экземпляров; задайте self.items = [] в __init__ (или используйте field(default_factory=list))", "Списки не могут быть атрибутами", "Так бывает только в Python 2"]
+cards:
+  - q: "Что такое self?"
+    a: "Экземпляр, у которого вызван метод."
+  - q: "__repr__ или __str__?"
+    a: "__repr__ — однозначное представление для разработчика (в REPL и логах); __str__ — дружелюбное представление для пользователя, его используют print() и f-строки."
+---
+
+Классы объединяют данные с поведением, которое к ним относится. ООП в Python легче, чем в Java: нет ключевого слова private, не нужно объявлять интерфейсы — а dataclasses делают простые модели длиной в несколько строк.
+
+<Analogy title="карточка рецепта напитка">
+
+Класс — карточка рецепта: «Латте — эспрессо, взбитое молоко, размер, тип молока». Каждый напиток, который бариста по ней готовит, — экземпляр со своим размером и молоком. Методы — шаги на карточке («добавить шот»). Наследование — карточка с надписью «Как латте, но с шоколадом»: мокко переиспользует всё и меняет один шаг.
+
+</Analogy>
+
+## Класс вручную
+
+```python
+class Drink:
+    category = "coffee"                     # class attribute — shared
+
+    def __init__(self, name: str, price: float, size: str = "M"):
+        self.name = name                    # instance attributes
+        self.price = price
+        self.size = size
+
+    def total(self, qty: int) -> float:
+        return round(self.price * qty, 2)
+
+    def __repr__(self) -> str:
+        return f"Drink({self.name!r}, {self.price}, size={self.size!r})"
+
+latte = Drink("latte", 3.5)
+latte.total(2)        # 7.0
+latte                 # Drink('latte', 3.5, size='M')
+```
+
+`latte.total(2)` на самом деле — это `Drink.total(latte, 2)`: вот откуда берётся `self`.
+
+## Dataclasses
+
+```python
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+@dataclass
+class OrderLine:
+    drink: str
+    qty: int
+    price: Decimal
+
+    @property
+    def total(self) -> Decimal:
+        return self.price * self.qty
+
+@dataclass
+class Order:
+    id: str
+    customer: str
+    lines: list[OrderLine] = field(default_factory=list)   # a new list per order
+    status: str = "new"
+
+    def add(self, drink: str, qty: int, price: Decimal) -> None:
+        if not 1 <= qty <= 20:
+            raise ValueError("qty must be 1–20")
+        self.lines.append(OrderLine(drink, qty, price))
+
+    @property
+    def total(self) -> Decimal:
+        return sum((line.total for line in self.lines), Decimal("0"))
+
+o = Order("o81", "Aziz")
+o.add("latte", 2, Decimal("3.50"))
+o.total            # Decimal('7.00')
+o == Order("o81", "Aziz", o.lines)   # True — __eq__ compares fields
+```
+
+`@dataclass(frozen=True)` делает экземпляры неизменяемыми и хешируемыми — хорошо для объектов-значений вроде `Money` или `Coordinates`.
+
+## Свойства и проверка
+
+```python
+class Customer:
+    def __init__(self, name: str, phone: str):
+        self.name = name
+        self.phone = phone              # goes through the setter
+
+    @property
+    def phone(self) -> str:
+        return self._phone
+
+    @phone.setter
+    def phone(self, value: str) -> None:
+        digits = "".join(ch for ch in value if ch.isdigit())
+        if len(digits) < 9:
+            raise ValueError("phone looks too short")
+        self._phone = digits
+```
+
+Подчёркивание в начале (`_phone`) означает «внутреннее, пожалуйста, не трогайте» — это соглашение, а не запрет.
+
+## Dunder-методы
+
+| Метод | Позволяет писать |
+|---|---|
+| `__repr__`, `__str__` | `repr(o)`, `print(o)` |
+| `__eq__`, `__lt__` | `a == b`, `sorted(orders)` |
+| `__len__` | `len(cart)` |
+| `__iter__` | `for line in order` |
+| `__contains__` | `"latte" in menu` |
+| `__enter__`, `__exit__` | `with resource:` |
+
+## Наследование и super()
+
+```python
+class Notifier:
+    def send(self, user_id: str, text: str) -> None:
+        raise NotImplementedError
+
+class TelegramNotifier(Notifier):
+    def __init__(self, bot):
+        self.bot = bot
+
+    def send(self, user_id, text):
+        self.bot.send_message(user_id, text)
+
+class LoggingNotifier(TelegramNotifier):
+    def send(self, user_id, text):
+        print(f"→ {user_id}: {text}")
+        super().send(user_id, text)       # reuse the parent's behaviour
+```
+
+## Композиция и протоколы
+
+Лучше передавать объектам их помощников, чем строить глубокие деревья наследования:
+
+```python
+from typing import Protocol
+
+class Sender(Protocol):
+    def send(self, user_id: str, text: str) -> None: ...
+
+class OrderService:
+    def __init__(self, repo, sender: Sender):    # any object with .send works
+        self.repo = repo
+        self.sender = sender
+
+    def mark_ready(self, order_id: str) -> None:
+        order = self.repo.get(order_id)
+        order.status = "ready"
+        self.repo.save(order)
+        self.sender.send(order.customer, f"Order {order.id} is ready ☕")
+```
+
+`Protocol` описывает форму («есть метод send») без наследования — утиная типизация, которую понимают проверщики типов. В тестах вы передаёте поддельный sender.
+
+<Note>Не всему нужен класс. Модуль из обычных функций плюс несколько dataclass — зачастую самый питоновский дизайн. Берите классы, когда данные и поведение действительно связаны.</Note>
