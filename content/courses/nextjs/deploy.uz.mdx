@@ -1,0 +1,79 @@
+---
+title: "Next.jsʼni deploy qilish"
+summary: "Next.js ilovasini chiqarishning eng oson yoʻli — Vercel: GitHubʼga push qiling, repozitoriyani import qiling, muhit oʻzgaruvchilarini qoʻshing — va har bir push deploy boʻladi, har bir pull request uchun esa preview URL paydo boʻladi. Next.js Node ishlaydigan har qanday joyda ham ishlaydi (next start, Docker, standalone yigʻma)."
+takeaways:
+  - "Vercel tartibi: GitHubʼga push → repozitoriyani import qilish → muhit oʻzgaruvchilari → Deploy. main productionʼga ketadi; boshqa har bir branch yoki PR oʻz preview URLʼini oladi."
+  - "Muhit oʻzgaruvchilari: server sirlari prefikssiz qoladi (DATABASE_URL); brauzerga faqat NEXT_PUBLIC_ prefiksli oʻzgaruvchilar yuboriladi. Ularni repoda emas, hosting panelida har bir muhit uchun belgilang."
+  - "Oʻz serveringizda: istalgan Node serverda next build && next start yoki Docker imijda output: 'standalone'. Avval npm run build ni lokal ishga tushiring — u tip va yigʻish xatolarini deploydan oldin ushlaydi."
+quiz:
+  - q: "Mijoz komponentlari qaysi muhit oʻzgaruvchisini oʻqiy oladi?"
+    options: ["DATABASE_URL", "NEXT_PUBLIC_MAP_KEY", "AUTH_SECRET", "Hammasini"]
+  - q: "Vercel har bir pull requestʼga nima beradi?"
+    options: ["Hech narsa", "Oʻz URLʼiga ega preview deploy", "Yangi maʼlumotlar bazasi", "Domen nomi"]
+  - q: "Next.js ilovasini Vercelʼsiz qanday ishga tushirish mumkin?"
+    options: ["Bu mumkin emas", "next build, keyin Node serverda next start (yoki standalone yigʻmali Docker imij)", ".next/index.html ni ochish", "app/ papkasini GitHub Pagesʼga yuklash"]
+cards:
+  - q: "Nega NEXT_PUBLIC_?"
+    a: "Faqat shu prefiksli oʻzgaruvchilar brauzer JavaScriptʼiga joylanadi; qolgan hammasi serverda qoladi."
+  - q: "output: 'standalone' nima?"
+    a: "Minimal server va faqat kerakli node_modulesʼni .next/standalone ga yigʻadigan next.config opsiyasi — Docker uchun ideal."
+---
+
+Noutbukdagi loyiha hech kimga foyda bermaydi. Next.jsʼni deploy qilish asosan avtomatik — muhitlar va oʻzgaruvchilarni tushunganingizdan keyin.
+
+<Analogy title="restoranning sinov oshxonasi">
+
+Production — restoran zali. Preview deploylar — sinov oshxonasi: har bir yangi retsept (pull request) avval u yerda tayyorlanadi va jamoa uni haqiqiy menyuga kirishidan oldin alohida manzilda tatib koʻradi.
+
+</Analogy>
+
+## Vercel besh qadamda
+
+1. Loyihani GitHubʼga push qiling.
+2. vercel.com da: **Add New → Project → Import** repozitoriya. Next.js avtomatik aniqlanadi.
+3. Production va Preview uchun **muhit oʻzgaruvchilarini** (`DATABASE_URL`, `AUTH_SECRET`, …) qoʻshing.
+4. **Deploy.** Siz `your-app.vercel.app` ni olasiz.
+5. *Settings → Domains* da oʻz domeningizni qoʻshing va DNSʼni Vercelʼga yoʻnaltiring; HTTPS avtomatik.
+
+Shundan keyin: `main` ga push → production deploy; branch push qilish yoki PR ochish → PRʼda koʻrsatiladigan noyob URLʼli preview deploy.
+
+## Muhit oʻzgaruvchilari
+
+```bash
+# .env.local — on your machine only, in .gitignore
+DATABASE_URL="postgres://…"
+AUTH_SECRET="…"
+NEXT_PUBLIC_MAP_KEY="pk_…"     # visible in the browser!
+```
+
+- Prefikssiz: faqat server (server komponentlari, actionʼlar, route handlerlar).
+- `NEXT_PUBLIC_` bilan: yigʻishda mijoz bandleʼiga koʻchiriladi — u yerga hech qachon sir qoʻymang.
+- Hamkasblar nimani sozlashni bilishi uchun nomlari bor, qiymatlari yoʻq `.env.example` ni commit qiling.
+
+## Deploydan oldin
+
+```bash
+npm run lint && npm run build   # same checks the host will run
+```
+
+Keyin hostingdagi yigʻish logini kuzating. Muvaffaqiyatsiz deploylarning aksariyati — yetishmayotgan muhit oʻzgaruvchisi yoki `npm run build` lokal koʻrsatgan boʻlardi tip xatosi.
+
+## Oʻz serveringizda
+
+```ts
+// next.config.ts
+export default { output: 'standalone' };
+```
+
+```dockerfile
+FROM node:22-alpine
+WORKDIR /app
+COPY .next/standalone ./
+COPY .next/static ./.next/static
+COPY public ./public
+CMD ["node", "server.js"]
+```
+
+Uni Render, Railway, Fly.io, VPS yoki Kubernetes ishga tushira oladi. Shunda keshlash, rasm optimallashtirish va masshtablashni oʻzingiz boshqarasiz — bitta platformaga bogʻlanmaslik evaziga.
+
+<Note>Maʼlumotlar bazasi odatda alohida joyda turadi (Supabase, Neon, boshqariladigan Postgres). Migratsiyalarni deployning bir qismi sifatida ishga tushiring (`prisma migrate deploy`), productionʼda qoʻlda emas.</Note>

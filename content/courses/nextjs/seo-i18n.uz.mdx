@@ -1,0 +1,111 @@
+---
+title: "SEO va xalqarolashtirish"
+summary: "Qidiruv tizimlari va havola koʻrinishlari HTMLʼingizni oʻqiydi. generateMetadata maʼlumotdan sarlavha, tavsif va Open Graph rasmlarini quradi; sitemap.ts va robots.ts kraulerlarga nimani indekslashni aytadi; JSON-LD mahsulot va maqolalarni tasvirlaydi. Bir nechta til uchun lokalni app/[lang]/ segmenti bilan URLʼga qoʻying va har bir til uchun lugʻat yuklang."
+takeaways:
+  - "export async function generateMetadata({ params }) maʼlumotga bogʻliq sahifalar uchun title, description, alternates.canonical va openGraph qaytaradi."
+  - "app/sitemap.ts va app/robots.ts /sitemap.xml va /robots.txt ni yaratadi. Kengaytirilgan natijalar uchun <script type=\"application/ld+json\"> bilan JSON-LD tuzilgan maʼlumot qoʻshing."
+  - "i18n: har bir til uchun alohida URL (/en/menu, /ru/menu) bilan app/[lang]/page.tsx, har bir lokal uchun lugʻat, <html lang> va qidiruv tizimlari versiyalarni bogʻlashi uchun hreflang alternativlari."
+quiz:
+  - q: "Har bir ichimlik sahifasiga bazadan oʻz sarlavhasini qanday berish mumkin?"
+    options: ["Statik metadata eksporti", "Ichimlikni yuklaydigan export async function generateMetadata({ params })", "useEffect ichida document.title", "Komponent ichida <title>"]
+  - q: "Nega til faqat cookieʼda emas, URLʼda (/ru/menu) boʻlishi kerak?"
+    options: ["Qisqaroq", "Har bir til versiyasi indekslanadigan, ulashsa boʻladigan oʻz URLʼiga ega boʻladi", "Next.jsʼda cookies ishlamaydi", "Qidiruv tizimlari cookieʼlarni oʻqiydi"]
+  - q: "Kanonik URL qidiruv tizimlariga nimani aytadi?"
+    options: ["Qaysi sahifa tezroq yuklanishini", "Bir nechta URL bir xil kontentni koʻrsatsa, qaysi biri asosiy ekanini", "Qaysi tilni ishlatishni", "Qaysi sahifani oʻchirishni"]
+cards:
+  - q: "hreflang alternativlari nima?"
+    a: "Qidiruv tizimlariga oʻsha sahifa boshqa tillarda ham borligini aytadigan havolalar, masalan alternates.languages: { ru: '/ru/menu', uz: '/uz/menu' }."
+  - q: "JSON-LD nima?"
+    a: "Qidiruv tizimlari kengaytirilgan natijalar uchun ishlatadigan, script tegidagi tuzilgan maʼlumot (Product, Article kabi schema.org turlari)."
+---
+
+Serverda chizish qidiruv tizimlariga allaqachon haqiqiy HTML beradi. Keyingi qadam — ularga (va havola koʻrinishini koʻrsatadigan messenjerlarga) har bir sahifa aynan nima ekanini aytish va har bir tilni oʻz URLʼida berish.
+
+<Analogy title="kutubxona katalogi">
+
+Javondagi kitob foydali, lekin uni katalog kartochkasi orqali topishadi: nomi, qisqacha mazmuni, muqovasi, boshqa tillardagi nashrlari. Metamaʼlumotlar, sitemap va tuzilgan maʼlumotlar — saytingizning katalog kartochkalari; i18n marshrutlari esa yonma-yon javonlardagi tarjima nashrlar.
+
+</Analogy>
+
+## Maʼlumotdan metamaʼlumotlar
+
+```tsx
+// app/menu/[slug]/page.tsx
+import type { Metadata } from 'next';
+
+export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
+  const { slug } = await params;
+  const drink = await getDrink(slug);
+  if (!drink) return {};
+  return {
+    title: drink.name,
+    description: drink.summary,
+    alternates: { canonical: `/menu/${slug}` },
+    openGraph: { images: [drink.photoUrl] },
+  };
+}
+```
+
+Nisbiy URLʼlar mutlaq boʻlishi uchun ildiz layoutʼda `metadataBase: new URL('https://beanthere.cafe')` ni belgilang. `opengraph-image.tsx` fayli hatto koʻrinish rasmlarini yaratishi mumkin.
+
+## Sitemap va robots
+
+```ts
+// app/sitemap.ts
+export default async function sitemap() {
+  const drinks = await getAllDrinks();
+  return [
+    { url: 'https://beanthere.cafe/', lastModified: new Date() },
+    ...drinks.map((d) => ({ url: `https://beanthere.cafe/menu/${d.slug}`, lastModified: d.updatedAt })),
+  ];
+}
+```
+
+```ts
+// app/robots.ts
+export default function robots() {
+  return { rules: { userAgent: '*', allow: '/', disallow: '/dashboard' }, sitemap: 'https://beanthere.cafe/sitemap.xml' };
+}
+```
+
+## Tuzilgan maʼlumotlar
+
+```tsx
+<script
+  type="application/ld+json"
+  dangerouslySetInnerHTML={{ __html: JSON.stringify({
+    '@context': 'https://schema.org', '@type': 'Product',
+    name: drink.name, offers: { '@type': 'Offer', price: drink.price, priceCurrency: 'EUR' },
+  }) }}
+/>
+```
+
+## Xalqarolashtirish
+
+```
+app/
+└─ [lang]/
+   ├─ layout.tsx        ← <html lang={lang}>
+   ├─ page.tsx          → /en, /ru, /uz
+   └─ menu/page.tsx     → /en/menu, /ru/menu …
+dictionaries/en.json, ru.json, uz.json
+```
+
+```tsx
+// app/[lang]/menu/page.tsx
+const dictionaries = { en: () => import('@/dictionaries/en.json'), ru: () => import('@/dictionaries/ru.json') };
+
+export async function generateStaticParams() { return [{ lang: 'en' }, { lang: 'ru' }]; }
+
+export default async function Menu({ params }: { params: Promise<{ lang: 'en' | 'ru' }> }) {
+  const { lang } = await params;
+  const t = (await dictionaries[lang]()).default;
+  return <h1>{t.menu.title}</h1>;
+}
+```
+
+- `proxy.ts` `/` ni tashrif buyuruvchining afzal koʻrgan tiliga (`Accept-Language` sarlavhasidan) yoʻnaltirishi mumkin.
+- Har bir versiya boshqalariga havola qilishi uchun metamaʼlumotlarga `alternates.languages` qoʻshing.
+- **next-intl** kabi kutubxonalar koʻplik shakllari, sana va son formatlashni qoʻshadi.
+
+<Note>Ushbu oʻquv ilovasi aynan shu usuldan foydalanadi: `app/[lang]/…`, har bir til uchun lugʻat va tarjima qilingan dars fayllari.</Note>

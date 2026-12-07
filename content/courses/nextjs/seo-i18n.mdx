@@ -1,20 +1,116 @@
 ---
 title: "SEO & internationalisation"
-summary: "Make pages findable and multilingual: metadata, sitemaps, structured data, and translated routes"
-stub: true
-minutes: 12
-xp: 20
+summary: "Search engines and link previews read your HTML. generateMetadata builds titles, descriptions and Open Graph images from data; sitemap.ts and robots.ts tell crawlers what to index; JSON-LD describes products and articles. For several languages, put the locale in the URL with an app/[lang]/ segment and load a dictionary per language."
+minutes: 16
+xp: 50
+takeaways:
+  - "export async function generateMetadata({ params }) returns title, description, alternates.canonical and openGraph for data-driven pages."
+  - "app/sitemap.ts and app/robots.ts generate /sitemap.xml and /robots.txt. Add JSON-LD structured data with a <script type=\"application/ld+json\"> for rich results."
+  - "i18n: app/[lang]/page.tsx with one URL per language (/en/menu, /ru/menu), a dictionary per locale, <html lang>, and hreflang alternates so search engines link the versions."
+quiz:
+  - q: How do you give each drink page its own title from the database?
+    options: ["A static metadata export", "export async function generateMetadata({ params }) that loads the drink", "document.title in useEffect", "A <title> inside the component"]
+    answer: 1
+  - q: Why put the language in the URL (/ru/menu) rather than only in a cookie?
+    options: ["It's shorter", "Each language version gets its own indexable, shareable URL", "Cookies don't work in Next.js", "Search engines read cookies"]
+    answer: 1
+  - q: What does a canonical URL tell search engines?
+    options: ["Which page loads fastest", "Which URL is the main version when several show the same content", "Which language to use", "Which page to delete"]
+    answer: 1
 cards:
-  - q: "What does a canonical URL do?"
-    a: "Tells search engines which URL is the main version of a page."
-  - q: "A common i18n route structure?"
-    a: "app/[lang]/… with a dictionary per language."
+  - q: What are hreflang alternates?
+    a: "Links that tell search engines the same page exists in other languages, e.g. alternates.languages: { ru: '/ru/menu', uz: '/uz/menu' }."
+  - q: What is JSON-LD?
+    a: "Structured data in a script tag (schema.org types like Product, Article) that search engines use for rich results."
 ---
-<Draft />
 
-## What you'll learn
+Server rendering already gives search engines real HTML. The next step is telling them — and chat apps that show link previews — exactly what each page is, and serving every language at its own URL.
 
-- generateMetadata, Open Graph images, canonical URLs
-- sitemap.xml and robots.txt
-- structured data (JSON-LD)
-- i18n routing with a [lang] segment and dictionaries
+<Analogy title="a library catalogue">
+
+A book on the shelf is useful, but people find it through the catalogue card: title, summary, cover, language editions. Metadata, sitemaps and structured data are your site's catalogue cards; i18n routes are the translated editions shelved side by side.
+
+</Analogy>
+
+## Metadata from data
+
+```tsx
+// app/menu/[slug]/page.tsx
+import type { Metadata } from 'next';
+
+export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
+  const { slug } = await params;
+  const drink = await getDrink(slug);
+  if (!drink) return {};
+  return {
+    title: drink.name,
+    description: drink.summary,
+    alternates: { canonical: `/menu/${slug}` },
+    openGraph: { images: [drink.photoUrl] },
+  };
+}
+```
+
+Set `metadataBase: new URL('https://beanthere.cafe')` in the root layout so relative URLs become absolute. An `opengraph-image.tsx` file can even generate preview images.
+
+## Sitemap and robots
+
+```ts
+// app/sitemap.ts
+export default async function sitemap() {
+  const drinks = await getAllDrinks();
+  return [
+    { url: 'https://beanthere.cafe/', lastModified: new Date() },
+    ...drinks.map((d) => ({ url: `https://beanthere.cafe/menu/${d.slug}`, lastModified: d.updatedAt })),
+  ];
+}
+```
+
+```ts
+// app/robots.ts
+export default function robots() {
+  return { rules: { userAgent: '*', allow: '/', disallow: '/dashboard' }, sitemap: 'https://beanthere.cafe/sitemap.xml' };
+}
+```
+
+## Structured data
+
+```tsx
+<script
+  type="application/ld+json"
+  dangerouslySetInnerHTML={{ __html: JSON.stringify({
+    '@context': 'https://schema.org', '@type': 'Product',
+    name: drink.name, offers: { '@type': 'Offer', price: drink.price, priceCurrency: 'EUR' },
+  }) }}
+/>
+```
+
+## Internationalisation
+
+```
+app/
+└─ [lang]/
+   ├─ layout.tsx        ← <html lang={lang}>
+   ├─ page.tsx          → /en, /ru, /uz
+   └─ menu/page.tsx     → /en/menu, /ru/menu …
+dictionaries/en.json, ru.json, uz.json
+```
+
+```tsx
+// app/[lang]/menu/page.tsx
+const dictionaries = { en: () => import('@/dictionaries/en.json'), ru: () => import('@/dictionaries/ru.json') };
+
+export async function generateStaticParams() { return [{ lang: 'en' }, { lang: 'ru' }]; }
+
+export default async function Menu({ params }: { params: Promise<{ lang: 'en' | 'ru' }> }) {
+  const { lang } = await params;
+  const t = (await dictionaries[lang]()).default;
+  return <h1>{t.menu.title}</h1>;
+}
+```
+
+- `proxy.ts` can redirect `/` to the visitor's preferred language (from the `Accept-Language` header).
+- Add `alternates.languages` in metadata so each version links to the others.
+- Libraries such as **next-intl** add plurals, dates and number formatting.
+
+<Note>This learning app uses exactly this pattern: `app/[lang]/…`, a dictionary per language, and translated lesson files.</Note>

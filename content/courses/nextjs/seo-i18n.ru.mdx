@@ -1,0 +1,111 @@
+---
+title: "SEO и интернационализация"
+summary: "Поисковики и превью ссылок читают ваш HTML. generateMetadata строит заголовки, описания и Open Graph-картинки из данных; sitemap.ts и robots.ts подсказывают краулерам, что индексировать; JSON-LD описывает товары и статьи. Для нескольких языков вынесите локаль в URL через сегмент app/[lang]/ и загружайте словарь для каждого языка."
+takeaways:
+  - "export async function generateMetadata({ params }) возвращает title, description, alternates.canonical и openGraph для страниц, зависящих от данных."
+  - "app/sitemap.ts и app/robots.ts генерируют /sitemap.xml и /robots.txt. Добавьте структурированные данные JSON-LD через <script type=\"application/ld+json\"> для расширенных сниппетов."
+  - "i18n: app/[lang]/page.tsx с отдельным URL для каждого языка (/en/menu, /ru/menu), словарь на локаль, <html lang> и альтернативы hreflang, чтобы поисковики связали версии."
+quiz:
+  - q: "Как дать каждой странице напитка свой заголовок из базы данных?"
+    options: ["Статический экспорт metadata", "export async function generateMetadata({ params }), который загружает напиток", "document.title в useEffect", "<title> внутри компонента"]
+  - q: "Зачем указывать язык в URL (/ru/menu), а не только в cookie?"
+    options: ["Так короче", "У каждой языковой версии свой индексируемый URL, которым можно поделиться", "Cookies не работают в Next.js", "Поисковики читают cookies"]
+  - q: "Что канонический URL сообщает поисковикам?"
+    options: ["Какая страница грузится быстрее", "Какой URL главный, когда несколько показывают одинаковый контент", "Какой язык использовать", "Какую страницу удалить"]
+cards:
+  - q: "Что такое альтернативы hreflang?"
+    a: "Ссылки, которые сообщают поисковикам, что та же страница есть на других языках, например alternates.languages: { ru: '/ru/menu', uz: '/uz/menu' }."
+  - q: "Что такое JSON-LD?"
+    a: "Структурированные данные в теге script (типы schema.org вроде Product, Article), которые поисковики используют для расширенных сниппетов."
+---
+
+Серверный рендеринг уже даёт поисковикам настоящий HTML. Следующий шаг — точно сообщить им (и мессенджерам, которые показывают превью ссылок), что представляет собой каждая страница, и отдавать каждый язык по своему URL.
+
+<Analogy title="библиотечный каталог">
+
+Книга на полке полезна, но находят её по карточке в каталоге: название, аннотация, обложка, издания на других языках. Метаданные, sitemap и структурированные данные — карточки каталога вашего сайта; i18n-маршруты — переведённые издания на соседних полках.
+
+</Analogy>
+
+## Метаданные из данных
+
+```tsx
+// app/menu/[slug]/page.tsx
+import type { Metadata } from 'next';
+
+export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
+  const { slug } = await params;
+  const drink = await getDrink(slug);
+  if (!drink) return {};
+  return {
+    title: drink.name,
+    description: drink.summary,
+    alternates: { canonical: `/menu/${slug}` },
+    openGraph: { images: [drink.photoUrl] },
+  };
+}
+```
+
+Укажите `metadataBase: new URL('https://beanthere.cafe')` в корневом макете, чтобы относительные URL стали абсолютными. Файл `opengraph-image.tsx` может даже генерировать картинки для превью.
+
+## Sitemap и robots
+
+```ts
+// app/sitemap.ts
+export default async function sitemap() {
+  const drinks = await getAllDrinks();
+  return [
+    { url: 'https://beanthere.cafe/', lastModified: new Date() },
+    ...drinks.map((d) => ({ url: `https://beanthere.cafe/menu/${d.slug}`, lastModified: d.updatedAt })),
+  ];
+}
+```
+
+```ts
+// app/robots.ts
+export default function robots() {
+  return { rules: { userAgent: '*', allow: '/', disallow: '/dashboard' }, sitemap: 'https://beanthere.cafe/sitemap.xml' };
+}
+```
+
+## Структурированные данные
+
+```tsx
+<script
+  type="application/ld+json"
+  dangerouslySetInnerHTML={{ __html: JSON.stringify({
+    '@context': 'https://schema.org', '@type': 'Product',
+    name: drink.name, offers: { '@type': 'Offer', price: drink.price, priceCurrency: 'EUR' },
+  }) }}
+/>
+```
+
+## Интернационализация
+
+```
+app/
+└─ [lang]/
+   ├─ layout.tsx        ← <html lang={lang}>
+   ├─ page.tsx          → /en, /ru, /uz
+   └─ menu/page.tsx     → /en/menu, /ru/menu …
+dictionaries/en.json, ru.json, uz.json
+```
+
+```tsx
+// app/[lang]/menu/page.tsx
+const dictionaries = { en: () => import('@/dictionaries/en.json'), ru: () => import('@/dictionaries/ru.json') };
+
+export async function generateStaticParams() { return [{ lang: 'en' }, { lang: 'ru' }]; }
+
+export default async function Menu({ params }: { params: Promise<{ lang: 'en' | 'ru' }> }) {
+  const { lang } = await params;
+  const t = (await dictionaries[lang]()).default;
+  return <h1>{t.menu.title}</h1>;
+}
+```
+
+- `proxy.ts` может перенаправлять `/` на предпочитаемый язык посетителя (по заголовку `Accept-Language`).
+- Добавьте `alternates.languages` в метаданные, чтобы версии ссылались друг на друга.
+- Библиотеки вроде **next-intl** добавляют множественные формы, форматирование дат и чисел.
+
+<Note>Это учебное приложение использует именно такую схему: `app/[lang]/…`, словарь на каждый язык и переведённые файлы уроков.</Note>

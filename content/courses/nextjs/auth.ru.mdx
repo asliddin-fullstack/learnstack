@@ -1,0 +1,97 @@
+---
+title: "Аутентификация в Next.js"
+summary: "Аутентификация определяет, кто пользователь; авторизация решает, что ему можно. В Next.js сессия хранится в httpOnly-cookie, библиотека вроде Auth.js отвечает за вход (OAuth, email, пароли), а каждый серверный компонент, Server Action и обработчик маршрута сам проверяет сессию, прежде чем трогать приватные данные."
+takeaways:
+  - "Храните сессию в httpOnly, Secure, SameSite cookie — никогда в localStorage. Сложные части берут на себя библиотеки вроде Auth.js, Clerk или Supabase Auth."
+  - "Читайте сессию на сервере (await auth() или свой getUser()) и делайте redirect('/login'), если её нет. Редиректы в proxy.ts (middleware) — удобство, а не защита."
+  - "Проверяйте права рядом с данными: внутри серверного компонента, Server Action или обработчика маршрута, который их читает или меняет, — и отдавайте клиенту только то, что ему нужно."
+quiz:
+  - q: "Где хранить токен сессии в приложении на Next.js?"
+    options: ["localStorage", "httpOnly, Secure cookie", "Глобальная переменная JavaScript", "URL"]
+  - q: "proxy.ts (middleware) перенаправляет гостей со страницы /dashboard. Теперь Server Action дашборда в безопасности?"
+    options: ["Да, до него никто не доберётся", "Нет — action это отдельный эндпоинт и должен сам проверять сессию", "Только в продакшене", "Да, если кнопка спрятана"]
+  - q: "Аутентификация или авторизация?"
+    options: ["Это одно и то же", "Аутентификация — кто вы; авторизация — что вам разрешено", "Аутентификация только для админов", "Авторизация происходит в CSS"]
+cards:
+  - q: "Почему httpOnly cookie?"
+    a: "JavaScript на странице не может их прочитать, поэтому XSS-уязвимость не украдёт токен сессии."
+  - q: "Где должны происходить проверки прав?"
+    a: "На сервере, в месте, где данные читаются или меняются, — в серверных компонентах, Server Actions, обработчиках маршрутов."
+---
+
+Большинству приложений нужно знать, **кто** ими пользуется: показать «Мои заказы», дать редактировать меню только админам, не смешивать данные разных пользователей.
+
+<Analogy title="браслет на фестивале">
+
+На входе ваш билет проверяют один раз и надевают браслет (cookie сессии). Внутри каждая сцена и бар всё равно смотрят на браслет, прежде чем впустить, — один только вход не решает, что вам можно везде. VIP-зона проверяет браслет другого цвета (авторизация).
+
+</Analogy>
+
+## Из чего состоит
+
+| Часть | Задача |
+|---|---|
+| Вход | подтвердить личность: Google/GitHub (OAuth), magic link, пароль |
+| Сессия | httpOnly cookie с подписанным токеном или id сессии |
+| Проверки | каждая серверная точка входа читает сессию и роль пользователя |
+
+Писать своё хеширование паролей, OAuth и ротацию сессий рискованно. Используйте библиотеку: **Auth.js** (NextAuth), **Clerk**, **Supabase Auth**, **Better Auth**.
+
+## Вход через Auth.js (набросок)
+
+```ts
+// auth.ts
+import NextAuth from 'next-auth';
+import GitHub from 'next-auth/providers/github';
+
+export const { handlers, auth, signIn, signOut } = NextAuth({ providers: [GitHub] });
+```
+
+```ts
+// app/api/auth/[...nextauth]/route.ts
+export { GET, POST } from '@/auth';   // re-export handlers.GET / handlers.POST
+```
+
+Секреты (`AUTH_SECRET`, `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET`) — в `.env.local`, никогда в коде.
+
+## Защита страницы
+
+```tsx
+// app/dashboard/page.tsx
+import { redirect } from 'next/navigation';
+import { auth } from '@/auth';
+
+export default async function Dashboard() {
+  const session = await auth();
+  if (!session) redirect('/login');
+  const orders = await db.order.findMany({ where: { userId: session.user.id } });
+  return <OrdersList orders={orders} />;
+}
+```
+
+## Защита действий и API
+
+```ts
+'use server';
+export async function deleteDrink(id: string) {
+  const session = await auth();
+  if (session?.user.role !== 'admin') throw new Error('Forbidden');
+  await db.drink.delete({ where: { id } });
+}
+```
+
+## proxy.ts для редиректов
+
+```ts
+// proxy.ts (named middleware.ts before Next.js 16)
+export { auth as proxy } from '@/auth';
+export const config = { matcher: ['/dashboard/:path*'] };
+```
+
+Он выполняется до совпавших маршрутов и может заранее отправить гостей на `/login`. Считайте его удобством для UX — настоящая проверка остаётся в коде, который работает с данными.
+
+## Показывайте нужный UI
+
+Передавайте клиенту только то, что ему нужно (имя, аватар), а не всю запись пользователя. Кнопка выхода — маленький клиентский компонент или форма, вызывающая Server Action `signOut`.
+
+<Warning>Никогда не доверяйте роли, id пользователя или цене, пришедшим из браузера. Берите пользователя из сессии на сервере и проверяйте права там же.</Warning>

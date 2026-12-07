@@ -1,16 +1,102 @@
 ---
-title: Auth
-summary: 'Identify the user, protect data, personalise'
-stub: true
-minutes: 6
-xp: 20
+title: "Authentication in Next.js"
+summary: "Authentication identifies the user; authorisation decides what they may do. In Next.js the session lives in an httpOnly cookie, a library such as Auth.js handles sign-in (OAuth, email, passwords), and every server component, Server Action and route handler checks the session itself before touching private data."
+minutes: 16
+xp: 50
+takeaways:
+  - "Keep the session in an httpOnly, Secure, SameSite cookie — never in localStorage. Libraries such as Auth.js, Clerk or Supabase Auth handle the hard parts."
+  - "Read the session on the server (await auth() or your own getUser()) and redirect('/login') when it's missing. Redirects in proxy.ts (middleware) are a convenience, not the protection."
+  - "Check permissions right next to the data: inside the server component, Server Action or route handler that reads or changes it — and only send the client what it needs."
+quiz:
+  - q: Where should a session token be stored in a Next.js app?
+    options: ["localStorage", "An httpOnly, Secure cookie", "A global JavaScript variable", "The URL"]
+    answer: 1
+  - q: proxy.ts (middleware) redirects guests away from /dashboard. Is the dashboard's Server Action now safe?
+    options: ["Yes, nobody can reach it", "No — the action is its own endpoint and must check the session itself", "Only in production", "Yes, if the button is hidden"]
+    answer: 1
+  - q: Authentication vs authorisation?
+    options: ["They are the same", "Authentication = who you are; authorisation = what you're allowed to do", "Authentication is for admins only", "Authorisation happens in CSS"]
+    answer: 1
 cards:
-  - q: Three jobs of auth?
-    a: 'Identify the user, protect data, personalise.'
+  - q: Why httpOnly cookies?
+    a: "JavaScript in the page can't read them, so an XSS bug can't steal the session token."
+  - q: Where must permission checks happen?
+    a: "On the server, at the point where data is read or changed — server components, Server Actions, route handlers."
 ---
-<Draft />
 
-## What you'll learn
+Most apps need to know **who** is using them: show "My orders", let only admins edit the menu, keep one user's data away from another.
 
-- Identify the user, protect data, personalise
-- Auth.js or JWT cookies
+<Analogy title="a wristband at a festival">
+
+At the gate your ticket is checked once and you get a wristband (the session cookie). Inside, each stage and bar still looks at the wristband before letting you in — the gate alone doesn't decide what you can do everywhere. A VIP area checks for a different colour (authorisation).
+
+</Analogy>
+
+## The pieces
+
+| Piece | Job |
+|---|---|
+| Sign-in | prove identity: Google/GitHub (OAuth), magic link, password |
+| Session | an httpOnly cookie with a signed token or a session id |
+| Checks | every server entry point reads the session and the user's role |
+
+Rolling your own password hashing, OAuth and session rotation is risky. Use a library: **Auth.js** (NextAuth), **Clerk**, **Supabase Auth**, **Better Auth**.
+
+## Sign in with Auth.js (sketch)
+
+```ts
+// auth.ts
+import NextAuth from 'next-auth';
+import GitHub from 'next-auth/providers/github';
+
+export const { handlers, auth, signIn, signOut } = NextAuth({ providers: [GitHub] });
+```
+
+```ts
+// app/api/auth/[...nextauth]/route.ts
+export { GET, POST } from '@/auth';   // re-export handlers.GET / handlers.POST
+```
+
+Secrets (`AUTH_SECRET`, `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET`) go in `.env.local`, never in code.
+
+## Protecting a page
+
+```tsx
+// app/dashboard/page.tsx
+import { redirect } from 'next/navigation';
+import { auth } from '@/auth';
+
+export default async function Dashboard() {
+  const session = await auth();
+  if (!session) redirect('/login');
+  const orders = await db.order.findMany({ where: { userId: session.user.id } });
+  return <OrdersList orders={orders} />;
+}
+```
+
+## Protecting actions and APIs
+
+```ts
+'use server';
+export async function deleteDrink(id: string) {
+  const session = await auth();
+  if (session?.user.role !== 'admin') throw new Error('Forbidden');
+  await db.drink.delete({ where: { id } });
+}
+```
+
+## proxy.ts for redirects
+
+```ts
+// proxy.ts (named middleware.ts before Next.js 16)
+export { auth as proxy } from '@/auth';
+export const config = { matcher: ['/dashboard/:path*'] };
+```
+
+It runs before matching routes and can send guests to `/login` early. Treat it as a UX shortcut — the real check stays in the code that touches data.
+
+## Show the right UI
+
+Pass only what the client needs (name, avatar), not the whole user record. A sign-out button is a small client component or a form calling a `signOut` Server Action.
+
+<Warning>Never trust a role, user id or price sent by the browser. Read the user from the session on the server and look up permissions there.</Warning>

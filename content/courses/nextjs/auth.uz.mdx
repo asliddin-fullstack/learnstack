@@ -1,0 +1,97 @@
+---
+title: "Next.jsʼda autentifikatsiya"
+summary: "Autentifikatsiya foydalanuvchini aniqlaydi; avtorizatsiya unga nima mumkinligini hal qiladi. Next.jsʼda sessiya httpOnly cookieʼda saqlanadi, Auth.js kabi kutubxona kirishni (OAuth, email, parollar) boshqaradi, har bir server komponenti, Server Action va route handler esa maxfiy maʼlumotga tegishdan oldin sessiyani oʻzi tekshiradi."
+takeaways:
+  - "Sessiyani httpOnly, Secure, SameSite cookieʼda saqlang — hech qachon localStorageʼda emas. Qiyin qismlarni Auth.js, Clerk yoki Supabase Auth kabi kutubxonalar bajaradi."
+  - "Sessiyani serverda oʻqing (await auth() yoki oʻz getUser() ingiz) va u boʻlmasa redirect('/login') qiling. proxy.ts (middleware) dagi yoʻnaltirishlar — qulaylik, himoya emas."
+  - "Ruxsatlarni maʼlumot yonida tekshiring: uni oʻqiydigan yoki oʻzgartiradigan server komponenti, Server Action yoki route handler ichida — va mijozga faqat kerakli narsani yuboring."
+quiz:
+  - q: "Next.js ilovasida sessiya tokeni qayerda saqlanishi kerak?"
+    options: ["localStorage", "httpOnly, Secure cookie", "Global JavaScript oʻzgaruvchisi", "URL"]
+  - q: "proxy.ts (middleware) mehmonlarni /dashboard dan yoʻnaltiradi. Endi dashboardʼning Server Actionʼi xavfsizmi?"
+    options: ["Ha, unga hech kim yetolmaydi", "Yoʻq — action alohida endpoint va sessiyani oʻzi tekshirishi kerak", "Faqat productionʼda", "Ha, agar tugma yashirilgan boʻlsa"]
+  - q: "Autentifikatsiya yoki avtorizatsiya?"
+    options: ["Ular bir xil", "Autentifikatsiya — siz kimsiz; avtorizatsiya — sizga nima ruxsat etilgan", "Autentifikatsiya faqat adminlar uchun", "Avtorizatsiya CSSʼda boʻladi"]
+cards:
+  - q: "Nega httpOnly cookie?"
+    a: "Sahifadagi JavaScript ularni oʻqiy olmaydi, shuning uchun XSS zaifligi sessiya tokenini oʻgʻirlay olmaydi."
+  - q: "Ruxsat tekshiruvlari qayerda boʻlishi kerak?"
+    a: "Serverda, maʼlumot oʻqiladigan yoki oʻzgartiriladigan joyda — server komponentlari, Server Actions, route handlerlarda."
+---
+
+Koʻp ilovalar ulardan **kim** foydalanayotganini bilishi kerak: “Mening buyurtmalarim”ni koʻrsatish, menyuni faqat adminlarga tahrirlatish, bir foydalanuvchi maʼlumotini boshqasidan ajratish.
+
+<Analogy title="festivaldagi bilaguzuk">
+
+Kirishda chiptangiz bir marta tekshiriladi va sizga bilaguzuk (sessiya cookieʼsi) taqiladi. Ichkarida har bir sahna va bar sizni kiritishdan oldin baribir bilaguzukka qaraydi — faqat kirish joyi hamma yerda nima qila olishingizni hal qilmaydi. VIP zona boshqa rangni tekshiradi (avtorizatsiya).
+
+</Analogy>
+
+## Qismlar
+
+| Qism | Vazifasi |
+|---|---|
+| Kirish | shaxsni tasdiqlash: Google/GitHub (OAuth), magic link, parol |
+| Sessiya | imzolangan token yoki sessiya id li httpOnly cookie |
+| Tekshiruvlar | har bir server kirish nuqtasi sessiya va foydalanuvchi rolini oʻqiydi |
+
+Parol xeshlash, OAuth va sessiya almashtirishni oʻzingiz yozish xavfli. Kutubxonadan foydalaning: **Auth.js** (NextAuth), **Clerk**, **Supabase Auth**, **Better Auth**.
+
+## Auth.js bilan kirish (eskiz)
+
+```ts
+// auth.ts
+import NextAuth from 'next-auth';
+import GitHub from 'next-auth/providers/github';
+
+export const { handlers, auth, signIn, signOut } = NextAuth({ providers: [GitHub] });
+```
+
+```ts
+// app/api/auth/[...nextauth]/route.ts
+export { GET, POST } from '@/auth';   // re-export handlers.GET / handlers.POST
+```
+
+Maxfiy kalitlar (`AUTH_SECRET`, `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET`) `.env.local` ga yoziladi, hech qachon kodga emas.
+
+## Sahifani himoyalash
+
+```tsx
+// app/dashboard/page.tsx
+import { redirect } from 'next/navigation';
+import { auth } from '@/auth';
+
+export default async function Dashboard() {
+  const session = await auth();
+  if (!session) redirect('/login');
+  const orders = await db.order.findMany({ where: { userId: session.user.id } });
+  return <OrdersList orders={orders} />;
+}
+```
+
+## Actionʼlar va APIʼni himoyalash
+
+```ts
+'use server';
+export async function deleteDrink(id: string) {
+  const session = await auth();
+  if (session?.user.role !== 'admin') throw new Error('Forbidden');
+  await db.drink.delete({ where: { id } });
+}
+```
+
+## Yoʻnaltirishlar uchun proxy.ts
+
+```ts
+// proxy.ts (named middleware.ts before Next.js 16)
+export { auth as proxy } from '@/auth';
+export const config = { matcher: ['/dashboard/:path*'] };
+```
+
+U mos marshrutlardan oldin ishlaydi va mehmonlarni oldindan `/login` ga yuborishi mumkin. Uni UX qulayligi deb biling — haqiqiy tekshiruv maʼlumot bilan ishlaydigan kodda qoladi.
+
+## Toʻgʻri UIʼni koʻrsating
+
+Mijozga butun foydalanuvchi yozuvini emas, faqat keraklisini (ism, avatar) bering. Chiqish tugmasi — kichik mijoz komponenti yoki `signOut` Server Actionʼini chaqiradigan forma.
+
+<Warning>Brauzerdan kelgan rol, foydalanuvchi id si yoki narxga hech qachon ishonmang. Foydalanuvchini serverda sessiyadan oling va ruxsatlarni oʻsha yerda tekshiring.</Warning>
