@@ -1,0 +1,136 @@
+---
+title: "Диалоги и состояние"
+summary: "Многошаговым диалогам нужна память: что лежит в корзине, какой вопрос мы только что задали, какой адрес выбрал пользователь. Изучите сессии grammY с надёжным хранилищем (Redis или Postgres), пишите диалоги линейным кодом с плагином conversations, проверяйте каждый ответ, давайте пользователям отменять и понимайте, когда достаточно простого поля состояния."
+takeaways:
+  - "Telegram не хранит состояние: каждое обновление приходит само по себе. Middleware сессий загружает данные чата (или пользователя) перед обработчиком и сохраняет их после — в продакшене используйте настоящий адаптер хранилища (Redis, Postgres, Supabase), а не память."
+  - "Для простых сценариев хватит поля шага в сессии (awaiting: 'address') и обработчика, который его проверяет. Для длинных диалогов плагин conversations позволяет писать await conversation.waitFor('message:text'), будто бот остановился и ждёт."
+  - "Проверяйте каждый ответ и переспрашивайте при неверном вводе, всегда предлагайте /cancel, ставьте тайм-ауты для брошенных диалогов и держите бизнес-данные (заказы, адреса) в базе — сессия лишь черновик."
+quiz:
+  - q: "После каждого деплоя бот забывает все корзины. Почему?"
+    options: ["Telegram очищает корзины", "Сессии хранились в памяти; используйте постоянный адаптер вроде Redis или Postgres", "Сменился токен", "Корзины истекают через 24 часа — так задумано"]
+  - q: "В групповом чате ключ сессии по умолчанию — чат. Что пойдёт не так с личной корзиной?"
+    options: ["Ничего", "Вся группа делит одну корзину — используйте ключ по id пользователя (или чат + пользователь)", "В группах нет сессий", "Сессия становится только для чтения"]
+  - q: "Пользователя спросили адрес доставки, а он ответил стикером. Что должен сделать диалог?"
+    options: ["Упасть", "Сохранить стикер как адрес", "Объяснить, что ожидается, и спросить снова, с возможностью /cancel", "Молча завершить разговор"]
+cards:
+  - q: "Что делает middleware сессий?"
+    a: "Читает состояние этого чата/пользователя из хранилища в ctx.session до обработчиков и записывает его обратно, когда они закончат."
+  - q: "Сессия или база данных?"
+    a: "Сессия: короткоживущее состояние диалога (текущий шаг, черновик корзины). База: то, что должно пережить всё и по чему нужны запросы, — пользователи, заказы, адреса."
+---
+
+Заказ напитка — маленький диалог: какой напиток, какой размер, какое молоко, самовывоз или доставка, подтверждение. Каждый ответ приходит отдельным обновлением, поэтому бот должен помнить, где находится каждый пользователь.
+
+<Analogy title="блокнот бариста">
+
+Загруженный бариста не может держать в голове недоделанные заказы всех клиентов. У него блокнот, по строчке на клиента: «Азиз — латте, ждём выбор молока». Когда Азиз возвращается и говорит «овсяное», бариста смотрит в блокнот и точно знает, что значит ответ. Сессия — этот блокнот; плагин conversations — бариста, который умеет идти по сценарию строчка за строчкой.
+
+</Analogy>
+
+## Сессии
+
+```bash
+npm i @grammyjs/storage-redis ioredis
+```
+
+```ts
+import { Bot, Context, session, SessionFlavor } from 'grammy';
+import { RedisAdapter } from '@grammyjs/storage-redis';
+import IORedis from 'ioredis';
+
+interface SessionData {
+  cart: { drinkId: string; qty: number }[];
+  awaiting?: 'address' | 'note';
+}
+type MyContext = Context & SessionFlavor<SessionData>;
+
+const bot = new Bot<MyContext>(process.env.BOT_TOKEN!);
+
+bot.use(
+  session({
+    initial: (): SessionData => ({ cart: [] }),
+    getSessionKey: (ctx) => ctx.from?.id.toString(),          // per user, even in groups
+    storage: new RedisAdapter({ instance: new IORedis(process.env.REDIS_URL!), ttl: 60 * 60 * 24 }),
+  }),
+);
+
+bot.callbackQuery(/^add:(.+)$/, async (ctx) => {
+  const id = ctx.match[1];
+  const line = ctx.session.cart.find((l) => l.drinkId === id);
+  line ? line.qty++ : ctx.session.cart.push({ drinkId: id, qty: 1 });   // saved automatically
+  await ctx.answerCallbackQuery({ text: 'Added ✓' });
+});
+```
+
+## Простое поле состояния
+
+```ts
+bot.callbackQuery('delivery', async (ctx) => {
+  ctx.session.awaiting = 'address';
+  await ctx.answerCallbackQuery();
+  await ctx.reply('Send the delivery address, or /cancel.');
+});
+
+bot.command('cancel', (ctx) => {
+  ctx.session.awaiting = undefined;
+  return ctx.reply('Cancelled. /menu to start again.');
+});
+
+bot.on('message:text', async (ctx, next) => {
+  if (ctx.session.awaiting !== 'address') return next();
+  const address = ctx.message.text.trim();
+  if (address.length < 8) return ctx.reply('That looks too short — street and house number, please.');
+  ctx.session.awaiting = undefined;
+  await saveAddress(ctx.from.id, address);
+  await ctx.reply('Got it! Confirm your order with /checkout.');
+});
+```
+
+Регистрируйте `/cancel` **до** общего текстового обработчика, чтобы отмена срабатывала всегда.
+
+## Плагин conversations
+
+В длинных сценариях конечный автомат из значений `awaiting` становится запутанным. Плагин conversations позволяет написать диалог сверху вниз:
+
+```bash
+npm i @grammyjs/conversations
+```
+
+```ts
+import { conversations, createConversation, type Conversation } from '@grammyjs/conversations';
+
+async function orderDrink(conversation: Conversation, ctx: Context) {
+  await ctx.reply('Which drink?', { reply_markup: drinksKeyboard() });
+  const { callbackQuery } = await conversation.waitFor('callback_query:data');
+  const drinkId = callbackQuery.data;
+
+  await ctx.reply('How many? (1–10)');
+  let qty = 0;
+  while (!(qty >= 1 && qty <= 10)) {
+    const reply = await conversation.waitFor('message:text', {
+      otherwise: (c) => c.reply('Please send a number.'),
+    });
+    qty = Number(reply.message.text);
+    if (!(qty >= 1 && qty <= 10)) await ctx.reply('Between 1 and 10, please.');
+  }
+
+  const id = await conversation.external(() => createOrder(ctx.from!.id, drinkId, qty));   // side effects go in external()
+  await ctx.reply(`Order #${id} placed ☕`);
+}
+
+bot.use(conversations());
+bot.use(createConversation(orderDrink));
+bot.command('order', (ctx) => ctx.conversation.enter('orderDrink'));
+```
+
+Плагин переигрывает функцию с начала на каждом обновлении, поэтому всё с побочными эффектами — запись в базу, вызовы API, случайные числа, даты — помещайте в `conversation.external()`, чтобы оно выполнилось один раз.
+
+## Хорошие манеры диалога
+
+- **Всегда можно выйти**: `/cancel` работает на любом шаге (`ctx.conversation.exitAll()`).
+- **Переспрашивайте, а не падайте**: объясняйте, что ожидается, при неверном вводе.
+- **Кнопки вместо набора**, когда варианты ответа известны.
+- **Тайм-аут** для брошенных диалогов (TTL сессии), чтобы пользователи не застревали в старом сценарии.
+- **Показывайте прогресс**: «Шаг 2 из 3 — размер».
+
+<Warning>Никогда не полагайтесь на одну сессию, когда речь о деньгах: перед списанием или подтверждением заново загрузите цены и наличие из базы. Сессия — черновик, которым пользователь может управлять; база — источник истины.</Warning>

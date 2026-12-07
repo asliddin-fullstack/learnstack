@@ -1,0 +1,124 @@
+---
+title: "Ваш первый Telegram-бот"
+summary: "Создайте бота через BotFather, храните его токен в секрете и напишите первые обработчики на grammY и TypeScript. Узнайте, как Telegram доставляет обновления (long polling или вебхуки), что такое update и context, как отвечать текстом, форматированием и фото и с какими ограничениями живёт каждый бот."
+takeaways:
+  - "Напишите @BotFather, выполните /newbot, выберите имя и username, оканчивающийся на bot, — и получите токен. Токен — пароль бота: держите его в .env, никогда в коде или на скриншотах, и делайте /revoke, если он утёк."
+  - "Telegram присылает боту обновления (новое сообщение, нажатие кнопки, вход пользователя). В grammY их обрабатывает bot.on('message:text', ctx => ctx.reply(…)); ctx оборачивает обновление и даёт ярлыки вроде ctx.from, ctx.chat и ctx.reply."
+  - "bot.start() использует long polling — идеально для разработки. Боты видят только адресованные им сообщения (или команды в группах при включённом privacy mode), не могут написать пользователю первыми и должны соблюдать лимиты: примерно 30 сообщений в секунду в целом и 1 в секунду на чат."
+quiz:
+  - q: "Где должен храниться токен бота?"
+    options: ["Прямо в bot.ts", "В переменной окружения из .env, который в .gitignore", "В описании бота", "В публичном gist"]
+  - q: "Боту нужно отправить пользователю напоминание, но пользователь ни разу не открывал бота. Что произойдёт?"
+    options: ["Всё сработает", "Telegram откажет — пользователь должен сначала запустить бота", "Сообщение встанет в очередь до тех пор, пока он не откроет", "Оно уйдёт по SMS"]
+  - q: "Какой обработчик отвечает только на текстовые сообщения?"
+    options: ["bot.on('message:text', …)", "bot.on('callback_query', …)", "bot.command('text', …)", "bot.on('edited_message', …)"]
+cards:
+  - q: "Что такое update?"
+    a: "JSON-объект, который Telegram присылает на каждое видимое боту событие — сообщение, правку, нажатие кнопки — с растущим update_id."
+  - q: "Long polling и вебхук в одной строке?"
+    a: "Polling: бот сам постоянно спрашивает у Telegram новые обновления. Вебхук: Telegram отправляет каждое обновление POST-запросом на ваш HTTPS-адрес."
+---
+
+Бот — самый быстрый способ дать людям настоящий интерфейс без отдельного приложения: Telegram уже берёт на себя интерфейс, уведомления, аккаунты и платежи. В этом курсе мы строим бота кафе, который принимает заказы, помнит клиентов и шлёт напоминания.
+
+<Analogy title="пейджинговая служба">
+
+Telegram — пейджинговая компания. BotFather выдаёт вам номер пейджера и секретный код (токен). Каждый раз, когда кто-то пишет на ваш номер, компания кладёт записку в ваш лоток (update). Можно постоянно подходить и проверять лоток (long polling), а можно дать им свой адрес, чтобы они доставляли каждую записку (вебхук). Кто знает код, тот читает ваши записки и отвечает от вашего имени — поэтому его берегут.
+
+</Analogy>
+
+## Создаём бота
+
+1. Откройте Telegram, найдите **@BotFather**, отправьте `/newbot`.
+2. Выберите отображаемое имя («Route Café») и username, оканчивающийся на `bot` (`route_cafe_bot`).
+3. Скопируйте токен: `123456789:AA…`.
+4. По желанию: `/setdescription`, `/setuserpic`, `/setcommands` (в следующем уроке).
+
+```bash
+mkdir cafe-bot && cd cafe-bot
+npm init -y
+npm i grammy dotenv
+npm i -D typescript tsx @types/node
+echo "BOT_TOKEN=123456789:AA..." > .env
+echo ".env" >> .gitignore
+```
+
+## Привет, бот
+
+```ts
+// src/bot.ts
+import 'dotenv/config';
+import { Bot } from 'grammy';
+
+const bot = new Bot(process.env.BOT_TOKEN!);
+
+bot.command('start', (ctx) =>
+  ctx.reply(`Hi ${ctx.from?.first_name}! I'm the Route Café bot. Send /menu to see drinks.`),
+);
+
+bot.on('message:text', async (ctx) => {
+  await ctx.reply(`You said: ${ctx.message.text}`);
+});
+
+bot.on('message:photo', (ctx) => ctx.reply('Nice photo! I only understand text for now.'));
+
+bot.catch((err) => console.error('Handler failed', err.error));   // one bad update won't crash the bot
+
+bot.start();   // long polling
+console.log('Bot is running');
+```
+
+```bash
+npx tsx watch src/bot.ts
+```
+
+Откройте бота в Telegram, нажмите **Start**, напишите что-нибудь — он повторит.
+
+## Обновления и контекст
+
+Под капотом Telegram прислал вот это (сокращённо):
+
+```json
+{
+  "update_id": 731940512,
+  "message": {
+    "message_id": 42,
+    "from": { "id": 5550001, "first_name": "Aziz", "language_code": "uz" },
+    "chat": { "id": 5550001, "type": "private" },
+    "date": 1765098000,
+    "text": "hello"
+  }
+}
+```
+
+| В `ctx` | Что это |
+|---|---|
+| `ctx.update` | сырое обновление |
+| `ctx.message`, `ctx.callbackQuery` | та часть, что присутствует |
+| `ctx.from` | пользователь, вызвавший событие (id, имя, язык) |
+| `ctx.chat` | где это произошло — личка, группа, супергруппа, канал |
+| `ctx.reply(text, options)` | отправить сообщение в тот же чат |
+| `ctx.api` | весь Bot API (`sendPhoto`, `getChat`, …) |
+
+Фильтры вроде `'message:text'`, `'message:photo'`, `'edited_message'` и `'callback_query:data'` делают обработчики точными и типизированными.
+
+## Отвечаем красиво
+
+```ts
+await ctx.reply('<b>Latte</b> — <i>3.50</i>\nOat milk available.', { parse_mode: 'HTML' });
+
+await ctx.replyWithPhoto('https://cafe.example/img/latte.webp', { caption: 'Our latte' });
+
+await ctx.replyWithChatAction('typing');   // shows "typing…" while you work
+```
+
+С `parse_mode: 'HTML'` экранируйте `<`, `>` и `&` в любом тексте от пользователя, иначе Telegram отклонит сообщение.
+
+## Правила платформы
+
+- Бот **не может начать разговор** — пользователь сначала должен нажать Start (или добавить его в группу).
+- В группах **privacy mode** (включён по умолчанию) означает, что бот видит только команды и ответы на свои сообщения.
+- **Лимиты**: около 1 сообщения в секунду на чат, 20 в минуту на группу, примерно 30 в секунду в целом. Превысите — получите `429 Too Many Requests` с `retry_after`.
+- Опрашивать бота может только **один** процесс — второй получит `409 Conflict`.
+
+<Warning>Тот, у кого есть токен, полностью управляет ботом: читает его сообщения, пишет его пользователям, меняет профиль. Если токен попал в git или чат, немедленно отправьте `/revoke` в BotFather и обновите переменные окружения.</Warning>

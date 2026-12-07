@@ -1,0 +1,124 @@
+---
+title: "Команды и клавиатуры"
+summary: "Дайте боту понятный интерфейс: зарегистрируйте команды, чтобы они появились в меню Telegram, читайте аргументы и payload диплинков, показывайте reply-клавиатуры для быстрых ответов и inline-клавиатуры под сообщениями, обрабатывайте нажатия через callback-запросы и обновляйте сообщения на месте, а не засыпайте чат новыми."
+takeaways:
+  - "bot.command('menu', …) обрабатывает /menu; bot.api.setMyCommands([...]) помещает команды в кнопку меню. ctx.match содержит текст после команды, а payload в /start даёт диплинки вида t.me/route_cafe_bot?start=table12."
+  - "Reply-клавиатуры (Keyboard) заменяют клавиатуру телефона кнопками, которые отправляют свой текст, — удобно для простого выбора и отправки контакта или геолокации. Inline-клавиатуры (InlineKeyboard) висят под сообщением и шлют боту скрытые callback-данные (до 64 байт)."
+  - "На каждый callback-запрос нужно ответить ctx.answerCallbackQuery() (можно с всплывающим уведомлением). Используйте editMessageText / editMessageReplyMarkup, чтобы обновлять то же сообщение, — корзина, меняющаяся на месте, ощущается как приложение."
+quiz:
+  - q: "Пользователь нажимает inline-кнопку, а на ней продолжает крутиться индикатор загрузки. Что вы забыли?"
+    options: ["parse_mode", "ctx.answerCallbackQuery()", "setMyCommands", "bot.start()"]
+  - q: "Нужно, чтобы QR-код на столике 12 открывал бота, который уже знает номер столика. Как?"
+    options: ["Попросить пользователя ввести номер", "Диплинк t.me/route_cafe_bot?start=table12 и чтение ctx.match в обработчике /start", "Отдельный вебхук на каждый столик", "Это невозможно"]
+  - q: "Что не так с callback-данными вида JSON.stringify(fullOrderObject)?"
+    options: ["Ничего", "Callback-данные ограничены 64 байтами — храните заказ на сервере и отправляйте короткий id вроде 'add:latte'", "Callback-данные должны быть числом", "JSON в Telegram запрещён"]
+cards:
+  - q: "Как скрыть reply-клавиатуру?"
+    a: "Отправьте сообщение с reply_markup: { remove_keyboard: true } или сделайте её одноразовой через .oneTime()."
+  - q: "Что может запросить кнопка reply-клавиатуры?"
+    a: "Простой текст, номер телефона пользователя (requestContact), геолокацию (requestLocation) или опрос — удобно для адресов доставки и регистрации."
+---
+
+Набирать текст долго, и в нём легко ошибиться. Команды и кнопки превращают бота в то, чем можно пользоваться одним большим пальцем.
+
+<Analogy title="стойка в кафе">
+
+Команды — таблички на стене: «Меню», «Мои заказы», «Помощь» — всегда на месте, если знаешь, куда смотреть (кнопка меню). Reply-клавиатура — официант, протягивающий карточку с тремя вариантами: вы показываете пальцем, он слышит выбор. Inline-клавиатура — планшет на стойке: кнопки привязаны к конкретному экрану, и нажатие меняет этот экран, а не начинает новый разговор.
+
+</Analogy>
+
+## Команды
+
+```ts
+bot.command('menu', showMenu);
+bot.command('orders', showOrders);
+bot.command('help', (ctx) => ctx.reply('Use /menu to order, /orders to see your orders.'));
+
+// shown in Telegram's menu button; run once at startup
+await bot.api.setMyCommands([
+  { command: 'menu', description: 'See drinks and order' },
+  { command: 'orders', description: 'Your recent orders' },
+  { command: 'help', description: 'How this bot works' },
+]);
+
+// arguments: "/price latte" -> ctx.match === 'latte'
+bot.command('price', (ctx) => ctx.reply(priceOf(ctx.match) ?? 'Try /price latte'));
+```
+
+### Диплинки
+
+```ts
+// https://t.me/route_cafe_bot?start=table12
+bot.command('start', async (ctx) => {
+  const payload = ctx.match;            // 'table12' or ''
+  if (payload.startsWith('table')) {
+    await saveTable(ctx.from!.id, Number(payload.slice(5)));
+    return ctx.reply('Welcome to table 12! Tap /menu to order.');
+  }
+  return ctx.reply('Hi! Tap /menu to order.');
+});
+```
+
+Payload — до 64 символов из `A-Z a-z 0-9 _ -`: используйте его для реферальных кодов, столиков или меток кампаний.
+
+## Reply-клавиатуры
+
+```ts
+import { Keyboard } from 'grammy';
+
+const sizes = new Keyboard().text('Small').text('Medium').text('Large').resized().oneTime();
+await ctx.reply('Which size?', { reply_markup: sizes });
+
+bot.hears(['Small', 'Medium', 'Large'], (ctx) => ctx.reply(`${ctx.message!.text} it is.`));
+
+// ask for a phone number in one tap
+const share = new Keyboard().requestContact('Share my phone').resized().oneTime();
+```
+
+## Inline-клавиатуры и callback-запросы
+
+```ts
+import { InlineKeyboard } from 'grammy';
+
+async function showMenu(ctx: Context) {
+  const drinks = await getActiveDrinks();
+  const kb = new InlineKeyboard();
+  drinks.forEach((d, i) => {
+    kb.text(`${d.name} · ${d.price}`, `add:${d.id}`);
+    if (i % 2 === 1) kb.row();
+  });
+  kb.row().text('🛒 View cart', 'cart');
+  await ctx.reply('Our menu:', { reply_markup: kb });
+}
+
+bot.callbackQuery(/^add:(.+)$/, async (ctx) => {
+  const drinkId = ctx.match[1];
+  await addToCart(ctx.from.id, drinkId);
+  await ctx.answerCallbackQuery({ text: 'Added to cart ✓' });   // small toast, stops the spinner
+});
+
+bot.callbackQuery('cart', async (ctx) => {
+  const cart = await getCart(ctx.from.id);
+  await ctx.editMessageText(renderCart(cart), {
+    parse_mode: 'HTML',
+    reply_markup: new InlineKeyboard().text('✅ Place order', 'checkout').text('← Menu', 'menu'),
+  });
+  await ctx.answerCallbackQuery();
+});
+```
+
+| | Reply-клавиатура | Inline-клавиатура |
+|---|---|---|
+| Где | вместо клавиатуры телефона | под одним сообщением |
+| Отправляет | текст кнопки как сообщение | скрытые callback-данные (≤ 64 байт) |
+| Подходит для | простых ответов, контакта, геолокации | меню, корзин, пагинации, подтверждений |
+
+Inline-кнопки также умеют открывать URL (`.url()`), переключать в inline-режим или запускать Mini App (`.webApp()`).
+
+## Callback-данные, которые масштабируются
+
+- Короткие префиксы: `add:latte`, `qty:o81:+1`, `page:3`.
+- Настоящее состояние (корзину, заказ) держите в базе; кнопка несёт только id.
+- Всегда проверяйте данные: изменённый клиент может прислать любую строку.
+
+<Note>Старые сообщения хранят свои кнопки вечно. Если пользователь нажмёт «Оформить заказ» в меню недельной давности, обработчик должен с этим справиться — проверьте, что корзина ещё существует, а цены актуальны, прежде чем подтверждать.</Note>

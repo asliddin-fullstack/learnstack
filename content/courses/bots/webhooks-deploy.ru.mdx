@@ -1,0 +1,126 @@
+---
+title: "Вебхуки и деплой"
+summary: "Перенесите бота с ноутбука на сервер. Сравните long polling и вебхуки, подключите webhookCallback из grammY к Express, защитите эндпоинт секретным токеном, отвечайте Telegram быстро, а медленную работу делайте в фоне, сделайте обработчики безопасными для повторного запуска и задеплойте на Render с health check, логами и корректным завершением."
+takeaways:
+  - "Long polling не требует публичного URL и подходит для одного постоянно работающего воркера; вебхукам нужен HTTPS, зато они масштабируются вместе с веб-серверами и serverless. Выберите одно — пока установлен вебхук, Telegram не отдаёт обновления через polling."
+  - "app.post('/telegram', webhookCallback(bot, 'express', { secretToken })) плюс bot.api.setWebhook(url, { secret_token }) — Telegram передаёт секрет в заголовке X-Telegram-Bot-Api-Secret-Token, и посторонние не смогут прислать поддельные обновления."
+  - "Отвечайте за несколько секунд, иначе Telegram повторит обновление. Ставьте медленную работу в очередь, дедуплицируйте по update_id, ловите ошибки через bot.catch и храните токен и секрет в переменных окружения хостинга."
+quiz:
+  - q: "Зачем указывать secret_token при регистрации вебхука?"
+    options: ["Telegram работает быстрее", "Эндпоинт может отклонять запросы без секретного заголовка, и никто не подделает обновления", "Он нужен для polling", "Он шифрует сообщения сквозным шифрованием"]
+  - q: "Обработчик вебхука вызывает медленный AI API и работает 40 секунд. Что произойдёт?"
+    options: ["Ничего плохого", "Telegram не дождётся ответа и повторит запрос, и пользователь может получить дубли — отвечайте сразу, а работу делайте в фоне", "Telegram заблокирует бота", "Обновление потеряется навсегда"]
+  - q: "Вы запускаете два экземпляра polling-бота для надёжности. Что произойдёт?"
+    options: ["Они поделят нагрузку", "Один получит 409 Conflict — опрашивать может только один процесс; для масштабирования используйте вебхуки за балансировщиком", "Сообщения будут доставлены дважды", "Telegram их объединит"]
+cards:
+  - q: "Как узнать, что Telegram думает о вашем вебхуке?"
+    a: "Вызовите getWebhookInfo: он покажет URL, число ожидающих обновлений и текст и дату последней ошибки."
+  - q: "Что делает drop_pending_updates?"
+    a: "При установке вебхука (или запуске polling) отбрасывает обновления, накопившиеся, пока бот лежал, — полезно после долгих простоев."
+---
+
+`bot.start()` на ноутбуке умирает, когда закрывается крышка. Продакшен-боты работают на сервере, и большинство использует вебхуки.
+
+<Analogy title="проверять почтовый ящик или дверной звонок">
+
+Long polling — ходить к почтовому ящику каждые несколько секунд и смотреть, нет ли писем: просто, работает где угодно, но ключ может держать только один человек. Вебхук — дверной звонок: почтальон звонит, когда пришло письмо, и открыть может любой у двери. Нужна настоящая входная дверь (публичный HTTPS-адрес), и открывать надо быстро — если никто не ответит, почтальон позвонит снова.
+
+</Analogy>
+
+## Polling или вебхук?
+
+| | Long polling | Вебхук |
+|---|---|---|
+| Нужен публичный HTTPS-адрес | нет | да |
+| Где работает | постоянно запущенный воркер | веб-сервис, serverless-функция |
+| Масштабирование | только один процесс | много экземпляров за балансировщиком |
+| Локальная разработка | идеально | нужен туннель (ngrok, cloudflared) |
+
+Для небольших ботов подходят оба. Вебхуки уместны, когда бот живёт внутри существующего API или на serverless-платформе.
+
+## Вебхук на Express
+
+```ts
+// src/server.ts
+import express from 'express';
+import { webhookCallback } from 'grammy';
+import { bot } from './bot';
+
+const app = express();
+app.use(express.json());
+
+app.get('/health', (_req, res) => res.send('ok'));
+
+app.post(
+  '/telegram',
+  webhookCallback(bot, 'express', {
+    secretToken: process.env.WEBHOOK_SECRET,     // rejects requests without the matching header
+    onTimeout: 'return',                          // answer Telegram even if a handler is slow
+    timeoutMilliseconds: 8_000,
+  }),
+);
+
+const server = app.listen(process.env.PORT ?? 3000, () => console.log('listening'));
+
+process.on('SIGTERM', () => server.close(() => process.exit(0)));   // finish in-flight requests on redeploy
+```
+
+Зарегистрируйте URL один раз (небольшим скриптом или при старте):
+
+```ts
+await bot.api.setWebhook('https://cafe-bot.onrender.com/telegram', {
+  secret_token: process.env.WEBHOOK_SECRET,
+  allowed_updates: ['message', 'callback_query'],
+  drop_pending_updates: true,
+});
+console.log(await bot.api.getWebhookInfo());
+```
+
+Чтобы локально вернуться к polling, `bot.start()` сам снимет вебхук — только не забудьте установить его снова перед продакшен-трафиком.
+
+## Ответить быстро, работать потом
+
+Telegram ждёт `200 OK` ограниченное время, а затем повторяет то же обновление.
+
+```ts
+bot.command('report', async (ctx) => {
+  await ctx.reply('Preparing your report — I will send it in a minute.');
+  await reportQueue.add('report', { chatId: ctx.chat.id, userId: ctx.from!.id });   // BullMQ job
+});
+```
+
+Делайте обработчики **идемпотентными** — безопасными, если одно и то же обновление придёт дважды:
+
+```ts
+bot.use(async (ctx, next) => {
+  const fresh = await redis.set(`upd:${ctx.update.update_id}`, '1', 'EX', 3600, 'NX');
+  if (!fresh) return;          // seen this update already
+  await next();
+});
+```
+
+## Ошибки
+
+```ts
+import { GrammyError, HttpError } from 'grammy';
+
+bot.catch(({ ctx, error }) => {
+  if (error instanceof GrammyError) console.error('Telegram said no:', error.description);
+  else if (error instanceof HttpError) console.error('Network problem:', error);
+  else console.error(`Update ${ctx.update.update_id} failed`, error);
+});
+```
+
+`403 Forbidden: bot was blocked by the user` — это нормально: пометьте пользователя неактивным и продолжайте.
+
+## Деплой на Render
+
+1. Запушьте репозиторий на GitHub.
+2. Render → **New Web Service** → сборка `npm ci && npm run build`, запуск `node dist/server.js`, путь health check `/health`.
+3. Переменные окружения: `BOT_TOKEN`, `WEBHOOK_SECRET` (длинная случайная строка), `DATABASE_URL`, `REDIS_URL`.
+4. После первого деплоя запустите скрипт `setWebhook` с URL сервиса.
+5. Проверьте `getWebhookInfo` — `pending_update_count` около 0 и нет `last_error_message`.
+
+Для polling-бота используйте **Background Worker** вместо веб-сервиса и запускайте ровно один экземпляр.
+
+<Warning>Бесплатные тарифы, которые засыпают при простое, делают polling-бота немым, а вебхук-бота — медленным на пробуждении. Для всего, на что полагаются клиенты, берите постоянно работающий экземпляр — и никогда не логируйте полные обновления в продакшене: в них имена, телефоны и сообщения.</Warning>
