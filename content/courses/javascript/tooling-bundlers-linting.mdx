@@ -1,20 +1,94 @@
 ---
 title: "Tooling: bundlers, linting & formatting"
-summary: "The tools around the code: Vite and bundling, ESLint, Prettier, package scripts and monorepos"
-stub: true
-minutes: 12
-xp: 20
+summary: "Real projects run on tools around the code: npm scripts and a lockfile to install the same packages everywhere, a bundler such as Vite to turn many modules into fast files for the browser, ESLint to catch bugs, Prettier to format, and workspaces when one repo holds several packages."
+minutes: 14
+xp: 40
+takeaways:
+  - "package.json lists dependencies and scripts (npm run dev, npm run build). The lockfile pins exact versions — commit it, and use npm ci in CI."
+  - "A bundler (Vite, built on esbuild and Rollup) resolves imports, transforms TypeScript/JSX, minifies and splits code into chunks for the browser."
+  - "ESLint finds likely bugs and bad patterns; Prettier only formats. Run both on save and in CI so style never comes up in code review."
+quiz:
+  - q: What does the lockfile (package-lock.json) guarantee?
+    options: ["Faster downloads", "Everyone and CI install exactly the same dependency versions", "That packages are secure", "That npm is up to date"]
+    answer: 1
+  - q: Which tool would warn you about an unused variable or a missing await?
+    options: ["Prettier", "ESLint", "Vite", "npm"]
+    answer: 1
+  - q: In semantic versioning, what does ^1.4.2 allow npm to install?
+    options: ["Exactly 1.4.2", "Any 1.x.y version that is 1.4.2 or newer", "Any version at all", "Only 2.0.0"]
+    answer: 1
 cards:
-  - q: "ESLint vs Prettier?"
-    a: "ESLint finds bugs and bad patterns; Prettier only formats code."
-  - q: "Why commit the lockfile?"
-    a: "So everyone and CI install exactly the same dependency versions."
+  - q: What does a bundler do?
+    a: "Follows imports from an entry file, transforms TS/JSX, combines and minifies modules, and splits code into chunks the browser loads."
+  - q: npm install vs npm ci?
+    a: "npm install may update the lockfile; npm ci installs exactly what the lockfile says and is what CI should use."
+  - q: What is a monorepo workspace?
+    a: "One repository holding several packages (e.g. web, api, shared) that npm/pnpm installs and links together."
 ---
-<Draft />
 
-## What you'll learn
+Code alone doesn't make a project. Around it sits a toolchain that installs packages, builds files for the browser and keeps the code consistent. You'll meet it on day one of any job, so it's worth knowing what each piece does.
 
-- what a bundler does: modules, minifying, code splitting
-- ESLint rules and Prettier formatting, run on save and in CI
-- npm scripts, lockfiles, semantic versioning
-- monorepos with workspaces (npm/pnpm, Turborepo)
+<Analogy title="a restaurant kitchen">
+
+The recipes are your code. The **pantry list** (package.json + lockfile) makes sure every cook uses the same ingredients. The **prep station** (the bundler) chops and packs everything into ready plates. The **head chef tasting** (ESLint) catches mistakes before they leave the kitchen, and the **plating rules** (Prettier) make every dish look the same.
+
+</Analogy>
+
+## package.json, scripts and versions
+
+```json
+{
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "lint": "eslint .",
+    "format": "prettier --write ."
+  },
+  "dependencies": { "react": "^19.1.0" },
+  "devDependencies": { "vite": "^7.0.0", "eslint": "^9.0.0" }
+}
+```
+
+- `npm run dev` runs a script. `dependencies` ship with the app; `devDependencies` are only for building and checking.
+- Versions follow **semver**: `MAJOR.MINOR.PATCH`. `^19.1.0` accepts newer minor and patch releases, never 20.
+- `package-lock.json` records the exact version of every package. Commit it, and use `npm ci` in CI for a clean, exact install.
+
+## What a bundler does
+
+Browsers can load ES modules directly, but a real app has hundreds of files, TypeScript, JSX and npm packages. A bundler such as **Vite**:
+
+1. starts from `index.html` / `main.tsx` and follows every `import`,
+2. transforms TS/JSX and modern syntax,
+3. in development serves files instantly with hot reload,
+4. for production **minifies**, removes unused code (tree-shaking) and **splits** it into chunks, so a page loads only what it needs.
+
+```js
+const Chart = lazy(() => import('./Chart.jsx')); // a separate chunk, loaded on demand
+```
+
+Other names you'll see: webpack (older, very configurable), esbuild and Rollup (inside Vite), Turbopack (inside Next.js).
+
+## ESLint and Prettier
+
+```js
+// eslint.config.js
+import js from '@eslint/js';
+export default [js.configs.recommended, { rules: { 'no-unused-vars': 'warn' } }];
+```
+
+- **ESLint** reads your code and reports problems: unused variables, missing `await`, broken hook rules, risky patterns. Many can be auto-fixed with `eslint --fix`.
+- **Prettier** reformats code (quotes, line breaks, commas) and has almost no options on purpose — the team stops arguing about style.
+
+Turn on "format on save" in your editor, and run `npm run lint` in CI so a pull request can't merge with errors. A pre-commit hook (husky + lint-staged) can run them on staged files only.
+
+## Monorepos and workspaces
+
+When one repo holds several packages — say `web/`, `api/` and a shared `types/` — declare them as **workspaces**:
+
+```json
+{ "workspaces": ["web", "api", "packages/*"] }
+```
+
+One `npm install` installs everything and links local packages together. pnpm workspaces work the same way; Turborepo or Nx add caching so only changed packages rebuild.
+
+<Note>Don't memorise configs — every tool has an `init` command (`npm create vite@latest`, `npm init @eslint/config`). Understand what each tool is responsible for, and read the config when something breaks.</Note>

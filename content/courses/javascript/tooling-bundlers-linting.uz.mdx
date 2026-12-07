@@ -1,0 +1,89 @@
+---
+title: "Vositalar: bundlerlar, linting va formatlash"
+summary: "Haqiqiy loyihalar kod atrofidagi vositalarga tayanadi: hamma joyda bir xil paketlar oʻrnatilishi uchun npm skriptlari va lock-fayl, koʻplab modullarni brauzer uchun tez fayllarga aylantiradigan Vite kabi bundler, xatolarni topadigan ESLint, formatlaydigan Prettier va bitta repoda bir nechta paket boʻlsa workspaces."
+takeaways:
+  - "package.json bogʻliqliklar va skriptlarni sanaydi (npm run dev, npm run build). Lock-fayl aniq versiyalarni qotiradi — uni commit qiling va CIʼda npm ci ishlating."
+  - "Bundler (esbuild va Rollup ustiga qurilgan Vite) importlarni topadi, TypeScript/JSX ni oʻzgartiradi, kodni kichraytiradi va brauzer uchun boʻlaklarga ajratadi."
+  - "ESLint ehtimoliy xatolar va yomon usullarni topadi; Prettier faqat formatlaydi. Ikkalasini saqlashda va CIʼda ishga tushiring, shunda uslub hech qachon code reviewʼda muhokama qilinmaydi."
+quiz:
+  - q: "Lock-fayl (package-lock.json) nimani kafolatlaydi?"
+    options: ["Tezroq yuklab olishni", "Hamma va CI aynan bir xil bogʻliqlik versiyalarini oʻrnatadi", "Paketlar xavfsiz ekanini", "npm yangilanganini"]
+  - q: "Ishlatilmagan oʻzgaruvchi yoki tushib qolgan await haqida qaysi vosita ogohlantiradi?"
+    options: ["Prettier", "ESLint", "Vite", "npm"]
+  - q: "Semantik versiyalashda ^1.4.2 npmʼga nimani oʻrnatishga ruxsat beradi?"
+    options: ["Faqat 1.4.2", "1.4.2 yoki undan yangi har qanday 1.x.y versiyani", "Umuman istalgan versiyani", "Faqat 2.0.0"]
+cards:
+  - q: "Bundler nima qiladi?"
+    a: "Kirish faylidan importlar boʻylab yuradi, TS/JSX ni oʻzgartiradi, modullarni birlashtirib kichraytiradi va kodni brauzer yuklaydigan boʻlaklarga ajratadi."
+  - q: "npm install yoki npm ci?"
+    a: "npm install lock-faylni yangilashi mumkin; npm ci aynan lock-faylda yozilganini oʻrnatadi va CIʼda aynan u ishlatiladi."
+  - q: "Monorepodagi workspace nima?"
+    a: "Bir nechta paketni (masalan, web, api, shared) saqlaydigan bitta repozitoriya; npm/pnpm ularni oʻrnatib, oʻzaro bogʻlaydi."
+---
+
+Kodning oʻzi hali loyiha emas. Uning atrofida paketlarni oʻrnatadigan, brauzer uchun fayllarni yigʻadigan va kodni bir xil holatda ushlab turadigan vositalar toʻplami turadi. Siz u bilan ishning birinchi kunidayoq uchrashasiz, shuning uchun har bir qism nimaga javob berishini bilish foydali.
+
+<Analogy title="restoran oshxonasi">
+
+Retseptlar — bu sizning kodingiz. **Mahsulotlar roʻyxati** (package.json + lock-fayl) har bir oshpaz bir xil masalliqlarni ishlatishini taʼminlaydi. **Tayyorlov boʻlimi** (bundler) hammasini toʻgʻrab, tayyor likopchalarga joylaydi. **Taomni tatib koʻradigan bosh oshpaz** (ESLint) xatolarni oshxonadan chiqmasdan ushlaydi, **suzish qoidalari** (Prettier) esa har bir taomni bir xil koʻrinishga keltiradi.
+
+</Analogy>
+
+## package.json, skriptlar va versiyalar
+
+```json
+{
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "lint": "eslint .",
+    "format": "prettier --write ."
+  },
+  "dependencies": { "react": "^19.1.0" },
+  "devDependencies": { "vite": "^7.0.0", "eslint": "^9.0.0" }
+}
+```
+
+- `npm run dev` skriptni ishga tushiradi. `dependencies` ilova bilan birga ketadi; `devDependencies` faqat yigʻish va tekshirish uchun kerak.
+- Versiyalar **semver**ga amal qiladi: `MAJOR.MINOR.PATCH`. `^19.1.0` yangi minor va patch versiyalarni qabul qiladi, lekin hech qachon 20 ni emas.
+- `package-lock.json` har bir paketning aniq versiyasini yozib qoʻyadi. Uni commit qiling va CIʼda toza, aniq oʻrnatish uchun `npm ci` ishlating.
+
+## Bundler nima qiladi
+
+Brauzerlar ES modullarni toʻgʻridan-toʻgʻri yuklay oladi, lekin haqiqiy ilovada yuzlab fayllar, TypeScript, JSX va npm paketlar bor. **Vite** kabi bundler:
+
+1. `index.html` / `main.tsx` dan boshlab har bir `import` boʻylab yuradi,
+2. TS/JSX va zamonaviy sintaksisni oʻzgartiradi,
+3. ishlab chiqishda fayllarni darhol, hot reload bilan beradi,
+4. production uchun kodni **kichraytiradi**, ishlatilmagan kodni olib tashlaydi (tree-shaking) va sahifa faqat keraklisini yuklashi uchun uni boʻlaklarga **ajratadi**.
+
+```js
+const Chart = lazy(() => import('./Chart.jsx')); // a separate chunk, loaded on demand
+```
+
+Uchraydigan boshqa nomlar: webpack (eskiroq, juda moslashuvchan), esbuild va Rollup (Vite ichida), Turbopack (Next.js ichida).
+
+## ESLint va Prettier
+
+```js
+// eslint.config.js
+import js from '@eslint/js';
+export default [js.configs.recommended, { rules: { 'no-unused-vars': 'warn' } }];
+```
+
+- **ESLint** kodingizni oʻqib, muammolar haqida xabar beradi: ishlatilmagan oʻzgaruvchilar, tushib qolgan `await`, buzilgan hook qoidalari, xavfli usullar. Koʻpini `eslint --fix` avtomatik tuzatadi.
+- **Prettier** kodni qayta formatlaydi (qoʻshtirnoqlar, qator koʻchirish, vergullar) va ataylab deyarli sozlamalarga ega emas — jamoa uslub haqida bahslashishni toʻxtatadi.
+
+Muharrirda “saqlashda formatlash”ni yoqing va CIʼda `npm run lint` ni ishga tushiring, shunda xatoli pull request birlashtirilmaydi. Pre-commit hook (husky + lint-staged) ularni faqat stageʼdagi fayllar uchun ishga tushira oladi.
+
+## Monorepolar va workspaces
+
+Bitta repoda bir nechta paket boʻlsa — masalan, `web/`, `api/` va umumiy `types/` — ularni **workspaces** sifatida eʼlon qiling:
+
+```json
+{ "workspaces": ["web", "api", "packages/*"] }
+```
+
+Bitta `npm install` hammasini oʻrnatadi va lokal paketlarni oʻzaro bogʻlaydi. pnpm workspaces ham xuddi shunday ishlaydi; Turborepo yoki Nx keshlash qoʻshadi, shunda faqat oʻzgargan paketlar qayta yigʻiladi.
+
+<Note>Konfiglarni yodlamang — har bir vositada `init` buyrugʻi bor (`npm create vite@latest`, `npm init @eslint/config`). Har bir vosita nimaga javob berishini tushuning va biror narsa buzilganda konfigni oʻqing.</Note>
