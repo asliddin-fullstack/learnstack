@@ -1,0 +1,76 @@
+---
+title: "Тестирование React"
+summary: "Тестируйте компоненты так, как ими пользуются люди: отрисуйте через React Testing Library, находите элементы по роли и подписи, кликайте и вводите через user-event и проверяйте, что появилось. Тесты запускает Vitest."
+takeaways:
+  - "Ищите как пользователь: getByRole('button', { name: /add/i }), getByLabelText('Email') — не по именам классов и не по внутреннему состоянию."
+  - "Взаимодействуйте через user-event (await user.click(...), await user.type(...)) и проверяйте через expect(...).toBeInTheDocument()."
+  - "findBy… — для того, что появляется позже (после загрузки); подменяйте сеть через MSW или заглушку fetch."
+quiz:
+  - q: "Какой запрос лучше всего повторяет то, как пользователь ищет кнопку?"
+    options: ["container.querySelector('.btn-primary')", "screen.getByRole('button', { name: 'Order' })", "Всегда getByTestId('btn-1')", "Чтение состояния компонента"]
+  - q: "Позиция появляется после загрузки. Какой запрос её дождётся?"
+    options: ["getByText", "findByText (возвращает промис)", "queryByText", "getAllByRole"]
+  - q: "Почему не стоит тестировать детали реализации вроде имён переменных состояния?"
+    options: ["Они приватные", "Тогда тесты ломаются при рефакторинге, хотя для пользователей приложение работает", "Это медленнее", "Vitest это запрещает"]
+cards:
+  - q: "Инструменты для тестирования React?"
+    a: "Vitest (запуск), React Testing Library (отрисовка + запросы), @testing-library/user-event (взаимодействие), матчеры jest-dom, MSW для подмены сети."
+  - q: "getBy, queryBy или findBy?"
+    a: "getBy бросает ошибку, если элемента нет; queryBy возвращает null (для проверки отсутствия); findBy ждёт (асинхронно), пока элемент появится."
+---
+
+Проверки в редакторе этого курса — это тесты: они нажимают кнопки и смотрят, что появилось. В своих проектах вы пишете такие же тесты с **Vitest** и **React Testing Library**, чтобы рефакторинг или новая функция не могли незаметно сломать то, что уже работало.
+
+<Analogy title="тайный покупатель">
+
+Тайный покупатель не проверяет проводку на кухне — он заходит, заказывает латте и проверяет, что его принесли горячим и правильным. Хорошие тесты компонентов — тайные покупатели: они пользуются интерфейсом как человек (найти кнопку, нажать, прочитать результат) и не интересуются, как он устроен внутри.
+
+</Analogy>
+
+## Настройка (Vite)
+
+```bash
+npm install -D vitest jsdom @testing-library/react @testing-library/user-event @testing-library/jest-dom
+```
+
+```js
+// vite.config.js
+export default defineConfig({ plugins: [react()], test: { environment: 'jsdom', setupFiles: './src/setupTests.js' } });
+// src/setupTests.js
+import '@testing-library/jest-dom/vitest';
+```
+
+## Первый тест
+
+```jsx
+// Cups.test.jsx
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import Cups from './Cups';
+
+test('adds a cup when + is clicked', async () => {
+  const user = userEvent.setup();
+  render(<Cups />);
+
+  await user.click(screen.getByRole('button', { name: '+' }));
+
+  expect(screen.getByRole('status')).toHaveTextContent('1');
+});
+```
+
+Запуск — `npx vitest`. Тесты перезапускаются при каждом сохранении.
+
+## Ищем как пользователь
+
+Предпочитайте по порядку: `getByRole` (с `name`), `getByLabelText`, `getByText` и лишь потом `getByTestId`. Если элемент не находится по роли или подписи, скорее всего, пользователь скринридера его тоже не найдёт — тест намекает на ошибку доступности.
+
+## Асинхронность и сеть
+
+```jsx
+render(<Menu />);
+expect(await screen.findByText('Latte')).toBeInTheDocument();   // waits for the fetch
+```
+
+Подменяйте сервер через **MSW** (Mock Service Worker), чтобы тесты не ходили в настоящий API, — та же идея, что ненастоящий `fetch` в задачах этого курса.
+
+<Note>Пишите несколько тестов для самого важного — оформление заказа, форма входа, расчёт, ошибка в котором стоит денег, — а не гонитесь за 100% покрытием. Сквозные тесты на Playwright (в курсе про API и тестирование) проверяют целые сценарии пользователя в настоящем браузере.</Note>

@@ -1,0 +1,73 @@
+---
+title: "useRef, useMemo и useCallback"
+summary: "useRef хранит значение, которое переживает отрисовки, не вызывая их, — чаще всего DOM-элемент, чтобы поставить на него фокус или измерить. useMemo кэширует дорогое вычисление; useCallback сохраняет одну и ту же функцию между отрисовками. Последние два используйте, только когда замеры показывают необходимость."
+takeaways:
+  - "const inputRef = useRef(null); <input ref={inputRef} />, затем inputRef.current.focus(). Изменение ref.current не вызывает перерисовку."
+  - "useMemo(() => expensive(a, b), [a, b]) пересчитывает, только когда меняются a или b."
+  - "useCallback(fn, deps) возвращает ту же функцию между отрисовками — полезно для мемоизированных детей и зависимостей эффектов. Не расставляйте его повсюду."
+tasks:
+  - title: "Фокус в поле поиска"
+    prompt: "С помощью useRef сделайте так, чтобы клик по кнопке Search переводил фокус клавиатуры в поле ввода (inputRef.current.focus())."
+    tests: ["Клик по Search ставит фокус в поле", "Используется ref"]
+quiz:
+  - q: "Вызывает ли изменение ref.current перерисовку компонента?"
+    options: ["Да", "Нет — ref для значений, которые React не нужно рисовать", "Только для чисел", "Только в режиме разработки"]
+  - q: "Для чего useMemo?"
+    options: ["Хранить DOM-узлы", "Кэшировать результат дорогого вычисления между отрисовками", "Загружать данные", "Заменять useState"]
+  - q: "Нужно ли оборачивать каждую функцию в useCallback?"
+    options: ["Да, всегда", "Нет — только когда важна стабильность ссылки (мемоизированные дети, зависимости эффектов) и вы увидели реальную проблему", "Только стрелочные функции", "Только в классах"]
+cards:
+  - q: "Как поставить фокус в поле в React?"
+    a: "const ref = useRef(null); <input ref={ref} />; ref.current.focus();"
+  - q: "useMemo или useCallback?"
+    a: "useMemo кэширует значение; useCallback кэширует функцию (useCallback(fn, deps) = useMemo(() => fn, deps))."
+---
+
+Три хука, которые решают более узкие задачи, чем `useState` и `useEffect`. Один вы будете использовать часто (`useRef`), два — осторожно (`useMemo`, `useCallback`).
+
+<Analogy title="стикер на мониторе">
+
+Состояние — это доска, на которую смотрят все: поменяли — и комната реагирует. Ref — стикер, который читаете только вы: на нём можно черкать когда угодно, никого не беспокоя. Идеально для «какое это поле?» или «id таймера».
+
+</Analogy>
+
+## useRef: доступ к DOM-элементу
+
+```jsx
+const inputRef = useRef(null);
+
+<input ref={inputRef} />
+<button onClick={() => inputRef.current.focus()}>Search</button>
+```
+
+После отрисовки `inputRef.current` — настоящий `<input>`. Используйте его, чтобы поставить фокус, прокрутить к элементу, измерить размер или управлять `<video>`.
+
+## useRef: помнить без перерисовки
+
+```jsx
+const timerId = useRef(null);
+function start() { timerId.current = setInterval(tick, 1000); }
+function stop() { clearInterval(timerId.current); }
+```
+
+Значениям, которые экран не показывает (id таймеров, предыдущие значения, «уже запускалось?»), место в ref.
+
+## useMemo: пропускаем дорогую работу
+
+```jsx
+const visible = useMemo(
+  () => products.filter((p) => p.name.includes(query)).sort(byPrice),
+  [products, query],
+);
+```
+
+Пересчитывается, только когда меняются `products` или `query`. Для маленьких массивов обычное вычисление достаточно быстрое — сначала измерьте (Profiler в React DevTools).
+
+## useCallback: стабильная функция
+
+```jsx
+const handleAdd = useCallback((id) => setCart((c) => [...c, id]), []);
+<ProductList onAdd={handleAdd} />   // ProductList wrapped in React.memo won't re-render needlessly
+```
+
+<Note>React Compiler (React 19) умеет добавлять такую мемоизацию автоматически. Сначала пишите понятный код; к `useMemo`/`useCallback` обращайтесь, когда профайлер показывает медленный компонент.</Note>

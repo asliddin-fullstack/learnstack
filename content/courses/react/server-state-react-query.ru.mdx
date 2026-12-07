@@ -1,0 +1,83 @@
+---
+title: "Серверное состояние с React Query"
+summary: "TanStack React Query управляет данными, которые живут на сервере: useQuery загружает, кэширует и обновляет их со встроенными состояниями загрузки и ошибки; useMutation отправляет изменения и обновляет связанные запросы."
+takeaways:
+  - "const { data, isPending, isError } = useQuery({ queryKey: ['menu'], queryFn: fetchMenu }) — без useEffect и ручного состояния загрузки."
+  - "queryKey определяет кэшированные данные; компоненты, запрашивающие один ключ, делят один запрос и один кэш."
+  - "useMutation({ mutationFn, onSuccess: () => queryClient.invalidateQueries({ queryKey: ['menu'] }) }) обновляет данные после изменения."
+tasks:
+  - title: "Меню через useQuery"
+    prompt: "Используйте useQuery: queryKey ['menu'], queryFn запрашивает /api/menu и возвращает res.json(). Показывайте <p className=\"loading\">Loading…</p>, пока идёт загрузка, и позиции как <li className=\"item\">, когда они придут."
+    tests: ["Сначала показывает Loading…", "Показывает позиции, когда они пришли", "Используется useQuery"]
+quiz:
+  - q: "Что такое «серверное состояние»?"
+    options: ["Состояние в useState", "Данные, которые живут на сервере и могут измениться без ведома приложения, — их нужно загружать, кэшировать и обновлять", "CSS на сервере", "Cookies"]
+  - q: "Что делает queryKey?"
+    options: ["Шифрует запрос", "Определяет кэшированные данные — один ключ, один кэш и запрос", "Задаёт URL", "Даёт имя компоненту"]
+  - q: "Мутация добавила заказ. Как обновить список заказов?"
+    options: ["Перезагрузить страницу", "queryClient.invalidateQueries({ queryKey: ['orders'] })", "Вызвать useQuery ещё раз", "setState"]
+cards:
+  - q: "Минимальный useQuery?"
+    a: "useQuery({ queryKey: ['menu'], queryFn: () => fetch('/api/menu').then((r) => r.json()) })"
+  - q: "Что React Query даёт бесплатно?"
+    a: "Кэширование, объединение одинаковых запросов, состояния загрузки/ошибки, повторы, обновление при возврате на вкладку и stale-while-revalidate."
+---
+
+В уроках про загрузку данных вы писали флаги загрузки, флаги ошибок, флаги ignore и счётчики повторов — для одного запроса. В настоящем приложении их десятки. **TanStack React Query** берёт всё это на себя: вы говорите, *что* загрузить, а он занимается кэшированием, загрузкой, ошибками, повторами и обновлением.
+
+<Analogy title="подписка на газету">
+
+Вместо того чтобы каждый раз ходить к киоску за новостями (запрос в каждом компоненте), вы подписываетесь: газету приносят, она лежит на столе, и её может прочитать любой в доме (кэш), а свежая приходит, когда старая устарела. React Query — служба подписки на данные вашего сервера.
+
+</Analogy>
+
+## Настройка
+
+```bash
+npm install @tanstack/react-query
+```
+
+```jsx
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+const queryClient = new QueryClient();
+
+<QueryClientProvider client={queryClient}><App /></QueryClientProvider>
+```
+
+## Чтение: useQuery
+
+```jsx
+function Menu() {
+  const { data, isPending, isError, error } = useQuery({
+    queryKey: ['menu'],
+    queryFn: async () => {
+      const res = await fetch('/api/menu');
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    },
+  });
+
+  if (isPending) return <p>Loading…</p>;
+  if (isError) return <p>{error.message}</p>;
+  return <ul>{data.map((i) => <li key={i.id}>{i.name}</li>)}</ul>;
+}
+```
+
+Два компонента с ключом `['menu']` делят **один** запрос и одну запись в кэше. Ключи могут включать параметры: `['menu', category]` кэширует каждую категорию отдельно.
+
+## Запись: useMutation
+
+```jsx
+const queryClient = useQueryClient();
+
+const addOrder = useMutation({
+  mutationFn: (name) => fetch('/api/orders', { method: 'POST', body: JSON.stringify({ name }) }),
+  onSuccess: () => queryClient.invalidateQueries({ queryKey: ['orders'] }),
+});
+
+<button onClick={() => addOrder.mutate('Latte')} disabled={addOrder.isPending}>Order</button>
+```
+
+`invalidateQueries` помечает заказы как устаревшие, и каждый компонент, который их показывает, загружает их заново.
+
+<Note>Поставьте React Query Devtools в режиме разработки — видно каждый запрос, его кэш и когда он обновляется. Этот сайт использует React Query для вашего прогресса, статистики и профиля.</Note>

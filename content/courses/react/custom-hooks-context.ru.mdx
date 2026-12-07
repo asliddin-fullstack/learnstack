@@ -1,0 +1,73 @@
+---
+title: "Свои хуки и контекст"
+summary: "Свой хук — функция, начинающаяся с use, которая упаковывает состояние и эффекты для переиспользования: useLocalStorage, useFetch. Контекст передаёт значение глубоко в дерево без пропсов: createContext, Provider и useContext."
+takeaways:
+  - "Свой хук: function useToggle(initial) { const [on, setOn] = useState(initial); return [on, () => setOn((v) => !v)]; } — переиспользуйте логику, а не разметку."
+  - "Контекст: const ThemeContext = createContext('light'); оберните в <ThemeContext.Provider value={theme}>; читайте через useContext(ThemeContext)."
+  - "Контекст — для значений, нужных многим компонентам (тема, пользователь, язык). Часто меняющиеся данные лучше держать в хранилище."
+tasks:
+  - title: "Тема без prop drilling"
+    prompt: "Создайте ThemeContext. App хранит состояние theme ('light' / 'dark') и передаёт его через контекст. ThemeLabel, глубоко внутри Page → Sidebar, читает его через useContext и показывает в .label. Кнопка .toggle переключает тему."
+    tests: ["Глубокая подпись меняется вместе с темой", "Используются createContext и useContext"]
+quiz:
+  - q: "Что делает функцию своим хуком?"
+    options: ["Она возвращает JSX", "Её имя начинается с use и она вызывает другие хуки", "Она лежит в папке hooks", "Она использует классы"]
+  - q: "Какую проблему решает контекст?"
+    options: ["Медленную отрисовку", "Передачу значения через много компонентов, которым оно не нужно (prop drilling)", "Загрузку данных", "Стилизацию"]
+  - q: "Откуда useContext берёт значение?"
+    options: ["Из ближайшего Provider выше по дереву", "Из localStorage", "Из пропсов", "С сервера"]
+cards:
+  - q: "Пример своего хука?"
+    a: "function useLocalStorage(key, initial) — useState + useEffect, сохраняющий в localStorage и возвращающий [value, setValue]."
+  - q: "Три шага контекста?"
+    a: "createContext(default) → <Ctx.Provider value={…}> → useContext(Ctx) в любом потомке."
+---
+
+Два способа делиться между компонентами: **свои хуки** делят *логику*, **контекст** делит *значение*. Оба убирают повторы, которые иначе пришлось бы копировать.
+
+<Analogy title="карточка с рецептом и радиостанция">
+
+Свой хук — карточка с рецептом: каждый повар по ней готовит своё блюдо по тем же шагам. Контекст — радиостанция: один вещатель (Provider), и в любой комнате здания с радио (useContext) слышна та же передача, без проводов через все комнаты.
+
+</Analogy>
+
+## Свои хуки
+
+Любая функция, чьё имя начинается с `use` и которая вызывает хуки:
+
+```jsx
+function useLocalStorage(key, initial) {
+  const [value, setValue] = useState(() => JSON.parse(localStorage.getItem(key)) ?? initial);
+  useEffect(() => { localStorage.setItem(key, JSON.stringify(value)); }, [key, value]);
+  return [value, setValue];
+}
+
+// anywhere:
+const [theme, setTheme] = useLocalStorage('theme', 'light');
+```
+
+Каждый компонент, вызывающий хук, получает **своё** состояние — хуки делят логику, а не данные. Частые примеры: `useToggle`, `useDebounce`, `useMediaQuery`, `useOnClickOutside`.
+
+## Контекст
+
+```jsx
+const ThemeContext = createContext('light');
+
+function App() {
+  const [theme, setTheme] = useState('light');
+  return (
+    <ThemeContext.Provider value={theme}>      {/* React 19 also allows <ThemeContext value={theme}> */}
+      <Page />
+    </ThemeContext.Provider>
+  );
+}
+
+function ThemeLabel() {
+  const theme = useContext(ThemeContext);      // no props needed, however deep
+  return <span>{theme}</span>;
+}
+```
+
+Аккуратная схема сочетает оба: компонент `ThemeProvider` хранит состояние, а хук `useTheme()` вызывает `useContext` и бросает понятную ошибку, если его используют вне провайдера.
+
+<Note>Каждый компонент, читающий контекст, перерисовывается при изменении значения. Для часто меняющихся значений (содержимое корзины, ввод в форме) обычно плавнее хранилище вроде Zustand; контекст хорош для темы, языка и текущего пользователя.</Note>

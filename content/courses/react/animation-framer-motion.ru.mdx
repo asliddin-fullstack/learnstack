@@ -1,0 +1,78 @@
+---
+title: "Анимация и Framer Motion"
+summary: "Анимируйте со смыслом: CSS-переходы, управляемые состоянием, — для простых случаев, библиотека Motion (бывший Framer Motion) — для анимаций появления/исчезновения, жестов и изменений раскладки. Всегда учитывайте настройку уменьшения движения."
+takeaways:
+  - "Просто: переключайте класс из состояния, а CSS-переход анимирует его (opacity, transform)."
+  - "Motion: <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} />; оборачивайте условные элементы в <AnimatePresence>, чтобы анимировать их исчезновение."
+  - "Анимируйте transform и opacity (дёшево), коротко (150–300 мс) и уважайте prefers-reduced-motion."
+tasks:
+  - title: "Выезжающая панель"
+    prompt: "Сделайте так, чтобы кнопка Details переключала состояние open. Когда открыто, .panel получает класс open (CSS уже его анимирует), а у кнопки aria-expanded=\"true\"; когда закрыто — нет класса open и aria-expanded=\"false\"."
+    tests: ["Открытие добавляет класс open и aria-expanded", "Закрытие снова их убирает"]
+quiz:
+  - q: "Какие свойства дешевле всего анимировать?"
+    options: ["width и height", "transform и opacity", "margin и padding", "font-size"]
+  - q: "Для чего нужен AnimatePresence?"
+    options: ["Для предзагрузки картинок", "Чтобы анимировать элементы, когда они уходят со страницы (размонтируются)", "Чтобы определить пользователя", "Для серверной отрисовки"]
+  - q: "Что должно происходить, если пользователь предпочитает меньше движения?"
+    options: ["Ничего", "Сократить или убрать необязательную анимацию", "Проигрывать анимации дважды", "Показать предупреждение"]
+cards:
+  - q: "Самая простая анимация в React?"
+    a: "Переключать класс из состояния; анимацию делает CSS-переход по transform/opacity."
+  - q: "Появление и исчезновение в Motion?"
+    a: "<AnimatePresence>{open && <motion.div initial={{opacity:0}} animate={{opacity:1}} exit={{opacity:0}} />}</AnimatePresence>"
+---
+
+Хорошая анимация объясняет происходящее: панель выезжает из кнопки, которая её открыла, удалённая позиция тает, а не исчезает мгновенно. Плохая анимация медленная и повсюду. В React есть два уровня инструментов.
+
+<Analogy title="театральный занавес">
+
+Занавес не исчезает просто так — он съезжает, и зрители понимают, что сцена меняется. Анимация делает то же для изменений интерфейса. Но спектакль, где занавес двигается каждые десять секунд, утомляет: анимируйте моменты, которые нужно объяснить.
+
+</Analogy>
+
+## Уровень 1: CSS-переходы из состояния
+
+```jsx
+<button aria-expanded={open} onClick={() => setOpen(!open)}>Details</button>
+<div className={open ? 'panel open' : 'panel'}>…</div>
+```
+
+```css
+.panel { opacity: 0; transform: translateY(-6px); transition: opacity .2s, transform .2s; }
+.panel.open { opacity: 1; transform: none; }
+```
+
+React переключает класс, браузер анимирует. Этого хватает для наведения, переключателей, выдвижных панелей и вкладок. С Tailwind: `transition`, `duration-200`, `data-[open=true]:opacity-100` и подобные.
+
+## Уровень 2: Motion
+
+```bash
+npm install motion
+```
+
+```jsx
+import { motion, AnimatePresence } from 'motion/react';
+
+<motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2 }} />
+
+<AnimatePresence>
+  {open && (
+    <motion.div key="panel" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+      …
+    </motion.div>
+  )}
+</AnimatePresence>
+```
+
+- Анимациям **exit** нужен `AnimatePresence` — обычно удалённый элемент пропадает мгновенно.
+- `layout` анимирует смену позиций, когда список переставляется.
+- `whileHover`, `whileTap` и `drag` добавляют жесты.
+
+<Note>Framer Motion переименовали в **Motion**; старый код импортирует из `framer-motion`, новый — из `motion/react`. Идеи те же.</Note>
+
+## Анимируйте ответственно
+
+- Анимируйте `transform` и `opacity`; избегайте анимации `width`, `height` или `top` (они заставляют браузер пересчитывать раскладку).
+- Анимации интерфейса — короткие: 150–300 мс.
+- Уважайте **уменьшение движения**: `@media (prefers-reduced-motion: reduce)` в CSS или `useReducedMotion()` в Motion.
