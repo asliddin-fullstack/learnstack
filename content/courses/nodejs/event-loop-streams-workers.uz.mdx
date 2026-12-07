@@ -1,0 +1,111 @@
+---
+title: "Hodisalar sikli, oqimlar va worker threadʼlar"
+summary: "Node JavaScriptʼingizni bitta oqimda bajaradi va minglab ulanishlarga hech qachon kutmagani uchun xizmat qiladi: kiritish-chiqarish tizimga topshiriladi, callbackʼlar esa u tugaganda bajariladi. Bu oqimni bloklaydigan har qanday narsa har bir foydalanuvchini bloklaydi. Oqimlar (streams) katta maʼlumotni boʻlak-boʻlak qayta ishlaydi; worker threadʼlar CPUʼni koʻp talab qiladigan ishni asosiy oqimdan olib chiqadi."
+takeaways:
+  - "Hodisalar sikli bir vaqtda bitta callbackʼni bajaradi. Har biridan keyin u keyingi makrovazifadan (taymerlar, kiritish-chiqarish, setImmediate) oldin barcha mikrovazifalarni (promise callbackʼlari, queueMicrotask) bajaradi."
+  - "Siklni bloklash — uzun sikl, ulkan faylni JSON.parse qilish, sinxron kriptografiya, soʻrov ichida readFileSync — har bir soʻrovni muzlatadi. Ishlovchilarni qisqa va asinxron saqlang."
+  - "Oqimlar doimiy xotira bilan boʻlaklab oʻqiydi va yozadi: pipeline(createReadStream(src), zlib.createGzip(), createWriteStream(dst)). Worker threadʼlar CPUʼni koʻp talab qiladigan kodni (rasmlar, xeshlash, tahlil) parallel bajaradi."
+quiz:
+  - q: "Birinchi nima chiqadi? setTimeout(() => log('timeout')); Promise.resolve().then(() => log('promise')); log('sync')"
+    options: ["timeout, promise, sync", "sync, promise, timeout", "promise, sync, timeout", "sync, timeout, promise"]
+  - q: "Endpoint 3 soniyalik hisobotni sinxron hisoblaydi. Bu vaqtda boshqa foydalanuvchilar bilan nima boʻladi?"
+    options: ["Hech narsa, Node koʻp oqimli", "Boshqa barcha soʻrovlar kutadi — hodisalar sikli bloklangan", "Ular keshlangan javob oladi", "Ular yoʻnaltiriladi"]
+  - q: "5 GB log faylni siqish uchun qaysi vosita toʻgʻri?"
+    options: ["readFile, keyin xotirada gzip", "Oqim pipelineʼi: oʻqish oqimi → gzip → yozish oqimi", "Baytlar boʻyicha for sikli", "JSON.parse"]
+cards:
+  - q: "Mikrovazifa yoki makrovazifa?"
+    a: "Mikrovazifalar (promise callbackʼlari) joriy koddan darhol keyin, har qanday yangi taymer yoki kiritish-chiqarish callbackʼidan (makrovazifalar) oldin bajariladi."
+  - q: "Backpressure nima?"
+    a: "Tez manba sekin qabul qiluvchini bosib ketishi mumkin boʻlgan holat; oqimlar yozuvchi yetib olguncha oʻqishni toʻxtatib turadi. pipeline() buni hal qiladi."
+  - q: "Worker threadʼlar yoki asinxron kiritish-chiqarish?"
+    a: "Asinxron kiritish-chiqarish shundoq ham bloklamaydi; worker threadʼlar aks holda hodisalar siklini bloklaydigan, CPUʼni koʻp talab qiladigan JavaScript uchun."
+---
+
+Bitta oqim oʻn ming foydalanuvchiga qanday xizmat qiladi? Chunki Node deyarli hech qachon **kutmaydi** — bu dars esa shu holatni saqlash haqida.
+
+<Analogy title="bitta juda tez ofitsiant">
+
+Kafeda bitta ofitsiant bor (asosiy oqim). U buyurtmani oladi, oshxonaga (OS / oqimlar puli) topshiradi va darhol keyingi stolga boradi. Taom tayyor boʻlganda, u roʻyxatga (navbat) tushadi va ofitsiant uni buyurtmalar orasida yetkazadi. Bu ajoyib ishlaydi — ofitsiant 200 ta kartoshkani oʻzi tozalashga tushmaguncha. Shunda hamma stollar kutadi. Bu — bloklangan hodisalar sikli.
+
+</Analogy>
+
+## Narsalar qaysi tartibda bajariladi
+
+```js
+console.log('1 sync');
+setTimeout(() => console.log('4 timeout'), 0);
+setImmediate(() => console.log('5 immediate'));
+Promise.resolve().then(() => console.log('3 promise'));
+process.nextTick(() => console.log('2 nextTick'));
+```
+
+1. Avval barcha sinxron kod tugaydi.
+2. Keyin mikrovazifalar: `process.nextTick`, soʻng promise callbackʼlari.
+3. Keyin sikl oʻz fazalaridan oʻtadi: **timers** → kechiktirilgan kiritish-chiqarish → **poll** (kiritish-chiqarishni kutish) → **check** (`setImmediate`) → yopish callbackʼlari — har bir callbackʼdan keyin mikrovazifalarni yana bajaradi.
+
+(Ishga tushishda taymer va immediate tartibi farq qilishi mumkin; kiritish-chiqarish callbackʼi ichida immediate doim birinchi keladi.)
+
+## Siklni bloklamang
+
+```js
+// ❌ every user waits 2 seconds
+app.get('/report', (req, res) => {
+  const result = heavyCalculation(); // synchronous CPU work
+  res.json(result);
+});
+```
+
+Ehtiyot boʻlish kerak boʻlganlar: katta sinxron sikllar, ulkan maʼlumotni `JSON.parse`/`stringify` qilish, soʻrov ishlovchilarida `fs.*Sync`, sinxron `crypto` (`pbkdf2Sync`), halokatli muntazam ifodalar. `--cpu-prof` yoki Clinic.js bilan oʻlchang; sikl kechikishini `perf_hooks.monitorEventLoopDelay()` bilan kuzating.
+
+## Oqimlar (streams)
+
+```js
+import { createReadStream, createWriteStream } from 'node:fs';
+import { createGzip } from 'node:zlib';
+import { pipeline } from 'node:stream/promises';
+
+await pipeline(
+  createReadStream('access.log'),
+  createGzip(),
+  createWriteStream('access.log.gz'),
+);
+```
+
+- Fayl 5 MB yoki 50 GB boʻlishidan qatʼi nazar, xotira oʻzgarmaydi.
+- `pipeline` **backpressure** ni hal qiladi va xatoda har bir oqimni yopadi.
+- HTTP soʻrovlar va javoblar ham oqim: `pipeline(createReadStream(file), res)` katta faylni yuklab olishga beradi.
+
+Qatorma-qator oʻqish:
+
+```js
+import readline from 'node:readline';
+for await (const line of readline.createInterface({ input: createReadStream('orders.csv') })) {
+  // process one line
+}
+```
+
+## Worker threadʼlar
+
+```js
+// hash-worker.js
+import { parentPort, workerData } from 'node:worker_threads';
+import { scryptSync } from 'node:crypto';
+parentPort.postMessage(scryptSync(workerData.password, workerData.salt, 64).toString('hex'));
+```
+
+```js
+// main.js
+import { Worker } from 'node:worker_threads';
+
+function hashInWorker(password, salt) {
+  return new Promise((resolve, reject) => {
+    const w = new Worker(new URL('./hash-worker.js', import.meta.url), { workerData: { password, salt } });
+    w.once('message', resolve);
+    w.once('error', reject);
+  });
+}
+```
+
+Haqiqiy loyihada har bir soʻrov uchun yangi worker ishga tushirish oʻrniga workerlar **puli** ni saqlang (masalan, `piscina` paketi). Kutishi mumkin boʻlgan ogʻir vazifalar uchun fon navbati (keyingi darslarda) yanada yaxshiroq.
+
+<Note>Nodeʼning asinxron ichki modullari (`fs/promises`, callbackʼli `crypto.scrypt`, `zlib`) allaqachon fon oqimlar pulida ishlaydi. Worker threadʼlar **oʻzingizning** CPUʼni koʻp talab qiladigan JavaScriptʼingiz uchun.</Note>

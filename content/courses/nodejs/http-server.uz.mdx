@@ -1,0 +1,112 @@
+---
+title: "HTTP server"
+summary: "node:http freymvorksiz veb-server yaratadi. Har bir soʻrov funksiyangizni req (metod, URL, sarlavhalar, tana oqimi) va res (status, sarlavhalar, tana) bilan chaqiradi. Uni bir marta qoʻlda yozish Express va Next.js siz uchun aynan nima qilishini koʻrsatadi."
+takeaways:
+  - "http.createServer((req, res) => { … }).listen(3000). Yoʻl va query uchun req.method va new URL(req.url, 'http://localhost') ni oʻqing."
+  - "res.statusCode, res.setHeader('content-type', 'application/json') va res.end(body) bilan javob bering. Har bir javobni, jumladan xatolarni ham doim yakunlang."
+  - "Soʻrov tanasi oqim boʻlib keladi: boʻlaklarni yigʻing (for await (const chunk of req)), keyin try/catch ichida JSON.parse qiling va hajmini cheklang."
+quiz:
+  - q: "Har bir soʻrov ishlovchisi oxir-oqibat nimani chaqirishi shart?"
+    options: ["res.close()", "res.end()", "req.finish()", "server.stop()"]
+  - q: "Soʻrovdan ?sort=price ni qanday oʻqiysiz?"
+    options: ["req.query.sort", "new URL(req.url, 'http://localhost').searchParams.get('sort')", "req.body.sort", "process.argv"]
+  - q: "Mijoz POSTʼda notoʻgʻri JSON yubordi. Server nima qaytarishi kerak?"
+    options: ["500 va yiqilish", "Xato xabari bilan 400 Bad Request", "Boʻsh maʼlumot bilan 200", "Hech narsa"]
+cards:
+  - q: "Yaratilgan resurs uchun qaysi status?"
+    a: "201 Created (koʻpincha Location sarlavhasi yoki tanada yangi obyekt bilan)."
+  - q: "Nega node:http da req.body yoʻq?"
+    a: "Tana — oqim; uni oʻzingiz oʻqib, tahlil qilishingiz kerak (Express kabi freymvorklar buni middleware bilan qiladi)."
+---
+
+Express, NestJS va Next.js bitta narsa ustida turadi: Nodeʼning `http` moduli. U bilan bir marta server yozish istalgan freymvorkni tushunishni osonlashtiradi.
+
+<Analogy title="mehmonxona qabul stoli">
+
+Har bir mehmon (soʻrov) anketa bilan keladi: nima istaydi (metod), qaysi xona (yoʻl), qoʻshimcha eslatmalar (sarlavhalar) va ehtimol posilka (tana). Administrator (ishlovchingiz) doim javob berishi kerak — kalit bilan, “kechirasiz, bunday xona yoʻq” yoki “anketani toʻgʻri toʻldiring” deb. Mehmonni javobsiz turgʻizib qoʻyish — taqiqlangan yagona narsa.
+
+</Analogy>
+
+## Eng kichik server
+
+```js
+import http from 'node:http';
+
+const server = http.createServer((req, res) => {
+  res.statusCode = 200;
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Hello from Node ☕');
+});
+
+server.listen(3000, () => console.log('http://localhost:3000'));
+```
+
+## Qoʻlda marshrutlash
+
+```js
+const drinks = [{ id: 'latte', name: 'Latte', price: 3.4 }];
+
+function sendJson(res, status, data) {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(data));
+}
+
+http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+
+  if (req.method === 'GET' && url.pathname === '/drinks') {
+    const max = Number(url.searchParams.get('max') ?? Infinity);
+    return sendJson(res, 200, drinks.filter((d) => d.price <= max));
+  }
+
+  const match = url.pathname.match(/^\/drinks\/([\w-]+)$/);
+  if (req.method === 'GET' && match) {
+    const drink = drinks.find((d) => d.id === match[1]);
+    return drink ? sendJson(res, 200, drink) : sendJson(res, 404, { error: 'Not found' });
+  }
+
+  sendJson(res, 404, { error: 'Not found' });
+}).listen(3000);
+```
+
+## JSON tanani oʻqish
+
+```js
+async function readJson(req, limit = 1_000_000) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw Object.assign(new Error('Body too large'), { status: 413 });
+    chunks.push(chunk);
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  catch { throw Object.assign(new Error('Invalid JSON'), { status: 400 }); }
+}
+
+// in the handler
+if (req.method === 'POST' && url.pathname === '/drinks') {
+  try {
+    const body = await readJson(req);
+    if (!body.name || typeof body.price !== 'number') return sendJson(res, 400, { error: 'name and price required' });
+    const drink = { id: body.name.toLowerCase(), ...body };
+    drinks.push(drink);
+    return sendJson(res, 201, drink);
+  } catch (err) {
+    return sendJson(res, err.status ?? 500, { error: err.status ? err.message : 'Server error' });
+  }
+}
+```
+
+## Eng koʻp ishlatiladigan status kodlari
+
+| Kod | Maʼnosi |
+|---|---|
+| 200 / 201 / 204 | OK / Yaratildi / Mazmun yoʻq |
+| 400 / 401 / 403 / 404 | Notoʻgʻri kiritish / Kirilmagan / Ruxsat yoʻq / Topilmadi |
+| 409 / 413 / 422 / 429 | Ziddiyat / Juda katta / Notoʻgʻri maʼlumot / Soʻrovlar juda koʻp |
+| 500 / 503 | Server xatosi / Vaqtincha mavjud emas |
+
+Terminaldan sinang: `curl -i localhost:3000/drinks`, `curl -i -X POST localhost:3000/drinks -H 'content-type: application/json' -d '{"name":"Mocha","price":3.9}'`.
+
+<Note>Marshrutlash, tanani tahlil qilish, xatolar va CORSʼni qoʻlda qilish tezda zerikarli boʻladi — Express aynan shuni qiladi va u keyingi kurs.</Note>

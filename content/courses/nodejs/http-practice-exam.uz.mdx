@@ -1,0 +1,90 @@
+---
+title: "HTTP amaliyoti va imtihon"
+summary: "Faqat node:http va node:fs bilan kichik JSON API quring: kafe menyusi uchun CRUD marshrutlari, soʻrovlarni tekshirish, toʻgʻri status kodlari, faylda saqlash, loglash va toʻgʻri yakunlash — keyin uni curl va node:test bilan sinang."
+takeaways:
+  - "Freymvorksiz API uchun kerak: marshrutlovchi (metod + yoʻl), cheklovli tana tahlili, tekshiruv, bir xil JSON xatolari va toʻgʻri status kodlari."
+  - "Maʼlumotni xavfsiz yozing: vaqtinchalik faylga yozib, keyin qayta nomlang — shunda yiqilish hech qachon chala yozilgan JSON qoldirmaydi."
+  - "node:test va fetch serverni qoʻshimcha paketlarsiz boshidan oxirigacha sinash imkonini beradi."
+quiz:
+  - q: "Mavjud boʻlmagan id uchun PUT /drinks/unicorn. Qaysi status?"
+    options: ["200", "404 Not Found", "500", "302"]
+  - q: "Nega menu.json.tmp ga yozib, keyin qayta nomlanadi?"
+    options: ["Tezroq", "Qayta nomlash atomar, shuning uchun jarayon yiqilsa ham oʻquvchilar chala yozilgan faylni koʻrmaydi", "JSON buni talab qiladi", "Faylni yashirish uchun"]
+  - q: "Server SIGTERM ga qanday javob berishi kerak?"
+    options: ["Eʼtiborsiz qoldirish", "Yangi ulanishlarni qabul qilishni toʻxtatish, joriy soʻrovlarni tugatish, keyin chiqish", "Maʼlumotni oʻchirish", "Oʻzini qayta ishga tushirish"]
+cards:
+  - q: "Node HTTP serverini qanday toʻgʻri yopiladi?"
+    a: "server.close(callback) yangi ulanishlarni toʻxtatadi va mavjudlari tugagach callbackʼni chaqiradi; uni ishga tushirish uchun SIGTERM/SIGINT ni tinglang."
+---
+
+Node kursi imtihoningiz: freymvorksiz toʻliq API. U ishlaganda, Express siz uchun qilmoqchi boʻlgan hamma narsani tushunasiz.
+
+<Analogy title="velosipedni detallardan yigʻish">
+
+Butun faoliyatingiz davomida tayyor velosipedda (Express) yurasiz. Uni bir marta rama, zanjir va gʻildiraklardan yigʻsangiz, gʻichirlaganda qaysi detalni moylash kerakligini aniq bilasiz.
+
+</Analogy>
+
+## Topshiriq
+
+`menu-api` — ichimliklar uchun JSON API, maʼlumotlar `data/menu.json` da saqlanadi.
+
+| Metod va yoʻl | Natija |
+|---|---|
+| `GET /health` | `200 { ok: true }` |
+| `GET /drinks?max=4&sort=price` | `200` filtrlangan, saralangan roʻyxat |
+| `GET /drinks/:id` | `200` ichimlik yoki `404` |
+| `POST /drinks` | `201` yaratilgan ichimlik; `400` notoʻgʻri; `409` id mavjud |
+| `PUT /drinks/:id` | `200` yangilandi; `400`; `404` |
+| `DELETE /drinks/:id` | `204`; `404` |
+| boshqa hammasi | `404 { error }`; maʼlum yoʻlda notoʻgʻri metod → `405` |
+
+Ichimlik: `{ id: string (a-z, -), name: string (1–40), price: number > 0, tags?: string[] }`.
+
+## Talablar
+
+1. **Marshrutlovchi:** `{ method, pattern, handler }` dan iborat kichik jadval; 50 qatorlik `if` zanjirlari emas.
+2. **Tana:** faqat JSON (aks holda `415`), koʻpi bilan 100 KB (`413`), notoʻgʻri JSON → `400`.
+3. **Tekshiruv:** xatolar roʻyxatini qaytaradigan `validateDrink(body)` funksiyasi.
+4. **Xatolar:** doim toʻgʻri status bilan `{ "error": "message" }`; stack traceʼlarni hech qachon oshkor qilmang; kutilmagan xatolar → `500` va log qatori.
+5. **Saqlash:** ishga tushishda bir marta yuklash; vaqtinchalik faylga yozish + `rename` bilan saqlash.
+6. **Loglash:** har bir soʻrovga bitta qator: metod, yoʻl, status, ms.
+7. **Konfiguratsiya:** muhitdan `PORT` (`node --env-file=.env`).
+8. **Yakunlash:** `SIGINT`/`SIGTERM` da `server.close()`, keyin chiqish.
+
+## Sinash
+
+```bash
+curl -i localhost:3000/drinks
+curl -i -X POST localhost:3000/drinks -H 'content-type: application/json' -d '{"id":"mocha","name":"Mocha","price":3.9}'
+curl -i -X DELETE localhost:3000/drinks/mocha
+```
+
+```js
+// test/api.test.js — run with: node --test
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../src/app.js';
+
+let server, base;
+before(async () => {
+  server = createApp({ dataFile: 'test/tmp-menu.json' }).listen(0);
+  base = `http://localhost:${server.address().port}`;
+});
+after(() => server.close());
+
+test('rejects invalid drinks with 400', async () => {
+  const res = await fetch(`${base}/drinks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"name":""}' });
+  assert.equal(res.status, 400);
+});
+```
+
+## Oʻzingizni tekshiring
+
+- [ ] Har bir marshrut hujjatlashtirilgan status kodlarini qaytaradi.
+- [ ] Saqlash paytida jarayonni oʻldirish hech qachon `menu.json` ni buzmaydi.
+- [ ] 1 MB tana `413` bilan rad etiladi.
+- [ ] `node --test` muvaffaqiyatli; har bir marshrutga kamida bitta test.
+- [ ] Marshrutlar jadvali va `curl` misollari bilan README.
+
+<Note>`createApp()` ni `listen()` dan alohida saqlang — bu testlarga serverni tasodifiy portda (`listen(0)`) ishga tushirish imkonini beradi va Express bilan ham aynan shu usuldan foydalanasiz.</Note>

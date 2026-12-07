@@ -1,0 +1,116 @@
+---
+title: "CLI yasash"
+summary: "Buyruq qatori vositasi — shebang qatori, package.json dagi bin yozuvi hamda argumentlarni oʻqiydigan, natijani chiqaradigan va chiqish kodini belgilaydigan kodli Node skripti. util.parseArgs bayroqlarni tahlil qiladi, readline savol beradi, npm link esa yozayotganingizda vositani lokal oʻrnatadi."
+takeaways:
+  - "Faylni #!/usr/bin/env node bilan boshlang va package.json ga \"bin\": { \"cafe\": \"./bin/cafe.js\" } qoʻshing. npm link cafe buyrugʻini terminalingizda mavjud qiladi."
+  - "Argumentlarni node:util dagi parseArgs bilan tahlil qiling (bayroqlar, opsiyalar, pozitsion argumentlar). Maʼlumotni stdout ga, xabar va xatolarni stderr ga chiqaring, muvaffaqiyatsizlikda nolga teng boʻlmagan kod bilan chiqing."
+  - "Yaxshi CLIʼda --help, tushunarli xatolar, oqilona standart qiymatlar boʻladi va u pipeʼlarda ishlaydi (masalan, --json chiqishi)."
+quiz:
+  - q: "Birinchi qator #!/usr/bin/env node nima qiladi?"
+    options: ["Odamlar uchun izoh", "Fayl bevosita bajarilganda OSʼga uni Node bilan ishga tushirishni aytadi", "Nodeʼni import qiladi", "Versiyani belgilaydi"]
+  - q: "Ishlab chiqish paytida CLI buyrugʻingizni global qanday mavjud qilasiz?"
+    options: ["Qoʻlda /usr/bin ga nusxalash", "Loyiha ichida npm link", "npm publish", "Faylni qayta nomlash"]
+  - q: "Xato xabarlari qayerga chiqishi kerak?"
+    options: ["console.log orqali stdout ga", "console.error orqali stderr ga, nolga teng boʻlmagan chiqish kodi bilan", "Qalqib chiquvchi oynaga", "Hech qayerga"]
+cards:
+  - q: "util.parseArgs nima qaytaradi?"
+    a: "{ values, positionals } — values da tahlil qilingan opsiyalar (--count 3 → { count: '3' }), positionals da oddiy argumentlar."
+  - q: "Nega stdout va stderr ni ajratish kerak?"
+    a: "Chiqishni pipe qilish yoki saqlash mumkin boʻlishi uchun (cafe list > menu.txt), xatolar esa baribir ekranda koʻrinadi."
+---
+
+Dasturchi vositalarining yarmi CLI: git, npm, prisma, vercel. Oʻzingiznikini yozish — Node tashqi dunyo bilan qanday gaplashishini oʻrganishning eng yaxshi yoʻli.
+
+<Analogy title="savdo avtomati">
+
+CLI — savdo avtomati: siz tugmalarni bosasiz (argumentlar va bayroqlar), u aynan bitta mahsulot (chiqish) yoki aniq xato chirogʻini (stderr + chiqish kodi) beradi. Suhbat ham, kutilmagan narsa ham yoʻq — shuning uchun undan boshqa mashinalar (skriptlar, CI) ham foydalana oladi.
+
+</Analogy>
+
+## Loyiha tuzilishi
+
+```
+cafe-cli/
+├─ bin/cafe.js
+├─ src/orders.js
+└─ package.json
+```
+
+```json
+{
+  "name": "cafe-cli",
+  "type": "module",
+  "bin": { "cafe": "./bin/cafe.js" }
+}
+```
+
+## Kirish fayli
+
+```js
+#!/usr/bin/env node
+import { parseArgs } from 'node:util';
+import { addOrder, listOrders } from '../src/orders.js';
+
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    qty: { type: 'string', short: 'q', default: '1' },
+    json: { type: 'boolean' },
+    help: { type: 'boolean', short: 'h' },
+  },
+});
+
+const [command, ...rest] = positionals;
+
+if (values.help || !command) {
+  console.log(`Usage:
+  cafe add <drink> [-q 2]   add an order
+  cafe list [--json]        list orders`);
+  process.exit(0);
+}
+
+try {
+  if (command === 'add') {
+    const drink = rest[0];
+    if (!drink) throw new Error('Which drink? e.g. cafe add latte');
+    const order = await addOrder(drink, Number(values.qty));
+    console.log(`Added ${order.qty} × ${order.drink}`);
+  } else if (command === 'list') {
+    const orders = await listOrders();
+    console.log(values.json ? JSON.stringify(orders, null, 2) : orders.map((o) => `${o.qty} × ${o.drink}`).join('\n'));
+  } else {
+    throw new Error(`Unknown command: ${command}`);
+  }
+} catch (err) {
+  console.error(`✖ ${err.message}`);
+  process.exitCode = 1;
+}
+```
+
+```bash
+chmod +x bin/cafe.js     # macOS/Linux
+npm link                 # now `cafe` works anywhere
+cafe add latte -q 2
+cafe list --json | jq length
+```
+
+## Savol berish
+
+```js
+import readline from 'node:readline/promises';
+import { stdin as input, stdout as output } from 'node:process';
+
+const rl = readline.createInterface({ input, output });
+const name = await rl.question('Your name? ');
+rl.close();
+```
+
+## CLI nazorat roʻyxati
+
+- `--help` va argumentlar yetishmasa, foydalanish qatori.
+- Standart holatda odamlar uchun chiqish, mashinalar uchun `--json`.
+- Xatolar stderr ga, chiqish kodi `1`.
+- Ranglar faqat chiqish terminalga borganda (`process.stdout.isTTY`).
+- Buyruqlar koʻpayganda **commander** yoki **yargs** kutubxonalari yordam beradi.
+
+<Note>`npm unlink -g cafe-cli` havolani olib tashlaydi. npmʼga nashr qilish (`npm publish`) uni hamma uchun `npx cafe-cli` bilan ishlatish imkonini beradi.</Note>

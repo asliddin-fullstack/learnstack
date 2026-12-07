@@ -1,0 +1,99 @@
+---
+title: "Xatolarni qayta ishlash"
+summary: "Serverlarda hamma narsa buzilishi mumkin: fayllar yoʻq, tarmoq vaqt tugashi bilan uziladi, kiritilgan maʼlumot notoʻgʻri. Node kodi xatolarni await atrofidagi try/catch bilan ushlaydi, eski APIʼlar xato-birinchi callbackʼlardan foydalanadi, jarayonlar esa nolga teng boʻlmagan chiqish kodi bilan muvaffaqiyatsizlik haqida xabar beradi. Qayta ishlanmagan xatolar jarayonni yiqitadi — ularni ongli ravishda qayta ishlang."
+takeaways:
+  - "await qilingan chaqiruvlarni try/catch ga oʻrang; faqat hal qila oladiganingizni ushlang, qolganini qayta tashlang. Doim satr emas, Error obyektlarini tashlang."
+  - "Eski callback APIʼlar xatoni birinchi uzatadi: fs.readFile(file, (err, data) => { if (err) … }). Yangi kodda promise versiyalaridan (node:fs/promises, util.promisify) foydalaning."
+  - "Muvaffaqiyatsizlikda skriptlar va CI sezishi uchun process.exitCode = 1 bilan chiqing. Log yozib chiqish uchun unhandledRejection / uncaughtException ni tinglang — nomaʼlum holatda ishlashda davom etmang."
+quiz:
+  - q: "Zamonaviy Nodeʼda hech kim ushlamagan rad etilgan promise bilan nima boʻladi?"
+    options: ["Hech narsa", "Node xatoni chiqaradi va jarayon nolga teng boʻlmagan kod bilan tugaydi", "U avtomatik qayta uriniladi", "U null boʻladi"]
+  - q: "Qaysi biri eng yaxshi amaliyot?"
+    options: ["throw 'not found'", "throw new Error('Menu not found', { cause: err })", "Hamma joyda -1 qaytarish", "Xatoni console.log qilib, davom etish"]
+  - q: "Nega muvaffaqiyatsiz skript 1 kodi bilan chiqishi kerak?"
+    options: ["Tezroq", "Shell, CI va boshqa dasturlar u muvaffaqiyatsiz boʻlganini bilishi uchun", "Loglarni oʻchirish uchun", "1 kodi muvaffaqiyat degani"]
+cards:
+  - q: "Xato-birinchi callback nima?"
+    a: "Birinchi argumenti xato (yoki null) boʻlgan callback: (err, result) => { … } — Nodeʼning eski kelishuvi."
+  - q: "new Error(msg, { cause }) dagi { cause } nima qiladi?"
+    a: "Asl xatoni biriktirib qoʻyadi, shunda loglarda ham sizning xabaringiz, ham quyi darajadagi sabab koʻrinadi."
+---
+
+Yaxshi backend kodi — hech qachon ishdan chiqmaydigan kod emas, balki tushunarli ishdan chiqadigan, oʻzidan keyin tozalaydigan va kimgadir xabar beradigan kod.
+
+<Analogy title="biror narsa kuyganda oshxona">
+
+Yaxshi oshxona tost kuymagandek koʻrsatmaydi. Buni sezgan oshpaz, iloji boʻlsa, oʻzi hal qiladi (yangi tost qiladi) yoki bosh oshpazni aniq xabar bilan chaqiradi (“2-pech buzildi”) — oshxonada yongʻin boʻlsa esa, hamma toʻxtab, chiqib ketadi. Xatolar ham shunday: hal qilish, yuqoriga uzatish yoki toʻxtatish.
+
+</Analogy>
+
+## async/await bilan try/catch
+
+```js
+import { readFile } from 'node:fs/promises';
+
+export async function loadConfig(file) {
+  try {
+    return JSON.parse(await readFile(file, 'utf8'));
+  } catch (err) {
+    if (err.code === 'ENOENT') return {};                       // expected: use defaults
+    throw new Error(`Could not load config ${file}`, { cause: err }); // unexpected: add context
+  }
+}
+```
+
+- Biror narsa **qila oladigan** joyda ushlang; aks holda xato yuqoriga koʻtarilsin.
+- Asl xatoni yoʻqotmasdan `{ cause }` bilan kontekst qoʻshing.
+- `finally` har qanday holatda bajariladi — fayllarni yoping, qulflarni boʻshating.
+
+## Oʻz xato klasslaringiz
+
+```js
+export class NotFoundError extends Error {
+  constructor(what) { super(`${what} not found`); this.name = 'NotFoundError'; }
+}
+
+try { await getDrink('unicorn'); }
+catch (err) {
+  if (err instanceof NotFoundError) res.statusCode = 404;
+  else throw err;
+}
+```
+
+## Xato-birinchi callbackʼlar
+
+```js
+import fs from 'node:fs';
+
+fs.readFile('menu.json', 'utf8', (err, text) => {
+  if (err) return console.error('Failed:', err.message);
+  console.log(text);
+});
+```
+
+Promiseʼlargacha Node shunday ishlagan. `util.promisify(fn)` bilan oʻgiring yoki `/promises` versiyalaridan foydalaning.
+
+## Chiqish kodlari va global ishlovchilar
+
+```js
+async function main() {
+  const orders = await loadOrders();
+  if (orders.length === 0) {
+    console.error('No orders to export');
+    process.exitCode = 1;          // fail, but let the process finish cleanly
+    return;
+  }
+  // …
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});
+
+process.on('unhandledRejection', (err) => { console.error('Unhandled:', err); process.exit(1); });
+```
+
+`0` — muvaffaqiyat, qolgan hammasi — muvaffaqiyatsizlik; `npm test`, CI va shelldagi `&&` shunga tayanadi.
+
+<Warning>Xatolarni boʻsh `catch {}` bilan yutib yubormang. Jim muvaffaqiyatsizlik yiqilishdan yomonroq: maʼlumotlar yoʻqoladi va hech kim sababini bilmaydi. Hech boʻlmaganda xatoni uni topish uchun yetarli kontekst bilan log qiling.</Warning>
