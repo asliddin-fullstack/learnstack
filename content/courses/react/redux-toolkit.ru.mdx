@@ -1,0 +1,83 @@
+---
+title: "Redux Toolkit"
+summary: "Redux держит состояние приложения в одном хранилище, которое меняется только действиями. Redux Toolkit делает это коротко: createSlice описывает состояние и редьюсеры, configureStore создаёт хранилище, а useSelector / useDispatch подключают компоненты."
+takeaways:
+  - "createSlice({ name, initialState, reducers }) генерирует создатели действий и редьюсер. В редьюсерах можно «мутировать» — Immer превратит это в неизменяемое обновление."
+  - "configureStore({ reducer: { cart: cartSlice.reducer } }) и <Provider store={store}> вокруг приложения."
+  - "Читайте через useSelector((s) => s.cart.items), меняйте через dispatch(cartSlice.actions.add(x)). Оправдано в больших приложениях со сложным общим состоянием и строгими соглашениями."
+tasks:
+  - title: "Слайс корзины"
+    prompt: "Допишите слайс корзины: редьюсер add, который кладёт action.payload в state.items, и редьюсер clear, который очищает его. Подключите кнопки через dispatch, а число позиций выводите через useSelector в .badge."
+    tests: ["Add увеличивает число", "Clear очищает корзину", "Чтение через useSelector, изменение через dispatch"]
+quiz:
+  - q: "Как меняется состояние Redux?"
+    options: ["Компоненты правят его напрямую", "Отправкой действий, которые обрабатывают редьюсеры", "Через setState", "Правкой localStorage"]
+  - q: "Почему state.items.push(x) можно писать в редьюсерах createSlice?"
+    options: ["Redux везде разрешает мутации", "Immer превращает «мутацию» в новое неизменяемое состояние", "Нельзя", "Только в режиме разработки"]
+  - q: "Когда Redux лучше Zustand?"
+    options: ["Всегда", "В больших приложениях, где полезны строгая структура, devtools с путешествием во времени и единая схема для многих разработчиков", "В крошечных приложениях", "Никогда"]
+cards:
+  - q: "Из чего состоит Redux Toolkit?"
+    a: "createSlice (состояние + редьюсеры + действия), configureStore, <Provider store>, useSelector, useDispatch."
+  - q: "Что делает RTK Query?"
+    a: "Загрузка и кэширование данных сервера внутри Redux Toolkit — похоже на React Query."
+---
+
+**Redux** много лет был самой популярной библиотекой состояния для React, и вы встретите его во многих существующих проектах. Современный Redux пишут с **Redux Toolkit (RTK)**, который убрал большую часть старого шаблонного кода. Идея: одно хранилище, которое меняется только **действиями** через **редьюсеры**.
+
+<Analogy title="банковская книга">
+
+Баланс в банке никто не стирает ластиком. Каждое изменение — записанная операция: «внести 20», «снять 5», а баланс следует из них. Действия Redux — это такие операции; редьюсеры — правила, которые превращают старый баланс плюс операцию в новый. История делает каждое изменение отслеживаемым.
+
+</Analogy>
+
+## Слайс
+
+```bash
+npm install @reduxjs/toolkit react-redux
+```
+
+```jsx
+import { createSlice, configureStore } from '@reduxjs/toolkit';
+
+const cartSlice = createSlice({
+  name: 'cart',
+  initialState: { items: [] },
+  reducers: {
+    add(state, action) { state.items.push(action.payload); },   // Immer makes this immutable
+    remove(state, action) { state.items = state.items.filter((i) => i.id !== action.payload); },
+  },
+});
+
+export const { add, remove } = cartSlice.actions;
+export const store = configureStore({ reducer: { cart: cartSlice.reducer } });
+```
+
+## Подключаем React
+
+```jsx
+import { Provider, useSelector, useDispatch } from 'react-redux';
+
+<Provider store={store}><App /></Provider>
+
+function CartBadge() {
+  const count = useSelector((s) => s.cart.items.length);
+  return <span>{count}</span>;
+}
+
+function AddButton({ item }) {
+  const dispatch = useDispatch();
+  return <button onClick={() => dispatch(add(item))}>Add</button>;
+}
+```
+
+## Redux или Zustand?
+
+| | Zustand | Redux Toolkit |
+|---|---|---|
+| Настройка | один `create()` | слайс + хранилище + Provider |
+| Структура | свободная | строгая: действия, редьюсеры |
+| Devtools | по желанию | встроены, с путешествием во времени |
+| Лучше всего для | большинства приложений | больших команд, сложного общего состояния, существующего кода на Redux |
+
+<Note>В RTK есть и **RTK Query** для загрузки и кэширования данных сервера — ответ Redux на React Query. Если в проекте уже есть Redux, это естественный выбор.</Note>
