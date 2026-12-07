@@ -1,0 +1,143 @@
+---
+title: "Modullar"
+summary: "Modul — bitta funksiyaning kontrollerlari va provayderlarini birlashtiradigan quti. Modullar boshqa modullar eksport qilgan narsalardan foydalanish uchun ularni import qiladi, shunda ilova bitta katta papka emas, balki kichik va aniq chegaralangan funksiyalar grafiga aylanadi. Funksional modullar, imports va exports, umumiy va global modullar hamda ConfigModule.forRoot() kabi dinamik modullarni oʻrganing."
+takeaways:
+  - "@Module({ imports, controllers, providers, exports }): provayderlarni exports ga yozmaguningizcha ular modul uchun yopiq. Boshqa modul eksport qilingan provayderlarni kiritishi uchun bu modulni import qilishi kerak."
+  - "Har bir funksiyaga bitta modul (DrinksModule, OrdersModule, UsersModule), koʻpchilikka kerak narsalar uchun umumiy modullar (PrismaModule, MailModule). Ildiz AppModule ularni shunchaki import qiladi."
+  - "@Global() modul eksportlarini import qilmasdan hamma joyda mavjud qiladi — undan kam, konfiguratsiya yoki baza kabi haqiqiy infratuzilma uchun foydalaning. Dinamik modullar (forRoot/register) import paytida sozlamalarni oladi."
+quiz:
+  - q: "OrdersService DrinksService ni kiritadi va Nest bogʻliqlikni hal qila olmasligini aytadi. Eng ehtimoliy yechim?"
+    options: ["DrinksService ni global oʻzgaruvchi qilish", "DrinksService ni DrinksModule dan eksport qilish va DrinksModule ni OrdersModule ga import qilish", "DrinksService ni OrdersModule ning providers ga nusxalash", "Serverni qayta ishga tushirish"]
+  - q: "@Module dagi exports nima qiladi?"
+    options: ["Modulni npm ga eksport qiladi", "Boshqa modullar bu modulni import qilganda foydalanishi mumkin boʻlgan provayderlarni sanab oʻtadi", "Marshrutlarni ochiq qiladi", "Baza sxemasini eksport qiladi"]
+  - q: "ConfigModule.forRoot({ isGlobal: true }) nimaga misol?"
+    options: ["Kontrollerga", "Import paytida sozlangan va global qilingan dinamik modulga", "Guardʼga", "DTOʼga"]
+cards:
+  - q: "Nega bitta servisni ikki modulning providers ga yozmaslik kerak?"
+    a: "Har bir modul oʻz alohida nusxasini oladi, holat va keshlar umumiy boʻlmaydi. Uni bitta moduldan eksport qiling va oʻsha modulni import qiling."
+  - q: "Ildiz modul nima?"
+    a: "NestFactory.create ga uzatilgan modul (odatda AppModule); Nest butun bogʻliqliklar grafini undan boshlab quradi."
+---
+
+Nest har bir klass haqida bitta savol beradi: u qaysi modulga tegishli? Javob funksiyalarni alohida saqlaydi va ularning bogʻliqliklarini koʻrinadigan qiladi.
+
+<Analogy title="kompaniya boʻlimlari">
+
+Oshxona, kassa va yetkazib berish — boʻlimlar. Har birining oʻz xodimlari (provayderlar) va mijozlar uchun oʻz peshtaxtasi (kontrollerlar) bor. Oshxona kassirni xohlagan paytda olib ketmaydi: kassa boshqa boʻlimlarga muayyan xizmatlarni taklif qiladi (exports), oshxona esa ularga yozilishi kerak (imports). Tashkiliy tuzilma — modullaringiz grafi.
+
+</Analogy>
+
+## Funksional modul
+
+```ts
+// src/drinks/drinks.module.ts
+import { Module } from '@nestjs/common';
+import { DrinksController } from './drinks.controller';
+import { DrinksService } from './drinks.service';
+
+@Module({
+  controllers: [DrinksController],
+  providers: [DrinksService],
+  exports: [DrinksService],          // other modules may inject DrinksService
+})
+export class DrinksModule {}
+```
+
+| Kalit | Maʼnosi |
+|---|---|
+| `imports` | bu modulga eksport qilingan provayderlari kerak boʻlgan modullar |
+| `controllers` | HTTP marshrutlarini qayta ishlovchi klasslar |
+| `providers` | Nest yaratadigan servislar, repozitoriylar, yordamchilar |
+| `exports` | boshqalar foydalana oladigan provayderlar (yoki import qilingan modullar) qismi |
+
+## Boshqa moduldan foydalanish
+
+```ts
+// src/orders/orders.module.ts
+@Module({
+  imports: [DrinksModule],            // brings in DrinksService
+  controllers: [OrdersController],
+  providers: [OrdersService],
+})
+export class OrdersModule {}
+
+// src/orders/orders.service.ts
+@Injectable()
+export class OrdersService {
+  constructor(private readonly drinks: DrinksService) {}
+
+  async place(items: { drinkId: string; qty: number }[]) {
+    for (const item of items) await this.drinks.findOne(item.drinkId);   // throws 404 if missing
+    // …
+  }
+}
+```
+
+Importni unutsangiz, Nest ishga tushishda *“Nest can't resolve dependencies of the OrdersService (?)”* xatosi bilan yiqiladi. Bu foydali: xato foydalanuvchi bagga duch kelishidan oldin chiqadi.
+
+## Ildiz modul
+
+```ts
+// src/app.module.ts
+@Module({
+  imports: [
+    ConfigModule.forRoot({ isGlobal: true }),   // reads .env once, available everywhere
+    PrismaModule,
+    DrinksModule,
+    OrdersModule,
+    UsersModule,
+    AuthModule,
+  ],
+})
+export class AppModule {}
+```
+
+## Umumiy va global modullar
+
+```ts
+// src/prisma/prisma.module.ts
+@Global()                                  // no need to import it in every feature
+@Module({
+  providers: [PrismaService],
+  exports: [PrismaService],
+})
+export class PrismaModule {}
+```
+
+`@Global()` ni faqat deyarli har bir modulga kerak boʻlgan infratuzilma uchun ishlating (konfiguratsiya, baza, log). Qolganlari uchun aniq importlar kim kimga bogʻliqligini hujjatlashtiradi.
+
+## Dinamik modullar
+
+Baʼzi modullarga import paytida sozlamalar kerak:
+
+```ts
+JwtModule.register({ secret: process.env.JWT_SECRET, signOptions: { expiresIn: '15m' } })
+
+// async version: wait for ConfigService
+JwtModule.registerAsync({
+  inject: [ConfigService],
+  useFactory: (config: ConfigService) => ({
+    secret: config.getOrThrow('JWT_SECRET'),
+    signOptions: { expiresIn: '15m' },
+  }),
+})
+```
+
+Kelishuvga koʻra `forRoot` biror narsani butun ilova uchun bir marta sozlaydi, `register` — har bir importda, `forFeature` esa muayyan funksiyaga kerakli qismlarni qoʻshadi (masalan, modul qaysi entitylardan foydalanishini).
+
+## Oqilona tuzilma
+
+```
+src/
+  app.module.ts
+  main.ts
+  config/            env validation
+  prisma/            PrismaModule (global)
+  common/            guards, decorators, filters, pipes shared by features
+  auth/              AuthModule
+  users/             UsersModule
+  drinks/            DrinksModule
+  orders/            OrdersModule
+```
+
+<Warning>Bir-birini import qiladigan ikki modul aylanma bogʻliqlik yaratadi. Nest uni `forwardRef(() => OtherModule)` bilan aylanib oʻta oladi, lekin odatda bu umumiy mantiq ikkalasi ham import qiladigan uchinchi modulda boʻlishi kerakligining belgisi.</Warning>

@@ -1,0 +1,116 @@
+---
+title: "Backend yakuniy loyihasi"
+summary: "Butun backend yoʻnalishini birlashtiradigan bir necha haftalik loyiha: haqiqiy frontend foydalanadigan, productionʼga tayyor buyurtma va bron APIʼsi. Refresh tokenlar va rollar bilan autentifikatsiya, Prisma bilan Postgres, Redis kesh, fon vazifalari navbati, fayl yuklash, testlar, OpenAPI hujjatlari, Docker, CI/CD va jonli URL — bosqichma-bosqich va aniq tayyorlik taʼrifi bilan."
+takeaways:
+  - "Mahsulot kabi rejalashtiring: qisqa topshiriq, maʼlumotlar modeli, endpointlar roʻyxati va ularni kim chaqira olishi — kod yozishdan oldin. Bosqichma-bosqich chiqaring, har biri deploy qilingan va foydalanishga yaroqli."
+  - "Productionʼga tayyorlik ishlaydigan marshrutlardan koʻproq narsa: hamma joyda validatsiya, bir xil xatolar, rollar va egalik tekshiruvlari bilan autentifikatsiya, sahifalash, foyda beradigan joyda kesh, sekin ishlar uchun vazifalar, testlar, hujjatlar, loglar va health check."
+  - "Professional kabi yakunlang: /docs da OpenAPI hujjatlari, jonli URL va arxitektura sxemasi bilan README, demo maʼlumotlar va demo akkaunt hamda qabul qilgan murosalaringiz haqida qisqa yozuv."
+quiz:
+  - q: "Chek emailini yuborish 2 soniya oladi. Bu qayerda boʻlishi kerak?"
+    options: ["Javob berishdan oldin POST /orders ishlovchisi ichida", "Buyurtma saqlangandan keyin navbatga qoʻyilgan fon vazifasida, shunda javob darhol qaytadi", "Frontendda", "Baza triggerida"]
+  - q: "Kafe APIʼsida Redis keshi uchun nima yaxshi nomzod?"
+    options: ["Muayyan xaridorning buyurtmalar tarixi", "Ochiq menyu (GET /drinks), admin ichimlikni tahrirlaganda bekor qilinadi", "Kirish endpointi", "Toʻlov natijalari"]
+  - q: "Qaysi bosqich birinchi boʻlishi kerak?"
+    options: ["Redis va navbatlar", "Deploy qilingan skelet: Nest ilovasi, Prisma, health check, CI va bitta haqiqiy endpoint", "Mukammal OpenAPI hujjatlari", "Fayl yuklash"]
+cards:
+  - q: "“Yuruvchi skelet” (walking skeleton) nima?"
+    a: "Tizimning eng ingichka uchidan-uchigacha versiyasi — barcha qatlamlardan oʻtadigan bitta haqiqiy funksiya, deploy qilingan — keyin uni bosqichma-bosqich oʻstirasiz."
+  - q: "Yakuniy loyiha READMEʼsida nima boʻlishi kerak?"
+    a: "U nima qilishi, jonli URL va hujjatlar havolasi, demo login, stek va arxitektura, lokal ishga tushirish (.env.example), testlash va deploy qilish hamda keyin nima qilishingiz."
+---
+
+Bu suhbatlarda koʻrsatadigan loyihangiz. Gap aqlli kodda emas — frontend jamoasi haqiqatan ustiga qura oladigan toʻliq, ishonchli backendni topshirishda.
+
+<Analogy title="haqiqiy kafe ochish">
+
+Har bir dars bitta koʻnikma edi: qahva damlash, kassadan foydalanish, mashinani tozalash. Yakuniy loyiha — kafeni ochish: menyu, smena jadvali, yetkazib beruvchilar, sanitariya tekshiruvi, eshiklar har kuni ertalab 8 da ochiladi va ochiq qoladi. Mijozlarga espresso mashinasi qanchalik aqlli ekanligi muhim emas — ularga buyurtma toʻgʻri va oʻz vaqtida boʻlishi muhim.
+
+</Analogy>
+
+## Topshiriq: Bean There buyurtmalar APIʼsi
+
+Xaridorlar menyuni koʻradi, tanlangan vaqt slotida olib ketish uchun buyurtma beradi va toʻlaydi. Baristalar jonli navbatni koʻradi va buyurtmalarni statuslar boʻylab oʻtkazadi. Adminlar menyu, slotlar va xodimlarni boshqaradi. APIʼdan veb yoki mobil frontend (Next.js kursidagi oʻzingizniki yoki jamoadoshingizniki) foydalanadi.
+
+| Rol | Qila oladi |
+|---|---|
+| mehmon | menyuni koʻrish, roʻyxatdan oʻtish, kirish |
+| xaridor | oʻz buyurtmalarini berish va bekor qilish, olib ketish slotini band qilish, oʻz tarixini koʻrish, avatar yuklash |
+| barista | bugungi navbatni koʻrish, buyurtma statusini oʻzgartirish |
+| admin | ichimliklar (rasm bilan), slotlar, foydalanuvchi rollarini boshqarish; hisobotlarni koʻrish |
+
+## Maʼlumotlar modeli (boshlangʻich nuqta)
+
+```
+User(id, email, passwordHash, role, avatarUrl, createdAt)
+RefreshToken(id, userId, tokenHash, family, expiresAt, usedAt, revokedAt)
+Drink(id, name, price, active, photoUrl)
+Slot(id, startsAt, capacity)
+Order(id, userId, slotId, status, total, createdAt)
+OrderItem(orderId, drinkId, qty, price)
+AuditLog(id, userId, action, entity, entityId, createdAt)
+```
+
+## Talablar
+
+**Majburiy**
+
+- Autentifikatsiya: roʻyxatdan oʻtish, kirish, qisqa muddatli access token + httpOnly cookieʼda rotatsiyalanuvchi refresh token, chiqish, `GET /me`.
+- Rollar guardʼi va egalik tekshiruvlari (xaridor faqat oʻz buyurtmalarini koʻradi → aks holda 404).
+- Har bir kiritishda validatsiya (DTO + global `ValidationPipe`), bitta xato formati, toʻgʻri status kodlari.
+- Buyurtmalar: narx surati bilan yaratish, faqat `NEW` holatida bekor qilish, slot sigʻimi tranzaksiya ichida tekshiriladi.
+- Roʻyxatlarda kursor sahifalash va filtrlar.
+- Ochiq menyu uchun Redis kesh, admin tahrirlaganda bekor qilinadi; autentifikatsiya marshrutlarida chastota cheklovi (`@nestjs/throttler`).
+- Chek emaillari va rasmlarni qayta ishlash uchun navbat (`@nestjs/bullmq` orqali BullMQ).
+- Ichimlik rasmlari va avatarlar hajm va tur cheklovlari bilan obyekt omboriga (S3/R2/Supabase Storage) yuklanadi.
+- Testlar: buyurtma qoidalari uchun unit, autentifikatsiya, buyurtmalar va ruxsatlar uchun e2e; har bir pushda CI.
+- `/docs` da `@nestjs/swagger` bilan OpenAPI hujjatlari.
+- Docker image, migratsiyalar bilan deploy, health check, tuzilgan loglar.
+
+**Boʻlsa yaxshi**
+
+- Baristalar va xaridorlar uchun real vaqtda buyurtma statusi (WebSockets — keyingi kurs).
+- Test rejimida toʻlov (Stripe Checkout + webhook).
+- Kunlik savdo hisoboti (cron) va admin hisobotlari endpointi.
+- Yumshoq oʻchirish va admin harakatlari jurnali.
+
+## Bosqichlar
+
+| Hafta | Natija (deploy qilingan) |
+|---|---|
+| 1 | Yuruvchi skelet: Nest + Prisma + Postgres, `/health`, CI, Docker, deploy; demo maʼlumotli `GET /drinks` |
+| 2 | Refresh tokenli autentifikatsiya, rollar, `/me`; admin uchun ichimliklarni boshqarish; autentifikatsiya e2e testlari |
+| 3 | Tranzaksiyali buyurtmalar va slotlar, sahifalash, egalik; barista navbati |
+| 4 | Redis kesh, chastota cheklovi, BullMQ vazifalari (emaillar, rasmlar), yuklashlar |
+| 5 | OpenAPI hujjatlari, koʻproq testlar, log, README, sayqal; frontendni ulash |
+
+`CHANGELOG.md` yoki GitHub milestones/issues yuriting — bu qanday ishlashingizning isboti.
+
+## Arxitektura chizmasi
+
+```
+frontend ──HTTPS──▶ Nest API ──▶ Postgres (Prisma)
+                      │  ├──▶ Redis (cache, throttling, BullMQ)
+                      │  └──▶ object storage (photos)
+                      └── worker (same codebase, processes queue jobs) ──▶ email provider
+```
+
+Sekin vazifalar hech qachon soʻrovlarni sekinlashtirmasligi uchun navbat ishlovchisini oʻsha repozitoriydan ikkinchi jarayon (Render fon workerʼi) sifatida ishga tushiring.
+
+## Tayyorlik taʼrifi
+
+- [ ] Jonli API URL va `/docs` ishlaydi; demo xaridor va admin akkauntlari READMEʼda koʻrsatilgan
+- [ ] Barcha majburiy talablar bajarilgan, ruxsatlar uchun e2e testlar bor
+- [ ] `main` da CI yashil; deploy avtomatik va migratsiyalarni qoʻllaydi
+- [ ] Repozitoriyda sirlar yoʻq; `.env.example` barcha oʻzgaruvchilarni sanab oʻtadi
+- [ ] Xatolar — bir xil JSON; loglarda soʻrov id, marshrut, status va davomiylik bor
+- [ ] README: umumiy koʻrinish, arxitektura sxemasi, lokal sozlash, testlash, deploy, murosalar va keyingi qadamlar
+
+## Oʻzingizni senior kabi tekshiring
+
+- Xaridor id ni oʻzgartirib, birovning maʼlumotlarini oʻqiy yoki oʻzgartira oladimi?
+- Ikki kishi bir vaqtda slotdagi oxirgi joyni band qilsa nima boʻladi?
+- Email provayderi ishlamay qolsa nima boʻladi?
+- 100 000 ta buyurtmada qaysi endpoint sekinlashadi va qaysi indeks buni tuzatadi?
+- Oxirgi deployni orqaga qaytarish kerak boʻlsa, qila olasizmi va baza kodga mos qoladimi?
+
+<Note>Koʻlamning kengayib ketishi — yakuniy loyihalar hech qachon chiqmasligining asosiy sababi. Majburiy roʻyxatni tugating, deploy qiling, keyin “boʻlsa yaxshi” bandlaridan bittadan qoʻshing — jonli va mustahkam kichik loyiha faqat noutbukingizda ishlaydigan kattasidan yaxshiroq.</Note>

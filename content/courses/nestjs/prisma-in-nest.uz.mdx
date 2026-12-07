@@ -1,0 +1,188 @@
+---
+title: "Prisma bilan maʼlumotlar bazasi"
+summary: "SQL kursidagi Prisma ORMʼni Nestʼga ulang: bir marta ulanadigan PrismaService provayderi, global PrismaModule, u orqali soʻrov yuboradigan servislar, tranzaksiyalar, Prisma xatolarini HTTP istisnolariga aylantirish hamda ishlab chiqish va productionʼda migratsiyalarni ishga tushirish. Natija — kerakli joyga kiritiladigan tiplangan baza kirishi."
+takeaways:
+  - "PrismaService PrismaClient dan meros oladi va ishga tushishda ulanish uchun OnModuleInit ni amalga oshiradi. Har bir servis uni kirita olishi uchun uni @Global() PrismaModule dan eksport qiling."
+  - "Soʻrovlar servislarga tegishli: where/select/include bilan findMany, ichma-ich yozuvlar bilan create, birga muvaffaqiyatli boʻlishi kerak boʻlgan bir nechta yozuv uchun $transaction. Prismaʼni kontrollerlarga kiritmang."
+  - "Maʼlum Prisma xatolarini bir marta aylantiring: P2002 (noyoblik) → 409, P2025 (yozuv topilmadi) → 404 — servisda yoki global istisno filtrida. Lokal holda prisma migrate dev, serverda prisma migrate deploy ni ishga tushiring, hech qachon aksincha emas."
+quiz:
+  - q: "prisma.order.findMany(...) qayerda chaqirilishi kerak?"
+    options: ["Kontrollerda", "PrismaService kiritilgan OrdersService da (yoki u ishlatadigan repozitoriyda)", "main.ts da", "DTO da"]
+  - q: "Foydalanuvchi yaratish P2002 kodli PrismaClientKnownRequestError tashlaydi. API nima javob berishi kerak?"
+    options: ["500 Internal Server Error", "409 Conflict — masalan, “Email already registered”", "200 OK", "404 Not Found"]
+  - q: "Production deployʼga qaysi buyruq tegishli?"
+    options: ["prisma migrate dev", "prisma migrate deploy", "prisma db push --force-reset", "prisma studio"]
+cards:
+  - q: "$transaction nima qiladi?"
+    a: "Bir nechta soʻrovni bitta baza tranzaksiyasi sifatida bajaradi: biri yiqilsa, hammasi orqaga qaytariladi, shuning uchun buyurtmaning yarmi hech qachon saqlanmaydi."
+  - q: "Nega butun ilova uchun bitta PrismaService?"
+    a: "Har bir PrismaClient oʻz ulanishlar hovuzini ochadi; bitta umumiy nusxa baza ulanishlari tugab qolishining oldini oladi."
+---
+
+Prismaʼni SQL kursidan bilasiz. Nestʼda u shunchaki yana bitta provayder — bir marta yaratiladi, hamma joyga kiritiladi.
+
+<Analogy title="uydagi suv quvuri">
+
+Har bir xonadonga suv kerak, lekin hech kim oʻz qudugʻini qazimaydi. Uyning magistralga bitta ulanishi (PrismaService) va har bir xonadonga quvurlari (kiritish) bor. Xonadonlardagi jumraklar (servislar) qancha olishni hal qiladi, santexnik esa faqat magistral bilan ishlaydi.
+
+</Analogy>
+
+## Prismaʼni sozlash
+
+```bash
+npm i @prisma/client
+npm i -D prisma
+npx prisma init                 # prisma/schema.prisma + DATABASE_URL in .env
+```
+
+```prisma
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  role         Role     @default(CUSTOMER)
+  orders       Order[]
+  createdAt    DateTime @default(now())
+}
+
+model Drink {
+  id     String      @id
+  name   String
+  price  Decimal     @db.Decimal(6, 2)
+  active Boolean     @default(true)
+  items  OrderItem[]
+}
+
+model Order {
+  id        String      @id @default(uuid())
+  user      User        @relation(fields: [userId], references: [id])
+  userId    String
+  status    OrderStatus @default(NEW)
+  items     OrderItem[]
+  createdAt DateTime    @default(now())
+
+  @@index([userId, createdAt])
+}
+
+model OrderItem {
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId String
+  drink   Drink  @relation(fields: [drinkId], references: [id])
+  drinkId String
+  qty     Int
+  price   Decimal @db.Decimal(6, 2)     // price at the time of the order
+
+  @@id([orderId, drinkId])
+}
+
+enum Role { CUSTOMER BARISTA ADMIN }
+enum OrderStatus { NEW BREWING READY DONE CANCELLED }
+```
+
+```bash
+npx prisma migrate dev --name init      # creates SQL, applies it, generates the client
+```
+
+## PrismaService va PrismaModule
+
+```ts
+// src/prisma/prisma.service.ts
+import { Injectable, OnModuleInit } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
+
+@Injectable()
+export class PrismaService extends PrismaClient implements OnModuleInit {
+  async onModuleInit() {
+    await this.$connect();
+  }
+}
+
+// src/prisma/prisma.module.ts
+@Global()
+@Module({ providers: [PrismaService], exports: [PrismaService] })
+export class PrismaModule {}
+```
+
+`PrismaModule` ni `AppModule.imports` ga qoʻshing va jarayon toʻxtaganda ulanishlar toʻgʻri yopilishi uchun `main.ts` da `app.enableShutdownHooks()` ni chaqiring.
+
+## Servisdagi soʻrovlar
+
+```ts
+@Injectable()
+export class OrdersService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  list(userId: string, { status, limit }: ListOrdersQuery) {
+    return this.prisma.order.findMany({
+      where: { userId, ...(status && { status: status as OrderStatus }) },
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+      include: { items: { include: { drink: { select: { name: true } } } } },
+    });
+  }
+
+  async place(userId: string, dto: PlaceOrderDto) {
+    const ids = dto.items.map((i) => i.drinkId);
+    const drinks = await this.prisma.drink.findMany({ where: { id: { in: ids }, active: true } });
+    if (drinks.length !== new Set(ids).size) throw new BadRequestException('Unknown or inactive drink');
+
+    const price = new Map(drinks.map((d) => [d.id, d.price]));
+    return this.prisma.order.create({
+      data: {
+        userId,
+        items: { create: dto.items.map((i) => ({ drinkId: i.drinkId, qty: i.qty, price: price.get(i.drinkId)! })) },
+      },
+      include: { items: true },
+    });
+  }
+}
+```
+
+## Tranzaksiyalar
+
+```ts
+async complete(orderId: string) {
+  return this.prisma.$transaction(async (tx) => {
+    const order = await tx.order.update({ where: { id: orderId }, data: { status: 'DONE' } });
+    await tx.loyaltyPoint.create({ data: { userId: order.userId, points: 10 } });
+    return order;
+  });   // both writes or neither
+}
+```
+
+## Prisma xatolari → HTTP
+
+```ts
+// src/common/prisma-exception.filter.ts
+import { ArgumentsHost, Catch, ConflictException, ExceptionFilter, NotFoundException } from '@nestjs/common';
+import { BaseExceptionFilter } from '@nestjs/core';
+import { Prisma } from '@prisma/client';
+
+@Catch(Prisma.PrismaClientKnownRequestError)
+export class PrismaExceptionFilter extends BaseExceptionFilter {
+  catch(e: Prisma.PrismaClientKnownRequestError, host: ArgumentsHost) {
+    if (e.code === 'P2002') return super.catch(new ConflictException('Already exists'), host);
+    if (e.code === 'P2025') return super.catch(new NotFoundException('Not found'), host);
+    return super.catch(e, host);
+  }
+}
+
+// main.ts
+const { httpAdapter } = app.get(HttpAdapterHost);
+app.useGlobalFilters(new PrismaExceptionFilter(httpAdapter));
+```
+
+## Amaliyotda migratsiyalar
+
+| Qayerda | Buyruq |
+|---|---|
+| noutbukingizda, sxemani tahrirlagandan keyin | `npx prisma migrate dev --name add-loyalty` |
+| CI / server, deploy paytida | `npx prisma migrate deploy` |
+| istalgan mashinada `npm ci` dan keyin | `npx prisma generate` (koʻpincha `postinstall` da) |
+| demo maʼlumotlar | `prisma/seed.ts` bilan `npx prisma db seed` |
+
+`prisma/migrations/` ni unga muhtoj kod bilan birga commit qiling.
+
+<Warning>`prisma migrate dev` va `prisma db push` tarixi mos kelmaydigan bazani qayta oʻrnatib yuborishi mumkin — ular faqat lokal bazangiz uchun. Production faqat `prisma migrate deploy` ni oladi, ustunlar nomini oʻzgartiradigan yoki olib tashlaydigan migratsiyalardan oldin esa zaxira nusxa olinadi.</Warning>
+
+<Note>TypeORM, MikroORM yoki Drizzleʼni afzal koʻrasizmi? Nestʼda ular uchun ham integratsiyalar bor (`@nestjs/typeorm`, `@mikro-orm/nestjs`). Naqsh bir xil: ulanish uchun provayder, servislarga kiritiladi.</Note>

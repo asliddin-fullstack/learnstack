@@ -1,0 +1,144 @@
+---
+title: "Kontrollerlar, provayderlar va bogʻliqliklarni kiritish"
+summary: "Kontrollerlar HTTP marshrutlarini @Get, @Post, @Param, @Query va @Body kabi dekoratorlar bilan metodlarga bogʻlaydi. Provayderlar — odatda @Injectable belgili servislar — mantiqni saqlaydi. Bogʻliqliklarni kiritish ularni ulaydi: klass konstruktorida kerakli narsani soʻraydi, Nest esa uni yaratib beradi. Marshrutlash, status kodlari, istisnolar va almashtirish hamda testlashni osonlashtiradigan provayder variantlarini (useClass, useValue, useFactory) oʻrganing."
+takeaways:
+  - "Kontrollerlar ingichka qoladi: soʻrovni @Param/@Query/@Body bilan oʻqiydi, servisni chaqiradi, natijani qaytaradi. res ga tegmasdan @HttpCode, @Header va tayyor HttpExceptionʼlardan (NotFoundException, ConflictException…) foydalaning."
+  - "Provayder — Nest yarata va kirita oladigan har qanday klass: uni @Injectable() bilan belgilang, modul providers ga qoʻshing va konstruktorda soʻrang. Standart holatda Nest bitta umumiy nusxa (singleton) yaratadi."
+  - "Maxsus provayderlar qiymat va fabrikalarni kiritish imkonini beradi: { provide: CLOCK, useValue: () => new Date() }, inject bilan useFactory, amalga oshirishni almashtirish uchun useClass. Testlar haqiqiy servislarni soxtalari bilan almashtirish uchun xuddi shu mexanizmdan foydalanadi."
+quiz:
+  - q: "GET /orders/42 dagi id ni qanday oʻqiysiz?"
+    options: ["@Body('id')", "@Get(':id') marshrutida @Param('id') id: string", "@Query('id')", "req.id"]
+  - q: "Nega kontrollerda new DrinksService() yozish oʻrniga DrinksService ni kiritish kerak?"
+    options: ["TypeScriptʼda new taqiqlangan", "Nest oʻz bogʻliqliklari bilan bitta umumiy nusxani boshqaradi, testlar esa uni soxtasi bilan almashtira oladi", "Yozish tezroq", "Kontrollerlar klasslarni import qila olmaydi"]
+  - q: "Biror narsa yaratadigan POST standart holatda 201 qaytaradi. POST /orders/42/cancel 200 qaytarishi uchun nima qilish kerak?"
+    options: ["res.status(200)", "Metodga @HttpCode(200) qoʻshish", "{ status: 200 } qaytarish", "Iloji yoʻq"]
+cards:
+  - q: "Bogʻliqliklarni kiritish nima?"
+    a: "Klass kerakli narsani oʻzi yaratish oʻrniga eʼlon qiladi (konstruktor parametrlari); konteyner obyektlarni quradi va uzatadi. Bu klasslarni bir-biridan ajratadi va testlashni osonlashtiradi."
+  - q: "Nestʼda provayderning standart koʻlami qanday?"
+    a: "Singleton — butun ilova uchun bitta nusxa. Soʻrov koʻlami (har bir soʻrovga bittadan) bor, lekin sekinroq; faqat zarur boʻlganda foydalaning."
+---
+
+Nestʼdagi funksiya asosan ikki klassdan iborat: HTTP tilida gapiradigan kontroller va biznesni biladigan servis. Bogʻliqliklarni kiritish — ular qanday uchrashishi.
+
+<Analogy title="ofitsiant va oshxona">
+
+Ofitsiant (kontroller) stoldan buyurtmani qabul qiladi, uni standart blankaga yozadi va likopchani olib keladi. Ofitsiant hech qachon ovqat pishirmaydi. Oshxona (servis) pishiradi, lekin mehmonlar bilan hech qachon gaplashmaydi. Boshqaruvchi (Nestʼning DI konteyneri) har bir ofitsiantga oshxona biriktiradi — ofitsiant shunchaki “menga oshxona kerak” deydi va u paydo boʻladi.
+
+</Analogy>
+
+## Kontroller
+
+```ts
+// src/orders/orders.controller.ts
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+
+@Controller('orders')
+export class OrdersController {
+  constructor(private readonly orders: OrdersService) {}
+
+  @Get()                                          // GET /v1/orders?status=new
+  list(@Query('status') status?: string) {
+    return this.orders.list({ status });
+  }
+
+  @Get(':id')                                     // GET /v1/orders/3f1c…
+  get(@Param('id', ParseUUIDPipe) id: string) {   // 400 if not a uuid
+    return this.orders.get(id);
+  }
+
+  @Post()                                         // 201 by default
+  place(@Body() dto: PlaceOrderDto) {
+    return this.orders.place(dto);
+  }
+
+  @Patch(':id/status')
+  setStatus(@Param('id', ParseUUIDPipe) id: string, @Body('status') status: string) {
+    return this.orders.setStatus(id, status);
+  }
+
+  @Post(':id/cancel')
+  @HttpCode(200)                                  // an action, not a creation
+  cancel(@Param('id', ParseUUIDPipe) id: string) {
+    return this.orders.cancel(id);
+  }
+}
+```
+
+| Dekorator | Oʻqiydi |
+|---|---|
+| `@Param('id')` | yoʻl segmenti `:id` |
+| `@Query('status')` / `@Query()` | bitta query qiymati / hammasi |
+| `@Body()` / `@Body('status')` | JSON tana / uning bitta maydoni |
+| `@Headers('authorization')` | soʻrov sarlavhasi |
+| `@Req()`, `@Res()` | xom Express obyektlari — zarurat boʻlmasa ishlatmang |
+
+<Warning>Agar `@Res()` ni kiritsangiz, Nest javobni siz uchun yuborishni toʻxtatadi va qaytargan qiymatingiz eʼtiborsiz qoladi. Qiymat qaytarish, `@HttpCode`, `@Header` va istisnolarni afzal koʻring; faqat cookie oʻrnatish kerak boʻlsa `@Res({ passthrough: true })` dan foydalaning.</Warning>
+
+## Servis
+
+```ts
+// src/orders/orders.service.ts
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+
+@Injectable()
+export class OrdersService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly drinks: DrinksService,
+  ) {}
+
+  async get(id: string) {
+    const order = await this.prisma.order.findUnique({ where: { id }, include: { items: true } });
+    if (!order) throw new NotFoundException('Order not found');
+    return order;
+  }
+
+  async cancel(id: string) {
+    const order = await this.get(id);
+    if (order.status !== 'NEW') throw new ConflictException('Only new orders can be cancelled');
+    return this.prisma.order.update({ where: { id }, data: { status: 'CANCELLED' } });
+  }
+}
+```
+
+Tayyor istisnolar status kodlariga mos keladi: `BadRequestException` 400, `UnauthorizedException` 401, `ForbiddenException` 403, `NotFoundException` 404, `ConflictException` 409. Boshqa har qanday tashlangan xato 500 ga aylanadi va uning xabari mijozdan yashiriladi.
+
+## Kiritish qanday ishlaydi
+
+1. `@Injectable()` va `emitDecoratorMetadata` Nestʼga konstruktor parametrlarining turlarini oʻqish imkonini beradi.
+2. `OrdersService` ni qurayotganda Nest unga `PrismaService` va `DrinksService` kerakligini koʻradi, ularni modul provayderlari (yoki import qilingan eksportlar) orasidan topadi, avval ularni quradi va uzatadi.
+3. Hammasi ishga tushishda bir marta quriladi. Yetishmayotgan provayder soʻrovni emas, ishga tushishni buzadi.
+
+## Maxsus provayderlar
+
+```ts
+export const CLOCK = Symbol('CLOCK');
+
+@Module({
+  providers: [
+    OrdersService,
+    { provide: CLOCK, useValue: () => new Date() },                       // a value
+    {
+      provide: 'PAYMENTS',
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) =>                               // built from config
+        config.get('PAYMENTS_FAKE') === '1' ? new FakePayments() : new StripePayments(config.getOrThrow('STRIPE_KEY')),
+    },
+    { provide: MailService, useClass: process.env.NODE_ENV === 'test' ? ConsoleMail : SmtpMail },
+  ],
+})
+export class OrdersModule {}
+
+@Injectable()
+export class OrdersService {
+  constructor(
+    @Inject(CLOCK) private readonly now: () => Date,
+    @Inject('PAYMENTS') private readonly payments: Payments,
+  ) {}
+}
+```
+
+Klass boʻlmagan tokenlarga (satrlar, simvollar) `@Inject(token)` kerak. Simvollar nomlar toʻqnashuvining oldini oladi.
+
+<Note>Biznes qoidalarini kontrollerlarda emas, servislarda saqlang. Shunda bitta `OrdersService.place()` ni HTTP kontrolleridan, GraphQL resolveridan, navbat ishlovchisidan yoki CLI skriptidan chaqirish mumkin.</Note>

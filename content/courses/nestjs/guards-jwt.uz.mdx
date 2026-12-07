@@ -1,0 +1,181 @@
+---
+title: "Guardʼlar va JWT bilan autentifikatsiya"
+summary: "Guardʼlar soʻrov marshrutga yetib bora oladimi-yoʻqligini hal qiladi. bcrypt va @nestjs/jwt bilan roʻyxatdan oʻtish va kirishni, tokenni Authorization sarlavhasi yoki cookieʼdan oʻqiydigan JWT guardʼni, foydalanuvchini ishlovchingizga beradigan @CurrentUser() dekoratorini, global guard uchun @Public() “zaxira eshigi”ni va @Roles('ADMIN') bilan rollar guardʼini quring. Passport strategiyalari keng tarqalgan muqobil sifatida koʻrib chiqiladi."
+takeaways:
+  - "Guard canActivate(context) ni amalga oshiradi va true qaytaradi yoki istisno tashlaydi (UnauthorizedException 401, ForbiddenException 403). Uni marshrut yoki kontrollerga @UseGuards() bilan yoki APP_GUARD bilan global ulang."
+  - "AuthService bcrypt bilan xeshlaydi va JwtService.signAsync({ sub: user.id, role }) bilan qisqa muddatli access tokenlarni imzolaydi. JWT guard tokenni tekshiradi va payloadni request.user ga qoʻyadi; @CurrentUser() uni oʻqiydi."
+  - "Xatti-harakatni metamaʼlumot boshqaradi: @Public() global guard uchun ochiq marshrutlarni belgilaydi, @Roles('ADMIN') ni RolesGuard Reflector orqali oʻqiydi. Egalik tekshiruvlari (bu mening buyurtmammi?) baribir servislarda yashaydi."
+quiz:
+  - q: "Tizimga kirgan xaridor faqat adminlar uchun marshrutni chaqiradi. Rollar guardʼi qaysi statusni berishi kerak?"
+    options: ["401 Unauthorized", "403 Forbidden", "404 Not Found", "500"]
+  - q: "RolesGuard marshrutga qaysi rollar kerakligini qanday biladi?"
+    options: ["URLʼni oʻqiydi", "@Roles(...) oʻrnatgan metamaʼlumotni Reflector orqali oʻqiydi", "Marshrutni bazadan soʻraydi", "Rollar guardʼga qattiq yozilgan"]
+  - q: "Global JWT guard (APP_GUARD) bilan POST /auth/login ni tokensiz qanday ochiq qoldirasiz?"
+    options: ["Guardʼni olib tashlash", "Ishlovchini guard tekshiradigan @Public() dekoratori bilan belgilash", "Kirishni boshqa ilovaga koʻchirish", "Soxta token yuborish"]
+cards:
+  - q: "Guardʼdagi ExecutionContext nima?"
+    a: "Joriy chaqiruvni tasvirlovchi obyekt: switchToHttp().getRequest() soʻrovni beradi, getHandler()/getClass() metamaʼlumot oʻqish uchun marshrut metodi va kontrollerni beradi."
+  - q: "Avtorizatsiya uchun guard yoki middleware?"
+    a: "Guardʼlar: ular middlewareʼdan keyin ishlaydi, qaysi ishlovchi ishga tushishini aniq biladi va uning metamaʼlumotini (@Public, @Roles) oʻqiy oladi."
+---
+
+Auth kursida bularning hammasi Expressʼda qoʻlda qurilgan edi. Nest har bir qismga oʻz joyini beradi: servislar imzolaydi va tekshiradi, guardʼlar kirishni qoʻriqlaydi, dekoratorlar belgi qoʻyadi.
+
+<Analogy title="klub kirishi">
+
+Qoʻriqchi (guard) har bir eshik oldida turadi. U bilaguzukni (JWT) tekshiradi: bilaguzuk yoʻq — kirish yoʻq (401). Baʼzi eshiklarda “faqat xodimlar uchun” yozuvi bor (@Roles) — mehmon bilaguzugi bilan qaytarib yuborishadi (403). Asosiy zal “hamma uchun ochiq” (@Public) deb belgilangan, qoʻriqchi hammani oʻtkazadi. Ichkarida barmen ismingizni bilaguzukdan oʻqiydi (@CurrentUser) va hujjat qayta soʻramaydi.
+
+</Analogy>
+
+## Paketlar
+
+```bash
+npm i @nestjs/jwt bcrypt cookie-parser
+npm i -D @types/bcrypt @types/cookie-parser
+```
+
+## AuthService
+
+```ts
+@Injectable()
+export class AuthService {
+  constructor(private readonly prisma: PrismaService, private readonly jwt: JwtService) {}
+
+  async signup(dto: SignupDto) {
+    const passwordHash = await bcrypt.hash(dto.password, 12);
+    const user = await this.prisma.user.create({ data: { email: dto.email.toLowerCase(), passwordHash } });
+    return this.issue(user);                     // P2002 → 409 via the Prisma filter
+  }
+
+  async login(dto: LoginDto) {
+    const user = await this.prisma.user.findUnique({ where: { email: dto.email.toLowerCase() } });
+    const ok = user && (await bcrypt.compare(dto.password, user.passwordHash));
+    if (!ok) throw new UnauthorizedException('Incorrect email or password');   // same message for both cases
+    return this.issue(user);
+  }
+
+  private async issue(user: { id: string; role: Role }) {
+    return { accessToken: await this.jwt.signAsync({ sub: user.id, role: user.role }) };
+  }
+}
+```
+
+```ts
+// auth.module.ts
+@Module({
+  imports: [
+    JwtModule.registerAsync({
+      global: true,
+      inject: [ConfigService],
+      useFactory: (c: ConfigService) => ({ secret: c.getOrThrow('JWT_SECRET'), signOptions: { expiresIn: '15m' } }),
+    }),
+  ],
+  controllers: [AuthController],
+  providers: [AuthService],
+})
+export class AuthModule {}
+```
+
+## Metamaʼlumot dekoratorlari
+
+```ts
+// src/common/auth.decorators.ts
+import { createParamDecorator, ExecutionContext, SetMetadata } from '@nestjs/common';
+
+export const IS_PUBLIC = 'isPublic';
+export const Public = () => SetMetadata(IS_PUBLIC, true);
+
+export const ROLES = 'roles';
+export const Roles = (...roles: Role[]) => SetMetadata(ROLES, roles);
+
+export type JwtUser = { sub: string; role: Role };
+export const CurrentUser = createParamDecorator(
+  (_: unknown, ctx: ExecutionContext): JwtUser => ctx.switchToHttp().getRequest().user,
+);
+```
+
+## JWT guard
+
+```ts
+@Injectable()
+export class JwtAuthGuard implements CanActivate {
+  constructor(private readonly jwt: JwtService, private readonly reflector: Reflector) {}
+
+  async canActivate(ctx: ExecutionContext) {
+    const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC, [ctx.getHandler(), ctx.getClass()]);
+    if (isPublic) return true;
+
+    const req = ctx.switchToHttp().getRequest();
+    const header = req.headers.authorization ?? '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : req.cookies?.access;
+    if (!token) throw new UnauthorizedException();
+
+    try {
+      req.user = await this.jwt.verifyAsync(token);
+      return true;
+    } catch {
+      throw new UnauthorizedException('Invalid or expired token');
+    }
+  }
+}
+```
+
+## Rollar guardʼi
+
+```ts
+@Injectable()
+export class RolesGuard implements CanActivate {
+  constructor(private readonly reflector: Reflector) {}
+
+  canActivate(ctx: ExecutionContext) {
+    const roles = this.reflector.getAllAndOverride<Role[]>(ROLES, [ctx.getHandler(), ctx.getClass()]);
+    if (!roles?.length) return true;
+    const { user } = ctx.switchToHttp().getRequest();
+    if (!roles.includes(user?.role)) throw new ForbiddenException();
+    return true;
+  }
+}
+```
+
+Ikkalasini global roʻyxatdan oʻtkazing — tartib muhim, avval autentifikatsiya:
+
+```ts
+// app.module.ts
+providers: [
+  { provide: APP_GUARD, useClass: JwtAuthGuard },
+  { provide: APP_GUARD, useClass: RolesGuard },
+],
+```
+
+## Foydalanish
+
+```ts
+@Controller('auth')
+export class AuthController {
+  constructor(private readonly auth: AuthService) {}
+
+  @Public() @Post('signup')
+  signup(@Body() dto: SignupDto) { return this.auth.signup(dto); }
+
+  @Public() @Post('login') @HttpCode(200)
+  login(@Body() dto: LoginDto) { return this.auth.login(dto); }
+
+  @Get('me')
+  me(@CurrentUser() user: JwtUser) { return this.users.profile(user.sub); }
+}
+
+@Controller('admin/drinks')
+@Roles('ADMIN')                                   // every route in this controller
+export class AdminDrinksController { /* … */ }
+
+@Get('orders/:id')
+get(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: JwtUser) {
+  return this.orders.getForUser(id, user);        // service returns 404 for other people's orders
+}
+```
+
+## Passport muqobili
+
+Koʻp Nest loyihalari `passport-jwt` bilan `@nestjs/passport` dan foydalanadi: `validate(payload)` foydalanuvchini qaytaradigan `JwtStrategy` va marshrutlarda `AuthGuard('jwt')`. Bu Google yoki GitHub orqali kirish strategiyalari ham kerak boʻlganda qulay. Gʻoyalar bir xil: strategiya tekshiradi, guard qoʻriqlaydi, dekorator oʻqiydi.
+
+<Warning>Access tokenlarni qisqa muddatli qiling (5–15 daqiqa) va Auth kursidagidek rotatsiyali refresh tokenlar qoʻshing. `JWT_SECRET` ni muhit oʻzgaruvchilarida saqlang, ilova usiz ishga tushmasligi uchun uni `getOrThrow` bilan yuklang va tokenlarni hech qachon logga yozmang.</Warning>

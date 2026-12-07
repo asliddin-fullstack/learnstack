@@ -1,0 +1,128 @@
+---
+title: "NestJS: nima uchun va qanday"
+summary: "NestJS — Express (yoki Fastify) ustida ishlaydigan, oʻz qoidalariga ega Node.js freymvorki. U tuzilma qoʻshadi: funksiyalarni guruhlash uchun modullar, marshrutlar uchun kontrollerlar, mantiq uchun provayderlar, ularni bogʻlash uchun bogʻliqliklarni kiritish (DI) va hammasini tasvirlash uchun dekoratorlar. Jamoalar nega uni tanlashini, Nest CLI bilan loyihani qanday boshlashni va soʻrov ilova orqali qanday oʻtishini oʻrganing."
+takeaways:
+  - "Nest katta Express ilovasiga qatʼiy shakl beradi: har bir funksiya — kontroller (HTTP), servis (mantiq) va DTOʼlar (kiritish) bilan modul. Yangi dasturchilar nima qayerda turishini biladi."
+  - "Nest CLI hammasini yaratadi: nest new cafe-api loyihani yaratadi, nest g resource drinks bir urinishda modul, kontroller, servis, DTOʼlar va testlarni yaratadi."
+  - "Dekoratorlar (@Module, @Controller, @Get, @Injectable, @Body) — metamaʼlumot. Nest ishga tushishda ularni oʻqib, marshrutlar va bogʻliqliklar grafini quradi: siz tasvirlaysiz — Nest bogʻlaydi."
+quiz:
+  - q: "NestJS standart holatda HTTP uchun ichida nimadan foydalanadi?"
+    options: ["C tilida yozilgan oʻz HTTP serveri", "Express (Fastify — tanlov)", "Django", "Hech narsa — u faqat GraphQL bilan ishlaydi"]
+  - q: "“orders” uchun modul, kontroller, servis va DTOʼlarni qaysi CLI buyrugʻi yaratadi?"
+    options: ["nest new orders", "nest g resource orders", "npm install orders", "nest build orders"]
+  - q: "Qachon Nest oʻrniga oddiy Express oqilona tanlov?"
+    options: ["Hech qachon", "Nest tuzilmasi foydadan koʻra koʻproq rasmiyatchilik boʻladigan kichik servis yoki prototip uchun", "TypeScript kerak boʻlganda", "Baza kerak boʻlganda"]
+cards:
+  - q: "Nest Express ustiga nima qoʻshadi?"
+    a: "Tuzilma: modullar, bogʻliqliklarni kiritish, dekoratorlar va kelishuvlar — hamda tayyor pipeʼlar, guardʼlar, interceptorʼlar va test vositalari."
+  - q: "TypeScriptʼda dekorator nima?"
+    a: "Klass, metod yoki parametr ustida @Name koʻrinishida yoziladigan va unga metamaʼlumot yoki xatti-harakat qoʻshadigan funksiya."
+---
+
+Express kursida papkalarni oʻzingiz tanlagansiz, middlewareʼlarni oʻzingiz ulagansiz va bogʻliqliklarni qoʻlda uzatgansiz. Oʻnta marshrut uchun bu yaxshi. Yuzta boʻlganda va beshta dasturchi ishlaganda, har bir loyiha boshqacha koʻrinadi. Nest ularni bir xil qiladi.
+
+<Analogy title="franshiza oshxonasi">
+
+Mustaqil kafe muzlatgichni istalgan joyga qoʻyishi mumkin. Franshiza oshxonasining qoʻllanmasi bor: gril chapda, tayyorlov oʻrtada, har bir stansiya belgilangan. Boshqa filialdan kelgan oshpaz birinchi kundanoq toʻliq ishlaydi. Nest — Node backendlari uchun shunday qoʻllanma: modullar — stansiyalar, servislar — oshpazlar, bosh oshpaz (DI konteyneri) esa har bir stansiya soʻragan masalliqlarni olishini taʼminlaydi.
+
+</Analogy>
+
+## Loyihani boshlash
+
+```bash
+npm i -g @nestjs/cli
+nest new cafe-api          # pick npm, pnpm or yarn
+cd cafe-api
+npm run start:dev          # watch mode on http://localhost:3000
+```
+
+```
+src/
+  app.module.ts        root module — imports every feature module
+  app.controller.ts    GET / → "Hello World!"
+  app.service.ts
+  main.ts              bootstraps the app
+test/
+  app.e2e-spec.ts
+```
+
+```ts
+// src/main.ts
+import { NestFactory } from '@nestjs/core';
+import { AppModule } from './app.module';
+
+async function bootstrap() {
+  const app = await NestFactory.create(AppModule);
+  app.setGlobalPrefix('v1');
+  await app.listen(process.env.PORT ?? 3000);
+}
+bootstrap();
+```
+
+## Funksiyani yaratish
+
+```bash
+nest g resource drinks     # REST API, generate CRUD entry points: yes
+```
+
+```
+src/drinks/
+  drinks.module.ts
+  drinks.controller.ts       routes
+  drinks.service.ts          logic
+  dto/create-drink.dto.ts
+  dto/update-drink.dto.ts
+  entities/drink.entity.ts
+  drinks.controller.spec.ts
+  drinks.service.spec.ts
+```
+
+CLI `DrinksModule` ni `AppModule` ning `imports` ga ham qoʻshadi.
+
+## Dekoratorlar tasvirlaydi, Nest bogʻlaydi
+
+```ts
+@Controller('drinks')                       // routes start with /drinks
+export class DrinksController {
+  constructor(private readonly drinks: DrinksService) {}   // injected for you
+
+  @Get()                                     // GET /v1/drinks
+  findAll() {
+    return this.drinks.findAll();            // objects become JSON automatically
+  }
+
+  @Get(':id')                                // GET /v1/drinks/latte
+  findOne(@Param('id') id: string) {
+    return this.drinks.findOne(id);
+  }
+}
+```
+
+Siz hech qachon `new DrinksService()` yozmaysiz va `res.json()` ni chaqirmaysiz. Qiymat (yoki promise) qaytaring — Nest uni toʻgʻri status bilan yuboradi.
+
+## Soʻrovning hayot sikli
+
+```
+request
+  → middleware          (like Express: logging, cookies, CORS)
+  → guards              (may this user call this route?)        — lesson 6
+  → interceptors before (timing, caching, transform)
+  → pipes               (validate and convert params/body)      — lesson 4
+  → controller method → service → database
+  → interceptors after
+  → exception filters   (turn thrown errors into HTTP responses)
+response
+```
+
+Istalgan joyda `new NotFoundException('Drink not found')` tashlang — tayyor filtr JSON tana bilan `404` javob beradi.
+
+## Jamoalar nega Nestʼni tanlaydi — va qachon kerak emas
+
+| Nest yaxshi, agar | Oddiy Express yetarli, agar |
+|---|---|
+| API katta va uzoq yashaydi | bu kichik servis yoki prototip |
+| kodni bir nechta dasturchi boʻlishadi | siz yolgʻizsiz va erkinlikni yoqtirasiz |
+| tayyor TypeScript, DI va testlar kerak | eng kichik hajm kerak |
+| GraphQL, WebSockets, navbatlar, mikroservislar qoʻshiladi | bor-yoʻgʻi bir nechta marshrut bor |
+
+<Note>Nest TypeScriptʼga yoʻnaltirilgan va eksperimental dekoratorlardan foydalanadi (`tsconfig.json` da `"experimentalDecorators": true` va `"emitDecoratorMetadata": true`). CLI buni siz uchun sozlaydi — bu bayroqlarni olib tashlamang, aks holda bogʻliqliklarni kiritish ishlamay qoladi.</Note>

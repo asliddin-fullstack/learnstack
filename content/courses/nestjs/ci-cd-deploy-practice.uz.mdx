@@ -1,0 +1,148 @@
+---
+title: "CI/CD va deploy (amaliyot)"
+summary: "Nest kafe APIʼsini haqiqiy jamoa kabi chiqaring: har bir pushda lint, tiplarni tekshirish, Postgres servisi bilan unit va e2e testlarni ishga tushiradigan GitHub Actions konveyeri, kichik koʻp bosqichli Docker image va muhit oʻzgaruvchilari, health check hamda yangi versiya ishga tushishidan oldin avtomatik qoʻllanadigan migratsiyalar bilan Renderʼga deploy."
+takeaways:
+  - "CI har bir push va pull requestʼda ishlaydi: npm ci → lint → build → unit testlar → Postgres konteyneri bilan e2e testlar. Qizil konveyer bilan hech narsa birlashtirilmasligi uchun main ni himoyalang."
+  - "Koʻp bosqichli Dockerfile dev bogʻliqliklar bilan yigʻadi va yakuniy imageʼga faqat dist/, production node_modules va Prisma mijozini qoʻyadi hamda ilovani root boʻlmagan foydalanuvchi sifatida ishga tushiradi. Bitta image lokal, CIʼda va productionʼda ishlaydi."
+  - "Renderʼda (yoki istalgan hostingda): sirlar muhit oʻzgaruvchilarida, /health endpoint, deploydan oldingi buyruq sifatida prisma migrate deploy va faqat CI oʻtgandan keyin avto-deploy. Orqaga qaytish — oldingi imageʼni qayta deploy qilish."
+quiz:
+  - q: "prisma migrate deploy qayerda ishga tushishi kerak?"
+    options: ["Push qilishdan oldin har bir dasturchining noutbukida", "Hostingda deploydan oldingi (release) qadam sifatida, yangi versiya soʻrovlarga xizmat qila boshlashidan oldin", "Har bir soʻrov ichida", "Hech qayerda — production jadvallarini qoʻlda tahrirlash"]
+  - q: "Nega koʻp bosqichli Docker yigʻish?"
+    options: ["Buni Docker talab qiladi", "Yakuniy imageʼga kompilyatorlar, dev bogʻliqliklar va manba kod tushmaydi — u kichikroq va hujum qilinadigan narsa kamroq", "Testlar tezroq ishlaydi", "API tezroq javob beradi"]
+  - q: "Deploy qilingan ilova ishga tushishda “JWT_SECRET is required” bilan yiqiladi. Yechim?"
+    options: ["Sirni kodga qattiq yozish", "JWT_SECRET ni hosting muhit oʻzgaruvchilarida oʻrnatish (va getOrThrow tekshiruvini qoldirish)", "Tekshiruvni olib tashlash", ".env faylini commit qilish"]
+cards:
+  - q: "Health check endpoint nima qiladi?"
+    a: "Ilova (va ideal holda uning bazasi) tayyor boʻlganda 200 qaytaradi; hosting unga qarab trafikni qachon yoʻnaltirish va qachon qayta ishga tushirishni hal qiladi."
+  - q: "CI yoki CD?"
+    a: "Uzluksiz integratsiya har bir oʻzgarishni yigʻadi va testlaydi; uzluksiz yetkazib berish/deploy oʻtgan oʻzgarishlarni avtomatik chiqaradi."
+---
+
+APIʼngiz noutbukda ishlaydi. Bu amaliyot uni boshqa hamma joyda — takrorlanadigan tarzda — ishlatadi.
+
+<Analogy title="aeroportda parvoz">
+
+Yuklar skanerdan oʻtadi (lint va tiplarni tekshirish), yoʻlovchilar koʻrikdan oʻtadi (testlar), hamma bir xil modeldagi samolyotga chiqadi (Docker image), dispetcher uchish yoʻlagini tekshiradi (health check), va shundan keyingina samolyot uchadi (deploy). Biror qadamda nimadir notoʻgʻri boʻlsa, reys uchmaydi — oldingi reys esa hali ham havoda.
+
+</Analogy>
+
+## 1-qadam — health endpoint
+
+```ts
+@Controller('health')
+export class HealthController {
+  constructor(private readonly prisma: PrismaService) {}
+
+  @Public() @Get()
+  async check() {
+    await this.prisma.$queryRaw`SELECT 1`;
+    return { status: 'ok' };
+  }
+}
+```
+
+(Koʻproq kerak boʻlsa, `@nestjs/terminus` tayyor indikatorlar beradi.)
+
+## 2-qadam — CI konveyeri
+
+```yaml
+# .github/workflows/ci.yml
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: test, POSTGRES_DB: cafe_test }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:test@localhost:5432/cafe_test
+      JWT_SECRET: ci-only-secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npm test -- --ci
+      - run: npx prisma migrate deploy
+      - run: npm run test:e2e -- --ci --runInBand
+```
+
+GitHub → Settings → Branches da `main` ga birlashtirish uchun `ci / test` tekshiruvini majburiy qiling.
+
+## 3-qadam — Docker image
+
+```dockerfile
+# Dockerfile
+FROM node:22-alpine AS build
+WORKDIR /app
+COPY package*.json prisma ./
+RUN npm ci
+COPY . .
+RUN npx prisma generate && npm run build && npm prune --omit=dev
+
+FROM node:22-alpine
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+COPY --from=build /app/prisma ./prisma
+COPY package.json ./
+USER node
+EXPOSE 3000
+CMD ["node", "dist/main.js"]
+```
+
+```
+# .dockerignore
+node_modules
+dist
+.env
+.git
+coverage
+```
+
+Lokal sinab koʻring:
+
+```bash
+docker build -t cafe-api .
+docker run --rm -p 3000:3000 --env-file .env cafe-api
+curl localhost:3000/v1/health
+```
+
+## 4-qadam — Renderʼga deploy
+
+1. **PostgreSQL** instansini yarating; uning ichki ulanish satrini nusxalang.
+2. GitHub repozitoriysidan **Web Service** yarating, runtime — **Docker**.
+3. **Environment**: `DATABASE_URL`, `JWT_SECRET` (uzun tasodifiy qiymat), `NODE_ENV=production`, `CORS_ORIGIN`.
+4. **Pre-deploy command**: `npx prisma migrate deploy`.
+5. **Health check path**: `/v1/health`.
+6. **Auto-deploy**: “After CI checks pass”.
+
+Endi `main` ga har bir birlashtirish CIʼni ishga tushiradi, imageʼni yigʻadi, bazani migratsiya qiladi, health checkʼni kutadi va trafikni almashtiradi. Health check oʻtmasa, eski versiya ishlashda davom etadi.
+
+## 5-qadam — deploydan keyin
+
+- Jonli URLʼni Postman/Bruno kolleksiyangiz bilan smoke-test qiling.
+- Birinchi soʻrovlardagi xatolar uchun loglarni kuzating.
+- Qanday orqaga qaytishni yozib qoʻying: Render → Deploys → oldingisini tanlang → **Redeploy**. Baza migratsiyalari avtomatik orqaga qaytmaydi, shuning uchun ularni orqaga mos qiling (avval ustun qoʻshing, eskilarini keyingi relizda olib tashlang).
+
+## Nazorat roʻyxati
+
+- [ ] CI pull requestʼda yashil va birlashtirish uchun majburiy
+- [ ] Image lokal yigʻiladi va root boʻlmagan foydalanuvchi sifatida ishlaydi
+- [ ] Repozitoriy va imageʼda sirlar yoʻq — faqat hosting muhitida
+- [ ] `/v1/health` jonli URLʼda 200 qaytaradi
+- [ ] Migratsiyalar deploydan oldingi qadamda qoʻllanadi
+- [ ] READMEʼda jonli URL, lokal ishga tushirish va deploy qilish yoʻriqnomasi bor
+
+<Warning>Haqiqiy sirlarni hech qachon GitHub Actions YAML, Dockerfile yoki commit qilinadigan `.env` fayllarga qoʻymang. CI uchun repozitoriy sirlaridan, production uchun hosting muhit sozlamalaridan foydalaning va sizib chiqqan narsani almashtiring.</Warning>

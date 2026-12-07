@@ -1,0 +1,156 @@
+---
+title: "Testlash: unit va e2e"
+summary: "Nest loyihalari Jest va faqat siz sanab oʻtgan provayderlardan mini-ilova yigʻadigan test moduli bilan keladi. Servislar uchun mock qilingan bogʻliqliklar bilan unit testlar yozing, kattaroq testlarda provayder va guardʼlarni almashtiring hamda butun ilovani koʻtarib, uni haqiqiy test bazasida Supertest orqali HTTP bilan chaqiradigan e2e testlarni ishga tushiring."
+takeaways:
+  - "Test.createTestingModule({ providers: [OrdersService, { provide: PrismaService, useValue: prismaMock }] }).compile() faqat keraklisini yigʻadi; module.get(OrdersService) soxtalar kiritilgan nusxani qaytaradi."
+  - "overrideProvider(X).useValue(fake) va overrideGuard(JwtAuthGuard).useValue({ canActivate: () => true }) haqiqiy modul ichidagi qismlarni almashtiradi — e2e testlarda toʻlov, pochta va autentifikatsiya uchun foydali."
+  - "E2E testlar AppModule ni import qiladi, main.ts dagi global pipe va filtrlarni qoʻllaydi, app.init() ni chaqiradi va request(app.getHttpServer()) dan foydalanadi. Ularni alohida test bazasiga yoʻnaltiring va testlar orasida tozalang."
+quiz:
+  - q: "OrdersService unit testi haqiqiy bazaga tegmasligi kerak. PrismaService ni qanday berasiz?"
+    options: ["Bermaysiz — testni oʻtkazib yuborasiz", "Test modulida { provide: PrismaService, useValue: mock } ni roʻyxatdan oʻtkazasiz", "OrdersService ni null qabul qiladigan qilib qayta yozasiz", "Production bazadan foydalanasiz"]
+  - q: "E2E test notoʻgʻri tana yuboradi, lekin 400 oʻrniga 201 oladi. Eng ehtimoliy sabab?"
+    options: ["Jest buzilgan", "Test ilovasi main.ts kabi app.useGlobalPipes(new ValidationPipe(...)) ni chaqirmaydi", "Supertest tanani eʼtiborsiz qoldiradi", "Nestʼda validatsiya yoʻq"]
+  - q: "jest.fn().mockResolvedValue(x) nima yaratadi?"
+    options: ["Haqiqiy baza soʻrovi", "x ni qaytaradigan va qanday chaqirilganini eslab qoladigan soxta asinxron funksiya", "Snapshot", "Guard"]
+cards:
+  - q: "Nestʼning ikki xil testi standart holatda qayerda turadi?"
+    a: "Unit testlar kod yonida *.spec.ts sifatida (npm test); e2e testlar test/*.e2e-spec.ts da (npm run test:e2e)."
+  - q: "main.ts va e2e sozlamalarini qanday bir xil saqlaysiz?"
+    a: "Global sozlamani configureApp(app) kabi funksiyaga chiqaring va uni main.ts dan ham, testdan ham chaqiring."
+---
+
+APIs & testing kursidagi gʻoyalar — piramida, chegaralarda mocklar, alohida test bazasi — oʻzgarishsiz oʻtadi. Nest shunchaki qismlarni yigʻish uchun yaxshiroq vositalar beradi.
+
+<Analogy title="spektakl repetitsiyasi">
+
+Sahna repetitsiyasiga faqat shu sahnadagi aktyorlar chaqiriladi va karton rekvizitlar olinadi (mocklar bilan unit test). Bosh repetitsiyada hamma sahnada, haqiqiy kostyum va yorugʻlik bilan (e2e), garchi “tomoshabinlar” hali ham jamoa boʻlsa ham. Test moduli — kim va nima sahnaga chiqishini hal qiladigan rejissyor yordamchisi.
+
+</Analogy>
+
+## Servis unit testi
+
+```ts
+// src/orders/orders.service.spec.ts
+import { Test } from '@nestjs/testing';
+import { ConflictException, NotFoundException } from '@nestjs/common';
+
+describe('OrdersService', () => {
+  let service: OrdersService;
+  const prisma = {
+    order: { findUnique: jest.fn(), update: jest.fn() },
+  };
+
+  beforeEach(async () => {
+    jest.resetAllMocks();
+    const moduleRef = await Test.createTestingModule({
+      providers: [OrdersService, { provide: PrismaService, useValue: prisma }],
+    }).compile();
+    service = moduleRef.get(OrdersService);
+  });
+
+  it('cancels a new order', async () => {
+    prisma.order.findUnique.mockResolvedValue({ id: 'o1', status: 'NEW', items: [] });
+    prisma.order.update.mockResolvedValue({ id: 'o1', status: 'CANCELLED' });
+
+    await expect(service.cancel('o1')).resolves.toMatchObject({ status: 'CANCELLED' });
+    expect(prisma.order.update).toHaveBeenCalledWith({ where: { id: 'o1' }, data: { status: 'CANCELLED' } });
+  });
+
+  it('refuses to cancel an order being brewed', async () => {
+    prisma.order.findUnique.mockResolvedValue({ id: 'o1', status: 'BREWING', items: [] });
+    await expect(service.cancel('o1')).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('404s for a missing order', async () => {
+    prisma.order.findUnique.mockResolvedValue(null);
+    await expect(service.cancel('nope')).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+```
+
+Testlar va production orasida faqat provayderlar roʻyxati oʻzgaradi — `OrdersService` kodi bir xil. Bogʻliqliklarni kiritishning foydasi shunda.
+
+## Kontroller testlari
+
+Kontrollerlar ingichka, shuning uchun mock qilingan servisli qisqa test yetarli — yoki ularni oʻtkazib yuborib, marshrutlarni pipe va guardʼlarni ham tekshiradigan e2e testlar bilan qoplang.
+
+```ts
+const moduleRef = await Test.createTestingModule({
+  controllers: [OrdersController],
+  providers: [{ provide: OrdersService, useValue: { list: jest.fn().mockResolvedValue([]) } }],
+}).compile();
+```
+
+## Umumiy ilova sozlamasi
+
+```ts
+// src/configure-app.ts
+export function configureApp(app: INestApplication) {
+  app.setGlobalPrefix('v1');
+  app.use(cookieParser());
+  app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+  const { httpAdapter } = app.get(HttpAdapterHost);
+  app.useGlobalFilters(new PrismaExceptionFilter(httpAdapter));
+}
+// main.ts: const app = await NestFactory.create(AppModule); configureApp(app); await app.listen(…)
+```
+
+## E2E testlar
+
+```ts
+// test/orders.e2e-spec.ts
+import request from 'supertest';
+
+describe('Orders (e2e)', () => {
+  let app: INestApplication;
+  let prisma: PrismaService;
+  let token: string;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(MailService).useValue({ sendReceipt: jest.fn() })   // no real emails
+      .compile();
+    app = moduleRef.createNestApplication();
+    configureApp(app);
+    await app.init();
+    prisma = app.get(PrismaService);
+  });
+
+  beforeEach(async () => {
+    await resetDatabase(prisma);             // truncate tables, seed drinks
+    const res = await request(app.getHttpServer())
+      .post('/v1/auth/signup').send({ email: 'aziz@example.com', password: 'long-enough-pass' }).expect(201);
+    token = res.body.accessToken;
+  });
+
+  afterAll(() => app.close());
+
+  it('places an order', () =>
+    request(app.getHttpServer())
+      .post('/v1/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ items: [{ drinkId: 'latte', qty: 2 }] })
+      .expect(201)
+      .expect(({ body }) => expect(body.items).toHaveLength(1)));
+
+  it('rejects unknown fields', () =>
+    request(app.getHttpServer())
+      .post('/v1/orders').set('Authorization', `Bearer ${token}`)
+      .send({ items: [{ drinkId: 'latte', qty: 2 }], discount: 100 })
+      .expect(400));
+
+  it('requires a token', () => request(app.getHttpServer()).get('/v1/orders').expect(401));
+});
+```
+
+Test bazasi bilan ishga tushiring: `DATABASE_URL=postgres://…/cafe_test npx prisma migrate deploy && npm run test:e2e`. E2E fayllar bir xil jadvallar uchun kurashmasligi uchun `--runInBand` dan foydalaning.
+
+## Nimani qayerda testlash
+
+| Unit (tez, koʻp) | E2E (sekinroq, kamroq) |
+|---|---|
+| servislardagi biznes qoidalari: summalar, status oʻtishlari, ruxsatlar | marshrutlar, status kodlari, javob shakllari |
+| chekka holatlar va xatolar | validatsiya, guardʼlar, filtrlar toʻgʻri ulangan |
+| yordamchilar va pipeʼlar | baza va migratsiyalar haqiqatan ishlaydi |
+
+<Note>Vitest ham Nest bilan ishlaydi (dekorator metamaʼlumotlari uchun SWC plagini bilan), lekin CLI standart holatda Jest oʻrnatadi — jamoa boshqa joylarda Vitest ishlatmasa, Jestʼda qoling.</Note>
