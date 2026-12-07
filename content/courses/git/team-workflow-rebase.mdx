@@ -1,20 +1,83 @@
 ---
-title: "Team workflow: branches, rebase & conflicts"
-summary: "How teams use Git day to day: feature branches, pull requests, rebase vs merge, resolving conflicts"
-stub: true
-minutes: 12
-xp: 20
+title: "Advanced Git: history & undo"
+summary: "Tidy your commits before review with amend and interactive rebase, undo safely with revert, reset and reflog, move single commits with cherry-pick, find bugs with bisect — and follow your team's branching and commit conventions."
+minutes: 16
+xp: 50
+takeaways:
+  - "Before review: git commit --amend fixes the last commit; git rebase -i lets you squash, reword and reorder your branch's commits. Only rewrite commits nobody else has."
+  - "Undo on shared history with git revert (a new commit that reverses one). git reset moves your branch back; git reflog finds anything you 'lost'."
+  - "Teams agree on a flow (usually short-lived branches into main) and a commit style such as Conventional Commits: feat:, fix:, docs:."
+quiz:
+  - q: A bad commit is already on the shared main branch. How do you undo it?
+    options: ["git reset --hard and force-push", "git revert <commit> — it adds a new commit that reverses the change", "Delete the repository", "git commit --amend"]
+    answer: 1
+  - q: You ran git reset --hard and lost commits. What finds them again?
+    options: ["git log", "git reflog", "git status", "They're gone forever"]
+    answer: 1
+  - q: Which command lets you squash and reword the commits on your own branch before a PR?
+    options: ["git merge", "git rebase -i", "git stash", "git pull"]
+    answer: 1
 cards:
-  - q: "Merge vs rebase?"
-    a: "Merge keeps history as it happened with a merge commit; rebase replays your commits on top for a straight line."
-  - q: "How do you recover a \"lost\" commit?"
-    a: "git reflog shows where HEAD has been; check out or reset to that entry."
+  - q: reset --soft vs --mixed vs --hard?
+    a: "All move the branch back. --soft keeps changes staged, --mixed (default) keeps them unstaged, --hard throws them away."
+  - q: What does git cherry-pick do?
+    a: "Copies one commit from another branch onto the current branch."
+  - q: What does git bisect do?
+    a: "Binary-searches history: you mark good and bad commits, Git checks out the middle until it finds the commit that introduced the bug."
 ---
-<Draft />
 
-## What you'll learn
+You can branch, commit, push and open pull requests. The next step is being comfortable with **history itself**: cleaning it up before review, undoing mistakes without panic, and following the conventions your team uses.
 
-- feature branches and pull requests
-- merge vs rebase, interactive rebase to tidy commits
-- resolving merge conflicts calmly
-- git stash, cherry-pick, reflog to undo mistakes
+<Analogy title="drafts and published pages">
+
+While you're writing, your branch is a draft — you can rewrite, merge and reorder pages as much as you like. Once a page is published (pushed to a shared branch), you don't tear it out; you add a correction note. Rebase and amend are for drafts; revert is the correction note.
+
+</Analogy>
+
+## Tidy before review
+
+```bash
+git commit --amend                  # fix the last commit's message or add a forgotten file
+git rebase -i origin/main           # edit all commits on your branch
+```
+
+Interactive rebase opens a list of your commits. Change the word in front of each:
+
+```
+pick   a1b2c3 Add menu page
+squash d4e5f6 fix typo            ← melt into the commit above
+reword 789abc add filters         ← change the message
+drop   0a1b2c debug logging       ← remove completely
+```
+
+After rewriting a branch you already pushed, update it with `git push --force-with-lease` — it refuses if someone else pushed in the meantime.
+
+<Warning>Never rewrite history others are building on — `main`, `develop`, or a teammate's branch. Rewrite only your own, unmerged work.</Warning>
+
+## Undo without fear
+
+| Situation | Command |
+|---|---|
+| Bad commit already on main | `git revert <sha>` — new commit that reverses it |
+| Undo my last local commit, keep the changes | `git reset --soft HEAD~1` |
+| Throw away local changes to a file | `git restore <file>` |
+| "I reset and lost commits!" | `git reflog`, then `git reset --hard <sha>` |
+
+`git reflog` is the safety net: it records every position your HEAD has been at for weeks, so a commit is almost never truly lost.
+
+## Move and hunt commits
+
+```bash
+git cherry-pick 4f2a9c1             # copy one commit (e.g. a hotfix) to this branch
+git bisect start                    # find the commit that broke something
+git bisect bad                      # current version is broken
+git bisect good v1.4.0              # this one worked — Git checks out the middle, repeat
+```
+
+## Team conventions
+
+- **Branching:** most teams use *trunk-based* development — short-lived branches merged into `main` daily via PRs, with feature flags for unfinished work. Older projects may use *Git Flow* (`develop`, `release/*`, `hotfix/*`).
+- **Commits:** small and focused, with a message that explains *why*. Many teams use **Conventional Commits** (`feat: add order filters`, `fix: totals rounding`), which tools turn into changelogs and version numbers.
+- **Protect main:** required reviews and passing CI before merge.
+
+<Note>Set `git config --global pull.rebase true` to keep your local branch history straight when you pull, and `git config --global rerere.enabled true` so Git remembers how you resolved a conflict and reuses it.</Note>
