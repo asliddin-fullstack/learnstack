@@ -1,17 +1,150 @@
 ---
 title: "Lists, dicts, sets & tuples"
-summary: "list and dict methods"
-stub: true
-minutes: 8
-xp: 20
+summary: "Python's four built-in collections and when to use each: lists for ordered, changeable sequences; tuples for fixed records; dicts for key-value lookups; sets for uniqueness and fast membership. Learn slicing, sorting with keys, unpacking, copying versus aliasing, and handy helpers from collections like Counter, defaultdict and dataclass-friendly patterns."
+minutes: 15
+xp: 50
+takeaways:
+  - "list [1, 2, 3]: ordered and mutable (append, extend, insert, pop, sort). tuple (1, 2): ordered and immutable — good for fixed records and dict keys. dict {'latte': 3.5}: key → value, insertion-ordered. set {'oat', 'soy'}: unique items, very fast 'in' checks."
+  - "Slicing xs[start:stop:step] works on lists, tuples and strings; xs[-1] is the last item, xs[::-1] reversed. sorted(xs, key=…, reverse=True) returns a new list; xs.sort() sorts in place."
+  - "Assignment never copies: b = a makes two names for one list. Use a.copy() / list(a) for a shallow copy and copy.deepcopy for nested data. dict.get(key, default) avoids KeyError; Counter and defaultdict remove boilerplate."
+quiz:
+  - q: "Which collection should you use to check quickly whether a user id has already voted?"
+    options: ["list", "set", "tuple", "str"]
+    answer: 1
+  - q: "a = [1, 2]; b = a; b.append(3). What is a?"
+    options: ["[1, 2]", "[1, 2, 3] — a and b are the same list", "An error", "[3]"]
+    answer: 1
+  - q: "How do you read a dict key that might be missing without an exception?"
+    options: ["d[key]", "d.get(key, default)", "d.key", "d.find(key)"]
+    answer: 1
 cards:
-  - q: "Write a list of squares of 1–5 in one line."
-    a: "[n * n for n in range(1, 6)]"
+  - q: "Why can a tuple be a dict key but a list can't?"
+    a: "Dict keys must be hashable (unchanging); tuples are immutable, lists can change."
+  - q: "How do you count occurrences in one line?"
+    a: "collections.Counter(items) — Counter(['latte', 'tea', 'latte']).most_common(1) → [('latte', 2)]."
 ---
-<Draft />
 
-## What you'll learn
+Most Python programs are about moving data between lists and dicts. Choosing the right container makes code shorter and faster.
 
-- list and dict methods
-- comprehensions
-- tuples and unpacking
+<Analogy title="café storage">
+
+A **list** is the order queue — sequence matters and it changes constantly. A **tuple** is a printed receipt — fixed once issued. A **dict** is the price board: look up "latte", get 3.50. A **set** is the guest list at the door: nobody appears twice and checking a name is instant.
+
+</Analogy>
+
+## Lists
+
+```python
+queue = ["latte", "tea"]
+queue.append("mocha")            # ['latte', 'tea', 'mocha']
+queue.insert(0, "espresso")      # at the front
+queue.extend(["flat white"])     # add many
+first = queue.pop(0)             # remove and return 'espresso'
+queue.remove("tea")              # remove by value (first match)
+len(queue), "mocha" in queue     # 3, True
+queue.index("mocha")             # position
+```
+
+### Slicing
+
+```python
+nums = [0, 1, 2, 3, 4, 5]
+nums[1:4]      # [1, 2, 3]
+nums[:2]       # [0, 1]
+nums[-2:]      # [4, 5]
+nums[::2]      # [0, 2, 4]
+nums[::-1]     # reversed copy
+```
+
+### Sorting
+
+```python
+drinks = [{"name": "latte", "price": 3.5}, {"name": "tea", "price": 2.0}]
+cheapest_first = sorted(drinks, key=lambda d: d["price"])
+by_name_desc = sorted(drinks, key=lambda d: d["name"], reverse=True)
+drinks.sort(key=lambda d: d["price"])        # in place, returns None
+```
+
+## Tuples
+
+```python
+point = (41.31, 69.28)
+lat, lng = point                      # unpacking
+order_line = ("latte", 2, 3.5)
+name, qty, price = order_line
+first, *rest = [1, 2, 3, 4]           # first=1, rest=[2, 3, 4]
+single = ("latte",)                   # the comma makes it a tuple
+```
+
+## Dicts
+
+```python
+prices = {"latte": 3.5, "tea": 2.0}
+prices["mocha"] = 4.2                 # add / update
+prices["latte"]                       # 3.5
+prices.get("cocoa", 0)                # 0, no KeyError
+prices.pop("tea")                     # remove and return
+"latte" in prices                     # checks keys
+
+for name, price in prices.items():
+    print(name, price)
+
+merged = prices | {"cocoa": 3.0}      # new dict (3.9+)
+prices.setdefault("water", 0)         # insert if missing
+```
+
+Keys must be hashable: strings, numbers, tuples — not lists or dicts.
+
+## Sets
+
+```python
+milks = {"whole", "oat", "soy"}
+milks.add("almond")
+milks.discard("soy")                  # no error if absent
+"oat" in milks                        # O(1) lookup
+
+a = {"latte", "tea", "mocha"}
+b = {"tea", "cocoa"}
+a | b     # union
+a & b     # intersection: {'tea'}
+a - b     # difference
+unique_ids = set(user_ids)            # de-duplicate
+```
+
+## Copying vs aliasing
+
+```python
+a = [1, 2]
+b = a              # same list, two names
+c = a.copy()       # new list (shallow)
+b.append(3)        # a is [1, 2, 3], c is still [1, 2]
+
+import copy
+nested = {"cart": [1, 2]}
+safe = copy.deepcopy(nested)          # copies inner lists too
+```
+
+## Helpers from collections
+
+```python
+from collections import Counter, defaultdict, deque
+
+Counter(["latte", "tea", "latte"]).most_common(1)     # [('latte', 2)]
+
+by_status = defaultdict(list)
+for order in orders:
+    by_status[order["status"]].append(order)          # no "if key not in" dance
+
+recent = deque(maxlen=5)                               # keeps only the last 5
+recent.append("o81")
+```
+
+| Need | Use |
+|---|---|
+| ordered, changes often | `list` |
+| fixed record, dict key | `tuple` (or a dataclass, later) |
+| lookup by key | `dict` |
+| uniqueness, membership | `set` |
+| queue from both ends | `deque` |
+
+<Note>`x in list` scans every item; `x in set` or `x in dict` is a hash lookup. If you check membership inside a loop over thousands of items, convert the list to a set first.</Note>

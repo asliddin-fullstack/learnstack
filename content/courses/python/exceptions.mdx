@@ -1,17 +1,160 @@
 ---
 title: "Exceptions"
-summary: "try / except / else / finally"
-stub: true
-minutes: 8
-xp: 20
+summary: "Handle errors the Python way: try/except/else/finally, catching specific exceptions, reading tracebacks, raising your own errors with clear messages, defining custom exception classes, chaining causes with raise from, and context managers that clean up for you. Learn the EAFP style and what not to catch."
+minutes: 13
+xp: 45
+takeaways:
+  - "try: risky code, except SpecificError as e: handle it, else: runs if nothing failed, finally: always runs. Catch the narrowest exception you expect (KeyError, ValueError) — never a bare except: that hides bugs and even Ctrl+C."
+  - "raise ValueError('qty must be 1–20') signals bad input; define class OutOfStock(CafeError) for domain errors callers can catch. Use raise NewError(...) from e to keep the original cause in the traceback."
+  - "Read tracebacks bottom-up: the last line is the error, the lines above show the call path. Python favours EAFP — try the operation and handle failure — over checking every condition first."
+quiz:
+  - q: "How do you catch only a missing key?"
+    options: ["except:", "except KeyError:", "except Exception:", "catch (KeyError)"]
+    answer: 1
+  - q: "When does the else block of a try run?"
+    options: ["Always", "Only if the try block raised no exception", "Only after an exception", "Never — it's a syntax error"]
+    answer: 1
+  - q: "Why is except: (bare) dangerous?"
+    options: ["It's slow", "It catches everything, including typos (NameError) and KeyboardInterrupt, hiding real bugs", "It only catches KeyError", "It re-raises automatically"]
+    answer: 1
 cards:
   - q: "How do you catch only a missing key?"
     a: "except KeyError:"
+  - q: "What does raise ... from e do?"
+    a: "Raises a new exception while recording the original as its cause, so the traceback shows both — 'The above exception was the direct cause of…'."
 ---
-<Draft />
 
-## What you'll learn
+Things go wrong: files are missing, users type "two" instead of 2, APIs time out. Exceptions let you handle problems where you can do something about them, and let everything else surface loudly.
 
-- try / except / else / finally
-- raising errors
-- custom exceptions
+<Analogy title="the kitchen's incident book">
+
+When the milk runs out, the barista doesn't freeze. They know this specific problem ("out of oat milk") and have a plan: offer soy. A fire alarm is a different matter — nobody at the counter should "handle" that by ignoring it. Catch the problems you have a plan for; let the alarms ring.
+
+</Analogy>
+
+## try / except / else / finally
+
+```python
+def parse_qty(text: str) -> int:
+    try:
+        qty = int(text)
+    except ValueError:
+        print(f"'{text}' is not a number")
+        return 1
+    else:
+        return max(1, min(qty, 20))      # runs only if int() succeeded
+    finally:
+        print("parse attempt done")      # always runs
+
+prices = {"latte": 3.5}
+try:
+    price = prices[drink]
+except KeyError:
+    price = None
+```
+
+Several types at once: `except (ValueError, TypeError) as e:`.
+
+## Reading a traceback
+
+```
+Traceback (most recent call last):
+  File "app.py", line 12, in <module>
+    total = order_total(cart)
+  File "app.py", line 7, in order_total
+    return sum(PRICES[i] for i in items)
+KeyError: 'cocoa'
+```
+
+Start at the **bottom**: `KeyError: 'cocoa'`. Then go up to find your code (line 7) and how it was called (line 12).
+
+## Raising errors
+
+```python
+def order(drink: str, qty: int):
+    if not 1 <= qty <= 20:
+        raise ValueError(f"qty must be 1–20, got {qty}")
+    ...
+```
+
+Common built-ins: `ValueError` (right type, bad value), `TypeError` (wrong type), `KeyError`, `IndexError`, `FileNotFoundError`, `PermissionError`, `TimeoutError`, `NotImplementedError`.
+
+## Custom exceptions
+
+```python
+class CafeError(Exception):
+    """Base class for our domain errors."""
+
+class OutOfStock(CafeError):
+    def __init__(self, drink: str):
+        super().__init__(f"{drink} is out of stock")
+        self.drink = drink
+
+class PaymentFailed(CafeError):
+    pass
+
+try:
+    place_order("mocha", 2)
+except OutOfStock as e:
+    suggest_alternative(e.drink)
+except CafeError as e:          # any other domain error
+    show_message(str(e))
+```
+
+A small hierarchy lets callers catch exactly what they can handle — FastAPI and Django map such errors to HTTP responses.
+
+## Chaining
+
+```python
+import json
+
+def load_config(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        raise RuntimeError(f"Can't load config from {path}") from e
+```
+
+The traceback shows both the original error and yours.
+
+## EAFP vs LBYL
+
+```python
+# LBYL — look before you leap
+if "latte" in prices:
+    price = prices["latte"]
+
+# EAFP — easier to ask forgiveness than permission (idiomatic Python)
+try:
+    price = prices["latte"]
+except KeyError:
+    price = None
+
+# often simplest of all
+price = prices.get("latte")
+```
+
+EAFP avoids race conditions (a file can vanish between "exists?" and "open").
+
+## Context managers
+
+`with` guarantees cleanup — files, locks, database transactions:
+
+```python
+from contextlib import contextmanager
+import time
+
+@contextmanager
+def timer(label):
+    start = time.perf_counter()
+    try:
+        yield
+    finally:
+        print(f"{label}: {time.perf_counter() - start:.2f}s")
+
+with timer("report"):
+    build_report()
+```
+
+<Warning>Don't swallow errors with `except Exception: pass`. If you truly must catch broadly (a top-level worker loop), log the full traceback with `logging.exception(...)` so the failure is visible — silent failures are the hardest bugs to find.</Warning>

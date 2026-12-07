@@ -1,17 +1,154 @@
 ---
 title: "Modules & packages"
-summary: "import, from … import"
-stub: true
-minutes: 8
-xp: 20
+summary: "Split code across files and folders: how import works, absolute and relative imports, packages with __init__.py, the if __name__ == '__main__' guard, the standard library highlights you'll use constantly, installing third-party packages like requests and httpx, environment variables for configuration, and a project layout that scales."
+minutes: 13
+xp: 45
+takeaways:
+  - "Every .py file is a module; a folder of modules (usually with __init__.py) is a package. import cafe.orders or from cafe.orders import place_order — prefer explicit imports over from x import *."
+  - "if __name__ == '__main__': runs code only when the file is executed directly, not when it's imported — and python -m cafe.cli runs a module inside a package with correct imports."
+  - "The standard library covers a lot (pathlib, json, csv, datetime, logging, argparse, collections, itertools). For the rest, install packages into the venv: httpx or requests for HTTP, python-dotenv or pydantic-settings for configuration."
+quiz:
+  - q: "What does if __name__ == '__main__' do?"
+    options: ["Defines the main function", "Runs the block only when the file is run directly, not when imported", "Makes the module private", "Required for every file"]
+    answer: 1
+  - q: "Inside the package cafe, orders.py wants a function from cafe/pricing.py. Which import is clearest?"
+    options: ["from pricing import *", "from cafe.pricing import line_total", "import ../pricing", "require('./pricing')"]
+    answer: 1
+  - q: "Where should an API key for a payment service come from?"
+    options: ["A constant in settings.py committed to git", "An environment variable (loaded from a git-ignored .env in development)", "The README", "A comment in the code"]
+    answer: 1
 cards:
   - q: "What does if __name__ == \"__main__\" do?"
     a: "Runs code only when the file is run directly, not imported."
+  - q: "Which library is the usual choice for HTTP requests?"
+    a: "requests (or httpx)."
 ---
-<Draft />
 
-## What you'll learn
+One file is fine for a script. Anything bigger needs modules — and Python's import system is simple once you see how it finds things.
 
-- import, from … import
-- packages and __init__.py
-- if __name__ == "__main__"
+<Analogy title="the café's binders">
+
+A module is one binder ("pricing"), a package is a shelf of binders ("cafe": pricing, orders, menu). import is asking a colleague to fetch a binder — they look on your shelf first, then in the shared library (the standard library), then in the boxes you've bought (installed packages). The __main__ check is a note on the binder: "only do these steps if you opened me yourself, not if someone borrowed a page".
+
+</Analogy>
+
+## Modules and imports
+
+```python
+# pricing.py
+TAX = 0.12
+
+def line_total(price, qty):
+    return round(price * qty * (1 + TAX), 2)
+```
+
+```python
+# main.py
+import pricing
+from pricing import line_total
+from pricing import line_total as total     # alias
+import datetime as dt
+
+print(pricing.TAX, line_total(3.5, 2), dt.date.today())
+```
+
+Python looks for modules in the script's folder, the standard library, then `site-packages` of the active environment.
+
+## The main guard
+
+```python
+# pricing.py
+def line_total(price, qty): ...
+
+if __name__ == "__main__":        # only when run as `python pricing.py`
+    print(line_total(3.5, 2))     # a quick manual check
+```
+
+When another file imports `pricing`, `__name__` is `"pricing"` and the block is skipped.
+
+## Packages and project layout
+
+```
+cafe-tools/
+├── pyproject.toml
+├── .env                  # git-ignored
+├── src/
+│   └── cafe/
+│       ├── __init__.py
+│       ├── __main__.py   # python -m cafe
+│       ├── config.py
+│       ├── pricing.py
+│       └── orders/
+│           ├── __init__.py
+│           └── service.py
+└── tests/
+    └── test_pricing.py
+```
+
+```python
+# src/cafe/orders/service.py
+from cafe.pricing import line_total        # absolute — clearest
+from ..pricing import line_total           # relative — also fine inside a package
+```
+
+Run modules with `python -m cafe` (executes `cafe/__main__.py`) or `python -m cafe.orders.service` — imports then resolve from the package root. `uv` and `pip install -e .` make the `src/` package importable everywhere in the project.
+
+`__init__.py` can re-export the public API:
+
+```python
+# src/cafe/__init__.py
+from .pricing import line_total
+__all__ = ["line_total"]
+```
+
+## Standard library highlights
+
+| Module | For |
+|---|---|
+| `pathlib` | file paths |
+| `json`, `csv`, `tomllib` | data formats |
+| `datetime`, `zoneinfo` | dates and time zones |
+| `logging` | logs with levels |
+| `argparse` | command-line arguments |
+| `collections`, `itertools`, `functools` | data helpers |
+| `re` | regular expressions |
+| `subprocess`, `shutil` | run programs, copy files |
+| `sqlite3` | a database in a file |
+| `uuid`, `secrets`, `hashlib` | ids, tokens, hashes |
+
+## Third-party packages
+
+```bash
+uv add httpx python-dotenv        # or: python -m pip install httpx python-dotenv
+```
+
+```python
+import httpx
+
+resp = httpx.get("https://api.example.com/menu", timeout=10)
+resp.raise_for_status()           # raises for 4xx/5xx
+menu = resp.json()
+
+resp = httpx.post("https://api.example.com/orders", json={"drink": "latte", "qty": 2},
+                  headers={"Authorization": f"Bearer {token}"})
+```
+
+`requests` has the same shape; `httpx` adds async support, which you'll use with FastAPI.
+
+## Configuration from the environment
+
+```python
+# src/cafe/config.py
+import os
+from dotenv import load_dotenv
+
+load_dotenv()                                   # reads .env in development
+
+DATABASE_URL = os.environ["DATABASE_URL"]       # required: fail fast if missing
+DEBUG = os.getenv("DEBUG", "false").lower() == "true"
+PAYMENT_KEY = os.environ["PAYMENT_KEY"]
+```
+
+Later, pydantic-settings turns this into a typed, validated `Settings` class.
+
+<Warning>Never name your own file after a module you import — a `random.py` or `json.py` in your project shadows the standard library and produces baffling errors like "module 'json' has no attribute 'load'".</Warning>

@@ -1,17 +1,176 @@
 ---
 title: "Classes & OOP"
-summary: "class, __init__, self"
-stub: true
-minutes: 8
-xp: 20
+summary: "Model your domain with classes: __init__ and self, instance and class attributes, methods, properties for computed values and validation, dunder methods like __repr__ and __eq__, inheritance and super(), composition, abstract base classes and protocols — and dataclasses, which remove most of the boilerplate."
+minutes: 16
+xp: 50
+takeaways:
+  - "class Order: with def __init__(self, …) to set attributes; self is the instance (like this in JS, but explicit). Methods are functions defined in the class body and always take self first."
+  - "@dataclass generates __init__, __repr__ and __eq__ from annotated fields — use it for most data-holding classes. frozen=True makes instances immutable; field(default_factory=list) gives each instance its own list."
+  - "Use @property for computed or validated attributes, inheritance for true 'is-a' relationships and composition (an object holding others) for everything else. Dunder methods (__repr__, __len__, __lt__) make objects work with Python's built-ins."
+quiz:
+  - q: "What is self?"
+    options: ["The class itself", "The instance the method was called on", "A global variable", "A keyword like this that's optional"]
+    answer: 1
+  - q: "What does @dataclass give you for free?"
+    options: ["A database table", "__init__, __repr__ and __eq__ generated from the annotated fields", "Automatic JSON APIs", "Private attributes"]
+    answer: 1
+  - q: "class Order: items = []  — every order shares the same items list. Why?"
+    options: ["Python bug", "items is a class attribute, created once and shared by all instances — set self.items = [] in __init__ (or use field(default_factory=list))", "Lists can't be attributes", "It only happens in Python 2"]
+    answer: 1
 cards:
   - q: "What is self?"
     a: "The instance the method was called on."
+  - q: "__repr__ vs __str__?"
+    a: "__repr__ is the unambiguous developer view (shown in the REPL and logs); __str__ is the friendly user view used by print() and f-strings."
 ---
-<Draft />
 
-## What you'll learn
+Classes bundle data with the behaviour that belongs to it. Python's OOP is lighter than Java's: no private keyword, no interfaces to declare — and dataclasses make simple models a few lines long.
 
-- class, __init__, self
-- inheritance and super()
-- dataclasses
+<Analogy title="the drink recipe card">
+
+A class is a recipe card: "Latte — espresso, steamed milk, size, milk type". Each drink the barista makes from it is an instance with its own size and milk. Methods are the steps written on the card ("add an extra shot"). Inheritance is a card that says "Like a latte, but with chocolate" — a mocha reuses everything and changes one step.
+
+</Analogy>
+
+## A class by hand
+
+```python
+class Drink:
+    category = "coffee"                     # class attribute — shared
+
+    def __init__(self, name: str, price: float, size: str = "M"):
+        self.name = name                    # instance attributes
+        self.price = price
+        self.size = size
+
+    def total(self, qty: int) -> float:
+        return round(self.price * qty, 2)
+
+    def __repr__(self) -> str:
+        return f"Drink({self.name!r}, {self.price}, size={self.size!r})"
+
+latte = Drink("latte", 3.5)
+latte.total(2)        # 7.0
+latte                 # Drink('latte', 3.5, size='M')
+```
+
+`latte.total(2)` is really `Drink.total(latte, 2)` — that's where `self` comes from.
+
+## Dataclasses
+
+```python
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+@dataclass
+class OrderLine:
+    drink: str
+    qty: int
+    price: Decimal
+
+    @property
+    def total(self) -> Decimal:
+        return self.price * self.qty
+
+@dataclass
+class Order:
+    id: str
+    customer: str
+    lines: list[OrderLine] = field(default_factory=list)   # a new list per order
+    status: str = "new"
+
+    def add(self, drink: str, qty: int, price: Decimal) -> None:
+        if not 1 <= qty <= 20:
+            raise ValueError("qty must be 1–20")
+        self.lines.append(OrderLine(drink, qty, price))
+
+    @property
+    def total(self) -> Decimal:
+        return sum((line.total for line in self.lines), Decimal("0"))
+
+o = Order("o81", "Aziz")
+o.add("latte", 2, Decimal("3.50"))
+o.total            # Decimal('7.00')
+o == Order("o81", "Aziz", o.lines)   # True — __eq__ compares fields
+```
+
+`@dataclass(frozen=True)` makes instances immutable and hashable — good for value objects like `Money` or `Coordinates`.
+
+## Properties and validation
+
+```python
+class Customer:
+    def __init__(self, name: str, phone: str):
+        self.name = name
+        self.phone = phone              # goes through the setter
+
+    @property
+    def phone(self) -> str:
+        return self._phone
+
+    @phone.setter
+    def phone(self, value: str) -> None:
+        digits = "".join(ch for ch in value if ch.isdigit())
+        if len(digits) < 9:
+            raise ValueError("phone looks too short")
+        self._phone = digits
+```
+
+A leading underscore (`_phone`) means "internal, please don't touch" — a convention, not enforcement.
+
+## Dunder methods
+
+| Method | Lets you write |
+|---|---|
+| `__repr__`, `__str__` | `repr(o)`, `print(o)` |
+| `__eq__`, `__lt__` | `a == b`, `sorted(orders)` |
+| `__len__` | `len(cart)` |
+| `__iter__` | `for line in order` |
+| `__contains__` | `"latte" in menu` |
+| `__enter__`, `__exit__` | `with resource:` |
+
+## Inheritance and super()
+
+```python
+class Notifier:
+    def send(self, user_id: str, text: str) -> None:
+        raise NotImplementedError
+
+class TelegramNotifier(Notifier):
+    def __init__(self, bot):
+        self.bot = bot
+
+    def send(self, user_id, text):
+        self.bot.send_message(user_id, text)
+
+class LoggingNotifier(TelegramNotifier):
+    def send(self, user_id, text):
+        print(f"→ {user_id}: {text}")
+        super().send(user_id, text)       # reuse the parent's behaviour
+```
+
+## Composition and protocols
+
+Prefer giving objects their collaborators over deep inheritance trees:
+
+```python
+from typing import Protocol
+
+class Sender(Protocol):
+    def send(self, user_id: str, text: str) -> None: ...
+
+class OrderService:
+    def __init__(self, repo, sender: Sender):    # any object with .send works
+        self.repo = repo
+        self.sender = sender
+
+    def mark_ready(self, order_id: str) -> None:
+        order = self.repo.get(order_id)
+        order.status = "ready"
+        self.repo.save(order)
+        self.sender.send(order.customer, f"Order {order.id} is ready ☕")
+```
+
+A `Protocol` describes a shape ("has a send method") without inheritance — duck typing that type checkers understand. In tests you pass a fake sender.
+
+<Note>Not everything needs a class. A module of plain functions plus a few dataclasses is often the most Pythonic design — reach for classes when data and behaviour truly belong together.</Note>

@@ -1,17 +1,163 @@
 ---
 title: "Functions"
-summary: "def, return, default and keyword arguments"
-stub: true
-minutes: 8
-xp: 20
+summary: "Define functions with def, return values (including several at once), and use Python's flexible parameters: defaults, keyword arguments, *args and **kwargs, keyword-only and positional-only parameters. Learn scope, closures, lambdas, functions as values, decorators, and the mutable default argument trap."
+minutes: 14
+xp: 45
+takeaways:
+  - "def name(params): with an indented body; return sends a value back (None if omitted). Return several values as a tuple and unpack them: total, tax = calc(order)."
+  - "Call with positional or keyword arguments (price(drink='latte', size='L')). *args collects extra positional arguments as a tuple, **kwargs extra keyword arguments as a dict; parameters after * are keyword-only."
+  - "Never use a mutable default (def f(items=[])) — it's shared between calls; use None and create the list inside. Functions are values: pass them around, wrap them in decorators, use lambda for tiny one-liners."
+quiz:
+  - q: "What does **kwargs collect?"
+    options: ["Extra positional arguments as a list", "Extra keyword arguments as a dict", "All arguments as a tuple", "Only required arguments"]
+    answer: 1
+  - q: "def add(item, cart=[]): cart.append(item); return cart. What does calling add('a') twice return the second time?"
+    options: ["['a']", "['a', 'a'] — the default list is created once and shared", "An error", "[]"]
+    answer: 1
+  - q: "What is a decorator?"
+    options: ["A CSS feature", "A function that takes a function and returns a wrapped version, applied with @name above a def", "A type hint", "A comment style"]
+    answer: 1
 cards:
   - q: "What does **kwargs collect?"
     a: "Extra keyword arguments, as a dict."
+  - q: "How do you force arguments to be passed by name?"
+    a: "Put them after a bare * : def order(drink, *, size='M', milk='whole') — order('latte', size='L')."
 ---
-<Draft />
 
-## What you'll learn
+Functions in Python look like JS functions with less punctuation — but the argument system is richer, and a couple of traps are worth knowing on day one.
 
-- def, return, default and keyword arguments
-- *args and **kwargs
-- type hints
+<Analogy title="an order slip">
+
+A function is a printed order slip. Some boxes must be filled (required parameters), some are pre-filled with "medium" unless you cross it out (defaults), and you can fill boxes by label instead of position ("size: large") — keyword arguments. *args is the "anything else?" line where you can list as many extras as you like.
+
+</Analogy>
+
+## Defining and returning
+
+```python
+def line_total(price: float, qty: int) -> float:
+    """Price of one order line."""          # docstring: shown by help() and editors
+    return price * qty
+
+def split_bill(total, people):
+    each = total / people
+    return round(each, 2), round(total - each * (people - 1), 2)   # a tuple
+
+each, last = split_bill(10, 3)               # unpacking
+```
+
+A function without `return` returns `None`.
+
+## Arguments
+
+```python
+def order(drink, size="M", milk="whole"):
+    return f"{size} {drink} with {milk} milk"
+
+order("latte")                          # defaults
+order("latte", "L")                     # positional
+order("latte", milk="oat")              # keyword — skip size
+order(milk="oat", drink="latte")        # any order by name
+```
+
+### *args and **kwargs
+
+```python
+def total(*prices):                     # prices is a tuple
+    return sum(prices)
+
+total(3.5, 2.0, 1.2)                    # 6.7
+
+def log(event, **fields):               # fields is a dict
+    print(event, fields)
+
+log("order_placed", order_id="o81", qty=2)   # order_placed {'order_id': 'o81', 'qty': 2}
+
+items = [3.5, 2.0]
+total(*items)                           # unpack a list into arguments
+opts = {"size": "L", "milk": "oat"}
+order("latte", **opts)                  # unpack a dict into keyword arguments
+```
+
+### Keyword-only and positional-only
+
+```python
+def make(drink, /, *, size="M", extra_shot=False):
+    ...
+
+make("latte", size="L")      # ok
+make("latte", "L")           # TypeError: size must be passed by name
+```
+
+Keyword-only arguments make calls self-explanatory, especially for booleans.
+
+## The mutable default trap
+
+```python
+def add_item(item, cart=[]):     # ❌ the same list every call
+    cart.append(item)
+    return cart
+
+def add_item(item, cart=None):   # ✅
+    if cart is None:
+        cart = []
+    cart.append(item)
+    return cart
+```
+
+Defaults are evaluated **once**, when the function is defined.
+
+## Scope and closures
+
+```python
+discount = 0.1                    # module (global) scope
+
+def price_after(p):
+    return p * (1 - discount)     # reads the global
+
+def make_counter():
+    count = 0
+    def next_number():
+        nonlocal count            # modify the enclosing variable
+        count += 1
+        return count
+    return next_number
+
+ticket = make_counter()
+ticket(), ticket()                # 1, 2
+```
+
+## Functions as values, lambda
+
+```python
+drinks = [("latte", 3.5), ("tea", 2.0), ("mocha", 4.2)]
+sorted(drinks, key=lambda d: d[1])            # by price
+max(drinks, key=lambda d: d[1])               # ('mocha', 4.2)
+```
+
+Lambdas are single expressions; anything longer deserves a `def`.
+
+## Decorators
+
+```python
+import functools, time
+
+def timed(fn):
+    @functools.wraps(fn)                       # keep the name and docstring
+    def wrapper(*args, **kwargs):
+        start = time.perf_counter()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            print(f"{fn.__name__} took {time.perf_counter() - start:.3f}s")
+    return wrapper
+
+@timed
+def brew(drink):
+    time.sleep(0.2)
+    return f"{drink} ready"
+```
+
+`@timed` is shorthand for `brew = timed(brew)`. FastAPI routes (`@app.get`), pytest fixtures and Django views all use decorators.
+
+<Note>Prefer small functions that take inputs and return outputs over ones that change globals — they're easier to test, and pytest (later in this course) will thank you.</Note>

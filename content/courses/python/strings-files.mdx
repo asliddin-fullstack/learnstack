@@ -1,17 +1,139 @@
 ---
 title: "Strings & files"
-summary: "string methods"
-stub: true
-minutes: 8
-xp: 20
+summary: "Work with text and files confidently: string methods for cleaning and splitting, f-string formatting for numbers and dates, encodings and Unicode, reading and writing text files with with-blocks, pathlib for paths, and the csv and json modules for the formats you'll meet every day."
+minutes: 14
+xp: 45
+takeaways:
+  - "Strings are immutable; methods return new strings: strip, lower, replace, split, join, startswith. f-strings format values inline: f'{price:.2f}', f'{qty:>3}', f'{when:%Y-%m-%d}'."
+  - "Open files with with open(path, encoding='utf-8') as f: — the file closes automatically even on errors. Mode 'r' reads, 'w' replaces the whole file, 'a' appends. Use pathlib.Path for paths that work on every OS."
+  - "csv.DictReader / DictWriter turn rows into dicts and back; json.load / json.dump read and write JSON files, json.loads / dumps work with strings. Always specify encoding='utf-8' (and newline='' for csv)."
+quiz:
+  - q: "Why open files with with?"
+    options: ["It's faster", "The file is closed automatically, even if an error happens", "It's required for reading", "It encrypts the file"]
+    answer: 1
+  - q: "What does ', '.join(['latte', 'tea']) return?"
+    options: ["['latte', 'tea']", "'latte, tea'", "'latte tea'", "An error"]
+    answer: 1
+  - q: "You open orders.txt with mode 'w' to add one line. What happens to the existing content?"
+    options: ["The line is appended", "The file is emptied and replaced — use 'a' to append", "Python asks for confirmation", "Nothing, 'w' only reads"]
+    answer: 1
 cards:
   - q: "Why open files with \"with\"?"
     a: "The file is closed automatically, even on errors."
+  - q: "json.load vs json.loads?"
+    a: "load reads from a file object; loads (load string) parses a str. Same for dump / dumps."
 ---
-<Draft />
 
-## What you'll learn
+Real programs read CSV exports, write logs, parse JSON from APIs and clean up messy user input. Python makes all of it short.
 
-- string methods
-- reading and writing files with "with"
-- JSON and CSV
+<Analogy title="the café's paperwork">
+
+Strings are the words written on order slips — you can copy and rewrite them, but never erase ink on the original (immutable). Files are the binders on the shelf: you take one down, read or write, and put it back (with closes it for you). CSV is the spreadsheet printout; JSON is the structured form the delivery partner sends.
+
+</Analogy>
+
+## String methods
+
+```python
+raw = "  Oat Latte \n"
+raw.strip()                    # 'Oat Latte'
+raw.strip().lower()            # 'oat latte'
+"latte,tea,mocha".split(",")   # ['latte', 'tea', 'mocha']
+" | ".join(["latte", "tea"])   # 'latte | tea'
+"oat latte".replace("oat", "soy")
+"latte".startswith("lat"), "latte".endswith("te")
+"Latte".center(11, "*")        # '***Latte***'
+"42".isdigit()                 # True
+"ORDER-81".removeprefix("ORDER-")   # '81'
+```
+
+## Formatting with f-strings
+
+```python
+price, qty = 3.5, 2
+f"{price:.2f}"                 # '3.50'
+f"{qty:>3}"                    # '  2'   right-aligned width 3
+f"{1234567:,}"                 # '1,234,567'
+f"{0.125:.1%}"                 # '12.5%'
+f"{price=}"                    # 'price=3.5'  handy for debugging
+
+from datetime import datetime
+f"{datetime.now():%Y-%m-%d %H:%M}"   # '2026-12-07 09:30'
+```
+
+## Unicode and encodings
+
+Python strings are Unicode: `"Oʻzbekiston"`, `"кофе"` and `"☕"` all just work. Bytes appear only at the edges (files, network):
+
+```python
+data = "кофе".encode("utf-8")      # b'\xd0\xba...'
+text = data.decode("utf-8")
+```
+
+Always pass `encoding="utf-8"` when opening text files — the default differs between operating systems.
+
+## Reading and writing files
+
+```python
+from pathlib import Path
+
+path = Path("data") / "orders.txt"          # works on Windows and Unix
+path.parent.mkdir(exist_ok=True)
+
+with open(path, "w", encoding="utf-8") as f:   # 'w' replaces the file
+    f.write("o81 latte 2\n")
+
+with open(path, "a", encoding="utf-8") as f:   # 'a' appends
+    f.write("o82 tea 1\n")
+
+with open(path, encoding="utf-8") as f:
+    for line in f:                              # one line at a time, memory-friendly
+        order_id, drink, qty = line.split()
+        print(order_id, drink, int(qty))
+
+text = path.read_text(encoding="utf-8")         # small files in one go
+path.exists(), path.suffix, path.stem           # True, '.txt', 'orders'
+list(Path("data").glob("*.csv"))                # find files
+```
+
+## CSV
+
+```python
+import csv
+
+with open("menu.csv", newline="", encoding="utf-8") as f:
+    menu = [row for row in csv.DictReader(f)]   # [{'name': 'latte', 'price': '3.5'}, …]
+
+for item in menu:
+    item["price"] = float(item["price"])        # csv values are always strings
+
+with open("report.csv", "w", newline="", encoding="utf-8") as f:
+    writer = csv.DictWriter(f, fieldnames=["name", "price"])
+    writer.writeheader()
+    writer.writerows(menu)
+```
+
+## JSON
+
+```python
+import json
+
+with open("config.json", encoding="utf-8") as f:
+    config = json.load(f)                       # dict
+
+payload = json.dumps({"drink": "latte", "qty": 2})          # str
+order = json.loads('{"drink": "latte", "qty": 2}')          # dict
+
+with open("orders.json", "w", encoding="utf-8") as f:
+    json.dump(orders, f, ensure_ascii=False, indent=2)       # keep ʻ and кофе readable
+```
+
+| JSON | Python |
+|---|---|
+| object | `dict` |
+| array | `list` |
+| string | `str` |
+| number | `int` / `float` |
+| `true` / `false` / `null` | `True` / `False` / `None` |
+
+<Warning>Mode `"w"` empties the file the moment it opens — even if your code crashes before writing. To update a file safely, write to a temporary file next to it and then `Path.replace()` it over the original.</Warning>

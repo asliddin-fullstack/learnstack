@@ -1,17 +1,322 @@
 ---
 title: "Python practice: a CLI tool"
-summary: "argparse"
-stub: true
-minutes: 8
-xp: 20
+summary: "Practice: build cafe-report, a real command-line tool that reads the day's orders from CSV, validates them, computes totals per drink and per hour, converts revenue with exchange rates fetched over HTTP, and prints a report or writes JSON. Structure it as a package with argparse subcommands, logging, typed dataclasses, pytest tests and an installable entry point."
+minutes: 45
+xp: 100
+takeaways:
+  - "Structure even small tools as a package: src/cafe_report with separate modules for parsing (io), domain logic (report), outside services (rates) and the CLI layer (cli). The CLI only parses arguments and prints; everything else is plain, testable functions."
+  - "argparse gives subcommands, typed arguments, defaults and --help for free; [project.scripts] in pyproject.toml installs a cafe-report command. Return non-zero exit codes on failure so shells, cron and CI can react."
+  - "Validate input rows and report bad lines instead of crashing, use Decimal for money, log with the logging module (-v for debug), and cover the logic with pytest using tmp_path files and a fake rates client passed in as a parameter."
+quiz:
+  - q: "Where should the report calculations live?"
+    options: ["Inside the argparse handler", "In plain functions in their own module, so tests can call them without the CLI", "In a global variable", "In the README"]
+    answer: 1
+  - q: "One row in the CSV has qty 'two'. What should the tool do?"
+    options: ["Crash with a traceback", "Skip the row, report which line was invalid and continue — or fail with a clear message under --strict", "Treat it as 0 silently", "Guess 2"]
+    answer: 1
+  - q: "How does the tool become a command you can type in any terminal?"
+    options: ["Rename it to .exe", "Declare it under [project.scripts] in pyproject.toml and install the package (uv tool install . / pip install .)", "Add it to .env", "It's impossible in Python"]
+    answer: 1
 cards:
-  - q: "Which library is the usual choice for HTTP requests?"
-    a: "requests (or httpx)."
+  - q: "Why return exit codes from a CLI?"
+    a: "0 means success, non-zero means failure — shells, cron and CI use it to decide whether to continue or alert."
+  - q: "argparse subcommands in one line?"
+    a: "sub = parser.add_subparsers(dest='cmd', required=True); sub.add_parser('summary') — each subparser gets its own arguments."
 ---
-<Draft />
 
-## What you'll learn
+Time to combine everything: files, collections, classes, errors, modules, typing, tests and a bit of HTTP. You'll build the tool the café owner runs every evening.
 
-- argparse
-- requests to call an API
-- putting it together
+<Analogy title="closing the till">
+
+At the end of the day the manager empties the till, counts by note type, cross-checks with the receipts, sets aside any torn notes and writes a one-page summary. Your CLI does the same with data: read, validate, set aside bad rows, count, summarise — and it does it identically every night.
+
+</Analogy>
+
+## The goal
+
+```bash
+cafe-report summary data/orders-2026-12-07.csv
+cafe-report summary data/orders-2026-12-07.csv --currency UZS --json out/report.json
+cafe-report top data/orders-2026-12-07.csv --limit 3
+```
+
+```
+Orders: 142   Items: 231   Revenue: 812.40 USD
+Top drinks:  latte 64 · flat white 38 · tea 31
+Busiest hour: 08:00–09:00
+Skipped rows: 2 (lines 18, 97)
+```
+
+Input `orders.csv`:
+
+```
+order_id,created_at,drink,qty,price
+o1,2026-12-07T07:58:12,latte,2,3.50
+o2,2026-12-07T08:03:40,tea,1,2.00
+```
+
+## Layout
+
+```
+cafe-report/
+├── pyproject.toml
+├── src/cafe_report/
+│   ├── __init__.py
+│   ├── models.py      # dataclasses
+│   ├── io.py          # read CSV
+│   ├── report.py      # pure calculations
+│   ├── rates.py       # HTTP client for exchange rates
+│   └── cli.py         # argparse + printing
+└── tests/
+    └── test_report.py
+```
+
+## Models and parsing
+
+```python
+# models.py
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+
+@dataclass(frozen=True)
+class OrderRow:
+    order_id: str
+    created_at: datetime
+    drink: str
+    qty: int
+    price: Decimal
+
+    @property
+    def total(self) -> Decimal:
+        return self.price * self.qty
+```
+
+```python
+# io.py
+import csv, logging
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from .models import OrderRow
+
+log = logging.getLogger(__name__)
+
+def read_orders(path: Path) -> tuple[list[OrderRow], list[int]]:
+    rows: list[OrderRow] = []
+    bad_lines: list[int] = []
+    with path.open(newline="", encoding="utf-8") as f:
+        for line_no, raw in enumerate(csv.DictReader(f), start=2):   # line 1 is the header
+            try:
+                qty = int(raw["qty"])
+                if not 1 <= qty <= 50:
+                    raise ValueError("qty out of range")
+                rows.append(OrderRow(
+                    order_id=raw["order_id"],
+                    created_at=datetime.fromisoformat(raw["created_at"]),
+                    drink=raw["drink"].strip().lower(),
+                    qty=qty,
+                    price=Decimal(raw["price"]),
+                ))
+            except (KeyError, ValueError, InvalidOperation) as e:
+                log.warning("line %d skipped: %s", line_no, e)
+                bad_lines.append(line_no)
+    return rows, bad_lines
+```
+
+## Pure report logic
+
+```python
+# report.py
+from collections import Counter
+from dataclasses import dataclass
+from decimal import Decimal
+from .models import OrderRow
+
+@dataclass
+class Summary:
+    orders: int
+    items: int
+    revenue: Decimal
+    top_drinks: list[tuple[str, int]]
+    busiest_hour: int | None
+
+def summarize(rows: list[OrderRow], top: int = 3) -> Summary:
+    drinks: Counter[str] = Counter()
+    hours: Counter[int] = Counter()
+    for r in rows:
+        drinks[r.drink] += r.qty
+        hours[r.created_at.hour] += 1
+    return Summary(
+        orders=len({r.order_id for r in rows}),
+        items=sum(r.qty for r in rows),
+        revenue=sum((r.total for r in rows), Decimal("0")),
+        top_drinks=drinks.most_common(top),
+        busiest_hour=hours.most_common(1)[0][0] if hours else None,
+    )
+```
+
+No printing, no files, no network — just data in, data out.
+
+## Exchange rates over HTTP
+
+```python
+# rates.py
+from decimal import Decimal
+import httpx
+
+class RatesClient:
+    def __init__(self, base_url: str = "https://api.example.com/rates", timeout: float = 5):
+        self.base_url, self.timeout = base_url, timeout
+
+    def usd_to(self, currency: str) -> Decimal:
+        if currency == "USD":
+            return Decimal("1")
+        resp = httpx.get(f"{self.base_url}/USD", timeout=self.timeout)
+        resp.raise_for_status()
+        return Decimal(str(resp.json()["rates"][currency]))
+```
+
+## The CLI layer
+
+```python
+# cli.py
+import argparse, json, logging, sys
+from pathlib import Path
+from .io import read_orders
+from .report import summarize
+from .rates import RatesClient
+
+def main(argv: list[str] | None = None, rates: RatesClient | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="cafe-report", description="Daily café reports")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("summary", help="totals for one day")
+    s.add_argument("csv", type=Path)
+    s.add_argument("--currency", default="USD")
+    s.add_argument("--json", type=Path, help="also write the summary as JSON")
+    s.add_argument("--strict", action="store_true", help="fail on any invalid row")
+
+    t = sub.add_parser("top", help="best-selling drinks")
+    t.add_argument("csv", type=Path)
+    t.add_argument("--limit", type=int, default=5)
+
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING,
+                        format="%(levelname)s %(message)s")
+
+    if not args.csv.exists():
+        print(f"error: {args.csv} not found", file=sys.stderr)
+        return 2
+
+    rows, bad = read_orders(args.csv)
+
+    if args.cmd == "top":
+        for drink, qty in summarize(rows, top=args.limit).top_drinks:
+            print(f"{drink:<15}{qty:>5}")
+        return 0
+
+    if bad and args.strict:
+        print(f"error: invalid rows on lines {bad}", file=sys.stderr)
+        return 1
+
+    summary = summarize(rows)
+    revenue = summary.revenue * (rates or RatesClient()).usd_to(args.currency)
+
+    print(f"Orders: {summary.orders}   Items: {summary.items}   Revenue: {revenue:,.2f} {args.currency}")
+    print("Top drinks:  " + " · ".join(f"{d} {q}" for d, q in summary.top_drinks))
+    if summary.busiest_hour is not None:
+        h = summary.busiest_hour
+        print(f"Busiest hour: {h:02d}:00–{h + 1:02d}:00")
+    if bad:
+        print(f"Skipped rows: {len(bad)} (lines {', '.join(map(str, bad))})")
+
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        args.json.write_text(json.dumps({
+            "orders": summary.orders, "items": summary.items,
+            "revenue": str(revenue), "currency": args.currency,
+            "top_drinks": summary.top_drinks, "skipped_lines": bad,
+        }, indent=2), encoding="utf-8")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
+```
+
+## Make it installable
+
+```toml
+# pyproject.toml
+[project]
+name = "cafe-report"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["httpx>=0.27"]
+
+[project.scripts]
+cafe-report = "cafe_report.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+```
+
+```bash
+uv sync && uv run cafe-report summary data/orders.csv
+uv tool install .            # now `cafe-report` works in any terminal
+```
+
+## Tests
+
+```python
+# tests/test_report.py
+from decimal import Decimal
+from cafe_report.cli import main
+from cafe_report.io import read_orders
+from cafe_report.report import summarize
+
+CSV = """order_id,created_at,drink,qty,price
+o1,2026-12-07T08:01:00,latte,2,3.50
+o2,2026-12-07T08:30:00,tea,1,2.00
+o3,2026-12-07T09:10:00,latte,two,3.50
+"""
+
+def write(tmp_path, text=CSV):
+    p = tmp_path / "orders.csv"
+    p.write_text(text, encoding="utf-8")
+    return p
+
+def test_bad_rows_are_reported(tmp_path):
+    rows, bad = read_orders(write(tmp_path))
+    assert len(rows) == 2 and bad == [4]
+
+def test_summary_totals(tmp_path):
+    rows, _ = read_orders(write(tmp_path))
+    s = summarize(rows)
+    assert s.revenue == Decimal("9.00")
+    assert s.top_drinks[0] == ("latte", 2)
+    assert s.busiest_hour == 8
+
+class FakeRates:
+    def usd_to(self, currency):
+        return Decimal("12500")
+
+def test_cli_converts_currency(tmp_path, capsys):
+    code = main(["summary", str(write(tmp_path)), "--currency", "UZS"], rates=FakeRates())
+    assert code == 0
+    assert "112,500.00 UZS" in capsys.readouterr().out
+
+def test_strict_mode_fails(tmp_path):
+    assert main(["summary", str(write(tmp_path)), "--strict"], rates=FakeRates()) == 1
+```
+
+## Stretch goals
+
+- Read several days with a glob (`data/*.csv`) and compare with last week.
+- Add `--format table|markdown|json` and pretty output with the `rich` library.
+- Fetch rates for several currencies concurrently with `httpx.AsyncClient` and `asyncio.gather`.
+- Run it nightly from cron or GitHub Actions and send the summary to the owner's Telegram.
+
+<Note>The test suite never touches the network: the CLI takes its `RatesClient` as a parameter, so tests pass a fake. That one design choice — passing dependencies in — is what makes the whole tool easy to test.</Note>

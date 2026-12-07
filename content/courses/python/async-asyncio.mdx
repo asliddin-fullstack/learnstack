@@ -1,18 +1,150 @@
 ---
 title: "Async Python"
-summary: "Run many I/O tasks at once with asyncio — the basis of FastAPI and modern Python services"
-stub: true
-minutes: 12
-xp: 20
+summary: "Understand async/await in Python: coroutines, the event loop, asyncio.run, running work concurrently with gather and TaskGroup, timeouts and cancellation, async HTTP with httpx, limiting concurrency with semaphores, async generators and context managers — and when threads or processes are the better tool."
+minutes: 15
+xp: 50
+takeaways:
+  - "async def makes a coroutine; await pauses it until the awaited I/O is done, letting the event loop run other tasks. asyncio.run(main()) starts the loop. Calling an async function without await does nothing but create a coroutine object."
+  - "Run independent I/O concurrently with asyncio.gather(...) or async with asyncio.TaskGroup(); bound it with asyncio.timeout(5) and asyncio.Semaphore(10). Use async libraries (httpx.AsyncClient, asyncpg, SQLAlchemy async) — a blocking call like time.sleep or requests.get freezes everything."
+  - "Async helps when the program waits on I/O: many HTTP calls, database queries, sockets. CPU-heavy work (image processing, number crunching) needs processes (ProcessPoolExecutor), and blocking libraries can be pushed to a thread with asyncio.to_thread."
+quiz:
+  - q: "When does async help?"
+    options: ["CPU-heavy calculations", "When the program spends time waiting on I/O — network, database, files", "Always — it makes any code faster", "Only on Windows"]
+    answer: 1
+  - q: "Inside an async function you call time.sleep(2). What happens?"
+    options: ["Only this task waits", "The whole event loop blocks for 2 seconds — use await asyncio.sleep(2)", "Python converts it to async automatically", "It raises an error"]
+    answer: 1
+  - q: "Three API calls each take 1 second. With asyncio.gather they take about…"
+    options: ["3 seconds", "1 second", "0 seconds", "6 seconds"]
+    answer: 1
 cards:
   - q: "When does async help?"
     a: "When the program waits on I/O — network, database, files — not for CPU-heavy work."
+  - q: "How do you call blocking code from async code?"
+    a: "await asyncio.to_thread(blocking_func, args) runs it in a worker thread so the event loop keeps going."
 ---
-<Draft />
 
-## What you'll learn
+You know `async`/`await` from JavaScript. Python's version looks almost the same — but in Python you choose async explicitly, and mixing it with blocking code is the classic mistake.
 
-- async def and await
-- asyncio.gather and tasks
-- httpx for async HTTP
-- when async helps (I/O) and when it does not (CPU)
+<Analogy title="one barista, many orders">
+
+A synchronous barista starts the milk steaming and stares at it until it's done, then grinds beans, then pours. An async barista starts the milk, and while it steams (I/O wait), grinds beans for the next order, then pours when the milk is ready — one person, many drinks in progress. But if the barista decides to hand-whisk a meringue for five minutes (CPU-heavy or blocking work), every order stops.
+
+</Analogy>
+
+## Coroutines and the event loop
+
+```python
+import asyncio
+
+async def brew(drink: str, seconds: float) -> str:
+    await asyncio.sleep(seconds)          # pretend I/O — yields control to the loop
+    return f"{drink} ready"
+
+async def main():
+    result = await brew("latte", 1)
+    print(result)
+
+asyncio.run(main())                        # start the loop, run main, close the loop
+```
+
+`brew("latte", 1)` on its own returns a coroutine object and does nothing — you must `await` it (or schedule it as a task).
+
+| JavaScript | Python |
+|---|---|
+| `async function f()` | `async def f():` |
+| `await promise` | `await coroutine` |
+| `Promise.all([...])` | `asyncio.gather(...)` / `TaskGroup` |
+| `setTimeout(r, ms)` | `await asyncio.sleep(seconds)` |
+| always-on event loop | `asyncio.run(main())` |
+
+## Running things concurrently
+
+```python
+async def main():
+    # gather: run together, results in order
+    results = await asyncio.gather(
+        brew("latte", 1), brew("tea", 1), brew("mocha", 1),
+    )
+    print(results)                         # about 1 second total, not 3
+
+    # TaskGroup (3.11+): structured — if one fails, the others are cancelled
+    async with asyncio.TaskGroup() as tg:
+        t1 = tg.create_task(brew("latte", 1))
+        t2 = tg.create_task(brew("tea", 2))
+    print(t1.result(), t2.result())
+```
+
+## Timeouts and cancellation
+
+```python
+async def main():
+    try:
+        async with asyncio.timeout(1.5):
+            await brew("slow cold brew", 10)
+    except TimeoutError:
+        print("gave up after 1.5s")
+```
+
+Cancelled tasks receive `CancelledError` at their current `await`; clean up in `finally` and let it propagate.
+
+## Async HTTP
+
+```python
+import httpx
+
+async def fetch_prices(drink_ids: list[str]) -> dict[str, float]:
+    limit = asyncio.Semaphore(10)                    # at most 10 requests at once
+    async with httpx.AsyncClient(base_url="https://api.example.com", timeout=10) as client:
+
+        async def one(drink_id: str) -> tuple[str, float]:
+            async with limit:
+                resp = await client.get(f"/drinks/{drink_id}")
+                resp.raise_for_status()
+                return drink_id, resp.json()["price"]
+
+        pairs = await asyncio.gather(*(one(d) for d in drink_ids))
+    return dict(pairs)
+```
+
+Reuse one client (connection pooling), bound concurrency to respect the other server, and always set timeouts.
+
+## Async iteration and context managers
+
+```python
+async def order_events():
+    for i in range(3):
+        await asyncio.sleep(0.5)
+        yield {"order": f"o{i}", "status": "ready"}
+
+async def main():
+    async for event in order_events():
+        print(event)
+```
+
+`async with` is used for resources whose setup or teardown is I/O — database connections, HTTP clients, locks.
+
+## Don't block the loop
+
+```python
+import time
+
+async def bad():
+    time.sleep(2)                          # ❌ freezes every task
+    requests.get("https://...")            # ❌ blocking library
+
+async def good():
+    await asyncio.sleep(2)                 # ✅
+    await asyncio.to_thread(legacy_sync_call, "arg")   # ✅ blocking code in a thread
+```
+
+## Async, threads or processes?
+
+| Workload | Tool |
+|---|---|
+| many network/database waits | `asyncio` with async libraries |
+| a few blocking calls from a sync library | threads (`to_thread`, `ThreadPoolExecutor`) |
+| CPU-heavy work (resize images, crunch numbers) | processes (`ProcessPoolExecutor`), or a task queue like Celery |
+| a simple script that does one thing at a time | plain synchronous code |
+
+<Note>FastAPI runs `async def` endpoints on the event loop and plain `def` endpoints in a thread pool. If a library is synchronous (many database drivers, `requests`), write a normal `def` endpoint rather than an `async def` that blocks.</Note>
