@@ -1,0 +1,143 @@
+---
+title: "Модули"
+summary: "Модуль — это коробка, которая объединяет контроллеры и провайдеры одной функции. Модули импортируют другие модули, чтобы пользоваться тем, что те экспортируют, — и приложение становится графом небольших чётко очерченных функций вместо одной большой папки. Изучите функциональные модули, imports и exports, общие и глобальные модули, а также динамические модули вроде ConfigModule.forRoot()."
+takeaways:
+  - "@Module({ imports, controllers, providers, exports }): провайдеры приватны для модуля, пока вы не перечислите их в exports. Другой модуль должен импортировать этот модуль, чтобы внедрять его экспортированные провайдеры."
+  - "Один модуль на функцию (DrinksModule, OrdersModule, UsersModule) плюс общие модули для того, что нужно многим (PrismaModule, MailModule). Корневой AppModule просто импортирует их."
+  - "@Global() делает экспорты модуля доступными везде без импорта — пользуйтесь этим редко, для настоящей инфраструктуры вроде конфигурации или базы. Динамические модули (forRoot/register) принимают настройки при импорте."
+quiz:
+  - q: "OrdersService внедряет DrinksService, и Nest пишет, что не может разрешить зависимость. Самое вероятное исправление?"
+    options: ["Сделать DrinksService глобальной переменной", "Экспортировать DrinksService из DrinksModule и импортировать DrinksModule в OrdersModule", "Скопировать DrinksService в providers модуля OrdersModule", "Перезапустить сервер"]
+  - q: "Что делает exports в @Module?"
+    options: ["Публикует модуль в npm", "Перечисляет провайдеры, которыми могут пользоваться другие модули, импортировав этот", "Делает маршруты публичными", "Экспортирует схему базы"]
+  - q: "Пример чего — ConfigModule.forRoot({ isGlobal: true })?"
+    options: ["Контроллера", "Динамического модуля, настроенного при импорте и сделанного глобальным", "Гарда", "DTO"]
+cards:
+  - q: "Почему не стоит указывать один сервис в providers двух модулей?"
+    a: "Каждый модуль получит свой отдельный экземпляр, и состояние и кеши не будут общими. Экспортируйте его из одного модуля и импортируйте этот модуль."
+  - q: "Что такое корневой модуль?"
+    a: "Модуль, переданный в NestFactory.create (обычно AppModule); с него Nest начинает строить весь граф зависимостей."
+---
+
+О каждом классе Nest задаёт один вопрос: к какому модулю он относится? Ответ держит функции раздельно и делает их зависимости видимыми.
+
+<Analogy title="отделы компании">
+
+Кухня, касса и доставка — отделы. У каждого свой персонал (провайдеры) и своя стойка для клиентов (контроллеры). Кухня не берёт кассира, когда ей вздумается: касса предлагает другим отделам определённые услуги (exports), и кухня должна на них подписаться (imports). Оргструктура — это граф ваших модулей.
+
+</Analogy>
+
+## Функциональный модуль
+
+```ts
+// src/drinks/drinks.module.ts
+import { Module } from '@nestjs/common';
+import { DrinksController } from './drinks.controller';
+import { DrinksService } from './drinks.service';
+
+@Module({
+  controllers: [DrinksController],
+  providers: [DrinksService],
+  exports: [DrinksService],          // other modules may inject DrinksService
+})
+export class DrinksModule {}
+```
+
+| Ключ | Значение |
+|---|---|
+| `imports` | модули, чьи экспортированные провайдеры нужны этому модулю |
+| `controllers` | классы, обрабатывающие HTTP-маршруты |
+| `providers` | сервисы, репозитории, помощники, которые создаёт Nest |
+| `exports` | часть провайдеров (или импортированных модулей), доступная другим |
+
+## Используем другой модуль
+
+```ts
+// src/orders/orders.module.ts
+@Module({
+  imports: [DrinksModule],            // brings in DrinksService
+  controllers: [OrdersController],
+  providers: [OrdersService],
+})
+export class OrdersModule {}
+
+// src/orders/orders.service.ts
+@Injectable()
+export class OrdersService {
+  constructor(private readonly drinks: DrinksService) {}
+
+  async place(items: { drinkId: string; qty: number }[]) {
+    for (const item of items) await this.drinks.findOne(item.drinkId);   // throws 404 if missing
+    // …
+  }
+}
+```
+
+Забудьте импорт — и Nest упадёт при запуске с ошибкой *«Nest can't resolve dependencies of the OrdersService (?)»*. Это полезно: ошибка возникает раньше, чем на баг наткнётся пользователь.
+
+## Корневой модуль
+
+```ts
+// src/app.module.ts
+@Module({
+  imports: [
+    ConfigModule.forRoot({ isGlobal: true }),   // reads .env once, available everywhere
+    PrismaModule,
+    DrinksModule,
+    OrdersModule,
+    UsersModule,
+    AuthModule,
+  ],
+})
+export class AppModule {}
+```
+
+## Общие и глобальные модули
+
+```ts
+// src/prisma/prisma.module.ts
+@Global()                                  // no need to import it in every feature
+@Module({
+  providers: [PrismaService],
+  exports: [PrismaService],
+})
+export class PrismaModule {}
+```
+
+Используйте `@Global()` только для инфраструктуры, которая нужна почти каждому модулю (конфигурация, база, логирование). Для остального явные импорты документируют, кто от кого зависит.
+
+## Динамические модули
+
+Некоторым модулям нужны настройки при импорте:
+
+```ts
+JwtModule.register({ secret: process.env.JWT_SECRET, signOptions: { expiresIn: '15m' } })
+
+// async version: wait for ConfigService
+JwtModule.registerAsync({
+  inject: [ConfigService],
+  useFactory: (config: ConfigService) => ({
+    secret: config.getOrThrow('JWT_SECRET'),
+    signOptions: { expiresIn: '15m' },
+  }),
+})
+```
+
+По соглашению `forRoot` настраивает что-то один раз на всё приложение, `register` — при каждом импорте, а `forFeature` добавляет части, нужные конкретной функции (например, какие сущности использует модуль).
+
+## Разумная структура
+
+```
+src/
+  app.module.ts
+  main.ts
+  config/            env validation
+  prisma/            PrismaModule (global)
+  common/            guards, decorators, filters, pipes shared by features
+  auth/              AuthModule
+  users/             UsersModule
+  drinks/            DrinksModule
+  orders/            OrdersModule
+```
+
+<Warning>Два модуля, импортирующие друг друга, создают циклическую зависимость. Nest умеет её обойти через `forwardRef(() => OtherModule)`, но обычно это знак, что общая логика должна жить в третьем модуле, который импортируют оба.</Warning>

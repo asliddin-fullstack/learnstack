@@ -1,0 +1,144 @@
+---
+title: "Контроллеры, провайдеры и внедрение зависимостей"
+summary: "Контроллеры связывают HTTP-маршруты с методами через декораторы @Get, @Post, @Param, @Query и @Body. Провайдеры — обычно сервисы с @Injectable — содержат логику. Внедрение зависимостей соединяет их: класс просит нужное в конструкторе, а Nest создаёт и передаёт это. Изучите маршрутизацию, коды статуса, исключения и варианты провайдеров (useClass, useValue, useFactory), с которыми легко подменять и тестировать."
+takeaways:
+  - "Контроллеры остаются тонкими: читают запрос через @Param/@Query/@Body, вызывают сервис, возвращают результат. Используйте @HttpCode, @Header и встроенные HttpException (NotFoundException, ConflictException…), а не трогайте res."
+  - "Провайдер — любой класс, который Nest умеет создавать и внедрять: пометьте его @Injectable(), добавьте в providers модуля и запросите в конструкторе. По умолчанию Nest создаёт один общий экземпляр (синглтон)."
+  - "Пользовательские провайдеры позволяют внедрять значения и фабрики: { provide: CLOCK, useValue: () => new Date() }, useFactory с inject, useClass для подмены реализаций. Тесты используют тот же механизм, чтобы заменить настоящие сервисы подделками."
+quiz:
+  - q: "Как прочитать id в GET /orders/42?"
+    options: ["@Body('id')", "@Param('id') id: string при маршруте @Get(':id')", "@Query('id')", "req.id"]
+  - q: "Зачем внедрять DrinksService, а не писать new DrinksService() в контроллере?"
+    options: ["new запрещён в TypeScript", "Nest управляет одним общим экземпляром с его собственными зависимостями, а тесты могут заменить его подделкой", "Так быстрее набирать", "Контроллеры не могут импортировать классы"]
+  - q: "POST, который что-то создаёт, по умолчанию возвращает 201. Как заставить POST /orders/42/cancel вернуть 200?"
+    options: ["res.status(200)", "Добавить методу @HttpCode(200)", "Вернуть { status: 200 }", "Никак"]
+cards:
+  - q: "Что такое внедрение зависимостей?"
+    a: "Класс объявляет, что ему нужно (параметры конструктора), вместо того чтобы создавать это сам; контейнер строит объекты и передаёт их. Это развязывает классы и упрощает тестирование."
+  - q: "Какая область видимости провайдера в Nest по умолчанию?"
+    a: "Синглтон — один экземпляр на всё приложение. Область запроса (по экземпляру на запрос) существует, но медленнее; используйте её только при необходимости."
+---
+
+Функция в Nest — это в основном два класса: контроллер, говорящий на HTTP, и сервис, знающий бизнес. Внедрение зависимостей — то, как они встречаются.
+
+<Analogy title="официант и кухня">
+
+Официант (контроллер) принимает заказ у столика, записывает его на стандартном бланке и приносит тарелку. Официант никогда не готовит. Кухня (сервис) готовит, но никогда не говорит с гостями. Управляющий (DI-контейнер Nest) закрепляет кухню за каждым официантом — официант просто говорит «мне нужна кухня», и она появляется.
+
+</Analogy>
+
+## Контроллер
+
+```ts
+// src/orders/orders.controller.ts
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+
+@Controller('orders')
+export class OrdersController {
+  constructor(private readonly orders: OrdersService) {}
+
+  @Get()                                          // GET /v1/orders?status=new
+  list(@Query('status') status?: string) {
+    return this.orders.list({ status });
+  }
+
+  @Get(':id')                                     // GET /v1/orders/3f1c…
+  get(@Param('id', ParseUUIDPipe) id: string) {   // 400 if not a uuid
+    return this.orders.get(id);
+  }
+
+  @Post()                                         // 201 by default
+  place(@Body() dto: PlaceOrderDto) {
+    return this.orders.place(dto);
+  }
+
+  @Patch(':id/status')
+  setStatus(@Param('id', ParseUUIDPipe) id: string, @Body('status') status: string) {
+    return this.orders.setStatus(id, status);
+  }
+
+  @Post(':id/cancel')
+  @HttpCode(200)                                  // an action, not a creation
+  cancel(@Param('id', ParseUUIDPipe) id: string) {
+    return this.orders.cancel(id);
+  }
+}
+```
+
+| Декоратор | Читает |
+|---|---|
+| `@Param('id')` | сегмент пути `:id` |
+| `@Query('status')` / `@Query()` | одно значение query / все сразу |
+| `@Body()` / `@Body('status')` | JSON-тело / одно его поле |
+| `@Headers('authorization')` | заголовок запроса |
+| `@Req()`, `@Res()` | «сырые» объекты Express — избегайте без необходимости |
+
+<Warning>Если внедрить `@Res()`, Nest перестаёт отправлять ответ за вас, и возвращаемое значение игнорируется. Предпочитайте возвращать значения, `@HttpCode`, `@Header` и исключения; используйте `@Res({ passthrough: true })`, когда нужно только поставить cookie.</Warning>
+
+## Сервис
+
+```ts
+// src/orders/orders.service.ts
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+
+@Injectable()
+export class OrdersService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly drinks: DrinksService,
+  ) {}
+
+  async get(id: string) {
+    const order = await this.prisma.order.findUnique({ where: { id }, include: { items: true } });
+    if (!order) throw new NotFoundException('Order not found');
+    return order;
+  }
+
+  async cancel(id: string) {
+    const order = await this.get(id);
+    if (order.status !== 'NEW') throw new ConflictException('Only new orders can be cancelled');
+    return this.prisma.order.update({ where: { id }, data: { status: 'CANCELLED' } });
+  }
+}
+```
+
+Встроенные исключения соответствуют кодам статуса: `BadRequestException` 400, `UnauthorizedException` 401, `ForbiddenException` 403, `NotFoundException` 404, `ConflictException` 409. Любая другая брошенная ошибка становится 500, а её сообщение скрывается от клиента.
+
+## Как работает внедрение
+
+1. `@Injectable()` вместе с `emitDecoratorMetadata` позволяет Nest прочитать типы параметров конструктора.
+2. Собирая `OrdersService`, Nest видит, что нужны `PrismaService` и `DrinksService`, находит их среди провайдеров модуля (или импортированных экспортов), сначала строит их и передаёт.
+3. Всё строится один раз при запуске. Отсутствующий провайдер ломает запуск, а не запрос.
+
+## Пользовательские провайдеры
+
+```ts
+export const CLOCK = Symbol('CLOCK');
+
+@Module({
+  providers: [
+    OrdersService,
+    { provide: CLOCK, useValue: () => new Date() },                       // a value
+    {
+      provide: 'PAYMENTS',
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) =>                               // built from config
+        config.get('PAYMENTS_FAKE') === '1' ? new FakePayments() : new StripePayments(config.getOrThrow('STRIPE_KEY')),
+    },
+    { provide: MailService, useClass: process.env.NODE_ENV === 'test' ? ConsoleMail : SmtpMail },
+  ],
+})
+export class OrdersModule {}
+
+@Injectable()
+export class OrdersService {
+  constructor(
+    @Inject(CLOCK) private readonly now: () => Date,
+    @Inject('PAYMENTS') private readonly payments: Payments,
+  ) {}
+}
+```
+
+Токенам, которые не являются классами (строки, символы), нужен `@Inject(token)`. Символы исключают совпадения имён.
+
+<Note>Держите бизнес-правила в сервисах, а не в контроллерах. Тогда один и тот же `OrdersService.place()` можно вызвать из HTTP-контроллера, GraphQL-резолвера, обработчика очереди или CLI-скрипта.</Note>

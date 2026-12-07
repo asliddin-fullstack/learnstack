@@ -1,0 +1,148 @@
+---
+title: "CI/CD и деплой (практика)"
+summary: "Выпустите API кафе на Nest так, как это делает настоящая команда: конвейер GitHub Actions, который на каждый push запускает линтер, проверку типов, модульные и e2e-тесты с сервисом Postgres, небольшой многоступенчатый Docker-образ и деплой на Render с переменными окружения, health check и автоматическим применением миграций до того, как новая версия начнёт работать."
+takeaways:
+  - "CI запускается на каждый push и pull request: npm ci → lint → build → модульные тесты → e2e-тесты с контейнером Postgres. Защитите main, чтобы ничего не сливалось при красном конвейере."
+  - "Многоступенчатый Dockerfile собирает с dev-зависимостями, а в итоговый образ кладёт только dist/, продакшен-node_modules и клиент Prisma и запускает всё от непривилегированного пользователя. Один и тот же образ работает локально, в CI и в продакшене."
+  - "На Render (или любом хостинге): секреты — в переменных окружения, эндпоинт /health, prisma migrate deploy как команда перед деплоем и автодеплой только после прохождения CI. Откат — повторный деплой предыдущего образа."
+quiz:
+  - q: "Где должен запускаться prisma migrate deploy?"
+    options: ["На ноутбуке каждого разработчика перед push", "Как шаг перед деплоем (release) на хостинге, до того как новая версия начнёт обслуживать запросы", "Внутри каждого запроса", "Нигде — править продакшен-таблицы вручную"]
+  - q: "Зачем многоступенчатая сборка Docker?"
+    options: ["Этого требует Docker", "В итоговый образ не попадают компиляторы, dev-зависимости и исходники — он меньше, и атаковать в нём нечего", "Тесты идут быстрее", "API отвечает быстрее"]
+  - q: "Задеплоенное приложение падает при запуске с «JWT_SECRET is required». Как исправить?"
+    options: ["Зашить секрет в код", "Задать JWT_SECRET в переменных окружения хостинга (и оставить проверку getOrThrow)", "Убрать проверку", "Закоммитить файл .env"]
+cards:
+  - q: "Что делает эндпоинт health check?"
+    a: "Возвращает 200, когда приложение (и в идеале его база) готово; хостинг по нему решает, когда направлять трафик и когда перезапускать."
+  - q: "CI или CD?"
+    a: "Непрерывная интеграция собирает и тестирует каждое изменение; непрерывная доставка/развёртывание автоматически выпускает прошедшие изменения."
+---
+
+Ваш API работает на ноутбуке. Эта практика заставит его работать — воспроизводимо — везде.
+
+<Analogy title="вылет в аэропорту">
+
+Багаж просвечивают (линтер и проверка типов), пассажиры проходят досмотр (тесты), все садятся в самолёт одной модели (Docker-образ), диспетчер проверяет полосу (health check), и только тогда самолёт взлетает (деплой). Если на каком-то шаге что-то не так, рейс не вылетает — а предыдущий рейс всё ещё в воздухе.
+
+</Analogy>
+
+## Шаг 1 — эндпоинт здоровья
+
+```ts
+@Controller('health')
+export class HealthController {
+  constructor(private readonly prisma: PrismaService) {}
+
+  @Public() @Get()
+  async check() {
+    await this.prisma.$queryRaw`SELECT 1`;
+    return { status: 'ok' };
+  }
+}
+```
+
+(`@nestjs/terminus` даёт готовые индикаторы, если нужно больше.)
+
+## Шаг 2 — конвейер CI
+
+```yaml
+# .github/workflows/ci.yml
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: test, POSTGRES_DB: cafe_test }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:test@localhost:5432/cafe_test
+      JWT_SECRET: ci-only-secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npm test -- --ci
+      - run: npx prisma migrate deploy
+      - run: npm run test:e2e -- --ci --runInBand
+```
+
+В GitHub → Settings → Branches сделайте проверку `ci / test` обязательной для слияния в `main`.
+
+## Шаг 3 — Docker-образ
+
+```dockerfile
+# Dockerfile
+FROM node:22-alpine AS build
+WORKDIR /app
+COPY package*.json prisma ./
+RUN npm ci
+COPY . .
+RUN npx prisma generate && npm run build && npm prune --omit=dev
+
+FROM node:22-alpine
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+COPY --from=build /app/prisma ./prisma
+COPY package.json ./
+USER node
+EXPOSE 3000
+CMD ["node", "dist/main.js"]
+```
+
+```
+# .dockerignore
+node_modules
+dist
+.env
+.git
+coverage
+```
+
+Проверьте локально:
+
+```bash
+docker build -t cafe-api .
+docker run --rm -p 3000:3000 --env-file .env cafe-api
+curl localhost:3000/v1/health
+```
+
+## Шаг 4 — деплой на Render
+
+1. Создайте инстанс **PostgreSQL**; скопируйте его внутреннюю строку подключения.
+2. Создайте **Web Service** из репозитория GitHub, среда — **Docker**.
+3. **Environment**: `DATABASE_URL`, `JWT_SECRET` (длинное случайное значение), `NODE_ENV=production`, `CORS_ORIGIN`.
+4. **Pre-deploy command**: `npx prisma migrate deploy`.
+5. **Health check path**: `/v1/health`.
+6. **Auto-deploy**: «After CI checks pass».
+
+Теперь каждое слияние в `main` запускает CI, собирает образ, мигрирует базу, ждёт health check и переключает трафик. Если health check не проходит, продолжает работать старая версия.
+
+## Шаг 5 — после деплоя
+
+- Прогоните смоук-тест живого URL коллекцией Postman/Bruno.
+- Следите за логами на первых запросах.
+- Запишите, как откатиться: Render → Deploys → выбрать предыдущий → **Redeploy**. Миграции базы автоматически не откатываются, поэтому делайте их обратно совместимыми (сначала добавляйте столбцы, старые убирайте в следующем релизе).
+
+## Чек-лист
+
+- [ ] CI зелёный на pull request и обязателен для слияния
+- [ ] Образ собирается локально и запускается от непривилегированного пользователя
+- [ ] Никаких секретов в репозитории и образе — только в окружении хостинга
+- [ ] `/v1/health` отдаёт 200 на живом URL
+- [ ] Миграции применяются шагом перед деплоем
+- [ ] В README есть живой URL, как запустить локально и как задеплоить
+
+<Warning>Никогда не кладите настоящие секреты в YAML GitHub Actions, Dockerfile или коммитимые `.env`-файлы. Используйте секреты репозитория для CI и настройки окружения хостинга для продакшена и меняйте всё, что утекло.</Warning>

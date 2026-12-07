@@ -1,0 +1,181 @@
+---
+title: "Аутентификация с гардами и JWT"
+summary: "Гарды решают, может ли запрос дойти до маршрута. Постройте регистрацию и вход с bcrypt и @nestjs/jwt, JWT-гард, который читает токен из заголовка Authorization или cookie, декоратор @CurrentUser(), передающий пользователя в обработчик, «запасной выход» @Public() для глобального гарда и гард ролей с @Roles('ADMIN'). Стратегии Passport рассмотрены как распространённая альтернатива."
+takeaways:
+  - "Гард реализует canActivate(context) и возвращает true или бросает исключение (UnauthorizedException 401, ForbiddenException 403). Подключайте его через @UseGuards() на маршруте или контроллере либо глобально через APP_GUARD."
+  - "AuthService хеширует через bcrypt и подписывает короткоживущие access-токены через JwtService.signAsync({ sub: user.id, role }). JWT-гард проверяет токен и кладёт payload в request.user; @CurrentUser() его читает."
+  - "Поведением управляют метаданные: @Public() помечает открытые маршруты для глобального гарда, @Roles('ADMIN') читает RolesGuard через Reflector. Проверки владения (мой ли это заказ?) по-прежнему живут в сервисах."
+quiz:
+  - q: "Вошедший покупатель вызывает маршрут только для админов. Какой статус должен дать гард ролей?"
+    options: ["401 Unauthorized", "403 Forbidden", "404 Not Found", "500"]
+  - q: "Как RolesGuard узнаёт, какие роли нужны маршруту?"
+    options: ["Читает URL", "Читает метаданные, заданные @Roles(...), через Reflector", "Спрашивает маршрут у базы", "Роли зашиты в гард"]
+  - q: "При глобальном JWT-гарде (APP_GUARD) как оставить POST /auth/login доступным без токена?"
+    options: ["Убрать гард", "Пометить обработчик декоратором @Public(), который проверяет гард", "Вынести вход в другое приложение", "Отправить поддельный токен"]
+cards:
+  - q: "Что такое ExecutionContext в гарде?"
+    a: "Объект, описывающий текущий вызов: switchToHttp().getRequest() даёт запрос, getHandler()/getClass() — метод маршрута и контроллер для чтения метаданных."
+  - q: "Гард или middleware для авторизации?"
+    a: "Гарды: они выполняются после middleware, точно знают, какой обработчик будет вызван, и могут читать его метаданные (@Public, @Roles)."
+---
+
+В курсе Auth всё это строилось в Express вручную. Nest даёт каждой части своё место: сервисы подписывают и проверяют, гарды охраняют вход, декораторы ставят метки.
+
+<Analogy title="вход в клуб">
+
+Охранник (гард) стоит у каждой двери. Он проверяет браслет (JWT): нет браслета — нет входа (401). На некоторых дверях табличка «только для персонала» (@Roles) — с гостевым браслетом развернут (403). Холл помечен «открыто для всех» (@Public), и охранник пропускает всех. Внутри бармен читает ваше имя с браслета (@CurrentUser) и больше не спрашивает документы.
+
+</Analogy>
+
+## Пакеты
+
+```bash
+npm i @nestjs/jwt bcrypt cookie-parser
+npm i -D @types/bcrypt @types/cookie-parser
+```
+
+## AuthService
+
+```ts
+@Injectable()
+export class AuthService {
+  constructor(private readonly prisma: PrismaService, private readonly jwt: JwtService) {}
+
+  async signup(dto: SignupDto) {
+    const passwordHash = await bcrypt.hash(dto.password, 12);
+    const user = await this.prisma.user.create({ data: { email: dto.email.toLowerCase(), passwordHash } });
+    return this.issue(user);                     // P2002 → 409 via the Prisma filter
+  }
+
+  async login(dto: LoginDto) {
+    const user = await this.prisma.user.findUnique({ where: { email: dto.email.toLowerCase() } });
+    const ok = user && (await bcrypt.compare(dto.password, user.passwordHash));
+    if (!ok) throw new UnauthorizedException('Incorrect email or password');   // same message for both cases
+    return this.issue(user);
+  }
+
+  private async issue(user: { id: string; role: Role }) {
+    return { accessToken: await this.jwt.signAsync({ sub: user.id, role: user.role }) };
+  }
+}
+```
+
+```ts
+// auth.module.ts
+@Module({
+  imports: [
+    JwtModule.registerAsync({
+      global: true,
+      inject: [ConfigService],
+      useFactory: (c: ConfigService) => ({ secret: c.getOrThrow('JWT_SECRET'), signOptions: { expiresIn: '15m' } }),
+    }),
+  ],
+  controllers: [AuthController],
+  providers: [AuthService],
+})
+export class AuthModule {}
+```
+
+## Декораторы метаданных
+
+```ts
+// src/common/auth.decorators.ts
+import { createParamDecorator, ExecutionContext, SetMetadata } from '@nestjs/common';
+
+export const IS_PUBLIC = 'isPublic';
+export const Public = () => SetMetadata(IS_PUBLIC, true);
+
+export const ROLES = 'roles';
+export const Roles = (...roles: Role[]) => SetMetadata(ROLES, roles);
+
+export type JwtUser = { sub: string; role: Role };
+export const CurrentUser = createParamDecorator(
+  (_: unknown, ctx: ExecutionContext): JwtUser => ctx.switchToHttp().getRequest().user,
+);
+```
+
+## JWT-гард
+
+```ts
+@Injectable()
+export class JwtAuthGuard implements CanActivate {
+  constructor(private readonly jwt: JwtService, private readonly reflector: Reflector) {}
+
+  async canActivate(ctx: ExecutionContext) {
+    const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC, [ctx.getHandler(), ctx.getClass()]);
+    if (isPublic) return true;
+
+    const req = ctx.switchToHttp().getRequest();
+    const header = req.headers.authorization ?? '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : req.cookies?.access;
+    if (!token) throw new UnauthorizedException();
+
+    try {
+      req.user = await this.jwt.verifyAsync(token);
+      return true;
+    } catch {
+      throw new UnauthorizedException('Invalid or expired token');
+    }
+  }
+}
+```
+
+## Гард ролей
+
+```ts
+@Injectable()
+export class RolesGuard implements CanActivate {
+  constructor(private readonly reflector: Reflector) {}
+
+  canActivate(ctx: ExecutionContext) {
+    const roles = this.reflector.getAllAndOverride<Role[]>(ROLES, [ctx.getHandler(), ctx.getClass()]);
+    if (!roles?.length) return true;
+    const { user } = ctx.switchToHttp().getRequest();
+    if (!roles.includes(user?.role)) throw new ForbiddenException();
+    return true;
+  }
+}
+```
+
+Зарегистрируйте оба глобально — порядок важен, сначала аутентификация:
+
+```ts
+// app.module.ts
+providers: [
+  { provide: APP_GUARD, useClass: JwtAuthGuard },
+  { provide: APP_GUARD, useClass: RolesGuard },
+],
+```
+
+## Использование
+
+```ts
+@Controller('auth')
+export class AuthController {
+  constructor(private readonly auth: AuthService) {}
+
+  @Public() @Post('signup')
+  signup(@Body() dto: SignupDto) { return this.auth.signup(dto); }
+
+  @Public() @Post('login') @HttpCode(200)
+  login(@Body() dto: LoginDto) { return this.auth.login(dto); }
+
+  @Get('me')
+  me(@CurrentUser() user: JwtUser) { return this.users.profile(user.sub); }
+}
+
+@Controller('admin/drinks')
+@Roles('ADMIN')                                   // every route in this controller
+export class AdminDrinksController { /* … */ }
+
+@Get('orders/:id')
+get(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: JwtUser) {
+  return this.orders.getForUser(id, user);        // service returns 404 for other people's orders
+}
+```
+
+## Альтернатива — Passport
+
+Многие проекты на Nest используют `@nestjs/passport` с `passport-jwt`: `JwtStrategy`, чей `validate(payload)` возвращает пользователя, и `AuthGuard('jwt')` на маршрутах. Это удобно, когда нужны ещё и стратегии входа через Google или GitHub. Идеи те же: стратегия проверяет, гард охраняет, декоратор читает.
+
+<Warning>Делайте access-токены короткоживущими (5–15 минут) и добавьте refresh-токены с ротацией, как в курсе Auth. Храните `JWT_SECRET` в переменных окружения, загружайте через `getOrThrow`, чтобы приложение отказывалось стартовать без него, и никогда не пишите токены в логи.</Warning>

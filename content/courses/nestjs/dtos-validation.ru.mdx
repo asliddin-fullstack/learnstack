@@ -1,0 +1,162 @@
+---
+title: "DTO и пайпы валидации"
+summary: "DTO (data transfer object) — класс, описывающий форму входящих данных. С декораторами class-validator на его свойствах и глобальным ValidationPipe Nest отклоняет плохие запросы с 400 ещё до вызова контроллера. Изучите написание DTO, валидацию вложенных объектов и массивов, whitelist и forbidNonWhitelisted против mass assignment, transform для типизированных параметров и PartialType для DTO обновления."
+takeaways:
+  - "DTO — класс с декораторами: @IsString(), @IsInt(), @Min(1), @IsEmail(), @IsOptional(), @ValidateNested() + @Type(). Нужны именно классы (а не интерфейсы): декораторам и проверкам во время выполнения нужно что-то, что существует в рантайме."
+  - "app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true })) проверяет каждый @Body/@Query/@Param, убирает или отклоняет неизвестные поля и превращает данные в экземпляры DTO с настоящими типами."
+  - "DTO обновления строятся из DTO создания: PartialType(CreateDrinkDto) делает все поля необязательными; PickType/OmitType выбирают поля. Встроенные пайпы ParseIntPipe и ParseUUIDPipe обрабатывают одиночные параметры."
+quiz:
+  - q: "Клиент отправляет { \"name\": \"Latte\", \"price\": 3.4, \"isAdmin\": true }, а в CreateDrinkDto нет isAdmin. Что произойдёт при whitelist и forbidNonWhitelisted?"
+    options: ["isAdmin сохранится", "Запрос будет отклонён с 400: property isAdmin should not exist", "isAdmin молча проигнорируется, но запишется в лог", "Сервер упадёт"]
+  - q: "Почему DTO должен быть классом, а не интерфейсом TypeScript?"
+    options: ["Интерфейсы медленнее", "Интерфейсы исчезают при компиляции, и декораторам валидации и ValidationPipe нечего читать во время выполнения", "Nest не поддерживает TypeScript", "Классы короче"]
+  - q: "Что делает transform: true для @Query('limit') limit: number?"
+    options: ["Ничего", "Превращает строку '20' из query в число 20 по объявленному типу", "Округляет числа", "Шифрует значение"]
+cards:
+  - q: "Как проверить массив вложенных объектов?"
+    a: "@ValidateNested({ each: true }) и @Type(() => ItemDto) на свойстве, плюс @ArrayMinSize/@ArrayMaxSize для длины."
+  - q: "Что даёт PartialType(CreateDrinkDto)?"
+    a: "Новый класс с теми же полями и правилами валидации, но все поля необязательны — идеально для тел PATCH."
+---
+
+В курсе Express вы вручную писали middleware `validate(schema)`. В Nest та же идея встроена: опишите ввод классом, и пайп его проверит.
+
+<Analogy title="таможенная декларация">
+
+Каждой посылке, пересекающей границу, нужна декларация с фиксированными графами: отправитель, содержимое, вес, стоимость. Офицер (пайп) проверяет бланк до того, как посылка поедет дальше: вес — число, стоимость не отрицательная, никаких предметов, не указанных в бланке. Посылка с неправильной декларацией никогда не доберётся до склада (вашего контроллера).
+
+</Analogy>
+
+## Установка и включение
+
+```bash
+npm i class-validator class-transformer
+```
+
+```ts
+// src/main.ts
+app.useGlobalPipes(
+  new ValidationPipe({
+    whitelist: true,              // strip properties without decorators
+    forbidNonWhitelisted: true,   // …or reject them with 400
+    transform: true,              // turn plain JSON into DTO instances, convert primitive types
+  }),
+);
+```
+
+## DTO
+
+```ts
+// src/drinks/dto/create-drink.dto.ts
+import { IsBoolean, IsNumber, IsOptional, IsString, Length, Matches, Max, Min } from 'class-validator';
+
+export class CreateDrinkDto {
+  @Matches(/^[a-z0-9-]{2,40}$/)
+  id: string;                       // 'latte', 'flat-white'
+
+  @IsString()
+  @Length(2, 60)
+  name: string;
+
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.5)
+  @Max(50)
+  price: number;
+
+  @IsOptional()
+  @IsBoolean()
+  active?: boolean;
+}
+```
+
+```ts
+@Post()
+create(@Body() dto: CreateDrinkDto) {   // already validated and typed
+  return this.drinks.create(dto);
+}
+```
+
+Плохой запрос получает автоматический ответ:
+
+```json
+{
+  "statusCode": 400,
+  "message": ["price must not be less than 0.5", "name must be longer than or equal to 2 characters"],
+  "error": "Bad Request"
+}
+```
+
+## Вложенные объекты и массивы
+
+```ts
+import { Type } from 'class-transformer';
+import { ArrayMaxSize, ArrayMinSize, IsInt, IsOptional, IsString, MaxLength, Max, Min, ValidateNested } from 'class-validator';
+
+class OrderItemDto {
+  @IsString()
+  drinkId: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(20)
+  qty: number;
+}
+
+export class PlaceOrderDto {
+  @ValidateNested({ each: true })
+  @Type(() => OrderItemDto)          // tells class-transformer which class to build
+  @ArrayMinSize(1)
+  @ArrayMaxSize(30)
+  items: OrderItemDto[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  note?: string;
+}
+```
+
+## DTO для query и transform
+
+```ts
+export class ListOrdersQuery {
+  @IsOptional()
+  @IsIn(['NEW', 'BREWING', 'READY', 'DONE'])
+  status?: string;
+
+  @IsOptional()
+  @Type(() => Number)                // '20' → 20
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit = 20;                        // default
+}
+
+@Get()
+list(@Query() query: ListOrdersQuery) {
+  return this.orders.list(query);    // query.limit is a number
+}
+```
+
+## DTO обновления без повторов
+
+```ts
+import { OmitType, PartialType } from '@nestjs/mapped-types';   // or @nestjs/swagger
+
+export class UpdateDrinkDto extends PartialType(OmitType(CreateDrinkDto, ['id'] as const)) {}
+// name?, price?, active? — same rules, all optional, id can't be changed
+```
+
+## Пайпы для одиночных значений
+
+```ts
+@Get(':id')
+get(@Param('id', ParseUUIDPipe) id: string) {}
+
+@Get()
+page(@Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number) {}
+```
+
+Свой пайп пишется реализацией `PipeTransform` — например, `ZodValidationPipe`, если команда предпочитает схемы zod декораторам.
+
+<Note>DTO проверяют форму. Правила, которым нужна база — «существует ли напиток?», «занят ли email?», — живут в сервисе, который бросает `NotFoundException` или `ConflictException`. Уникальный индекс в базе остаётся последней линией защиты.</Note>
