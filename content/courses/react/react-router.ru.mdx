@@ -1,0 +1,108 @@
+---
+title: "React Router"
+summary: "React Router сопоставляет адреса с компонентами, чтобы у одностраничного приложения были настоящие страницы: <Routes> и <Route> их объявляют, <Link> переходит между ними без перезагрузки, а :params делают динамические страницы вроде /menu/latte."
+takeaways:
+  - "Оберните приложение в <BrowserRouter>; объявляйте страницы через <Routes><Route path=\"/menu\" element={<Menu />} /></Routes>."
+  - "<Link to=\"/menu\"> меняет адрес без перезагрузки страницы; NavLink добавляет стиль активной ссылки."
+  - "Динамические сегменты: path=\"/menu/:slug\", читаются через useParams(). Переход из кода — useNavigate(); неизвестные адреса ловит path=\"*\"."
+tasks:
+  - title: "Две страницы и 404"
+    prompt: "Добавьте маршруты внутри <Routes>: / показывает <h1>Home</h1>, /menu показывает <h1>Menu</h1>, а любой другой путь — <h1>Not found</h1>. Ссылки в навигации уже ведут на / и /menu. (В этом превью используется MemoryRouter, потому что здесь нет адресной строки; в настоящем приложении — BrowserRouter.)"
+    tests: ["Главная показывает Home", "Ссылка Menu открывает страницу меню", "Неизвестные пути показывают Not found"]
+quiz:
+  - q: "Почему в приложении с React Router используют <Link>, а не <a href>?"
+    options: ["Ссылки синие", "Link меняет адрес без полной перезагрузки, сохраняя состояние приложения", "Теги a не работают в React", "Только ради SEO"]
+  - q: "Как прочитать :slug из /menu/:slug?"
+    options: ["window.location.slug", "const { slug } = useParams()", "props.slug", "useState('slug')"]
+  - q: "Какой маршрут ловит любой неизвестный адрес?"
+    options: ["path=\"404\"", "path=\"*\"", "path=\"/\"", "path=\"else\""]
+cards:
+  - q: "Базовая настройка React Router?"
+    a: "<BrowserRouter><Routes><Route path=\"/\" element={<Home />} /></Routes></BrowserRouter>"
+  - q: "Как перейти на другую страницу из кода (например, после отправки формы)?"
+    a: "const navigate = useNavigate(); navigate('/orders');"
+  - q: "Что такое вложенный маршрут с <Outlet />?"
+    a: "Родительский маршрут выводит общий макет с <Outlet />, на месте которого появляется страница дочернего маршрута."
+---
+
+React-приложение — это одна HTML-страница, но пользователи ждут настоящих адресов: `/menu`, `/menu/latte`, `/cart`. Они хотят, чтобы работала кнопка «назад» и ссылками можно было делиться. **React Router** сопоставляет адреса с компонентами и меняет их без перезагрузки страницы.
+
+<Analogy title="указатель в здании">
+
+У большого здания один вход, но указатель говорит, на каком этаже какой офис. Роутер — это указатель: одно приложение (вход), а адрес решает, какой компонент (офис) вы видите. Переход между этажами (Link) не означает выйти из здания и зайти снова (перезагрузка страницы).
+
+</Analogy>
+
+## Настройка
+
+```bash
+npm install react-router
+```
+
+```jsx
+import { BrowserRouter, Routes, Route, Link } from 'react-router';
+
+function App() {
+  return (
+    <BrowserRouter>
+      <nav>
+        <Link to="/">Home</Link>
+        <Link to="/menu">Menu</Link>
+      </nav>
+      <Routes>
+        <Route path="/" element={<Home />} />
+        <Route path="/menu" element={<Menu />} />
+        <Route path="*" element={<NotFound />} />
+      </Routes>
+    </BrowserRouter>
+  );
+}
+```
+
+- `<Routes>` выбирает первый `<Route>`, чей `path` совпадает с адресом.
+- `<Link to>` меняет адрес **без** перезагрузки; обычный `<a href>` перезагрузил бы всё приложение.
+- `path="*"` ловит всё остальное — это ваша страница 404.
+
+<Note>React Router v7 публикуется как `react-router`. Старые туториалы импортируют из `react-router-dom` — тот же API, старое имя пакета.</Note>
+
+## Динамические страницы
+
+```jsx
+<Route path="/menu/:slug" element={<DrinkPage />} />
+
+function DrinkPage() {
+  const { slug } = useParams();          // "/menu/latte" → slug = "latte"
+  const drink = drinks.find((d) => d.slug === slug);
+  if (!drink) return <NotFound />;
+  return <h1>{drink.name}</h1>;
+}
+```
+
+## Переход из кода
+
+```jsx
+const navigate = useNavigate();
+
+async function handleSubmit(e) {
+  e.preventDefault();
+  await placeOrder();
+  navigate('/orders');                   // go to another page after an action
+}
+```
+
+## Общие макеты и вложенные маршруты
+
+```jsx
+<Route element={<Layout />}>            {/* header + footer */}
+  <Route path="/" element={<Home />} />
+  <Route path="/menu" element={<Menu />} />
+</Route>
+
+function Layout() {
+  return (<><Header /><main><Outlet /></main><Footer /></>);
+}
+```
+
+`<Outlet />` — место, где появляется подходящая дочерняя страница. В меню используйте `NavLink` вместо `Link` — он добавляет класс `active` ссылке текущей страницы.
+
+<Warning>При деплое одностраничного приложения сервер должен отдавать `index.html` на любой путь, иначе обновление страницы на `/menu` даст 404. Vercel и Netlify нужно маленькое правило перезаписи; фреймворки вроде Next.js берут маршрутизацию на себя.</Warning>

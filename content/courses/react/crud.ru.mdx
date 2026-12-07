@@ -1,0 +1,82 @@
+---
+title: "CRUD"
+summary: "Создать, прочитать, изменить, удалить — четыре действия, которые почти любое приложение делает со списком. В React каждое из них — обновление состояния, создающее новый массив: добавление через spread, изменение через map, удаление через filter."
+takeaways:
+  - "Создание: setItems([...items, newItem]). Изменение: setItems(items.map((i) => i.id === id ? { ...i, done: true } : i)). Удаление: setItems(items.filter((i) => i.id !== id))."
+  - "Никогда не изменяйте массив на месте (push, splice, item.done = true) — всегда возвращайте новый."
+  - "С сервером: запросы POST, GET, PUT/PATCH и DELETE, а при успехе — обновление состояния (или повторная загрузка)."
+tasks:
+  - title: "Список заказов"
+    prompt: "Оживите список заказов. Форма добавляет введённый напиток как новый заказ ({ id, name, ready: false }) и очищает поле. Кнопка .toggle у заказа переключает флаг ready (у готового <li> есть класс ready). Кнопка .remove удаляет этот заказ."
+    tests: ["Добавление заказа дописывает его и очищает поле", "Toggle отмечает заказ готовым и обратно", "Remove удаляет только этот заказ"]
+quiz:
+  - q: "Как добавить элемент в массив в состоянии?"
+    options: ["items.push(x)", "setItems([...items, x])", "items[items.length] = x", "setItems(items.push(x))"]
+  - q: "Как удалить элемент с id 3?"
+    options: ["items.splice(3, 1)", "setItems(items.filter((i) => i.id !== 3))", "delete items[3]", "setItems(items.remove(3))"]
+  - q: "Как изменить один элемент?"
+    options: ["Найти и изменить на месте", "setItems(items.map((i) => (i.id === id ? { ...i, ready: true } : i)))", "setItems(items.update(id))", "Заменить всё состояние этим элементом"]
+cards:
+  - q: "CRUD как обновления массива?"
+    a: "Создание: [...items, x]. Изменение: items.map(…). Удаление: items.filter(…). Чтение: вывести items."
+  - q: "CRUD как HTTP-методы?"
+    a: "Создание — POST, чтение — GET, изменение — PUT/PATCH, удаление — DELETE."
+---
+
+Списки дел, корзины, контакты, посты в блоге, заказы — почти любое приложение позволяет **создавать** (Create), **читать** (Read), **изменять** (Update) и **удалять** (Delete). В React все четыре действия — обновления состояния-массива, и все подчиняются одному правилу: создавайте новый массив, а не меняйте старый.
+
+<Analogy title="доска с заказами">
+
+Кафе ведёт заказы на доске. Вместо того чтобы черкать поверх записи, управляющий фотографирует доску, делает чистую новую копию с изменением и вешает её. React сравнивает старое фото с новым и перерисовывает только отличия — а это работает, только если вы повесили *новую* доску.
+
+</Analogy>
+
+## Четыре операции
+
+```jsx
+const [orders, setOrders] = useState([]);
+
+// Create
+setOrders([...orders, { id: crypto.randomUUID(), name: 'Tea', ready: false }]);
+
+// Read
+orders.map((o) => <li key={o.id}>{o.name}</li>);
+
+// Update
+setOrders(orders.map((o) => (o.id === id ? { ...o, ready: true } : o)));
+
+// Delete
+setOrders(orders.filter((o) => o.id !== id));
+```
+
+<Warning>`orders.push(x)`, `orders.splice(i, 1)` или `order.ready = true` меняют существующий массив или объект. React видит «тот же массив» и может не перерисовать — а другой код, держащий старое значение, получит сюрприз. Всегда создавайте новые массивы и объекты.</Warning>
+
+## С сервером
+
+Настоящие данные живут в базе, поэтому каждая операция — ещё и запрос; HTTP-методы соответствуют CRUD:
+
+```jsx
+async function addOrder(name) {
+  const res = await fetch('/api/orders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  });
+  const created = await res.json();          // the server returns the new order with its id
+  setOrders((prev) => [...prev, created]);
+}
+
+async function removeOrder(id) {
+  await fetch(`/api/orders/${id}`, { method: 'DELETE' });
+  setOrders((prev) => prev.filter((o) => o.id !== id));
+}
+```
+
+| Операция | HTTP | Пример |
+|---|---|---|
+| Создание | `POST` | `POST /api/orders` |
+| Чтение | `GET` | `GET /api/orders` |
+| Изменение | `PUT` / `PATCH` | `PATCH /api/orders/7` |
+| Удаление | `DELETE` | `DELETE /api/orders/7` |
+
+<Note>«Оптимистичные обновления» сначала меняют интерфейс, а потом отправляют запрос — ощущается мгновенно, но изменение нужно откатить, если запрос не удался. В React Query (будет позже) это встроено.</Note>
