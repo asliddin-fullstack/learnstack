@@ -1,0 +1,108 @@
+---
+title: "Server komponentlari va Server Actions"
+summary: "Server komponentlari maʼlumotni serverda yuklaydi va faqat HTML yuboradi. Server Actions — 'use server' bilan belgilangan async funksiyalar: forma yoki tugma ularni toʻgʻridan-toʻgʻri — API marshrutsiz — chaqirib, maʼlumot yaratadi, oʻzgartiradi yoki oʻchiradi, keyin sahifani yangilaydi."
+takeaways:
+  - "Server komponenti async boʻlib, maʼlumotlar bazasi yoki APIʼni kuta oladi. Uning kodi va maxfiy kalitlari hech qachon brauzerga yetmaydi."
+  - "Server Action — 'use server' li async funksiya. Uni <form action={createOrder}> ga bering — u FormDataʼni serverda oladi va hatto JavaScript yuklanmasdan ham ishlaydi."
+  - "Maʼlumot oʻzgargach, sahifa yangi maʼlumotni koʻrsatishi uchun revalidatePath('/orders') (yoki redirect) chaqiring. Action ichida doim kiritilgan maʼlumotni va foydalanuvchini tekshiring — bu ommaviy endpoint."
+quiz:
+  - q: "Forma Server Actionʼni qanday chaqiradi?"
+    options: ["fetch('/api/action')", "<form action={myAction}> — Next.js forma maʼlumotlarini server funksiyasiga yuboradi", "useEffect bilan", "localStorage orqali"]
+  - q: "Nega Server Action foydalanuvchini va kiritilgan maʼlumotni tekshirishi kerak?"
+    options: ["Kerak emas", "Uni xuddi API endpoint kabi har kim istalgan maʼlumot bilan chaqira oladi", "TypeScript buni talab qiladi", "Faqat SEO uchun"]
+  - q: "Server Action buyurtma qoʻshgandan keyin roʻyxat eski maʼlumotni koʻrsatyapti. Nima yetishmayapti?"
+    options: ["Foydalanuvchi sahifani qayta yuklashi", "Keshlangan sahifani yangilash uchun revalidatePath('/orders')", "Roʻyxatda 'use client'", "Yangi layout"]
+cards:
+  - q: "'use server' nimani belgilaydi?"
+    a: "Faqat serverda ishlaydigan va formalar hamda mijoz komponentlaridan Server Actions sifatida chaqirilishi mumkin boʻlgan funksiyalarni."
+  - q: "Server Action formasi uchun kutish holati qanday koʻrsatiladi?"
+    a: "Yuborish tugmasida useFormStatus() yoki [state, formAction, isPending] qaytaradigan useActionState(action, initialState)."
+---
+
+Hozirgacha server komponentlari maʼlumotni faqat **oʻqidi**. Haqiqiy ilovalar uni **oʻzgartiradi** ham: buyurtma berish, profilni tahrirlash, izohni oʻchirish. App Routerʼda buning uchun **Server Actions** bor.
+
+<Analogy title="oshxona devoridagi tuynuk">
+
+Odatda ofitsiant (API marshrut) har bir buyurtmani stoldan oshxonaga olib boradi. Server Action — devordagi toʻgʻri oshxonaga ochiladigan tuynuk: buyurtma kartasini tashlaysiz, oshpaz uni bajaradi va devordagi menyu yangilanadi. Lekin kartani tuynukdan har kim tiqishi mumkin — shuning uchun oshpaz baribir har birini tekshiradi.
+
+</Analogy>
+
+## Serverda maʼlumot oʻqish
+
+```tsx
+// app/orders/page.tsx
+import { db } from '@/lib/db';
+
+export default async function OrdersPage() {
+  const orders = await db.order.findMany({ orderBy: { createdAt: 'desc' } });
+  return (
+    <ul>
+      {orders.map((o) => <li key={o.id}>{o.drink} × {o.qty}</li>)}
+    </ul>
+  );
+}
+```
+
+`useEffect` ham, yuklanish bayroqlari ham, API ham yoʻq: HTML maʼlumot bilan birga keladi.
+
+## Server Action bilan maʼlumot yozish
+
+```tsx
+// app/orders/actions.ts
+'use server';
+import { revalidatePath } from 'next/cache';
+import { z } from 'zod';
+import { db } from '@/lib/db';
+import { getUser } from '@/lib/auth';
+
+const Order = z.object({ drink: z.string().min(1), qty: z.coerce.number().int().min(1).max(10) });
+
+export async function createOrder(formData: FormData) {
+  const user = await getUser();
+  if (!user) throw new Error('Not signed in');
+
+  const data = Order.parse(Object.fromEntries(formData));
+  await db.order.create({ data: { ...data, userId: user.id } });
+  revalidatePath('/orders');
+}
+```
+
+```tsx
+// app/orders/new/page.tsx — a server component
+import { createOrder } from '../actions';
+
+export default function NewOrder() {
+  return (
+    <form action={createOrder}>
+      <input name="drink" required />
+      <input name="qty" type="number" defaultValue={1} />
+      <button>Order</button>
+    </form>
+  );
+}
+```
+
+Forma JavaScript yuklanmasdan oldin ham ishlaydi (progressive enhancement).
+
+## Kutish holati va xatolar
+
+```tsx
+'use client';
+import { useActionState } from 'react';
+import { createOrderSafe } from './actions';   // returns { error?: string }
+
+export function OrderForm() {
+  const [state, formAction, pending] = useActionState(createOrderSafe, {});
+  return (
+    <form action={formAction}>
+      <input name="drink" />
+      <button disabled={pending}>{pending ? 'Ordering…' : 'Order'}</button>
+      {state.error && <p role="alert">{state.error}</p>}
+    </form>
+  );
+}
+```
+
+Kutilgan xatolar (notoʻgʻri kiritish) uchun xato tashlamasdan, xabarni **qaytaring**; `throw` ni `error.tsx` ushlaydigan haqiqiy nosozliklar uchun qoldiring.
+
+<Warning>Har bir Server Action ommaviy HTTP endpointga aylanadi. Tugmani yashirish uni himoya qilmaydi — sessiya, ruxsatlar va kiritilgan maʼlumotni action ichining oʻzida tekshiring.</Warning>

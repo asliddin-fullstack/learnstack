@@ -1,0 +1,102 @@
+---
+title: "Dinamik marshrutlar va maʼlumot yuklash"
+summary: "app/menu/[slug]/ kabi kvadrat qavsdagi papka istalgan qiymatga mos keladi va uni sahifaga params orqali uzatadi. Sahifa params ni kutadi, mos maʼlumotni serverda yuklaydi va u boʻlmasa notFound() ni chaqiradi. generateStaticParams maʼlum sahifalarni oldindan yigʻadi."
+takeaways:
+  - "app/menu/[slug]/page.tsx /menu/latte, /menu/mocha… ga mos keladi. Sahifa params oladi (hozirgi Next.jsʼda bu Promise): const { slug } = await params."
+  - "Maʼlumotni server komponentida await bilan yuklang — bazadan yoki fetch() bilan. Bir-biriga bogʻliq boʻlmagan soʻrovlarni Promise.all bilan parallel bajaring."
+  - "searchParams soʻrov satrini beradi (?sort=price). generateStaticParams yigʻishda oldindan chiziladigan slugʼlar roʻyxatini qaytaradi."
+quiz:
+  - q: "Qaysi papka /blog/hello-world va /blog/next-tips ga mos keladi?"
+    options: ["app/blog/slug/", "app/blog/[slug]/", "app/blog/:slug/", "app/blog/*/"]
+  - q: "Hozirgi Next.jsʼda sahifada slug qanday oʻqiladi?"
+    options: ["Server komponentida useParams()", "const { slug } = await params", "window.location.slug", "process.env.SLUG"]
+  - q: "Sahifaga bir-biriga bogʻliq boʻlmagan ichimlik va uning sharhlari kerak. Ularni qanday yuklash kerak?"
+    options: ["Ikkita await bilan birin-ketin", "Promise.all bilan parallel", "useEffect ichida", "Layoutʼda"]
+cards:
+  - q: "[...slug] nima?"
+    a: "Catch-all segment: app/docs/[...slug] /docs/a, /docs/a/b, … ga mos keladi va slugʼni massiv sifatida beradi."
+  - q: "generateStaticParams nima qiladi?"
+    a: "Next.js bu sahifalarni yigʻishda oldindan chizishi uchun params (masalan, barcha slugʼlar) ni qaytaradi."
+---
+
+40 ta ichimlikli menyu 40 ta papkani talab qilmasligi kerak. Bitta **dinamik segment** hammasiga xizmat qiladi.
+
+<Analogy title="mehmonxonaning namunaviy xonasi">
+
+Mehmonxona har bir xonani alohida loyihalamaydi: unda bitta xona rejasi va eshikda raqam bor. `[slug]` — reja, URL raqamni beradi, sahifa esa aynan shu xona ichidagini yuklaydi.
+
+</Analogy>
+
+## Dinamik sahifa
+
+```tsx
+// app/menu/[slug]/page.tsx
+import { notFound } from 'next/navigation';
+import { getDrink } from '@/lib/drinks';
+
+export default async function DrinkPage({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params;
+  const drink = await getDrink(slug);
+  if (!drink) notFound();
+
+  return (
+    <main>
+      <h1>{drink.name}</h1>
+      <p>€{drink.price.toFixed(2)}</p>
+    </main>
+  );
+}
+```
+
+`/menu/latte` → `slug = "latte"`. Bir nechta qavslar ichma-ich boʻladi: `app/shop/[category]/[id]/page.tsx`.
+
+## Maʼlumot yuklash
+
+```tsx
+// lib/drinks.ts — runs on the server
+export async function getDrink(slug: string) {
+  const res = await fetch(`https://api.example.com/drinks/${slug}`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error('Failed to load drink');
+  return res.json() as Promise<Drink>;
+}
+```
+
+Bazaga toʻgʻridan-toʻgʻri ham murojaat qilish mumkin (`db.drink.findUnique(...)`). Har ikki holatda ham kod serverda ishlaydi, shuning uchun API kalitlari sir boʻlib qoladi.
+
+**“Sharshara”lardan qoching:**
+
+```tsx
+const [drink, reviews] = await Promise.all([getDrink(slug), getReviews(slug)]);
+```
+
+Sekin qismni `<Suspense fallback={…}>` ga oʻrang, shunda sahifaning qolgan qismi birinchi koʻrinadi:
+
+```tsx
+<Suspense fallback={<p>Loading reviews…</p>}>
+  <Reviews slug={slug} />   {/* an async server component */}
+</Suspense>
+```
+
+## Soʻrov satri
+
+```tsx
+export default async function Menu({ searchParams }: { searchParams: Promise<{ sort?: string }> }) {
+  const { sort = 'name' } = await searchParams;
+  const drinks = await getDrinks({ sort });
+  // /menu?sort=price
+}
+```
+
+## Maʼlum sahifalarni oldindan yigʻish
+
+```tsx
+export async function generateStaticParams() {
+  const drinks = await getAllDrinks();
+  return drinks.map((d) => ({ slug: d.slug }));
+}
+```
+
+Next.js `/menu/latte`, `/menu/mocha`… ni `next build` vaqtida statik HTML sifatida yigʻadi. Keyinroq qoʻshilgan slugʼlar birinchi soʻrovda chiziladi.
+
+<Note>Next.jsʼning eski versiyalarida (14 va undan oldingi) `params` oddiy obyekt edi. 15-versiyadan beri u Promise — agar qoʻllanmada `params.slug` `await` siz yozilgan boʻlsa, bu eski API.</Note>

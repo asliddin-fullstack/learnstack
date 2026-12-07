@@ -1,0 +1,85 @@
+---
+title: "Keshlash va revalidatsiya"
+summary: "Next.js sahifani bir marta chizib, qayta ishlatishi (statik), har bir soʻrovda chizishi (dinamik) yoki keshlab, vaqt oʻtgach yoki hodisa boʻyicha fonda yangilashi (revalidatsiya, ISR deb ham ataladi) mumkin. Har bir sahifa uchun toʻgʻrisini tanlash Next.js saytlarini tez va yangi saqlaydi."
+takeaways:
+  - "Statik: yigʻishda chiziladi, CDNʼdan beriladi — eng tezi. Dinamik: har bir soʻrovda chiziladi — doim yangi, shaxsiy sahifalar uchun kerak (cookies, sarlavhalar)."
+  - "Vaqt boʻyicha revalidatsiya: export const revalidate = 60 yoki fetch(url, { next: { revalidate: 60 } }) — sahifa fonda daqiqasiga koʻpi bilan bir marta qayta quriladi."
+  - "Talab boʻyicha revalidatsiya: maʼlumot oʻzgargach, keyingi tashrif buyuruvchi yangi maʼlumotni koʻrishi uchun Server Action yoki webhookʼdan revalidatePath('/menu') yoki revalidateTag('drinks') ni chaqiring."
+quiz:
+  - q: "Blog posti haftada bir marta oʻzgaradi. Qaysi strategiya mos?"
+    options: ["Har bir soʻrovda dinamik chizish", "Statik, post tahrirlanganda talab boʻyicha yangilanadigan (yoki uzun revalidate bilan)", "useEffect da mijoz tomonida yuklash", "Umuman keshlash kerak emas"]
+  - q: "Qaysi sahifa dinamik boʻlishi shart?"
+    options: ["“Biz haqimizda” sahifasi", "Sessiya cookieʼsini oʻqiydigan foydalanuvchining shaxsiy kabineti", "Menyu", "404 sahifasi"]
+  - q: "export const revalidate = 60 nima qiladi?"
+    options: ["Brauzerni har 60 soniyada qayta yuklaydi", "Keshlangan sahifani beradi va uni fonda 60 soniyada koʻpi bilan bir marta qayta quradi", "Sahifani 60 soniyadan keyin oʻchiradi", "Sahifani 60 ta tashrif buyuruvchi bilan cheklaydi"]
+cards:
+  - q: "ISR nima?"
+    a: "Incremental Static Regeneration: statik sahifani berish va uni revalidate vaqti oʻtgach yoki talab boʻyicha fonda qayta qurish."
+  - q: "revalidatePath yoki revalidateTag?"
+    a: "revalidatePath bitta URL uchun keshlangan hamma narsani yangilaydi; revalidateTag shu teg bilan belgilangan barcha fetch/kesh yozuvlarini barcha sahifalarda yangilaydi."
+  - q: "Marshrutni avtomatik dinamik qiladigan nima?"
+    a: "cookies(), headers() yoki searchParams kabi soʻrov maʼlumotlarini oʻqish yoki keshlanmagan maʼlumotdan foydalanish."
+---
+
+Eng tez sahifa — allaqachon yigʻilgani. Eng yangi sahifa — hozir yigʻilgani. Keshlash — har bir sahifa uchun shu ikkisi orasida qayerda boʻlishni tanlash.
+
+<Analogy title="novvoyxona">
+
+Tongda pishirilib, kun boʻyi sotiladigan non — **statik**. Buyurtma berganingizda pishiriladigan quymoq — **dinamik**. Javondagi non bir soatdan eskirsa, yangi partiya pishiradigan novvoyxona — **vaqt boʻyicha revalidatsiya**, retsept oʻzgargan zahoti yangi partiya pishiradigani esa — **talab boʻyicha revalidatsiya**.
+
+</Analogy>
+
+## Statik va dinamik
+
+```tsx
+// app/about/page.tsx — no request data: built once at `next build`
+export default function About() { return <h1>About Bean There</h1>; }
+```
+
+```tsx
+// app/account/page.tsx — reads cookies: rendered per request
+import { cookies } from 'next/headers';
+export default async function Account() {
+  const session = (await cookies()).get('session');
+  …
+}
+```
+
+`next build` xulosani chiqaradi: ○ statik, ƒ dinamik.
+
+## Vaqt boʻyicha revalidatsiya
+
+```tsx
+// whole route
+export const revalidate = 300;           // at most every 5 minutes
+
+// or one request
+const res = await fetch('https://api.example.com/drinks', { next: { revalidate: 300 } });
+```
+
+Tashrif buyuruvchilar doim keshlangan sahifani darhol oladi; 5 daqiqadan keyin navbatdagi soʻrov fonda qayta qurishni boshlaydi.
+
+## Talab boʻyicha revalidatsiya
+
+```tsx
+'use server';
+import { revalidatePath, revalidateTag } from 'next/cache';
+
+export async function updateDrink(formData: FormData) {
+  await db.drink.update(/* … */);
+  revalidatePath('/menu');                 // this URL
+  revalidateTag('drinks');                 // everything tagged 'drinks'
+}
+```
+
+```tsx
+const res = await fetch(url, { next: { tags: ['drinks'] } });
+```
+
+Buni Server Actionsʼdan yoki kontent chop etilganda CMS webhook orqali chaqiradigan route handlerdan ishlating.
+
+## fetch boʻlmagan maʼlumotni keshlash
+
+Bazaga soʻrovlar `fetch` emas, shuning uchun ular marshrut sozlamasiga amal qiladi. Next.jsʼning yangi versiyalari istalgan async funksiya yoki komponentni aniq keshlash uchun `'use cache'` direktivasini (`cacheLife` va `cacheTag` bilan) qoʻshadi — versiyangiz hujjatlarini tekshiring, chunki bu soha katta relizlar orasida oʻzgarib turadi.
+
+<Warning>Foydalanuvchiga xos maʼlumotni hech qachon umumiy keshga qoʻymang. Sessiyani oʻqiydigan kabinet dinamik qolishi kerak, aks holda bir foydalanuvchining sahifasi boshqasiga koʻrsatilishi mumkin.</Warning>

@@ -1,16 +1,90 @@
 ---
-title: Caching & revalidation
-summary: 'Static vs dynamic, revalidate, ISR'
-stub: true
-minutes: 6
-xp: 20
+title: "Caching & revalidation"
+summary: "Next.js can render a page once and reuse it (static), render it on every request (dynamic), or cache it and refresh it in the background after a time or an event (revalidation, also called ISR). Choosing the right one per page is how Next.js sites stay fast and fresh."
+minutes: 16
+xp: 50
+takeaways:
+  - "Static: rendered at build, served from a CDN — fastest. Dynamic: rendered on each request — always fresh, needed for per-user pages (cookies, headers)."
+  - "Time-based revalidation: export const revalidate = 60, or fetch(url, { next: { revalidate: 60 } }) — the page is rebuilt in the background at most once a minute."
+  - "On-demand revalidation: after data changes, call revalidatePath('/menu') or revalidateTag('drinks') from a Server Action or webhook so the next visitor sees fresh data."
+quiz:
+  - q: A blog post changes once a week. Which strategy fits best?
+    options: ["Dynamic rendering on every request", "Static, refreshed on demand when the post is edited (or with a long revalidate)", "Client-side fetch in useEffect", "No caching at all is required"]
+    answer: 1
+  - q: Which page must be dynamic?
+    options: ["The About page", "A user's personal dashboard that reads their session cookie", "The menu", "The 404 page"]
+    answer: 1
+  - q: What does export const revalidate = 60 do?
+    options: ["Reloads the browser every 60 seconds", "Serves the cached page and regenerates it in the background at most once every 60 seconds", "Deletes the page after 60 seconds", "Limits the page to 60 visitors"]
+    answer: 1
 cards:
-  - q: 'What does revalidate: 60 do?'
-    a: Regenerates the page at most once every 60 seconds.
+  - q: What is ISR?
+    a: "Incremental Static Regeneration: serve a static page, and rebuild it in the background after a revalidate time or on demand."
+  - q: revalidatePath vs revalidateTag?
+    a: "revalidatePath refreshes everything cached for one URL; revalidateTag refreshes every fetch/cache entry labelled with that tag, across pages."
+  - q: What makes a route dynamic automatically?
+    a: "Reading request data such as cookies(), headers() or searchParams, or using uncached data."
 ---
-<Draft />
 
-## What you'll learn
+The fastest page is one that's already built. The freshest page is one built right now. Caching is choosing, page by page, where between those two you want to be.
 
-- Static vs dynamic, revalidate, ISR
-- --
+<Analogy title="a bakery">
+
+Bread baked at dawn and sold all day is **static**. Pancakes made when you order are **dynamic**. A bakery that bakes a fresh batch whenever the shelf is older than an hour is **time-based revalidation** — and one that bakes a new batch the moment a recipe changes is **on-demand revalidation**.
+
+</Analogy>
+
+## Static and dynamic
+
+```tsx
+// app/about/page.tsx — no request data: built once at `next build`
+export default function About() { return <h1>About Bean There</h1>; }
+```
+
+```tsx
+// app/account/page.tsx — reads cookies: rendered per request
+import { cookies } from 'next/headers';
+export default async function Account() {
+  const session = (await cookies()).get('session');
+  …
+}
+```
+
+`next build` prints a summary: ○ static, ƒ dynamic.
+
+## Time-based revalidation
+
+```tsx
+// whole route
+export const revalidate = 300;           // at most every 5 minutes
+
+// or one request
+const res = await fetch('https://api.example.com/drinks', { next: { revalidate: 300 } });
+```
+
+Visitors always get a cached page instantly; after 5 minutes the next request triggers a rebuild in the background.
+
+## On-demand revalidation
+
+```tsx
+'use server';
+import { revalidatePath, revalidateTag } from 'next/cache';
+
+export async function updateDrink(formData: FormData) {
+  await db.drink.update(/* … */);
+  revalidatePath('/menu');                 // this URL
+  revalidateTag('drinks');                 // everything tagged 'drinks'
+}
+```
+
+```tsx
+const res = await fetch(url, { next: { tags: ['drinks'] } });
+```
+
+Use this from Server Actions, or from a route handler a CMS calls via webhook when content is published.
+
+## Caching non-fetch data
+
+Database calls aren't `fetch`, so they follow the route's setting. Newer Next.js versions add a `'use cache'` directive (with `cacheLife` and `cacheTag`) to cache any async function or component explicitly — check your version's docs, because this area changes between major releases.
+
+<Warning>Never cache per-user data in a shared cache. A dashboard that reads the session must stay dynamic, otherwise one user's page could be served to another.</Warning>

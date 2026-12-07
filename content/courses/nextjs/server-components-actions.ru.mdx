@@ -1,0 +1,108 @@
+---
+title: "Серверные компоненты и Server Actions"
+summary: "Серверные компоненты загружают данные на сервере и отправляют только HTML. Server Actions — асинхронные функции с пометкой 'use server', которые форма или кнопка вызывает напрямую — без API-маршрута — чтобы создать, изменить или удалить данные, а затем обновить страницу."
+takeaways:
+  - "Серверный компонент может быть async и ждать базу данных или API. Его код и секреты никогда не попадают в браузер."
+  - "Server Action — async-функция с 'use server'. Передайте её в <form action={createOrder}>, и она получит FormData на сервере — работает даже до загрузки JavaScript."
+  - "После изменения данных вызовите revalidatePath('/orders') (или redirect), чтобы страница показала свежие данные. Всегда проверяйте ввод и пользователя внутри action — это публичный эндпоинт."
+quiz:
+  - q: "Как форма вызывает Server Action?"
+    options: ["fetch('/api/action')", "<form action={myAction}> — Next.js отправляет данные формы в серверную функцию", "Через useEffect", "Через localStorage"]
+  - q: "Почему Server Action должен проверять пользователя и валидировать ввод?"
+    options: ["Он не обязан", "Любой может вызвать его с любыми данными, как API-эндпоинт", "Этого требует TypeScript", "Только для SEO"]
+  - q: "После того как Server Action добавил заказ, список показывает старые данные. Чего не хватает?"
+    options: ["Перезагрузки страницы пользователем", "revalidatePath('/orders'), чтобы обновить закешированную страницу", "'use client' на списке", "Нового макета"]
+cards:
+  - q: "Что отмечает 'use server'?"
+    a: "Функции, которые выполняются только на сервере и могут вызываться из форм и клиентских компонентов как Server Actions."
+  - q: "Как показать состояние ожидания для формы с Server Action?"
+    a: "useFormStatus() в кнопке отправки или useActionState(action, initialState), который возвращает [state, formAction, isPending]."
+---
+
+До сих пор серверные компоненты только **читали** данные. Настоящие приложения их ещё и **меняют**: оформить заказ, изменить профиль, удалить комментарий. В App Router для этого есть **Server Actions**.
+
+<Analogy title="окошко в стене кухни">
+
+Обычно официант (API-маршрут) носит каждый заказ от стола на кухню. Server Action — окошко в стене прямо на кухню: вы опускаете карточку заказа, повар её обрабатывает, и меню на стене обновляется. Но карточку в окошко может просунуть кто угодно — поэтому повар всё равно проверяет каждую.
+
+</Analogy>
+
+## Чтение данных на сервере
+
+```tsx
+// app/orders/page.tsx
+import { db } from '@/lib/db';
+
+export default async function OrdersPage() {
+  const orders = await db.order.findMany({ orderBy: { createdAt: 'desc' } });
+  return (
+    <ul>
+      {orders.map((o) => <li key={o.id}>{o.drink} × {o.qty}</li>)}
+    </ul>
+  );
+}
+```
+
+Ни `useEffect`, ни флагов загрузки, ни API: HTML приходит уже с данными.
+
+## Запись данных через Server Action
+
+```tsx
+// app/orders/actions.ts
+'use server';
+import { revalidatePath } from 'next/cache';
+import { z } from 'zod';
+import { db } from '@/lib/db';
+import { getUser } from '@/lib/auth';
+
+const Order = z.object({ drink: z.string().min(1), qty: z.coerce.number().int().min(1).max(10) });
+
+export async function createOrder(formData: FormData) {
+  const user = await getUser();
+  if (!user) throw new Error('Not signed in');
+
+  const data = Order.parse(Object.fromEntries(formData));
+  await db.order.create({ data: { ...data, userId: user.id } });
+  revalidatePath('/orders');
+}
+```
+
+```tsx
+// app/orders/new/page.tsx — a server component
+import { createOrder } from '../actions';
+
+export default function NewOrder() {
+  return (
+    <form action={createOrder}>
+      <input name="drink" required />
+      <input name="qty" type="number" defaultValue={1} />
+      <button>Order</button>
+    </form>
+  );
+}
+```
+
+Форма работает даже до загрузки JavaScript (прогрессивное улучшение).
+
+## Состояние ожидания и ошибки
+
+```tsx
+'use client';
+import { useActionState } from 'react';
+import { createOrderSafe } from './actions';   // returns { error?: string }
+
+export function OrderForm() {
+  const [state, formAction, pending] = useActionState(createOrderSafe, {});
+  return (
+    <form action={formAction}>
+      <input name="drink" />
+      <button disabled={pending}>{pending ? 'Ordering…' : 'Order'}</button>
+      {state.error && <p role="alert">{state.error}</p>}
+    </form>
+  );
+}
+```
+
+Для ожидаемых ошибок (неверный ввод) **возвращайте** сообщение, а не бросайте исключение; `throw` оставьте для настоящих сбоев, которые ловит `error.tsx`.
+
+<Warning>Каждый Server Action становится публичным HTTP-эндпоинтом. Спрятанная кнопка его не защищает — проверяйте сессию, права и ввод внутри самого action.</Warning>

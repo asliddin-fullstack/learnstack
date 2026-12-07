@@ -1,0 +1,89 @@
+---
+title: "Route handlerlar (API marshrutlar)"
+summary: "app/ dagi route.ts fayli sahifa oʻrniga HTTP endpoint yaratadi. HTTP metodlari nomidagi funksiyalarni — GET, POST, PATCH, DELETE — eksport qiling: ular Request oladi va Response qaytaradi. Ularni webhooklar, ommaviy APIʼlar va mobil mijozlar uchun ishlating; oʻz formalaringiz uchun esa Server Actions."
+takeaways:
+  - "export async function GET() { return Response.json(data) } li app/api/drinks/route.ts GET /api/drinks ga xizmat qiladi."
+  - "Tanani await request.json() bilan, soʻrov satrini new URL(request.url).searchParams bilan, dinamik segmentlarni ikkinchi argumentdagi params dan oʻqing. Holat kodlarini qaytaring: Response.json(err, { status: 400 })."
+  - "Serverni sizning UIʼngiz emas, boshqalar chaqirganda route handler ishlating: webhooklar (Stripe, CMS), mobil ilovalar, uchinchi tomonlar. Bitta papkada ham page.tsx, ham route.ts boʻlishi mumkin emas."
+quiz:
+  - q: "POST /api/orders ni qaysi fayl qayta ishlaydi?"
+    options: ["POST komponentli app/api/orders/page.tsx", "async function POST(request) ni eksport qiluvchi app/api/orders/route.ts", "pages/orders.post.js", "app/api/orders.json"]
+  - q: "JSON tanali 404 qanday qaytariladi?"
+    options: ["return 404", "return Response.json({ error: 'Not found' }, { status: 404 })", "throw 404", "Doim notFound()"]
+  - q: "Oʻz formangiz izoh qoʻshadi. Odatda nima soddaroq?"
+    options: ["Route handler va mijoz komponentidagi fetch", "Server Action", "WebSocket", "Cron vazifa"]
+cards:
+  - q: "Route handlerga yuborilgan JSON qanday oʻqiladi?"
+    a: "const body = await request.json(); — keyin uni tekshiring (masalan, zod bilan)."
+  - q: "Qachon Server Action oʻrniga route handler kerak?"
+    a: "Boshqalar chaqiradigan endpointlar uchun — webhooklar, mobil ilovalar, ommaviy APIʼlar — yoki maxsus HTTP metodlar, sarlavhalar yoki stream kerak boʻlganda."
+---
+
+Sahifalar HTML qaytaradi. Baʼzan **maʼlumot** qaytaradigan endpoint kerak — mobil ilova, toʻlov tizimidan webhook yoki ommaviy API uchun. App Routerʼda bu — **route handler**.
+
+<Analogy title="olib ketish oynasi">
+
+Zal likopchada toʻliq taomlar beradi (sahifalar). Olib ketish oynasi esa kelib, toʻgʻri buyurtma bergan har kimga — kuryerlarga, qoʻshnilarga, boshqa restoranga — qutida ovqat beradi. Route handler — xuddi shu oyna: oshxona oʻsha, chiqish yoʻli boshqa.
+
+</Analogy>
+
+## GET va POST
+
+```ts
+// app/api/drinks/route.ts
+import { z } from 'zod';
+import { db } from '@/lib/db';
+
+export async function GET(request: Request) {
+  const max = Number(new URL(request.url).searchParams.get('max') ?? 100);
+  const drinks = await db.drink.findMany({ where: { price: { lte: max } } });
+  return Response.json(drinks);
+}
+
+const NewDrink = z.object({ name: z.string().min(1), price: z.number().positive() });
+
+export async function POST(request: Request) {
+  const parsed = NewDrink.safeParse(await request.json());
+  if (!parsed.success) {
+    return Response.json({ error: parsed.error.flatten() }, { status: 400 });
+  }
+  const drink = await db.drink.create({ data: parsed.data });
+  return Response.json(drink, { status: 201 });
+}
+```
+
+## Dinamik segmentlar
+
+```ts
+// app/api/drinks/[id]/route.ts
+export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const deleted = await db.drink.deleteMany({ where: { id } });
+  if (deleted.count === 0) return Response.json({ error: 'Not found' }, { status: 404 });
+  return new Response(null, { status: 204 });
+}
+```
+
+## Sarlavhalar, cookies, webhooklar
+
+```ts
+import { headers } from 'next/headers';
+
+export async function POST(request: Request) {
+  const signature = (await headers()).get('stripe-signature');
+  const raw = await request.text();           // raw body to verify the signature
+  // verify, then handle the event…
+  return Response.json({ received: true });
+}
+```
+
+## Route handler yoki Server Action?
+
+| Vaziyat | Nima ishlatiladi |
+|---|---|
+| Oʻz formangiz yoki tugmangiz maʼlumotni oʻzgartiradi | Server Action |
+| Stripe, GitHub, CMS dan webhook | route handler |
+| Mobil ilova yoki uchinchi tomonga JSON kerak | route handler |
+| Fayl yuklab olish, RSS lenta, maxsus sarlavhalar | route handler |
+
+<Note>Route handlerlar har qanday backend kabi serverda ishlaydi: kiritilgan maʼlumotni tekshiring, avtorizatsiyani tekshiring va mijozga hech qachon ishonmang. GET handlerlar odatda keshlanmaydi — maʼlumot biroz eskirgan boʻlishi mumkin boʻlsa, `export const revalidate = 60` qoʻshing.</Note>

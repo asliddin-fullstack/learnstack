@@ -1,15 +1,94 @@
 ---
-title: API routes
-summary: app/api/x/route.js exporting GET/POST
-stub: true
-minutes: 6
-xp: 20
+title: "Route handlers (API routes)"
+summary: "A route.ts file in app/ creates an HTTP endpoint instead of a page. Export functions named after HTTP methods — GET, POST, PATCH, DELETE — that take a Request and return a Response. Use them for webhooks, public APIs and mobile clients; use Server Actions for your own forms."
+minutes: 14
+xp: 50
+takeaways:
+  - "app/api/drinks/route.ts with export async function GET() { return Response.json(data) } serves GET /api/drinks."
+  - "Read the body with await request.json(), the query with new URL(request.url).searchParams, and dynamic segments from the second argument's params. Return status codes: Response.json(err, { status: 400 })."
+  - "Use route handlers when someone other than your own UI calls the server: webhooks (Stripe, a CMS), mobile apps, third parties. A folder can't have both page.tsx and route.ts."
+quiz:
+  - q: Which file handles POST /api/orders?
+    options: ["app/api/orders/page.tsx with a POST component", "app/api/orders/route.ts exporting async function POST(request)", "pages/orders.post.js", "app/api/orders.json"]
+    answer: 1
+  - q: How do you return a 404 with a JSON body?
+    options: ["return 404", "return Response.json({ error: 'Not found' }, { status: 404 })", "throw 404", "notFound() always"]
+    answer: 1
+  - q: Your own form adds a comment. What's usually simpler?
+    options: ["A route handler plus fetch in a client component", "A Server Action", "A WebSocket", "A cron job"]
+    answer: 1
 cards:
-  - q: How do you create a POST endpoint?
-    a: export async function POST(req) in route.js.
+  - q: How do you read JSON sent to a route handler?
+    a: "const body = await request.json(); — then validate it (e.g. with zod)."
+  - q: When to use a route handler instead of a Server Action?
+    a: "For endpoints called by others — webhooks, mobile apps, public APIs — or when you need custom HTTP methods, headers or streaming."
 ---
-<Draft />
 
-## What you'll learn
+Pages return HTML. Sometimes you need an endpoint that returns **data** — for a mobile app, a webhook from a payment provider, or a public API. In the App Router that's a **route handler**.
 
-- app/api/x/route.js exporting GET/POST
+<Analogy title="the takeaway window">
+
+The dining room serves full meals on plates (pages). The takeaway window hands out food in boxes to anyone who walks up and orders correctly — delivery drivers, neighbours, another restaurant. A route handler is that window: same kitchen, different way out.
+
+</Analogy>
+
+## GET and POST
+
+```ts
+// app/api/drinks/route.ts
+import { z } from 'zod';
+import { db } from '@/lib/db';
+
+export async function GET(request: Request) {
+  const max = Number(new URL(request.url).searchParams.get('max') ?? 100);
+  const drinks = await db.drink.findMany({ where: { price: { lte: max } } });
+  return Response.json(drinks);
+}
+
+const NewDrink = z.object({ name: z.string().min(1), price: z.number().positive() });
+
+export async function POST(request: Request) {
+  const parsed = NewDrink.safeParse(await request.json());
+  if (!parsed.success) {
+    return Response.json({ error: parsed.error.flatten() }, { status: 400 });
+  }
+  const drink = await db.drink.create({ data: parsed.data });
+  return Response.json(drink, { status: 201 });
+}
+```
+
+## Dynamic segments
+
+```ts
+// app/api/drinks/[id]/route.ts
+export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const deleted = await db.drink.deleteMany({ where: { id } });
+  if (deleted.count === 0) return Response.json({ error: 'Not found' }, { status: 404 });
+  return new Response(null, { status: 204 });
+}
+```
+
+## Headers, cookies, webhooks
+
+```ts
+import { headers } from 'next/headers';
+
+export async function POST(request: Request) {
+  const signature = (await headers()).get('stripe-signature');
+  const raw = await request.text();           // raw body to verify the signature
+  // verify, then handle the event…
+  return Response.json({ received: true });
+}
+```
+
+## Route handler or Server Action?
+
+| Situation | Use |
+|---|---|
+| Your own form or button changes data | Server Action |
+| Webhook from Stripe, GitHub, a CMS | route handler |
+| Mobile app or third party needs JSON | route handler |
+| File download, RSS feed, custom headers | route handler |
+
+<Note>Route handlers run on the server like any backend: validate input, check auth, and never trust the client. GET handlers aren't cached by default — add `export const revalidate = 60` if the data can be a little stale.</Note>

@@ -1,0 +1,102 @@
+---
+title: "Динамические маршруты и загрузка данных"
+summary: "Папка в квадратных скобках, например app/menu/[slug]/, совпадает с любым значением и передаёт его странице в params. Страница ожидает params, загружает нужные данные на сервере и вызывает notFound(), если их нет. generateStaticParams заранее собирает известные страницы."
+takeaways:
+  - "app/menu/[slug]/page.tsx совпадает с /menu/latte, /menu/mocha… Страница получает params (в современном Next.js это Promise): const { slug } = await params."
+  - "Загружайте данные в серверном компоненте через await — из базы или через fetch(). Независимые запросы выполняйте параллельно через Promise.all."
+  - "searchParams даёт строку запроса (?sort=price). generateStaticParams возвращает список slug, которые нужно отрендерить при сборке."
+quiz:
+  - q: "Какая папка совпадает с /blog/hello-world и /blog/next-tips?"
+    options: ["app/blog/slug/", "app/blog/[slug]/", "app/blog/:slug/", "app/blog/*/"]
+  - q: "Как прочитать slug на странице в современном Next.js?"
+    options: ["useParams() в серверном компоненте", "const { slug } = await params", "window.location.slug", "process.env.SLUG"]
+  - q: "Странице нужны напиток и его отзывы, которые не зависят друг от друга. Как их загружать?"
+    options: ["Один за другим двумя await", "Параллельно через Promise.all", "В useEffect", "В макете"]
+cards:
+  - q: "Что такое [...slug]?"
+    a: "Сегмент catch-all: app/docs/[...slug] совпадает с /docs/a, /docs/a/b, … и даёт slug в виде массива."
+  - q: "Что делает generateStaticParams?"
+    a: "Возвращает params (например, все slug), чтобы Next.js заранее отрендерил эти страницы при сборке."
+---
+
+Меню из 40 напитков не должно требовать 40 папок. Один **динамический сегмент** обслуживает их все.
+
+<Analogy title="типовой номер в отеле">
+
+Отель не проектирует каждый номер отдельно: у него один план номера и цифра на двери. `[slug]` — это план, URL подставляет номер, а страница загружает то, что находится в этой конкретной комнате.
+
+</Analogy>
+
+## Динамическая страница
+
+```tsx
+// app/menu/[slug]/page.tsx
+import { notFound } from 'next/navigation';
+import { getDrink } from '@/lib/drinks';
+
+export default async function DrinkPage({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params;
+  const drink = await getDrink(slug);
+  if (!drink) notFound();
+
+  return (
+    <main>
+      <h1>{drink.name}</h1>
+      <p>€{drink.price.toFixed(2)}</p>
+    </main>
+  );
+}
+```
+
+`/menu/latte` → `slug = "latte"`. Несколько скобок вкладываются: `app/shop/[category]/[id]/page.tsx`.
+
+## Загрузка данных
+
+```tsx
+// lib/drinks.ts — runs on the server
+export async function getDrink(slug: string) {
+  const res = await fetch(`https://api.example.com/drinks/${slug}`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error('Failed to load drink');
+  return res.json() as Promise<Drink>;
+}
+```
+
+Можно обращаться к базе и напрямую (`db.drink.findUnique(...)`). В любом случае код выполняется на сервере, поэтому API-ключи остаются в секрете.
+
+**Избегайте «водопадов»:**
+
+```tsx
+const [drink, reviews] = await Promise.all([getDrink(slug), getReviews(slug)]);
+```
+
+Медленную часть оберните в `<Suspense fallback={…}>`, чтобы остальная страница показалась первой:
+
+```tsx
+<Suspense fallback={<p>Loading reviews…</p>}>
+  <Reviews slug={slug} />   {/* an async server component */}
+</Suspense>
+```
+
+## Строка запроса
+
+```tsx
+export default async function Menu({ searchParams }: { searchParams: Promise<{ sort?: string }> }) {
+  const { sort = 'name' } = await searchParams;
+  const drinks = await getDrinks({ sort });
+  // /menu?sort=price
+}
+```
+
+## Заранее собранные страницы
+
+```tsx
+export async function generateStaticParams() {
+  const drinks = await getAllDrinks();
+  return drinks.map((d) => ({ slug: d.slug }));
+}
+```
+
+Next.js собирает `/menu/latte`, `/menu/mocha`… как статический HTML при `next build`. Slug, добавленные позже, рендерятся при первом запросе.
+
+<Note>В старых версиях Next.js (14 и раньше) `params` был обычным объектом. С 15-й версии это Promise — если в туториале пишут `params.slug` без `await`, это старый API.</Note>

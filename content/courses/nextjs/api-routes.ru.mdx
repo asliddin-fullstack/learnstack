@@ -1,0 +1,89 @@
+---
+title: "Обработчики маршрутов (API routes)"
+summary: "Файл route.ts в app/ создаёт HTTP-эндпоинт вместо страницы. Экспортируйте функции с именами HTTP-методов — GET, POST, PATCH, DELETE, — которые принимают Request и возвращают Response. Используйте их для вебхуков, публичных API и мобильных клиентов; для своих форм — Server Actions."
+takeaways:
+  - "app/api/drinks/route.ts с export async function GET() { return Response.json(data) } обслуживает GET /api/drinks."
+  - "Тело читается через await request.json(), строка запроса — через new URL(request.url).searchParams, динамические сегменты — из params во втором аргументе. Возвращайте коды статуса: Response.json(err, { status: 400 })."
+  - "Обработчики маршрутов нужны, когда сервер вызывает не ваш UI: вебхуки (Stripe, CMS), мобильные приложения, сторонние сервисы. В одной папке не может быть и page.tsx, и route.ts."
+quiz:
+  - q: "Какой файл обрабатывает POST /api/orders?"
+    options: ["app/api/orders/page.tsx с компонентом POST", "app/api/orders/route.ts, экспортирующий async function POST(request)", "pages/orders.post.js", "app/api/orders.json"]
+  - q: "Как вернуть 404 с JSON в теле?"
+    options: ["return 404", "return Response.json({ error: 'Not found' }, { status: 404 })", "throw 404", "Всегда notFound()"]
+  - q: "Ваша собственная форма добавляет комментарий. Что обычно проще?"
+    options: ["Обработчик маршрута плюс fetch в клиентском компоненте", "Server Action", "WebSocket", "Cron-задача"]
+cards:
+  - q: "Как прочитать JSON, отправленный в обработчик маршрута?"
+    a: "const body = await request.json(); — а затем провалидировать (например, через zod)."
+  - q: "Когда нужен обработчик маршрута вместо Server Action?"
+    a: "Для эндпоинтов, которые вызывают другие: вебхуки, мобильные приложения, публичные API — или когда нужны свои HTTP-методы, заголовки или стриминг."
+---
+
+Страницы возвращают HTML. Иногда нужен эндпоинт, который возвращает **данные** — для мобильного приложения, вебхука платёжной системы или публичного API. В App Router это **обработчик маршрута**.
+
+<Analogy title="окно выдачи навынос">
+
+Зал подаёт полноценные блюда на тарелках (страницы). Окно навынос выдаёт еду в коробках всем, кто подошёл и правильно заказал, — курьерам, соседям, другому ресторану. Обработчик маршрута — это такое окно: кухня та же, выход другой.
+
+</Analogy>
+
+## GET и POST
+
+```ts
+// app/api/drinks/route.ts
+import { z } from 'zod';
+import { db } from '@/lib/db';
+
+export async function GET(request: Request) {
+  const max = Number(new URL(request.url).searchParams.get('max') ?? 100);
+  const drinks = await db.drink.findMany({ where: { price: { lte: max } } });
+  return Response.json(drinks);
+}
+
+const NewDrink = z.object({ name: z.string().min(1), price: z.number().positive() });
+
+export async function POST(request: Request) {
+  const parsed = NewDrink.safeParse(await request.json());
+  if (!parsed.success) {
+    return Response.json({ error: parsed.error.flatten() }, { status: 400 });
+  }
+  const drink = await db.drink.create({ data: parsed.data });
+  return Response.json(drink, { status: 201 });
+}
+```
+
+## Динамические сегменты
+
+```ts
+// app/api/drinks/[id]/route.ts
+export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const deleted = await db.drink.deleteMany({ where: { id } });
+  if (deleted.count === 0) return Response.json({ error: 'Not found' }, { status: 404 });
+  return new Response(null, { status: 204 });
+}
+```
+
+## Заголовки, cookies, вебхуки
+
+```ts
+import { headers } from 'next/headers';
+
+export async function POST(request: Request) {
+  const signature = (await headers()).get('stripe-signature');
+  const raw = await request.text();           // raw body to verify the signature
+  // verify, then handle the event…
+  return Response.json({ received: true });
+}
+```
+
+## Обработчик маршрута или Server Action?
+
+| Ситуация | Что использовать |
+|---|---|
+| Ваша форма или кнопка меняет данные | Server Action |
+| Вебхук от Stripe, GitHub, CMS | обработчик маршрута |
+| Мобильному приложению или стороннему сервису нужен JSON | обработчик маршрута |
+| Скачивание файла, RSS-лента, свои заголовки | обработчик маршрута |
+
+<Note>Обработчики маршрутов работают на сервере, как любой бэкенд: валидируйте ввод, проверяйте авторизацию и никогда не доверяйте клиенту. GET-обработчики по умолчанию не кешируются — добавьте `export const revalidate = 60`, если данные могут быть слегка устаревшими.</Note>

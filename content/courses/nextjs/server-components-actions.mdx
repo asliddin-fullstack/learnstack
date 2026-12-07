@@ -1,16 +1,113 @@
 ---
-title: Server components & actions
-summary: Server rendering by default
-stub: true
-minutes: 6
-xp: 20
+title: "Server components & Server Actions"
+summary: "Server components fetch data on the server and send only HTML. Server Actions are async functions marked 'use server' that a form or button can call directly — no API route needed — to create, update or delete data, then refresh the page."
+minutes: 16
+xp: 50
+takeaways:
+  - "A server component can be async and await a database or API. Its code and secrets never reach the browser."
+  - "A Server Action is an async function with 'use server'. Pass it to <form action={createOrder}> and it receives the FormData on the server — it even works before JavaScript loads."
+  - "After changing data, call revalidatePath('/orders') (or redirect) so the page shows fresh data. Always validate input and check the user inside the action — it is a public endpoint."
+quiz:
+  - q: How does a form call a Server Action?
+    options: ["fetch('/api/action')", "<form action={myAction}> — Next.js sends the form data to the server function", "With useEffect", "Through localStorage"]
+    answer: 1
+  - q: Why must a Server Action check who the user is and validate input?
+    options: ["It doesn't need to", "Anyone can call it with any data, just like an API endpoint", "Because TypeScript requires it", "Only for SEO"]
+    answer: 1
+  - q: After a Server Action adds an order, the list still shows old data. What's missing?
+    options: ["A page reload by the user", "revalidatePath('/orders') to refresh the cached page", "'use client' on the list", "A new layout"]
+    answer: 1
 cards:
-  - q: Benefit of server components?
-    a: Less JS shipped; direct data access on the server.
+  - q: What does 'use server' mark?
+    a: "Functions that run only on the server and can be called from forms and client components as Server Actions."
+  - q: How do you show a pending state for a Server Action form?
+    a: "useFormStatus() in a submit button, or useActionState(action, initialState) which returns [state, formAction, isPending]."
 ---
-<Draft />
 
-## What you'll learn
+So far server components only **read** data. Real apps also **change** it: place an order, edit a profile, delete a comment. In the App Router you do that with **Server Actions**.
 
-- Server rendering by default
-- 'use server' functions for mutations
+<Analogy title="a slot in the kitchen wall">
+
+Normally the waiter (an API route) carries every order from the table to the kitchen. A Server Action is a slot in the wall straight into the kitchen: you drop the order card in, the cook handles it, and the menu on the wall is updated. But anyone can push a card through the slot — so the cook still checks every card.
+
+</Analogy>
+
+## Reading data on the server
+
+```tsx
+// app/orders/page.tsx
+import { db } from '@/lib/db';
+
+export default async function OrdersPage() {
+  const orders = await db.order.findMany({ orderBy: { createdAt: 'desc' } });
+  return (
+    <ul>
+      {orders.map((o) => <li key={o.id}>{o.drink} × {o.qty}</li>)}
+    </ul>
+  );
+}
+```
+
+No `useEffect`, no loading flags, no API: the HTML arrives with the data already in it.
+
+## Writing data with a Server Action
+
+```tsx
+// app/orders/actions.ts
+'use server';
+import { revalidatePath } from 'next/cache';
+import { z } from 'zod';
+import { db } from '@/lib/db';
+import { getUser } from '@/lib/auth';
+
+const Order = z.object({ drink: z.string().min(1), qty: z.coerce.number().int().min(1).max(10) });
+
+export async function createOrder(formData: FormData) {
+  const user = await getUser();
+  if (!user) throw new Error('Not signed in');
+
+  const data = Order.parse(Object.fromEntries(formData));
+  await db.order.create({ data: { ...data, userId: user.id } });
+  revalidatePath('/orders');
+}
+```
+
+```tsx
+// app/orders/new/page.tsx — a server component
+import { createOrder } from '../actions';
+
+export default function NewOrder() {
+  return (
+    <form action={createOrder}>
+      <input name="drink" required />
+      <input name="qty" type="number" defaultValue={1} />
+      <button>Order</button>
+    </form>
+  );
+}
+```
+
+The form works even before JavaScript has loaded (progressive enhancement).
+
+## Pending state and errors
+
+```tsx
+'use client';
+import { useActionState } from 'react';
+import { createOrderSafe } from './actions';   // returns { error?: string }
+
+export function OrderForm() {
+  const [state, formAction, pending] = useActionState(createOrderSafe, {});
+  return (
+    <form action={formAction}>
+      <input name="drink" />
+      <button disabled={pending}>{pending ? 'Ordering…' : 'Order'}</button>
+      {state.error && <p role="alert">{state.error}</p>}
+    </form>
+  );
+}
+```
+
+For expected errors (bad input), **return** a message instead of throwing; keep `throw` for real failures, which `error.tsx` catches.
+
+<Warning>Every Server Action becomes a public HTTP endpoint. Hiding the button doesn't protect it — check the session and permissions and validate input inside the action itself.</Warning>

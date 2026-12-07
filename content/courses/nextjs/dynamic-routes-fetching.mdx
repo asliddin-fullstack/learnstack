@@ -1,16 +1,107 @@
 ---
-title: Dynamic routes & fetching
-summary: 'app/blog/[slug]/page.js'
-stub: true
-minutes: 6
-xp: 20
+title: "Dynamic routes & data fetching"
+summary: "A folder in square brackets, like app/menu/[slug]/, matches any value and passes it to the page as params. The page awaits params, fetches the matching data on the server, and calls notFound() when there is none. generateStaticParams pre-builds known pages."
+minutes: 14
+xp: 50
+takeaways:
+  - "app/menu/[slug]/page.tsx matches /menu/latte, /menu/mocha… The page receives params (a Promise in current Next.js): const { slug } = await params."
+  - "Fetch in the server component with await — from a database or with fetch(). Run independent requests in parallel with Promise.all."
+  - "searchParams gives the query string (?sort=price). generateStaticParams returns the list of slugs to pre-render at build time."
+quiz:
+  - q: Which folder matches /blog/hello-world and /blog/next-tips?
+    options: ["app/blog/slug/", "app/blog/[slug]/", "app/blog/:slug/", "app/blog/*/"]
+    answer: 1
+  - q: How do you read the slug in a page in current Next.js?
+    options: ["useParams() in a server component", "const { slug } = await params", "window.location.slug", "process.env.SLUG"]
+    answer: 1
+  - q: A page needs a drink and its reviews, which don't depend on each other. How should it fetch them?
+    options: ["One after the other with two awaits", "In parallel with Promise.all", "In useEffect", "In the layout"]
+    answer: 1
 cards:
-  - q: 'How is [slug] read?'
-    a: From the params passed to the page.
+  - q: What is [...slug]?
+    a: "A catch-all segment: app/docs/[...slug] matches /docs/a, /docs/a/b, … and gives slug as an array."
+  - q: What does generateStaticParams do?
+    a: "Returns the params (e.g. all slugs) so Next.js can pre-render those pages at build time."
 ---
-<Draft />
 
-## What you'll learn
+A menu with 40 drinks shouldn't need 40 folders. One **dynamic segment** handles them all.
 
-- app/blog/[slug]/page.js
-- async server components fetch data
+<Analogy title="a hotel room template">
+
+A hotel doesn't design each room separately; it has one room plan and a number on the door. `[slug]` is the plan, the URL supplies the number, and the page fetches what's inside that particular room.
+
+</Analogy>
+
+## A dynamic page
+
+```tsx
+// app/menu/[slug]/page.tsx
+import { notFound } from 'next/navigation';
+import { getDrink } from '@/lib/drinks';
+
+export default async function DrinkPage({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params;
+  const drink = await getDrink(slug);
+  if (!drink) notFound();
+
+  return (
+    <main>
+      <h1>{drink.name}</h1>
+      <p>€{drink.price.toFixed(2)}</p>
+    </main>
+  );
+}
+```
+
+`/menu/latte` → `slug = "latte"`. Several brackets nest: `app/shop/[category]/[id]/page.tsx`.
+
+## Fetching data
+
+```tsx
+// lib/drinks.ts — runs on the server
+export async function getDrink(slug: string) {
+  const res = await fetch(`https://api.example.com/drinks/${slug}`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error('Failed to load drink');
+  return res.json() as Promise<Drink>;
+}
+```
+
+You can call the database directly too (`db.drink.findUnique(...)`). Either way it runs on the server, so API keys stay secret.
+
+**Avoid waterfalls:**
+
+```tsx
+const [drink, reviews] = await Promise.all([getDrink(slug), getReviews(slug)]);
+```
+
+For a slow part, wrap it in `<Suspense fallback={…}>` so the rest of the page shows first:
+
+```tsx
+<Suspense fallback={<p>Loading reviews…</p>}>
+  <Reviews slug={slug} />   {/* an async server component */}
+</Suspense>
+```
+
+## Query strings
+
+```tsx
+export default async function Menu({ searchParams }: { searchParams: Promise<{ sort?: string }> }) {
+  const { sort = 'name' } = await searchParams;
+  const drinks = await getDrinks({ sort });
+  // /menu?sort=price
+}
+```
+
+## Pre-building known pages
+
+```tsx
+export async function generateStaticParams() {
+  const drinks = await getAllDrinks();
+  return drinks.map((d) => ({ slug: d.slug }));
+}
+```
+
+Next.js builds `/menu/latte`, `/menu/mocha`… as static HTML at `next build`. New slugs added later are rendered on first request.
+
+<Note>In older Next.js versions (14 and earlier) `params` was a plain object. Since 15 it's a Promise — if a tutorial writes `params.slug` without `await`, it's from the older API.</Note>
