@@ -1,0 +1,159 @@
+---
+title: "Модели, ORM и миграции"
+summary: "Опишите данные кафе моделями Django: типы полей, опции null, blank, default и choices, связи через ForeignKey и ManyToManyField, сортировка и ограничения в Meta. Создавайте и применяйте миграции и делайте запросы через ORM — filter, exclude, объекты Q, annotate и aggregate, select_related и prefetch_related против N+1, выражения F и транзакции."
+takeaways:
+  - "Модель — класс в models.py: каждое поле — колонка (CharField, DecimalField, BooleanField, DateTimeField…), ForeignKey связывает таблицы с on_delete, а Meta хранит сортировку, индексы и ограничения. Первичный ключ id Django добавляет сам."
+  - "makemigrations пишет файлы миграций по изменениям моделей; migrate применяет их. Коммитьте файлы миграций вместе с кодом и ревьюйте их как код — это история вашей схемы."
+  - "ORM строит SQL лениво: Order.objects.filter(status='new').select_related('customer').order_by('-created_at')[:20]. Используйте select_related для внешних ключей и prefetch_related для обратных связей и many-to-many против N+1, F() для обновлений в базе и transaction.atomic для записи «всё или ничего»."
+quiz:
+  - q: "Что делает makemigrations?"
+    options: ["Применяет изменения к базе", "Пишет файлы миграций по изменениям моделей", "Удаляет старые таблицы", "Делает бэкап базы"]
+  - q: "Шаблон перебирает 50 заказов и показывает order.customer.name — 51 запрос. Что исправит?"
+    options: ["Кэширование шаблона", "Order.objects.select_related('customer')", "Индекс на name", "Только сырой SQL"]
+  - q: "Что безопасно уменьшит остаток, когда два бариста продают одновременно?"
+    options: ["drink.stock = drink.stock - 1; drink.save()", "Drink.objects.filter(pk=drink.pk).update(stock=F('stock') - 1)", "Читать остаток в JavaScript", "Удалить и заново создать строку"]
+cards:
+  - q: "Что делает makemigrations?"
+    a: "Пишет файлы миграций по изменениям моделей."
+  - q: "null=True или blank=True?"
+    a: "null — про базу (колонка может быть NULL); blank — про валидацию (формы и админка могут оставить поле пустым)."
+---
+
+ORM — сердце Django: модели описывают таблицы, миграции их развивают, а querysets читают и пишут данные — админка, формы и DRF строятся на тех же моделях.
+
+<Analogy title="складская книга">
+
+Модели — напечатанные страницы складской книги кафе: один макет страницы для напитков, другой для заказов. Миграции — датированные пометки «добавлена колонка для овсяного молока», по которым каждый филиал одинаково обновляет свою книгу. ORM — помощник, которого вы просите «покажи сегодняшние новые заказы, сначала свежие», вместо того чтобы листать страницы самому.
+
+</Analogy>
+
+## Модели
+
+```python
+# menu/models.py
+from django.db import models
+
+class Category(models.Model):
+    name = models.CharField(max_length=50, unique=True)
+
+    def __str__(self):
+        return self.name
+
+class Drink(models.Model):
+    class Size(models.TextChoices):
+        SMALL = "S", "Small"
+        MEDIUM = "M", "Medium"
+        LARGE = "L", "Large"
+
+    name = models.CharField(max_length=80)
+    slug = models.SlugField(unique=True)
+    category = models.ForeignKey(Category, on_delete=models.PROTECT, related_name="drinks")
+    price = models.DecimalField(max_digits=6, decimal_places=2)
+    default_size = models.CharField(max_length=1, choices=Size.choices, default=Size.MEDIUM)
+    stock = models.PositiveIntegerField(default=0)
+    active = models.BooleanField(default=True)
+    description = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+        constraints = [models.CheckConstraint(condition=models.Q(price__gt=0), name="price_positive")]
+
+    def __str__(self):
+        return self.name
+```
+
+```python
+# orders/models.py
+from django.conf import settings
+from django.db import models
+
+class Order(models.Model):
+    class Status(models.TextChoices):
+        NEW = "new"; BREWING = "brewing"; READY = "ready"; DONE = "done"; CANCELLED = "cancelled"
+
+    customer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="orders")
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.NEW, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+class OrderItem(models.Model):
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="items")
+    drink = models.ForeignKey("menu.Drink", on_delete=models.PROTECT)
+    qty = models.PositiveSmallIntegerField()
+    price = models.DecimalField(max_digits=6, decimal_places=2)   # price at the time of the order
+```
+
+| Опция | Значение |
+|---|---|
+| `null=True` | колонка может быть NULL (избегайте для текстовых полей — используйте `""`) |
+| `blank=True` | формы и админка могут оставить поле пустым |
+| `default=` | значение, если не задано |
+| `choices=` | допустимые значения, показываются списком |
+| `unique=True`, `db_index=True` | ограничение уникальности / индекс |
+| `on_delete=CASCADE / PROTECT / SET_NULL` | что происходит при удалении родительской строки |
+
+## Миграции
+
+```bash
+uv run python manage.py makemigrations     # writes menu/migrations/0001_initial.py
+uv run python manage.py sqlmigrate menu 0001   # show the SQL
+uv run python manage.py migrate            # apply
+uv run python manage.py showmigrations     # what's applied
+```
+
+Коммитьте файлы миграций. Если две ветки добавили миграции в одно приложение, `makemigrations --merge` создаст миграцию слияния.
+
+## Запросы
+
+```python
+from django.db.models import Count, Sum, F, Q
+from menu.models import Drink
+from orders.models import Order
+
+Drink.objects.all()
+Drink.objects.filter(active=True, price__lte=4).order_by("price")
+Drink.objects.exclude(category__name="Tea")
+Drink.objects.get(slug="latte")                     # exactly one, or DoesNotExist / MultipleObjectsReturned
+Drink.objects.filter(Q(name__icontains="latte") | Q(description__icontains="latte"))
+
+latte = Drink.objects.create(name="Latte", slug="latte", category=coffee, price="3.50")
+Drink.objects.filter(active=False).update(stock=0)
+
+Order.objects.filter(created_at__date=today).count()
+Order.objects.values("status").annotate(n=Count("id"))          # GROUP BY status
+Order.objects.aggregate(revenue=Sum(F("items__price") * F("items__qty")))
+```
+
+Querysets ленивы — к базе ничего не уходит, пока вы не начнёте перебор, не возьмёте срез с шагом, не вызовете `list()`, `len()`, `count()` и подобное.
+
+## Избегаем N+1
+
+```python
+orders = (
+    Order.objects.filter(status="new")
+    .select_related("customer")                     # JOIN for foreign keys
+    .prefetch_related("items__drink")               # one extra query per relation
+    .order_by("-created_at")[:20]
+)
+```
+
+Поставьте в разработке django-debug-toolbar, чтобы видеть число запросов на каждой странице.
+
+## Безопасные обновления и транзакции
+
+```python
+from django.db import transaction
+
+with transaction.atomic():
+    order = Order.objects.create(customer=user)
+    for line in cart:
+        drink = Drink.objects.select_for_update().get(pk=line.drink_id)
+        if drink.stock < line.qty:
+            raise ValueError(f"{drink.name} is out of stock")
+        OrderItem.objects.create(order=order, drink=drink, qty=line.qty, price=drink.price)
+        Drink.objects.filter(pk=drink.pk).update(stock=F("stock") - line.qty)
+```
+
+Если внутри `atomic()` что-то упадёт, всё откатится. `F("stock") - 1` вычисляет база, поэтому две одновременные продажи не перезапишут друг друга.
+
+<Warning>Никогда не редактируйте миграцию, которая уже выполнилась в продакшене или в базе коллеги, — пишите новую. И подумайте дважды перед `on_delete=CASCADE` на важных данных: удаление клиента, которое каскадом сносит годы заказов, редко то, чего хочет бухгалтерия.</Warning>

@@ -1,0 +1,135 @@
+---
+title: "Админка"
+summary: "Получите полноценный бэк-офис бесплатно: создайте суперпользователя, зарегистрируйте модели и настройте админку через list_display, list_filter, search_fields, редактируемые списки, inline-формы для позиций заказа, поля только для чтения, свои действия, автодополнение и права для групп сотрудников — а также поймите, где админка перестаёт быть подходящим инструментом."
+takeaways:
+  - "Зарегистрируйте модель в admin.py (admin.site.register или @admin.register) — и сотрудники смогут просматривать, искать, добавлять, редактировать и удалять строки на /admin после python manage.py createsuperuser и входа."
+  - "Класс ModelAdmin формирует страницы: колонки list_display, боковая панель list_filter, search_fields, list_editable, readonly_fields, autocomplete_fields, inlines для дочерних строк и actions для массовых операций."
+  - "Админка уважает права Django: поместите бариста и менеджеров в группы только с нужными правами, оставьте is_superuser очень немногим и держите админку на неочевидном пути с сильными паролями или SSO. Это инструмент персонала, а не интерфейс для клиентов."
+quiz:
+  - q: "Как показать модель в админке?"
+    options: ["Добавить её в urls.py", "Зарегистрировать её в admin.py", "Создать для неё шаблон", "Запустить makemigrations"]
+  - q: "Менеджеры хотят разом отметить много заказов как «done». Какая это функция админки?"
+    options: ["list_filter", "Своё действие админки (action)", "readonly_fields", "search_fields"]
+  - q: "Бариста должны менять статусы заказов, но никогда не удалять напитки. Как?"
+    options: ["Сделать их суперпользователями и вежливо попросить", "Группа «Бариста» только с правами на изменение заказов", "Скрыть кнопку удаления через CSS", "Отдельная база данных"]
+cards:
+  - q: "Как показать модель в админке?"
+    a: "Зарегистрировать её в admin.py."
+  - q: "Что такое inline в админке?"
+    a: "Редактирование связанных дочерних строк (например, OrderItem) на странице родителя (Order) — TabularInline или StackedInline."
+---
+
+Админка — самая знаменитая «батарейка» Django: безопасный бэк-офис с учётом прав, сгенерированный из ваших моделей. Во многих проектах она заменяет недели разработки внутренних CRUD-экранов.
+
+<Analogy title="бэк-офис">
+
+Клиенты видят зал кафе; персонал проходит через дверь «только для сотрудников» в бэк-офис с журналами, складскими списками и графиком смен. Админка Django — этот бэк-офис, построенный автоматически из ваших моделей: вы лишь решаете, какие журналы стоят на полке и у кого какие ключи.
+
+</Analogy>
+
+## Вход
+
+```bash
+uv run python manage.py createsuperuser
+uv run python manage.py runserver        # then open /admin
+```
+
+## Регистрация моделей
+
+```python
+# menu/admin.py
+from django.contrib import admin
+from .models import Category, Drink
+
+admin.site.register(Category)
+
+@admin.register(Drink)
+class DrinkAdmin(admin.ModelAdmin):
+    list_display = ["name", "category", "price", "stock", "active"]
+    list_filter = ["active", "category"]
+    search_fields = ["name", "description"]
+    list_editable = ["price", "active"]
+    prepopulated_fields = {"slug": ["name"]}
+    ordering = ["category", "name"]
+```
+
+`__str__` у модели определяет, как строки выглядят в выпадающих списках и заголовках, — всегда определяйте его.
+
+## Inline-формы, поля только для чтения и автодополнение
+
+```python
+# orders/admin.py
+from django.contrib import admin
+from .models import Order, OrderItem
+
+class OrderItemInline(admin.TabularInline):
+    model = OrderItem
+    extra = 0
+    autocomplete_fields = ["drink"]          # needs search_fields on DrinkAdmin
+    readonly_fields = ["price"]
+
+@admin.register(Order)
+class OrderAdmin(admin.ModelAdmin):
+    list_display = ["id", "customer", "status", "created_at", "item_count"]
+    list_filter = ["status", "created_at"]
+    search_fields = ["customer__email", "id"]
+    date_hierarchy = "created_at"
+    readonly_fields = ["created_at"]
+    inlines = [OrderItemInline]
+    list_select_related = ["customer"]
+
+    @admin.display(description="Items")
+    def item_count(self, obj):
+        return obj.items.count()
+```
+
+## Действия
+
+```python
+@admin.action(description="Mark selected orders as done")
+def mark_done(modeladmin, request, queryset):
+    updated = queryset.update(status=Order.Status.DONE)
+    modeladmin.message_user(request, f"{updated} orders marked as done.")
+
+class OrderAdmin(admin.ModelAdmin):
+    actions = [mark_done]
+```
+
+## Права и группы
+
+Каждая модель автоматически получает права `add`, `change`, `delete` и `view`. В админке создайте группы:
+
+| Группа | Права |
+|---|---|
+| Бариста | просмотр напитков; просмотр и изменение заказов |
+| Менеджеры | всё по меню и заказам; просмотр пользователей |
+| Суперпользователь | только владелец и разработчик |
+
+Сотрудникам нужен `is_staff=True`, чтобы войти в админку, а дальше они видят только то, что разрешают их группы.
+
+```python
+class OrderAdmin(admin.ModelAdmin):
+    def has_delete_permission(self, request, obj=None):
+        return request.user.is_superuser          # nobody else deletes orders
+```
+
+## Делаем своей
+
+```python
+# config/urls.py
+admin.site.site_header = "Route Café back office"
+admin.site.site_title = "Route Café"
+
+urlpatterns = [
+    path("backoffice-7f3a/", admin.site.urls),     # not /admin/
+    ...
+]
+```
+
+## Когда админка не подходит
+
+- Страницы для клиентов — стройте обычные представления и шаблоны (следующий урок).
+- Сложные многошаговые процессы — отдельный экран для персонала понятнее.
+- Огромные таблицы — добавьте `list_per_page`, `show_full_result_count = False` и индексы или сделайте отдельный экран.
+
+<Warning>Админка мощная: любой с правами суперпользователя читает и меняет всё. Требуйте сильные пароли (или SSO), подумайте о django-otp для двухфакторного входа и никогда не создавайте общие аккаунты «admin/admin» — даже на staging.</Warning>

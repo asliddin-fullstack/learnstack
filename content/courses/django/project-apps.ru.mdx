@@ -1,0 +1,155 @@
+---
+title: "Проекты и приложения Django"
+summary: "Начните проект Django по-современному: создайте его с uv, разберитесь в пакете проекта (settings, urls, wsgi/asgi) и manage.py, разделите функциональность на приложения, зарегистрируйте их в INSTALLED_APPS, запустите dev-сервер и организуйте настройки так, чтобы секреты брались из окружения. Посмотрите, как подход Django «всё включено» соотносится с FastAPI."
+takeaways:
+  - "django-admin startproject config . создаёт пакет проекта (settings.py, urls.py, asgi.py, wsgi.py) и manage.py — точку входа командной строки для runserver, migrate, createsuperuser, shell и тестов."
+  - "Проект — весь сайт; приложения — самостоятельные части функциональности (menu, orders, accounts), созданные через python manage.py startapp и перечисленные в INSTALLED_APPS. Каждое приложение владеет своими моделями, представлениями, urls, шаблонами, админкой и тестами."
+  - "Django — «всё включено»: ORM, миграции, админка, аутентификация, формы, шаблоны и защитные middleware из коробки. С первого дня читайте секреты и DEBUG из переменных окружения и держите один модуль настроек со значениями из окружения."
+quiz:
+  - q: "Проект или приложение?"
+    options: ["Это одно и то же", "Проект — весь сайт; приложения — его переиспользуемые части", "Приложение — весь сайт; проект — одна функция", "Приложения бывают только у сторонних пакетов"]
+  - q: "Вы создали приложение через startapp, но миграции игнорируют его модели. Чего не хватает?"
+    options: ["Перезагрузки компьютера", "Добавить приложение в INSTALLED_APPS в settings.py", "urls.py в корне проекта", "Переустановить Django"]
+  - q: "Что Django, в отличие от FastAPI, даёт из коробки?"
+    options: ["Ничего — каждую часть добавляете сами", "ORM, миграции, админку, аутентификацию, формы, шаблоны и защитные middleware", "Только HTTP-роутер", "Только поддержку async"]
+cards:
+  - q: "Проект или приложение?"
+    a: "Проект — весь сайт; приложения — его переиспользуемые части."
+  - q: "Что такое manage.py?"
+    a: "Инструмент командной строки проекта: runserver, makemigrations, migrate, createsuperuser, shell, test и любые свои команды."
+---
+
+FastAPI давал быстрое минимальное ядро и оставлял выбор всех остальных частей вам. Django идёт обратным путём: один фреймворк, где ORM, миграции, админка, аутентификация, формы и шаблоны уже работают вместе. Для контентных сайтов, внутренних инструментов и классических веб-приложений это огромная фора.
+
+<Analogy title="франшизный комплект">
+
+FastAPI — аренда пустого помещения, где каждую машину вы покупаете сами. Django — франшизный комплект кафе: стойка, касса, эспрессо-машина, график смен и бэк-офис приезжают установленными и подключёнными друг к другу. Меню и интерьер (ваши приложения и шаблоны) вы по-прежнему выбираете сами, но кассу заново не изобретаете.
+
+</Analogy>
+
+## Создаём проект
+
+```bash
+uv init cafe-site && cd cafe-site
+uv add django
+uv run django-admin startproject config .
+uv run python manage.py runserver          # http://127.0.0.1:8000
+```
+
+```
+cafe-site/
+├── manage.py
+├── pyproject.toml
+└── config/
+    ├── __init__.py
+    ├── settings.py     # installed apps, database, middleware, templates…
+    ├── urls.py         # the root URL map
+    ├── asgi.py         # entry point for async servers
+    └── wsgi.py         # entry point for classic servers (gunicorn)
+```
+
+Название пакета проекта `config` не даёт ему конфликтовать с именами приложений.
+
+## Приложения
+
+```bash
+uv run python manage.py startapp menu
+uv run python manage.py startapp orders
+```
+
+```
+menu/
+├── __init__.py
+├── admin.py        # admin registrations
+├── apps.py         # app config
+├── migrations/     # generated schema changes
+├── models.py       # database tables
+├── tests.py
+└── views.py        # request handlers
+```
+
+Регистрируем их:
+
+```python
+# config/settings.py
+INSTALLED_APPS = [
+    "django.contrib.admin",
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+    # ours
+    "menu",
+    "orders",
+]
+```
+
+Хорошее приложение делает одно дело и в принципе могло бы переиспользоваться в другом проекте: `menu` знает напитки и цены, `orders` — заказы и статусы, `accounts` — пользователей.
+
+## Первое представление
+
+```python
+# menu/views.py
+from django.http import HttpResponse
+
+def home(request):
+    return HttpResponse("Welcome to Route Café ☕")
+```
+
+```python
+# config/urls.py
+from django.contrib import admin
+from django.urls import path
+from menu import views
+
+urlpatterns = [
+    path("admin/", admin.site.urls),
+    path("", views.home, name="home"),
+]
+```
+
+## Настройки из окружения
+
+```python
+# config/settings.py
+import os
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
+DEBUG = os.getenv("DJANGO_DEBUG", "false").lower() == "true"
+ALLOWED_HOSTS = os.getenv("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
+```
+
+```bash
+# .env (git-ignored) — load it with python-dotenv or django-environ
+DJANGO_SECRET_KEY=dev-only-change-me
+DJANGO_DEBUG=true
+```
+
+Сгенерированный `settings.py` жёстко прописывает `SECRET_KEY` и `DEBUG = True` — нормально для первого запуска, опасно, если это закоммитить и задеплоить.
+
+## Повседневные команды
+
+| Команда | Что делает |
+|---|---|
+| `runserver` | dev-сервер с автоперезагрузкой |
+| `startapp name` | каркас нового приложения |
+| `makemigrations` / `migrate` | создать / применить изменения схемы |
+| `createsuperuser` | вход в админку |
+| `shell` | оболочка Python с загруженным Django |
+| `test` | запуск тестов |
+| `check --deploy` | аудит продакшен-настроек |
+
+## Django или FastAPI?
+
+| Django | FastAPI |
+|---|---|
+| сайты с серверным рендерингом, админка, контент, внутренние инструменты | JSON API, микросервисы, работа с большим количеством async |
+| всё включено, сильные соглашения | ORM, аутентификацию и админку выбираете сами |
+| DRF добавляет зрелый REST-слой | Pydantic и OpenAPI встроены |
+
+Оба отличные; многие команды используют Django для основного продукта и админки, а FastAPI — для маленького быстрого сервиса рядом.
+
+<Note>Выполните `python manage.py migrate` сразу после создания проекта — встроенным приложениям (auth, sessions, admin) нужны таблицы, и dev-сервер предупреждает о «unapplied migrations», пока вы этого не сделаете.</Note>

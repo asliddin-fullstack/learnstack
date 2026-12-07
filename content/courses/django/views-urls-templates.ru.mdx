@@ -1,0 +1,168 @@
+---
+title: "Представления, URL и шаблоны"
+summary: "Соберите публичные страницы кафе: сопоставляйте URL представлениям через path() и конвертеры, задавайте пространства имён URL приложений через include(), пишите функции-представления и классы-представления (ListView, DetailView), рендерите шаблоны с контекстом, используйте наследование шаблонов через extends и block, тег url, фильтры, статические файлы и get_object_or_404."
+takeaways:
+  - "urls.py сопоставляет пути представлениям: path('drinks/<slug:slug>/', views.drink_detail, name='drink-detail'). include('menu.urls') с app_name задаёт пространство имён приложения, а шаблонный тег url или reverse() строят ссылки по именам вместо жёстко прописанных путей."
+  - "Представление принимает запрос и возвращает ответ: render(request, 'menu/list.html', context) для HTML, get_object_or_404 для поиска. Обобщённые классы-представления (ListView, DetailView, TemplateView) закрывают типовые страницы парой строк."
+  - "В шаблонах переменные — в двойных фигурных скобках, теги — в скобках с процентом, фильтры — через вертикальную черту; {% extends 'base.html' %} плюс {% block content %} переиспользуют один макет. Django автоматически экранирует HTML в переменных — помечайте безопасным только доверенный контент."
+quiz:
+  - q: "Что делает {% extends %}?"
+    options: ["Импортирует модуль Python", "Переиспользует базовый шаблон и заполняет его блоки", "Добавляет CSS-файл", "Создаёт новый URL"]
+  - q: "Зачем называть URL и ссылаться через {% url 'menu:drink-detail' drink.slug %}?"
+    options: ["Так быстрее", "Ссылки продолжают работать при смене пути, потому что строятся по имени", "Этого требует админка", "Это скрывает URL от пользователей"]
+  - q: "Slug напитка не существует. Что должно вернуть представление детали?"
+    options: ["Ошибку 500", "404, например через get_object_or_404(Drink, slug=slug)", "Пустую страницу с 200", "Редирект в админку"]
+cards:
+  - q: "Что делает {% extends %}?"
+    a: "Переиспользует базовый шаблон и заполняет его блоки."
+  - q: "Функция-представление или класс-представление?"
+    a: "Функции явные и простые; обобщённые классы (ListView, DetailView, CreateView) убирают шаблонный код для типовых страниц. Оба варианта хороши — будьте последовательны."
+---
+
+Django рендерит HTML на сервере: URL выбирает представление, представление собирает данные, а шаблон превращает их в страницу. JavaScript-фреймворк не нужен — хотя его можно добавить позже.
+
+<Analogy title="указатели и меловые доски кафе">
+
+URL — указатели («Меню → наверх, Заказы → стойка 2»). Представления — сотрудники, отвечающие на каждый запрос и приносящие нужное. Шаблоны — рамки меловых досок: каждый день та же рамка (базовый макет), а сегодняшние предложения вписаны в размеченные поля (блоки).
+
+</Analogy>
+
+## URL
+
+```python
+# menu/urls.py
+from django.urls import path
+from . import views
+
+app_name = "menu"
+urlpatterns = [
+    path("", views.drink_list, name="drink-list"),
+    path("<slug:slug>/", views.drink_detail, name="drink-detail"),
+]
+```
+
+```python
+# config/urls.py
+from django.urls import include, path
+
+urlpatterns = [
+    path("backoffice-7f3a/", admin.site.urls),
+    path("menu/", include("menu.urls")),
+    path("", views.home, name="home"),
+]
+```
+
+Конвертеры: `<int:pk>`, `<slug:slug>`, `<str:name>`, `<uuid:id>`, `<path:rest>`.
+
+## Функции-представления
+
+```python
+# menu/views.py
+from django.shortcuts import get_object_or_404, render
+from .models import Drink
+
+def drink_list(request):
+    drinks = Drink.objects.filter(active=True).select_related("category")
+    max_price = request.GET.get("max_price")
+    if max_price:
+        drinks = drinks.filter(price__lte=max_price)
+    return render(request, "menu/drink_list.html", {"drinks": drinks})
+
+def drink_detail(request, slug):
+    drink = get_object_or_404(Drink, slug=slug, active=True)
+    return render(request, "menu/drink_detail.html", {"drink": drink})
+```
+
+## Классы-представления
+
+```python
+from django.views.generic import DetailView, ListView
+
+class DrinkListView(ListView):
+    queryset = Drink.objects.filter(active=True).select_related("category")
+    template_name = "menu/drink_list.html"
+    context_object_name = "drinks"
+    paginate_by = 20
+
+class DrinkDetailView(DetailView):
+    model = Drink                                  # looks up by pk or slug from the URL
+    template_name = "menu/drink_detail.html"
+
+# urls: path("", DrinkListView.as_view(), name="drink-list")
+```
+
+## Шаблоны
+
+```python
+# settings.py
+TEMPLATES = [{
+    "BACKEND": "django.template.backends.django.DjangoTemplates",
+    "DIRS": [BASE_DIR / "templates"],              # project-wide templates
+    "APP_DIRS": True,                              # plus each app's templates/ folder
+    "OPTIONS": {"context_processors": [...]},
+}]
+```
+
+```django
+{# templates/base.html #}
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+  <title>{% block title %}Route Café{% endblock %}</title>
+  <link rel="stylesheet" href="{% static 'css/site.css' %}">
+</head>
+<body>
+  <nav><a href="{% url 'home' %}">Home</a> · <a href="{% url 'menu:drink-list' %}">Menu</a></nav>
+  <main>{% block content %}{% endblock %}</main>
+</body>
+</html>
+```
+
+```django
+{# menu/templates/menu/drink_list.html #}
+{% extends "base.html" %}
+{% block title %}Menu · Route Café{% endblock %}
+{% block content %}
+  <h1>Menu</h1>
+  {% for drink in drinks %}
+    <article>
+      <h2><a href="{% url 'menu:drink-detail' drink.slug %}">{{ drink.name }}</a></h2>
+      <p>{{ drink.category }} · ${{ drink.price|floatformat:2 }}</p>
+      <p>{{ drink.description|truncatewords:20|default:"A café favourite." }}</p>
+    </article>
+  {% empty %}
+    <p>The menu is being updated — check back soon.</p>
+  {% endfor %}
+{% endblock %}
+```
+
+Кладите шаблоны приложения в `menu/templates/menu/…` — лишний уровень папок предотвращает конфликты имён между приложениями.
+
+| Синтаксис | Для чего |
+|---|---|
+| переменная в двойных фигурных скобках | вывести значение (с экранированием) |
+| теги в скобках с процентом | `if`, `for`, `url`, `static`, `block`, `include` |
+| фильтры через черту | `date:"j M"`, `floatformat:2`, `default`, `truncatewords`, `pluralize` |
+
+## Статические файлы
+
+Кладите CSS, JS и изображения в папки `static/` и подключайте тегом `static`. В продакшене `collectstatic` собирает их в одну папку для WhiteNoise или CDN (урок про деплой).
+
+## Ответы помимо HTML
+
+```python
+from django.http import JsonResponse
+from django.shortcuts import redirect
+
+def drink_json(request, slug):
+    drink = get_object_or_404(Drink, slug=slug)
+    return JsonResponse({"name": drink.name, "price": str(drink.price)})
+
+def old_menu(request):
+    return redirect("menu:drink-list", permanent=True)
+```
+
+Для полноценных API лучше подходит Django REST Framework (следующие уроки).
+
+<Warning>Шаблоны экранируют переменные автоматически, что блокирует большинство XSS. Фильтр `safe` и `mark_safe()` это отключают — используйте их только для HTML, который вы сгенерировали сами, и никогда для того, что ввёл пользователь.</Warning>

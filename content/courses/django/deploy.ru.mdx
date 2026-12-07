@@ -1,0 +1,133 @@
+---
+title: "Деплой Django"
+summary: "Выпустите кафе на Django: продакшен-настройки (DEBUG выключен, ALLOWED_HOSTS, секреты из окружения), check --deploy, PostgreSQL через DATABASE_URL, статика через collectstatic и WhiteNoise, медиа в объектном хранилище, Gunicorn (или Uvicorn для ASGI) в контейнере, миграции при релизе, HTTPS и заголовки безопасности, логирование и отслеживание ошибок."
+takeaways:
+  - "Продакшен-настройки берутся из переменных окружения: DEBUG=False, настоящий SECRET_KEY, ALLOWED_HOSTS и CSRF_TRUSTED_ORIGINS для вашего домена, DATABASE_URL через dj-database-url. python manage.py check --deploy перечисляет, что ещё небезопасно."
+  - "Выполняйте collectstatic при сборке и раздавайте статику через WhiteNoise (или CDN); пользовательские загрузки храните в S3-совместимом хранилище. Запускайте приложение через gunicorn config.wsgi (или uvicorn config.asgi), а migrate — как шаг релиза."
+  - "Включите настройки только для HTTPS (SECURE_SSL_REDIRECT, HSTS, secure-cookie, SECURE_PROXY_SSL_HEADER за прокси), пишите логи в stdout, отправляйте ошибки в Sentry и делайте бэкапы базы."
+quiz:
+  - q: "Почему DEBUG должен быть False в продакшене?"
+    options: ["Страницы грузятся быстрее", "Отладочные страницы раскрывают код и настройки", "Иначе Django не запустится", "Это включает админку"]
+  - q: "После деплоя с DEBUG=False CSS-файлы отдают 404. Обычное исправление?"
+    options: ["Снова включить DEBUG", "Выполнить collectstatic и раздавать статику через WhiteNoise или CDN", "Перенести CSS в шаблоны", "Переименовать папку static"]
+  - q: "Какая команда проверяет настройки на типичные ошибки продакшена?"
+    options: ["python manage.py runserver --prod", "python manage.py check --deploy", "python manage.py migrate --check", "pip audit"]
+cards:
+  - q: "Почему DEBUG должен быть False в продакшене?"
+    a: "Отладочные страницы раскрывают код и настройки."
+  - q: "Что делает WhiteNoise?"
+    a: "Позволяет самому приложению Django эффективно раздавать собранную статику (сжатие, имена файлов с хешем, долгие заголовки кэширования) без отдельного веб-сервера."
+---
+
+Деплой Django идёт по тому же сценарию, что и для FastAPI и NestJS, — контейнер, окружение, миграции, health check — с двумя особенностями Django: статические файлы и чек-лист настроек безопасности.
+
+<Analogy title="переезд из тестовой кухни в настоящее кафе">
+
+В тестовой кухне дверь открыта, рецепты приколоты к стене, а каждую ошибку объясняют вслух (DEBUG). Настоящее кафе запирает чёрный ход, хранит рецепты в сейфе (секреты в окружении), вешает меню-доски впереди, где гости быстро их видят (статика), и проходит пожарную проверку перед открытием (check --deploy).
+
+</Analogy>
+
+## Продакшен-настройки
+
+```python
+# config/settings.py
+import os
+import dj_database_url          # uv add dj-database-url "psycopg[binary]"
+
+SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
+DEBUG = os.getenv("DJANGO_DEBUG", "false") == "true"
+ALLOWED_HOSTS = os.environ["DJANGO_ALLOWED_HOSTS"].split(",")              # cafe.example,api.cafe.example
+CSRF_TRUSTED_ORIGINS = [f"https://{h}" for h in ALLOWED_HOSTS]
+
+DATABASES = {"default": dj_database_url.config(conn_max_age=600, conn_health_checks=True)}
+
+if not DEBUG:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")   # behind the platform's proxy
+    SECURE_SSL_REDIRECT = True
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = 60 * 60 * 24 * 30
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+```
+
+```bash
+DJANGO_DEBUG=false uv run python manage.py check --deploy
+```
+
+## Статика и медиа
+
+```python
+# uv add whitenoise
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",       # right after SecurityMiddleware
+    # ...
+]
+STATIC_URL = "static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
+STORAGES = {
+    "default": {"BACKEND": "storages.backends.s3.S3Storage"},          # uploads → S3/R2/Supabase Storage
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+}
+```
+
+Статика — ваши CSS/JS/изображения, собранные при сборке. Медиа — загрузки пользователей; контейнеры теряют локальные файлы при каждом деплое, поэтому им место в объектном хранилище.
+
+## Dockerfile
+
+```dockerfile
+FROM python:3.13-slim AS build
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+COPY . .
+RUN uv sync --frozen --no-dev
+RUN DJANGO_SECRET_KEY=build DJANGO_ALLOWED_HOSTS=localhost .venv/bin/python manage.py collectstatic --noinput
+
+FROM python:3.13-slim
+WORKDIR /app
+RUN useradd --create-home app
+COPY --from=build --chown=app /app /app
+ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
+USER app
+CMD ["sh", "-c", "gunicorn config.wsgi --bind 0.0.0.0:${PORT:-8000} --workers 3 --timeout 30"]
+```
+
+Для асинхронных представлений или Channels раздавайте `config.asgi` через воркеры Uvicorn.
+
+## Шаги релиза
+
+| Шаг | Команда |
+|---|---|
+| сборка | установка зависимостей, `collectstatic` |
+| pre-deploy / релиз | `python manage.py migrate --noinput` |
+| запуск | `gunicorn config.wsgi` |
+| health check | крошечное представление на `/healthz`, выполняющее `select 1` |
+
+На Render: Web Service с Dockerfile, переменные окружения (`DJANGO_SECRET_KEY`, `DATABASE_URL`, `DJANGO_ALLOWED_HOSTS`, ключи хранилища), Pre-Deploy Command `python manage.py migrate --noinput` и управляемый Postgres или база Supabase.
+
+## Логи и ошибки
+
+```python
+LOGGING = {
+    "version": 1,
+    "handlers": {"console": {"class": "logging.StreamHandler"}},
+    "root": {"handlers": ["console"], "level": "INFO"},
+}
+# uv add sentry-sdk ; sentry_sdk.init(dsn=os.environ["SENTRY_DSN"], traces_sample_rate=0.1)
+```
+
+С выключенным DEBUG пользователи видят ваши шаблоны `404.html` и `500.html`, а подробности уходят в логи и Sentry.
+
+## Чек-лист запуска
+
+- [ ] `check --deploy` чист; DEBUG выключен; SECRET_KEY уникален и секретен.
+- [ ] Миграции выполняются до переключения трафика; бэкапы базы включены.
+- [ ] Статика через WhiteNoise/CDN, загрузки — в объектном хранилище.
+- [ ] Админка на нестандартном пути, сильные пароли или 2FA для персонала.
+- [ ] Настроена почта (сброс пароля), отслеживание ошибок и мониторинг доступности.
+- [ ] CI запускает тесты и `makemigrations --check` перед деплоем `main`.
+
+<Warning>Никогда не деплойте с `DEBUG = True`. Тогда одна страница ошибки показывает ваши настройки, окружение, SQL-запросы и исходный код любому, кто её вызовет, — включая хосты баз данных и API-ключи.</Warning>

@@ -1,0 +1,174 @@
+---
+title: "Формы"
+summary: "Собирайте и проверяйте пользовательский ввод по-джанговски: классы Form и ModelForm, вывод форм в шаблонах, шаблон GET/POST с редиректом после POST, валидация полей и clean(), сообщения об ошибках, защита CSRF, загрузка файлов, фреймворк сообщений и обобщённые CreateView/UpdateView."
+takeaways:
+  - "Класс Form объявляет поля и их валидацию; ModelForm строит поля по модели и умеет save() экземпляр. В представлении: связать form = OrderForm(request.POST), проверить form.is_valid(), использовать form.cleaned_data, затем сделать редирект."
+  - "Валидация живёт в форме: clean_<поле>() для одного поля, clean() для правил на несколько полей, с ValidationError и понятным сообщением. Ошибки выводятся рядом с полями автоматически."
+  - "Каждой POST-форме нужен тег csrf_token; загрузке файлов — enctype='multipart/form-data' и request.FILES. После успешного POST всегда делайте редирект (Post/Redirect/Get), чтобы обновление страницы не отправило форму повторно."
+quiz:
+  - q: "Зачем каждой POST-форме {% csrf_token %}?"
+    options: ["Для стилей", "Он не даёт другим сайтам отправлять формы от имени вашего пользователя", "Чтобы форма работала быстрее", "Он нужен только для загрузки файлов"]
+  - q: "Что должно вернуть представление после успешного POST формы заказа?"
+    options: ["render() того же шаблона с сообщением об успехе", "Редирект, чтобы обновление страницы не отправило заказ ещё раз", "JSON", "Ничего"]
+  - q: "Время самовывоза должно быть не раньше чем через 10 минут. Где это правило?"
+    options: ["В шаблоне", "В методе формы clean_pickup_at(), с ValidationError", "Только в JavaScript", "В urls.py"]
+cards:
+  - q: "Зачем каждой POST-форме {% csrf_token %}?"
+    a: "Он не даёт другим сайтам отправлять формы от имени вашего пользователя."
+  - q: "Form или ModelForm?"
+    a: "Form объявляет поля вручную (контакты, поиск); ModelForm генерирует поля по модели и умеет save() (создать или изменить Drink или Order)."
+---
+
+Формы — то место, где пользователи отвечают: регистрации, заказы, отзывы, сообщения. Формы Django в одном месте проверяют ввод, рендерят HTML, показывают ошибки и защищают от межсайтовых атак.
+
+<Analogy title="бланк заказа">
+
+Форма Django — бланк заказа в кафе: напечатанные графы (поля), правила рядом («не больше 20 стаканов») и бариста, который проверяет бланк прежде, чем что-то варить (is_valid). Если что-то не так, бланк возвращается с обведённой красным проблемой (ошибки) — а печать на обороте (CSRF-токен) доказывает, что он пришёл с вашей собственной стойки.
+
+</Analogy>
+
+## Класс формы
+
+```python
+# orders/forms.py
+from datetime import timedelta
+from django import forms
+from django.utils import timezone
+from menu.models import Drink
+
+class QuickOrderForm(forms.Form):
+    drink = forms.ModelChoiceField(queryset=Drink.objects.filter(active=True))
+    qty = forms.IntegerField(min_value=1, max_value=20, initial=1)
+    pickup_at = forms.DateTimeField(widget=forms.DateTimeInput(attrs={"type": "datetime-local"}))
+    note = forms.CharField(max_length=200, required=False, widget=forms.Textarea(attrs={"rows": 2}))
+
+    def clean_pickup_at(self):
+        when = self.cleaned_data["pickup_at"]
+        if when < timezone.now() + timedelta(minutes=10):
+            raise forms.ValidationError("Please allow at least 10 minutes to prepare your order.")
+        return when
+
+    def clean(self):
+        data = super().clean()
+        drink, qty = data.get("drink"), data.get("qty")
+        if drink and qty and qty > drink.stock:
+            self.add_error("qty", f"Only {drink.stock} {drink.name} left today.")
+        return data
+```
+
+## Шаблон представления
+
+```python
+# orders/views.py
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.shortcuts import redirect, render
+from .forms import QuickOrderForm
+from .services import place_order
+
+@login_required
+def quick_order(request):
+    if request.method == "POST":
+        form = QuickOrderForm(request.POST)
+        if form.is_valid():
+            order = place_order(request.user, **form.cleaned_data)
+            messages.success(request, f"Order #{order.pk} placed — see you soon!")
+            return redirect("orders:detail", pk=order.pk)      # Post/Redirect/Get
+    else:
+        form = QuickOrderForm()
+    return render(request, "orders/quick_order.html", {"form": form})
+```
+
+На GET форма пустая; при неверном POST она выводится снова с введёнными данными и ошибками.
+
+## Вывод
+
+```django
+<form method="post" novalidate>
+  {% csrf_token %}
+  {{ form.non_field_errors }}
+  {% for field in form %}
+    <div class="field">
+      {{ field.label_tag }} {{ field }}
+      {% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}
+      {{ field.errors }}
+    </div>
+  {% endfor %}
+  <button type="submit">Place order</button>
+</form>
+```
+
+`form.as_div` выводит всё разом; цикл даёт контроль над разметкой и CSS-классами. С оформлением помогают django-crispy-forms или django-widget-tweaks.
+
+## ModelForm
+
+```python
+from django import forms
+from menu.models import Drink
+
+class DrinkForm(forms.ModelForm):
+    class Meta:
+        model = Drink
+        fields = ["name", "slug", "category", "price", "description", "active"]
+        widgets = {"description": forms.Textarea(attrs={"rows": 4})}
+
+# create
+form = DrinkForm(request.POST)
+if form.is_valid():
+    drink = form.save()
+
+# edit
+form = DrinkForm(request.POST, instance=drink)
+```
+
+Всегда перечисляйте `fields` явно — никогда `"__all__"` в формах, которые отправляют пользователи, иначе новое поле модели (вроде `is_staff`) случайно станет редактируемым.
+
+## Обобщённые представления редактирования
+
+```python
+from django.contrib.auth.mixins import PermissionRequiredMixin
+from django.urls import reverse_lazy
+from django.views.generic import CreateView, UpdateView
+
+class DrinkCreateView(PermissionRequiredMixin, CreateView):
+    permission_required = "menu.add_drink"
+    model = Drink
+    form_class = DrinkForm
+    success_url = reverse_lazy("menu:drink-list")
+
+class DrinkUpdateView(PermissionRequiredMixin, UpdateView):
+    permission_required = "menu.change_drink"
+    model = Drink
+    form_class = DrinkForm
+```
+
+## Загрузка файлов
+
+```python
+class DrinkPhotoForm(forms.ModelForm):
+    class Meta:
+        model = Drink
+        fields = ["photo"]                     # photo = models.ImageField(upload_to="drinks/")
+
+form = DrinkPhotoForm(request.POST, request.FILES, instance=drink)
+```
+
+```django
+<form method="post" enctype="multipart/form-data">{% csrf_token %}{{ form }}<button>Upload</button></form>
+```
+
+Задайте `MEDIA_ROOT`/`MEDIA_URL`, а в продакшене храните загрузки в S3-совместимом хранилище через django-storages.
+
+## Сообщения
+
+```django
+{% if messages %}
+  <ul class="messages">
+    {% for message in messages %}<li class="{{ message.tags }}">{{ message }}</li>{% endfor %}
+  </ul>
+{% endif %}
+```
+
+Поместите это в `base.html`, чтобы уведомления об успехе и ошибках появлялись после любого редиректа.
+
+<Warning>Проверяйте на сервере, даже если проверяет и браузер, — атрибуты `required`, `min` и `max` лишь удобство, а не защита. Любой может отправить POST через curl в обход вашего HTML.</Warning>

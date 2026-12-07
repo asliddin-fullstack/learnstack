@@ -1,0 +1,162 @@
+---
+title: "Представления DRF, роутеры и права"
+summary: "Откройте сериализаторы как эндпоинты: APIView и обобщённые представления, ViewSet и ModelViewSet, роутеры, генерирующие URL, свои действия, фильтрация, поиск и сортировка, пагинация, аутентификация токенами или JWT, классы прав, включая проверки владельца на уровне объекта, и ограничение частоты запросов."
+takeaways:
+  - "ModelViewSet объединяет list, retrieve, create, update и destroy для одной модели; роутер (DefaultRouter) генерирует URL-шаблоны. Переопределяйте get_queryset(), чтобы ограничить данные пользователем, и perform_create(), чтобы задать серверные поля вроде владельца."
+  - "permission_classes решают, кто может вызывать каждый эндпоинт (IsAuthenticated, IsAdminUser, DjangoModelPermissions или свой BasePermission). has_object_permission добавляет проверки на объект, например «только клиент, сделавший заказ»."
+  - "Добавьте django-filter для фильтрации, SearchFilter и OrderingFilter для поиска и сортировки, пагинацию для больших списков, @action для дополнительных эндпоинтов вроде /orders/5/cancel/ и throttling против злоупотреблений."
+quiz:
+  - q: "Что роутер делает с ViewSet?"
+    options: ["Проверяет его данные", "Генерирует для него URL-шаблоны", "Рендерит его шаблоны", "Выполняет его миграции"]
+  - q: "Клиенты должны видеть через /api/orders/ только свои заказы. Где это обеспечить надёжнее всего?"
+    options: ["В фильтре на фронтенде", "В get_queryset(): return Order.objects.filter(customer=self.request.user)", "В Meta сериализатора", "В URL-шаблоне"]
+  - q: "Как добавить POST /api/orders/5/cancel/ в OrderViewSet?"
+    options: ["Второй роутер", "@action(detail=True, methods=['post']) def cancel(self, request, pk=None)", "Новая модель", "Шаблон"]
+cards:
+  - q: "Что роутер делает с ViewSet?"
+    a: "Генерирует для него URL-шаблоны."
+  - q: "has_permission или has_object_permission?"
+    a: "has_permission выполняется на каждый запрос (например, нужен вход); has_object_permission — когда загружается один объект (например, нужно быть владельцем заказа)."
+---
+
+Сериализаторы описывают данные; представления решают, кто что может с ними делать, а роутеры подключают всё к URL. DRF даёт слои от очень явных до очень компактных.
+
+<Analogy title="окна у стойки">
+
+APIView — пустое окно, где все правила вы пишете сами. Обобщённые представления — окна со стандартными процедурами («список», «принять заказ»). ViewSet — целая стойка обслуживания для одной сущности: стойка заказов показывает список, отдельный заказ, создаёт, меняет и отменяет, — а роутер вешает таблички над каждым окном.
+
+</Analogy>
+
+## От APIView к ViewSet
+
+```python
+from rest_framework import generics, permissions
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+class HealthView(APIView):
+    permission_classes = [permissions.AllowAny]
+    def get(self, request):
+        return Response({"status": "ok"})
+
+class DrinkList(generics.ListAPIView):
+    queryset = Drink.objects.filter(active=True).select_related("category")
+    serializer_class = DrinkSerializer
+```
+
+```python
+# menu/api.py
+from rest_framework import viewsets
+
+class DrinkViewSet(viewsets.ModelViewSet):
+    queryset = Drink.objects.select_related("category")
+    serializer_class = DrinkSerializer
+    permission_classes = [permissions.DjangoModelPermissionsOrAnonReadOnly]
+    lookup_field = "slug"
+```
+
+## Роутеры
+
+```python
+# config/api_urls.py
+from rest_framework.routers import DefaultRouter
+from menu.api import DrinkViewSet
+from orders.api import OrderViewSet
+
+router = DefaultRouter()
+router.register("drinks", DrinkViewSet)
+router.register("orders", OrderViewSet, basename="order")
+
+# config/urls.py
+urlpatterns += [path("api/", include("config.api_urls"))]
+```
+
+| Запрос | Метод ViewSet |
+|---|---|
+| `GET /api/drinks/` | `list` |
+| `POST /api/drinks/` | `create` |
+| `GET /api/drinks/latte/` | `retrieve` |
+| `PATCH /api/drinks/latte/` | `partial_update` |
+| `DELETE /api/drinks/latte/` | `destroy` |
+
+## Ограничение данных и владение
+
+```python
+# orders/api.py
+from rest_framework import mixins, permissions, status, viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
+from rest_framework.response import Response
+
+class IsOwnerOrStaff(permissions.BasePermission):
+    def has_object_permission(self, request, view, obj):
+        return request.user.is_staff or obj.customer_id == request.user.id
+
+class OrderViewSet(mixins.CreateModelMixin, mixins.ListModelMixin,
+                   mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    serializer_class = OrderSerializer
+    permission_classes = [permissions.IsAuthenticated, IsOwnerOrStaff]
+
+    def get_queryset(self):
+        qs = Order.objects.prefetch_related("items__drink").order_by("-created_at")
+        return qs if self.request.user.is_staff else qs.filter(customer=self.request.user)
+
+    def perform_create(self, serializer):
+        serializer.save(customer=self.request.user)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        order = self.get_object()                       # runs has_object_permission
+        if order.status != Order.Status.NEW:
+            raise ValidationError("Only new orders can be cancelled.")
+        order.status = Order.Status.CANCELLED
+        order.save(update_fields=["status"])
+        return Response(self.get_serializer(order).data, status=status.HTTP_200_OK)
+```
+
+Миксинов update и destroy нет, поэтому клиенты вообще не могут менять или удалять заказы — только отменять через действие.
+
+## Фильтрация, поиск, сортировка
+
+```bash
+uv add django-filter
+```
+
+```python
+from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework import filters
+
+class DrinkViewSet(viewsets.ModelViewSet):
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filterset_fields = ["category", "active"]
+    search_fields = ["name", "description"]
+    ordering_fields = ["price", "name"]
+    # GET /api/drinks/?category=1&search=latte&ordering=-price
+```
+
+## Аутентификация для API-клиентов
+
+- **Сессии** — браузерные фронтенды на том же сайте; при записи нужны CSRF-токены.
+- **Токены** (`rest_framework.authtoken`) — простые токены для скриптов и мобильных приложений.
+- **JWT** (`djangorestframework-simplejwt`) — короткоживущие access- и refresh-токены, как в уроке по FastAPI.
+
+```python
+# simplejwt
+urlpatterns += [
+    path("api/token/", TokenObtainPairView.as_view()),
+    path("api/token/refresh/", TokenRefreshView.as_view()),
+]
+```
+
+## Ограничение частоты
+
+```python
+REST_FRAMEWORK = {
+    # ...
+    "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.AnonRateThrottle",
+                                 "rest_framework.throttling.UserRateThrottle"],
+    "DEFAULT_THROTTLE_RATES": {"anon": "60/min", "user": "300/min"},
+}
+```
+
+<Warning>Классы прав сами по себе не фильтруют списки: `has_object_permission` выполняется на `retrieve`, а не на `list`. Всегда ограничивайте `get_queryset()` тем, что пользователю можно видеть, — иначе `GET /api/orders/` вернёт заказы всех, хотя `GET /api/orders/5/` защищён.</Warning>
