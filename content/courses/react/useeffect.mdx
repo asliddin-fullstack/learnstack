@@ -1,20 +1,146 @@
 ---
-title: "useEffect & the component lifecycle"
-summary: "Run side effects after render"
-stub: true
-minutes: 12
-xp: 20
+title: useEffect
+summary: "useEffect runs code after React has updated the page — to sync with things outside React: the document title, timers, subscriptions, localStorage, fetching. The dependency array decides when it runs again; the returned function cleans up."
+minutes: 14
+xp: 50
+takeaways:
+  - "useEffect(() => { … }, [deps]) runs after render, and again whenever a dependency changes. [] means only once, after the first render."
+  - "Return a cleanup function to undo what the effect started: clearInterval, removeEventListener, unsubscribe."
+  - "Effects are for syncing with the outside world. Values you can compute from props or state don't need an effect."
+tasks:
+  - id: title
+    title: Sync the tab title
+    prompt: "Use useEffect so the browser tab's title always shows the order count: document.title should be Cups: 0 at first and update to Cups: N every time the + button changes the count."
+    focus: js
+    react: true
+    html: |
+      <div id="root"></div>
+    js: |
+      import { useState, useEffect } from 'react';
+      import { createRoot } from 'react-dom/client';
+
+      function Order() {
+        const [cups, setCups] = useState(0);
+        // keep document.title in sync here
+
+        return (
+          <div>
+            <output>{cups}</output>
+            <button onClick={() => setCups((c) => c + 1)}>+</button>
+          </div>
+        );
+      }
+
+      createRoot(document.getElementById('root')).render(<Order />);
+    solution:
+      js: |
+        import { useState, useEffect } from 'react';
+        import { createRoot } from 'react-dom/client';
+
+        function Order() {
+          const [cups, setCups] = useState(0);
+
+          useEffect(() => {
+            document.title = `Cups: ${cups}`;
+          }, [cups]);
+
+          return (
+            <div>
+              <output>{cups}</output>
+              <button onClick={() => setCups((c) => c + 1)}>+</button>
+            </div>
+          );
+        }
+
+        createRoot(document.getElementById('root')).render(<Order />);
+    tests:
+      - name: The title starts as Cups 0
+        code: "return document.title === 'Cups: 0'"
+      - name: The title follows the count
+        code: "$('button').click(); await tick(); $('button').click(); await tick(); return document.title === 'Cups: 2'"
+      - name: It uses useEffect
+        code: "return /useEffect\\(/.test($('#rm-src').textContent.replace(/import[^;]*;/g, ''))"
+quiz:
+  - q: When does an effect with an empty dependency array [] run?
+    options: ["On every render", "Once, after the first render", "Never", "Before the first render"]
+    answer: 1
+  - q: What is the cleanup function for?
+    options: ["Deleting state", "Undoing what the effect started — clearing timers, removing listeners — before the next run or when the component disappears", "Speeding up renders", "Resetting props"]
+    answer: 1
+  - q: You compute fullName from firstName and lastName. Do you need an effect?
+    options: ["Yes, always", "No — compute it while rendering: const fullName = first + ' ' + last", "Only with useMemo", "Only in production"]
+    answer: 1
 cards:
-  - q: "What does an empty dependency array mean?"
-    a: "Run once after the first render."
-  - q: "What is cleanup for?"
-    a: "Removing timers, listeners or subscriptions on unmount or re-run."
+  - q: useEffect dependency array, three cases?
+    a: "No array: after every render. []: once after mount. [a, b]: after mount and whenever a or b changes."
+  - q: How do you clean up an interval in an effect?
+    a: "useEffect(() => { const id = setInterval(tick, 1000); return () => clearInterval(id); }, []);"
 ---
-<Draft />
 
-## What you'll learn
+Rendering should only *describe* the UI. But some things live outside React: the browser tab's title, timers, `localStorage`, a WebSocket, data from a server. **useEffect** is the place to sync your component with those — it runs *after* React has updated the page.
 
-- Run side effects after render
-- dependency array
-- cleanup function
-- Mount, update, unmount, mapped to effects and cleanup
+<Analogy title="a smart thermostat">
+
+You set the temperature (state). The thermostat doesn't change the room instantly — after each change it switches the heating on or off to match (the effect). When you leave the house, it switches the heating off (cleanup). And it only reacts when the setting actually changes (dependencies).
+
+</Analogy>
+
+## The basic shape
+
+```jsx
+import { useEffect } from 'react';
+
+useEffect(() => {
+  document.title = `Cups: ${cups}`;   // runs after render
+}, [cups]);                           // …and again when cups changes
+```
+
+## The dependency array
+
+| Written as | Runs |
+|---|---|
+| `useEffect(fn)` | after **every** render |
+| `useEffect(fn, [])` | once, after the first render |
+| `useEffect(fn, [a, b])` | after the first render and whenever `a` or `b` changes |
+
+List every prop or state value the effect uses. The React ESLint plugin warns you when you forget one.
+
+## Cleanup
+
+If the effect starts something, return a function that stops it:
+
+```jsx
+useEffect(() => {
+  const id = setInterval(() => setSeconds((s) => s + 1), 1000);
+  return () => clearInterval(id);       // runs before the next effect and on unmount
+}, []);
+
+useEffect(() => {
+  function onResize() { setWidth(window.innerWidth); }
+  window.addEventListener('resize', onResize);
+  return () => window.removeEventListener('resize', onResize);
+}, []);
+```
+
+Saving to `localStorage` is a typical effect too:
+
+```jsx
+useEffect(() => {
+  localStorage.setItem('theme', theme);
+}, [theme]);
+```
+
+## You might not need an effect
+
+Effects are for the **outside world**. Don't use them to copy or compute values from props and state:
+
+```jsx
+// ❌ extra state + effect, renders twice
+const [total, setTotal] = useState(0);
+useEffect(() => setTotal(items.reduce((s, i) => s + i.price, 0)), [items]);
+
+// ✅ just compute it
+const total = items.reduce((s, i) => s + i.price, 0);
+```
+
+<Note>In development, React's Strict Mode runs each effect twice on mount (setup → cleanup → setup) to expose missing cleanups. If something happens twice in dev, check that your cleanup undoes your setup.</Note>

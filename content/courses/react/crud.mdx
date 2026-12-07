@@ -1,19 +1,166 @@
 ---
-title: "CRUD: create, read, update, delete"
-summary: "Read a list, create an item, update state after the response"
-stub: true
-minutes: 12
-xp: 20
+title: CRUD
+summary: "Create, read, update, delete — the four things almost every app does with a list. In React each one is a state update that makes a new array: add with spread, update with map, delete with filter."
+minutes: 16
+xp: 60
+takeaways:
+  - "Create: setItems([...items, newItem]). Update: setItems(items.map((i) => i.id === id ? { ...i, done: true } : i)). Delete: setItems(items.filter((i) => i.id !== id))."
+  - "Never mutate the array (push, splice, item.done = true) — always return a new one."
+  - "With a server: POST, GET, PUT/PATCH and DELETE requests, then update state (or refetch) when they succeed."
+tasks:
+  - id: orders
+    title: An order list
+    prompt: "Make the order list work. The form adds the typed drink as a new order ({ id, name, ready: false }) and clears the input. Clicking an order's .toggle button flips its ready flag (show the class ready on the <li> when ready). The .remove button deletes that order."
+    focus: js
+    react: true
+    html: |
+      <div id="root"></div>
+    css: |
+      li.ready { text-decoration: line-through; color: #059669; }
+    js: |
+      import { useState } from 'react';
+      import { createRoot } from 'react-dom/client';
+
+      function Orders() {
+        const [orders, setOrders] = useState([{ id: 1, name: 'Latte', ready: false }]);
+        const [name, setName] = useState('');
+
+        return (
+          <div>
+            <form>
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Drink" />
+              <button>Add</button>
+            </form>
+            <ul>
+              {orders.map((o) => (
+                <li key={o.id}>
+                  {o.name}
+                  <button className="toggle">Ready</button>
+                  <button className="remove">Remove</button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        );
+      }
+
+      createRoot(document.getElementById('root')).render(<Orders />);
+    solution:
+      js: |
+        import { useState } from 'react';
+        import { createRoot } from 'react-dom/client';
+
+        function Orders() {
+          const [orders, setOrders] = useState([{ id: 1, name: 'Latte', ready: false }]);
+          const [name, setName] = useState('');
+
+          function add(e) {
+            e.preventDefault();
+            if (!name.trim()) return;
+            setOrders([...orders, { id: Date.now(), name: name.trim(), ready: false }]);
+            setName('');
+          }
+          const toggle = (id) => setOrders(orders.map((o) => (o.id === id ? { ...o, ready: !o.ready } : o)));
+          const remove = (id) => setOrders(orders.filter((o) => o.id !== id));
+
+          return (
+            <div>
+              <form onSubmit={add}>
+                <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Drink" />
+                <button>Add</button>
+              </form>
+              <ul>
+                {orders.map((o) => (
+                  <li key={o.id} className={o.ready ? 'ready' : ''}>
+                    {o.name}
+                    <button className="toggle" onClick={() => toggle(o.id)}>Ready</button>
+                    <button className="remove" onClick={() => remove(o.id)}>Remove</button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        }
+
+        createRoot(document.getElementById('root')).render(<Orders />);
+    tests:
+      - name: Adding an order appends it and clears the input
+        code: "type('input', 'Tea'); await tick(); $('form button').click(); await tick(); const names = $$('li').map((li) => li.firstChild.textContent.trim()); return names.join('|') === 'Latte|Tea' && $('input').value === ''"
+      - name: Toggle marks an order ready and back
+        code: "const li = () => $$('li')[0]; li().querySelector('.toggle').click(); await tick(); if (!li().classList.contains('ready')) return false; li().querySelector('.toggle').click(); await tick(); return !li().classList.contains('ready')"
+      - name: Remove deletes only that order
+        code: "const before = $$('li').length; if (before < 2) return false; $$('li')[0].querySelector('.remove').click(); await tick(); return $$('li').length === before - 1 && $$('li')[0].firstChild.textContent.trim() === 'Tea'"
+quiz:
+  - q: How do you add an item to an array in state?
+    options: ["items.push(x)", "setItems([...items, x])", "items[items.length] = x", "setItems(items.push(x))"]
+    answer: 1
+  - q: How do you delete the item with id 3?
+    options: ["items.splice(3, 1)", "setItems(items.filter((i) => i.id !== 3))", "delete items[3]", "setItems(items.remove(3))"]
+    answer: 1
+  - q: How do you update one item?
+    options: ["Find it and change it in place", "setItems(items.map((i) => (i.id === id ? { ...i, ready: true } : i)))", "setItems(items.update(id))", "Replace the whole state with that item"]
+    answer: 1
 cards:
-  - q: "After a POST succeeds, what do you update?"
-    a: "Local state (append the new item) or refetch."
-  - q: "What is an optimistic update?"
-    a: "Update the UI before the server confirms; roll back on error."
+  - q: CRUD as array updates?
+    a: "Create: [...items, x]. Update: items.map(…). Delete: items.filter(…). Read: render items."
+  - q: CRUD as HTTP methods?
+    a: "Create POST, Read GET, Update PUT/PATCH, Delete DELETE."
 ---
-<Draft />
 
-## What you'll learn
+Todo lists, carts, contacts, blog posts, orders — almost every app lets you **C**reate, **R**ead, **U**pdate and **D**elete things. In React all four are state updates on an array, and they all follow one rule: make a new array instead of changing the old one.
 
-- Read a list, create an item, update state after the response
-- Update and remove
-- optimistic updates
+<Analogy title="a whiteboard of orders">
+
+The café keeps orders on a whiteboard. Instead of scribbling over an entry, the manager photographs the board, makes a clean new copy with the change, and hangs that up. React compares the old photo with the new one and repaints only what's different — which only works if you hang up a *new* board.
+
+</Analogy>
+
+## The four operations
+
+```jsx
+const [orders, setOrders] = useState([]);
+
+// Create
+setOrders([...orders, { id: crypto.randomUUID(), name: 'Tea', ready: false }]);
+
+// Read
+orders.map((o) => <li key={o.id}>{o.name}</li>);
+
+// Update
+setOrders(orders.map((o) => (o.id === id ? { ...o, ready: true } : o)));
+
+// Delete
+setOrders(orders.filter((o) => o.id !== id));
+```
+
+<Warning>`orders.push(x)`, `orders.splice(i, 1)` or `order.ready = true` change the existing array or object. React sees "same array" and may not re-render — and other code holding the old value gets surprised. Always create new arrays and objects.</Warning>
+
+## With a server
+
+Real data lives in a database, so each operation is also a request — the HTTP methods match CRUD:
+
+```jsx
+async function addOrder(name) {
+  const res = await fetch('/api/orders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  });
+  const created = await res.json();          // the server returns the new order with its id
+  setOrders((prev) => [...prev, created]);
+}
+
+async function removeOrder(id) {
+  await fetch(`/api/orders/${id}`, { method: 'DELETE' });
+  setOrders((prev) => prev.filter((o) => o.id !== id));
+}
+```
+
+| Operation | HTTP | Example |
+|---|---|---|
+| Create | `POST` | `POST /api/orders` |
+| Read | `GET` | `GET /api/orders` |
+| Update | `PUT` / `PATCH` | `PATCH /api/orders/7` |
+| Delete | `DELETE` | `DELETE /api/orders/7` |
+
+<Note>"Optimistic updates" change the UI first and send the request after — it feels instant, but you must undo the change if the request fails. React Query (a later lesson) has built-in support for this.</Note>

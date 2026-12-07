@@ -1,22 +1,140 @@
 ---
-title: "Fetching data: fetch & axios"
-summary: "Frontend talks to backend over HTTP"
-stub: true
-minutes: 12
-xp: 20
+title: Fetching data
+summary: "Load data from an API inside useEffect: fetch when the component appears, put the result into state, render it. With axios or fetch, the shape is the same — and later, libraries like React Query do it for you."
+minutes: 14
+xp: 50
+takeaways:
+  - "Fetch in useEffect with [] (or with the values the request depends on), then setState with the result."
+  - "useEffect's function can't be async itself — define an async function inside and call it."
+  - "Ignore stale responses: set a flag (or use AbortController) in the cleanup so an old request can't overwrite newer data."
+tasks:
+  - id: menu
+    title: Load the menu
+    prompt: "When Menu mounts, fetch /api/menu (it returns JSON like [{ id, name }]), store the array in state and render each item as <li className=\"item\">. The fake server in this task answers after a short delay."
+    focus: js
+    react: true
+    html: |
+      <div id="root"></div>
+      <script>
+        // A fake API for this task: answers /api/menu after 150 ms.
+        window.fetch = (url) => new Promise((resolve) => setTimeout(() => resolve({
+          ok: url === '/api/menu',
+          json: async () => [{ id: 1, name: 'Latte' }, { id: 2, name: 'Tea' }, { id: 3, name: 'Mocha' }],
+        }), 150));
+      </script>
+    js: |
+      import { useState, useEffect } from 'react';
+      import { createRoot } from 'react-dom/client';
+
+      function Menu() {
+        const [items, setItems] = useState([]);
+        // fetch /api/menu here
+
+        return <ul>{items.map((item) => <li key={item.id} className="item">{item.name}</li>)}</ul>;
+      }
+
+      createRoot(document.getElementById('root')).render(<Menu />);
+    solution:
+      js: |
+        import { useState, useEffect } from 'react';
+        import { createRoot } from 'react-dom/client';
+
+        function Menu() {
+          const [items, setItems] = useState([]);
+
+          useEffect(() => {
+            let ignore = false;
+            async function load() {
+              const res = await fetch('/api/menu');
+              const data = await res.json();
+              if (!ignore) setItems(data);
+            }
+            load();
+            return () => { ignore = true; };
+          }, []);
+
+          return <ul>{items.map((item) => <li key={item.id} className="item">{item.name}</li>)}</ul>;
+        }
+
+        createRoot(document.getElementById('root')).render(<Menu />);
+    tests:
+      - name: The items appear after loading
+        code: "await tick(400); return $$('li.item').map((li) => li.textContent.trim()).join('|') === 'Latte|Tea|Mocha'"
+      - name: It fetches inside useEffect
+        code: "const src = $('#rm-src').textContent; return /useEffect\\(/.test(src.replace(/import[^;]*;/g, '')) && /fetch\\(/.test(src)"
+quiz:
+  - q: Why fetch inside useEffect rather than directly in the component body?
+    options: ["fetch doesn't work elsewhere", "The body runs on every render — fetching there would repeat the request each time", "It's faster", "useEffect caches responses"]
+    answer: 1
+  - q: How do you use async/await with useEffect?
+    options: ["useEffect(async () => …)", "Define an async function inside the effect and call it", "You can't", "Use await outside the component"]
+    answer: 1
+  - q: Why set an ignore flag in the cleanup?
+    options: ["To cancel the server", "So a response that arrives after the component changed or unmounted doesn't overwrite newer state", "To save memory", "React requires it"]
+    answer: 1
 cards:
-  - q: "Where do you fetch data in a function component?"
-    a: "In useEffect (or a data library)."
-  - q: "One advantage of Axios over fetch?"
-    a: "Auto JSON parsing and errors on non-2xx statuses."
+  - q: Basic fetch-in-effect pattern?
+    a: "useEffect(() => { let ignore = false; fetch(url).then((r) => r.json()).then((d) => { if (!ignore) setData(d); }); return () => { ignore = true; }; }, [url]);"
+  - q: fetch vs axios?
+    a: "axios parses JSON automatically and throws on 4xx/5xx; fetch needs res.json() and a manual res.ok check. Both work."
 ---
-<Draft />
 
-## What you'll learn
+Real menus come from a server, not from an array in your file. To show server data, the component asks for it when it appears, waits, puts the answer into state, and re-renders. Everything you learned about `fetch` and `async/await` in the JavaScript course applies — `useEffect` just decides *when*.
 
-- Frontend talks to backend over HTTP
-- fetch in useEffect
-- JSON
-- axios.get/post
-- automatic JSON
-- interceptors
+<Analogy title="ordering at the counter">
+
+You sit down at a table (the component mounts) and send someone to the counter (the effect). The table is empty at first (initial state); when the tray arrives you set it out (setState). If you leave before the order comes (unmount), the waiter shouldn't put the tray on someone else's table (ignore the stale response).
+
+</Analogy>
+
+## The pattern
+
+```jsx
+function Menu() {
+  const [items, setItems] = useState([]);
+
+  useEffect(() => {
+    let ignore = false;
+
+    async function load() {
+      const res = await fetch('/api/menu');
+      const data = await res.json();
+      if (!ignore) setItems(data);
+    }
+
+    load();
+    return () => { ignore = true; };
+  }, []);
+
+  return <ul>{items.map((i) => <li key={i.id}>{i.name}</li>)}</ul>;
+}
+```
+
+- `[]` — load once, when the component appears.
+- The effect function itself can't be `async` (it must return nothing or a cleanup), so define `load` inside and call it.
+- The `ignore` flag protects against a slow, outdated response overwriting newer data.
+
+## Requests that depend on state
+
+```jsx
+useEffect(() => {
+  let ignore = false;
+  fetch(`/api/menu?category=${category}`)
+    .then((r) => r.json())
+    .then((data) => { if (!ignore) setItems(data); });
+  return () => { ignore = true; };
+}, [category]);     // refetch when the category changes
+```
+
+## axios
+
+Many projects use **axios**, which turns JSON into objects automatically and throws on error statuses:
+
+```jsx
+import axios from 'axios';
+
+const { data } = await axios.get('/api/menu');
+setItems(data);
+```
+
+<Note>Fetching in effects works, but every app ends up needing caching, retries, refetch-on-focus and shared loading states. That's what **TanStack React Query** gives you — it's a later lesson. Learn the manual way first so you know what the library does.</Note>

@@ -1,18 +1,163 @@
 ---
-title: "React Router & dynamic routes"
-summary: "BrowserRouter, Routes, Route, Link, useNavigate"
-stub: true
-minutes: 12
-xp: 20
+title: React Router
+summary: "React Router maps URLs to components so a single-page app has real pages: <Routes> and <Route> define them, <Link> moves between them without a reload, and :params make dynamic pages like /menu/latte."
+minutes: 16
+xp: 60
+takeaways:
+  - "Wrap the app in <BrowserRouter>; declare pages with <Routes><Route path=\"/menu\" element={<Menu />} /></Routes>."
+  - "<Link to=\"/menu\"> changes the URL without reloading the page; NavLink adds an active style."
+  - "Dynamic segments: path=\"/menu/:slug\", read with useParams(). Navigate from code with useNavigate(); catch unknown URLs with path=\"*\"."
+tasks:
+  - id: pages
+    title: Two pages and a 404
+    prompt: "Add routes inside <Routes>: / shows <h1>Home</h1>, /menu shows <h1>Menu</h1>, and any other path shows <h1>Not found</h1>. The nav links already point to / and /menu. (This preview uses MemoryRouter because it has no address bar; in a real app you'd use BrowserRouter.)"
+    focus: js
+    react: true
+    html: |
+      <div id="root"></div>
+    js: |
+      import { createRoot } from 'react-dom/client';
+      import { MemoryRouter, Routes, Route, Link } from 'react-router';
+
+      function App() {
+        return (
+          <MemoryRouter>
+            <nav>
+              <Link to="/">Home</Link> · <Link to="/menu">Menu</Link> · <Link to="/nope">Broken link</Link>
+            </nav>
+            <Routes>
+              {/* add the routes here */}
+            </Routes>
+          </MemoryRouter>
+        );
+      }
+
+      createRoot(document.getElementById('root')).render(<App />);
+    solution:
+      js: |
+        import { createRoot } from 'react-dom/client';
+        import { MemoryRouter, Routes, Route, Link } from 'react-router';
+
+        function App() {
+          return (
+            <MemoryRouter>
+              <nav>
+                <Link to="/">Home</Link> · <Link to="/menu">Menu</Link> · <Link to="/nope">Broken link</Link>
+              </nav>
+              <Routes>
+                <Route path="/" element={<h1>Home</h1>} />
+                <Route path="/menu" element={<h1>Menu</h1>} />
+                <Route path="*" element={<h1>Not found</h1>} />
+              </Routes>
+            </MemoryRouter>
+          );
+        }
+
+        createRoot(document.getElementById('root')).render(<App />);
+    tests:
+      - name: The home page shows Home
+        code: "return !!$('h1') && $('h1').textContent.trim() === 'Home'"
+      - name: The Menu link shows the menu page
+        code: "$$('nav a')[1].click(); await tick(); return !!$('h1') && $('h1').textContent.trim() === 'Menu'"
+      - name: Unknown paths show Not found
+        code: "$$('nav a')[2].click(); await tick(); return !!$('h1') && $('h1').textContent.trim() === 'Not found'"
+quiz:
+  - q: Why use <Link> instead of <a href> inside a React Router app?
+    options: ["Links are blue", "Link changes the URL without a full page reload, keeping the app's state", "a tags don't work in React", "For SEO only"]
+    answer: 1
+  - q: "How do you read :slug from /menu/:slug?"
+    options: ["window.location.slug", "const { slug } = useParams()", "props.slug", "useState('slug')"]
+    answer: 1
+  - q: Which route catches every unknown URL?
+    options: ["path=\"404\"", "path=\"*\"", "path=\"/\"", "path=\"else\""]
+    answer: 1
 cards:
-  - q: "Why Link instead of <a>?"
-    a: "No full page reload."
-  - q: "How do you read :id?"
-    a: "const {id} = useParams()"
+  - q: Basic React Router setup?
+    a: "<BrowserRouter><Routes><Route path=\"/\" element={<Home />} /></Routes></BrowserRouter>"
+  - q: How do you navigate from code (e.g. after a form submit)?
+    a: "const navigate = useNavigate(); navigate('/orders');"
+  - q: What is a nested route with <Outlet />?
+    a: "A parent route renders a shared layout with <Outlet /> where the child route's page appears."
 ---
-<Draft />
 
-## What you'll learn
+A React app is one HTML page, but users expect real addresses: `/menu`, `/menu/latte`, `/cart`. They want the back button to work and links to share. **React Router** maps URLs to components and swaps them without reloading the page.
 
-- BrowserRouter, Routes, Route, Link, useNavigate
-- /users/:id, useParams
+<Analogy title="a building directory">
+
+A big building has one entrance, but a directory tells you which floor each office is on. The router is that directory: one app (the entrance), and the URL decides which component (office) you see. Walking between floors (Link) doesn't mean leaving the building and coming back in (a page reload).
+
+</Analogy>
+
+## Setup
+
+```bash
+npm install react-router
+```
+
+```jsx
+import { BrowserRouter, Routes, Route, Link } from 'react-router';
+
+function App() {
+  return (
+    <BrowserRouter>
+      <nav>
+        <Link to="/">Home</Link>
+        <Link to="/menu">Menu</Link>
+      </nav>
+      <Routes>
+        <Route path="/" element={<Home />} />
+        <Route path="/menu" element={<Menu />} />
+        <Route path="*" element={<NotFound />} />
+      </Routes>
+    </BrowserRouter>
+  );
+}
+```
+
+- `<Routes>` picks the first `<Route>` whose `path` matches the URL.
+- `<Link to>` updates the URL **without** a reload; a plain `<a href>` would reload the whole app.
+- `path="*"` catches everything else — your 404 page.
+
+<Note>React Router v7 is published as `react-router`. Older tutorials import from `react-router-dom` — same API, older package name.</Note>
+
+## Dynamic pages
+
+```jsx
+<Route path="/menu/:slug" element={<DrinkPage />} />
+
+function DrinkPage() {
+  const { slug } = useParams();          // "/menu/latte" → slug = "latte"
+  const drink = drinks.find((d) => d.slug === slug);
+  if (!drink) return <NotFound />;
+  return <h1>{drink.name}</h1>;
+}
+```
+
+## Navigating from code
+
+```jsx
+const navigate = useNavigate();
+
+async function handleSubmit(e) {
+  e.preventDefault();
+  await placeOrder();
+  navigate('/orders');                   // go to another page after an action
+}
+```
+
+## Shared layouts with nested routes
+
+```jsx
+<Route element={<Layout />}>            {/* header + footer */}
+  <Route path="/" element={<Home />} />
+  <Route path="/menu" element={<Menu />} />
+</Route>
+
+function Layout() {
+  return (<><Header /><main><Outlet /></main><Footer /></>);
+}
+```
+
+`<Outlet />` is where the matching child page appears. Use `NavLink` instead of `Link` in menus — it adds an `active` class to the link for the current page.
+
+<Warning>When you deploy a single-page app, the server must send `index.html` for every path, or refreshing on `/menu` gives a 404. Vercel and Netlify need a small rewrite rule; frameworks like Next.js handle routing for you.</Warning>
