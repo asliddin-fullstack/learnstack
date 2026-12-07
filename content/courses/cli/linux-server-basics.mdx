@@ -1,17 +1,122 @@
 ---
 title: "Linux server basics"
-summary: "processes, signals and systemd services"
-stub: true
-minutes: 8
-xp: 20
+summary: "Running your own server means knowing a few Linux ideas: users and permissions, packages, processes and signals, services managed by systemd, logs, and nginx in front of your app as a reverse proxy with HTTPS."
+minutes: 18
+xp: 50
+takeaways:
+  - "Permissions: owner/group/others × read/write/execute (chmod 640, chown deploy:deploy). Run apps as a normal user, use sudo only for admin tasks."
+  - "Processes: ps, top/htop, kill PID (SIGTERM, a polite stop) and SIGKILL as a last resort. systemd keeps services running: systemctl start|status|restart, logs with journalctl -u name -f."
+  - "nginx listens on 80/443, terminates HTTPS (certbot / Let's Encrypt) and proxies requests to your app on 127.0.0.1:3000."
+quiz:
+  - q: What does chmod 600 secrets.env mean?
+    options: ["Everyone can read and write", "Only the owner can read and write; nobody else has access", "The file is executable", "The file is deleted in 600 seconds"]
+    answer: 1
+  - q: Your Node app crashed overnight and nobody restarted it. What prevents this?
+    options: ["Running it in an open terminal", "A systemd service (or a process manager) with Restart=always", "A bigger server", "Opening all permissions"]
+    answer: 1
+  - q: Why put nginx in front of a Node app?
+    options: ["Node can't serve HTTP", "To handle HTTPS, serve static files, and forward requests to the app on a private port", "It makes JavaScript faster", "It replaces the database"]
+    answer: 1
 cards:
-  - q: "What does a reverse proxy do?"
-    a: "Receives requests and forwards them to your app, often adding HTTPS and caching."
+  - q: How do you see a service's logs live?
+    a: "journalctl -u cafe-api -f"
+  - q: SIGTERM vs SIGKILL?
+    a: "SIGTERM asks a process to shut down cleanly; SIGKILL stops it immediately without cleanup."
+  - q: What does a reverse proxy do?
+    a: "Receives client requests and forwards them to one or more backend servers, often adding HTTPS, caching and load balancing."
 ---
-<Draft />
 
-## What you'll learn
+Platforms like Vercel and Render hide servers from you. Sooner or later you'll still SSH into a Linux machine — a VPS, a container, a CI runner — and need to find your way around.
 
-- processes, signals and systemd services
-- users, groups and file permissions
-- nginx as a reverse proxy
+<Analogy title="running a small hotel">
+
+Users and permissions are the room keys. Processes are the staff currently working; systemd is the manager who replaces anyone who walks out. Logs are the logbook at reception. nginx is the front desk: every guest arrives there first and is sent to the right room.
+
+</Analogy>
+
+## Packages and updates
+
+```bash
+sudo apt update && sudo apt upgrade -y     # Debian/Ubuntu
+sudo apt install -y nginx git
+```
+
+## Users and permissions
+
+```bash
+sudo adduser deploy
+sudo usermod -aG sudo deploy           # allow admin commands
+ls -l
+# -rw-r----- 1 deploy deploy  220 .env
+#  └owner┘└group┘└others┘
+chmod 640 .env                          # owner rw, group r, others none
+chown deploy:deploy -R /srv/cafe
+```
+
+Numbers: read 4, write 2, execute 1 — `7 = rwx`, `6 = rw-`, `4 = r--`.
+
+## Processes and signals
+
+```bash
+ps aux | grep node
+htop                         # interactive (install it)
+kill 4123                    # polite stop (SIGTERM)
+kill -KILL 4123              # force (SIGKILL) — only if it won't stop
+df -h; free -h               # disk and memory
+```
+
+## systemd services
+
+```ini
+# /etc/systemd/system/cafe-api.service
+[Unit]
+Description=Cafe API
+After=network.target
+
+[Service]
+User=deploy
+WorkingDirectory=/srv/cafe/api
+EnvironmentFile=/srv/cafe/api/.env
+ExecStart=/usr/bin/node dist/server.js
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now cafe-api    # start now and on boot
+systemctl status cafe-api
+journalctl -u cafe-api -f               # live logs
+```
+
+## nginx as a reverse proxy
+
+```nginx
+# /etc/nginx/sites-available/cafe
+server {
+  server_name api.beanthere.cafe;
+  location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+}
+```
+
+```bash
+sudo ln -s /etc/nginx/sites-available/cafe /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d api.beanthere.cafe   # free HTTPS certificate
+```
+
+The app listens only on `127.0.0.1:3000`; the world reaches it through nginx on 443.
+
+## Logs
+
+- App logs: `journalctl -u cafe-api`.
+- nginx: `/var/log/nginx/access.log` and `error.log` — `tail -f` them while testing.
+
+<Note>Many teams now ship containers instead of configuring servers by hand (see *Containers & cloud*). The same ideas — processes, ports, logs, a reverse proxy — still apply inside.</Note>

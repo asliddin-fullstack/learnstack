@@ -1,0 +1,84 @@
+---
+title: "Практика CLI: выкатываем сервер из терминала"
+summary: "Соберите весь курс вместе, не касаясь GUI: создайте проект, напишите крошечный Node-сервер, запустите его, проверьте через curl, найдите и остановите, затем задеплойте на Linux-сервер по SSH за nginx как службу systemd."
+takeaways:
+  - "Каждый шаг создания и деплоя небольшого сервиса можно сделать из терминала — именно так работают CI-пайплайны и серверы."
+  - "Проверяйте через curl -i, смотрите логи через tail -f / journalctl -f, ищите процессы через ss -tulpn или lsof -i :3000."
+  - "Записывайте использованные команды: они станут вашим README, а позже — скриптом деплоя."
+quiz:
+  - q: "Порт 3000 «уже занят». Как найти, кто его держит?"
+    options: ["Перезагрузить компьютер", "lsof -i :3000 (или ss -tulpn | grep 3000), затем остановить этот процесс", "Удалить node_modules", "Поменять DNS"]
+  - q: "Как проверить HTTP-статус и заголовки эндпоинта из терминала?"
+    options: ["cat http://localhost:3000", "curl -i http://localhost:3000/health", "ping localhost:3000", "ls localhost"]
+  - q: "После деплоя сайт показывает 502 Bad Gateway от nginx. Что это обычно значит?"
+    options: ["Неверный DNS", "nginx не может достучаться до приложения — оно не запущено или слушает другой порт", "Истёк сертификат", "Кеш браузера"]
+cards:
+  - q: "Что означает 502 от nginx?"
+    a: "nginx работает, но приложение, на которое он проксирует, не ответило (упало, не запущено или неверный порт)."
+---
+
+Пора сделать всё с клавиатуры. Откройте терминал (WSL или Git Bash в Windows) и не трогайте мышь.
+
+<Analogy title="чек-лист пилота">
+
+Пилоты не летают по памяти — они проходят чек-лист. Эта практика — ваш первый терминальный чек-лист, а список, который вы запишете в конце, — начало каждого скрипта деплоя, который вы когда-либо напишете.
+
+</Analogy>
+
+## Часть 1 — локально
+
+```bash
+mkdir -p ~/projects/hello-api && cd ~/projects/hello-api
+npm init -y
+cat > server.js <<'JS'
+const http = require('node:http');
+const port = process.env.PORT || 3000;
+http.createServer((req, res) => {
+  if (req.url === '/health') return res.end('ok');
+  res.setHeader('content-type', 'application/json');
+  res.end(JSON.stringify({ hello: 'world', time: new Date() }));
+}).listen(port, '127.0.0.1', () => console.log(`listening on ${port}`));
+JS
+node server.js &          # run in the background
+curl -i http://localhost:3000/health
+curl -s http://localhost:3000 | head
+lsof -i :3000             # who is listening?
+kill %1                   # stop the background job
+```
+
+Чек-лист:
+
+- [ ] `curl -i` показывает `HTTP/1.1 200 OK` и тело `ok`.
+- [ ] Вы умеете найти процесс по порту и остановить его.
+- [ ] `git init`, `.gitignore` с `node_modules` и `.env`, первый коммит, пуш в GitHub.
+
+## Часть 2 — сервер
+
+Подойдёт любой небольшой VPS (или локальная Linux-ВМ / WSL как замена).
+
+```bash
+ssh deploy@SERVER_IP
+sudo apt update && sudo apt install -y nodejs npm nginx git
+git clone https://github.com/<you>/hello-api.git /srv/hello-api
+```
+
+Затем, по предыдущему уроку:
+
+- [ ] unit `systemd` `hello-api.service` с `Restart=always`, запускается от `deploy`;
+- [ ] `systemctl status hello-api` — **active (running)**; `curl -i localhost:3000/health` работает на сервере;
+- [ ] nginx проксирует `/` на `127.0.0.1:3000`; `sudo nginx -t` проходит;
+- [ ] файрвол пропускает только SSH, 80 и 443;
+- [ ] `curl -i http://SERVER_IP/health` работает с ноутбука;
+- [ ] (с доменом) запись A указывает на сервер, а `certbot` добавляет HTTPS.
+
+## Часть 3 — сломайте нарочно
+
+1. `sudo systemctl stop hello-api` → обновите страницу: **502**. Прочитайте `/var/log/nginx/error.log`. Запустите снова.
+2. Принудительно убейте процесс node (`kill -KILL <pid>`) → systemd перезапустит его за секунды (`journalctl -u hello-api`).
+3. Поменяйте порт в unit на 4000, не трогая nginx → снова 502. Исправьте.
+
+## Результат
+
+`README.md` со всеми командами по порядку и одной строкой о том, что делает каждая. Этот файл — ваш первый runbook.
+
+<Note>Никогда не кладите секреты в репозиторий. Создайте `.env` на сервере вручную (`nano .env`, `chmod 600 .env`) и подключите через `EnvironmentFile=`.</Note>

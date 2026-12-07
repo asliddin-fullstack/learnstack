@@ -1,0 +1,117 @@
+---
+title: "Linux server asoslari"
+summary: "Oʻz serveringizni yuritish uchun bir nechta Linux gʻoyasini bilish kerak: foydalanuvchilar va ruxsatlar, paketlar, jarayonlar va signallar, systemd boshqaradigan xizmatlar, loglar hamda ilovangiz oldida HTTPS bilan teskari proksi sifatida nginx."
+takeaways:
+  - "Ruxsatlar: egasi/guruh/boshqalar × oʻqish/yozish/bajarish (chmod 640, chown deploy:deploy). Ilovalarni oddiy foydalanuvchi nomidan ishga tushiring, sudoʻni faqat admin vazifalari uchun ishlating."
+  - "Jarayonlar: ps, top/htop, kill PID (SIGTERM, muloyim toʻxtatish) va oxirgi chora sifatida SIGKILL. systemd xizmatlarni ishlab turishini taʼminlaydi: systemctl start|status|restart, loglar — journalctl -u name -f."
+  - "nginx 80/443 ni tinglaydi, HTTPSʼni qabul qiladi (certbot / Let's Encrypt) va soʻrovlarni 127.0.0.1:3000 dagi ilovangizga proksi qiladi."
+quiz:
+  - q: "chmod 600 secrets.env nimani anglatadi?"
+    options: ["Hamma oʻqishi va yozishi mumkin", "Faqat egasi oʻqiy va yoza oladi; boshqalarga ruxsat yoʻq", "Fayl bajariladigan", "Fayl 600 soniyadan keyin oʻchadi"]
+  - q: "Node ilovangiz kechasi ishdan chiqdi va uni hech kim qayta ishga tushirmadi. Buning oldini nima oladi?"
+    options: ["Uni ochiq terminalda ishga tushirish", "Restart=always li systemd xizmati (yoki jarayon menejeri)", "Kattaroq server", "Barcha ruxsatlarni ochish"]
+  - q: "Nega Node ilova oldiga nginx qoʻyiladi?"
+    options: ["Node HTTPʼni bilmaydi", "HTTPSʼni qayta ishlash, statik fayllarni berish va soʻrovlarni yopiq portdagi ilovaga uzatish uchun", "U JavaScriptʼni tezlashtiradi", "U maʼlumotlar bazasini almashtiradi"]
+cards:
+  - q: "Xizmat loglarini jonli qanday koʻrish mumkin?"
+    a: "journalctl -u cafe-api -f"
+  - q: "SIGTERM yoki SIGKILL?"
+    a: "SIGTERM jarayondan toʻgʻri yakunlanishni soʻraydi; SIGKILL uni tozalashsiz darhol toʻxtatadi."
+  - q: "Teskari proksi nima qiladi?"
+    a: "Mijoz soʻrovlarini qabul qilib, bir yoki bir nechta backend serverga uzatadi, koʻpincha HTTPS, keshlash va yuklamani taqsimlashni qoʻshadi."
+---
+
+Vercel va Render kabi platformalar serverlarni sizdan yashiradi. Lekin ertami-kechmi baribir SSH orqali Linux mashinaga — VPS, konteyner, CI runner — kirasiz va unda yoʻl topishingiz kerak boʻladi.
+
+<Analogy title="kichik mehmonxona">
+
+Foydalanuvchilar va ruxsatlar — xona kalitlari. Jarayonlar — navbatchi xodimlar; systemd — ketib qolgan har kimni almashtiradigan boshqaruvchi. Loglar — qabulxonadagi jurnal. nginx — qabul stoli: har bir mehmon avval u yerga keladi va kerakli xonaga yoʻnaltiriladi.
+
+</Analogy>
+
+## Paketlar va yangilanishlar
+
+```bash
+sudo apt update && sudo apt upgrade -y     # Debian/Ubuntu
+sudo apt install -y nginx git
+```
+
+## Foydalanuvchilar va ruxsatlar
+
+```bash
+sudo adduser deploy
+sudo usermod -aG sudo deploy           # allow admin commands
+ls -l
+# -rw-r----- 1 deploy deploy  220 .env
+#  └owner┘└group┘└others┘
+chmod 640 .env                          # owner rw, group r, others none
+chown deploy:deploy -R /srv/cafe
+```
+
+Raqamlar: oʻqish 4, yozish 2, bajarish 1 — `7 = rwx`, `6 = rw-`, `4 = r--`.
+
+## Jarayonlar va signallar
+
+```bash
+ps aux | grep node
+htop                         # interactive (install it)
+kill 4123                    # polite stop (SIGTERM)
+kill -KILL 4123              # force (SIGKILL) — only if it won't stop
+df -h; free -h               # disk and memory
+```
+
+## systemd xizmatlari
+
+```ini
+# /etc/systemd/system/cafe-api.service
+[Unit]
+Description=Cafe API
+After=network.target
+
+[Service]
+User=deploy
+WorkingDirectory=/srv/cafe/api
+EnvironmentFile=/srv/cafe/api/.env
+ExecStart=/usr/bin/node dist/server.js
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now cafe-api    # start now and on boot
+systemctl status cafe-api
+journalctl -u cafe-api -f               # live logs
+```
+
+## Teskari proksi sifatida nginx
+
+```nginx
+# /etc/nginx/sites-available/cafe
+server {
+  server_name api.beanthere.cafe;
+  location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+}
+```
+
+```bash
+sudo ln -s /etc/nginx/sites-available/cafe /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d api.beanthere.cafe   # free HTTPS certificate
+```
+
+Ilova faqat `127.0.0.1:3000` ni tinglaydi; dunyo unga 443-portdagi nginx orqali yetadi.
+
+## Loglar
+
+- Ilova loglari: `journalctl -u cafe-api`.
+- nginx: `/var/log/nginx/access.log` va `error.log` — sinov paytida ularni `tail -f` bilan kuzating.
+
+<Note>Hozir koʻp jamoalar serverlarni qoʻlda sozlash oʻrniga konteynerlar yetkazadi (*Konteynerlar va bulut* ga qarang). Oʻsha gʻoyalar — jarayonlar, portlar, loglar, teskari proksi — ichkarida ham amal qiladi.</Note>

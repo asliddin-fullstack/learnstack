@@ -1,0 +1,117 @@
+---
+title: "Основы Linux-сервера"
+summary: "Чтобы держать свой сервер, нужно знать несколько идей Linux: пользователи и права, пакеты, процессы и сигналы, службы под управлением systemd, логи и nginx перед приложением как обратный прокси с HTTPS."
+takeaways:
+  - "Права: владелец/группа/остальные × чтение/запись/выполнение (chmod 640, chown deploy:deploy). Запускайте приложения от обычного пользователя, sudo — только для администрирования."
+  - "Процессы: ps, top/htop, kill PID (SIGTERM, вежливая остановка) и SIGKILL как крайняя мера. systemd поддерживает службы запущенными: systemctl start|status|restart, логи — journalctl -u name -f."
+  - "nginx слушает 80/443, принимает HTTPS (certbot / Let's Encrypt) и проксирует запросы в приложение на 127.0.0.1:3000."
+quiz:
+  - q: "Что означает chmod 600 secrets.env?"
+    options: ["Все могут читать и писать", "Только владелец может читать и писать; остальным доступа нет", "Файл исполняемый", "Файл удалится через 600 секунд"]
+  - q: "Node-приложение упало ночью, и никто его не перезапустил. Что это предотвращает?"
+    options: ["Запуск в открытом терминале", "Служба systemd (или менеджер процессов) с Restart=always", "Сервер помощнее", "Открыть все права"]
+  - q: "Зачем ставить nginx перед Node-приложением?"
+    options: ["Node не умеет HTTP", "Чтобы обрабатывать HTTPS, отдавать статику и передавать запросы приложению на закрытом порту", "Он ускоряет JavaScript", "Он заменяет базу данных"]
+cards:
+  - q: "Как смотреть логи службы в реальном времени?"
+    a: "journalctl -u cafe-api -f"
+  - q: "SIGTERM или SIGKILL?"
+    a: "SIGTERM просит процесс корректно завершиться; SIGKILL останавливает его сразу, без очистки."
+  - q: "Что делает обратный прокси?"
+    a: "Принимает запросы клиентов и передаёт их одному или нескольким бэкенд-серверам, часто добавляя HTTPS, кеширование и балансировку."
+---
+
+Платформы вроде Vercel и Render прячут от вас серверы. Но рано или поздно вы всё равно зайдёте по SSH на Linux-машину — VPS, контейнер, CI-раннер — и надо будет в ней ориентироваться.
+
+<Analogy title="небольшая гостиница">
+
+Пользователи и права — ключи от номеров. Процессы — сотрудники на смене; systemd — управляющий, который заменяет любого, кто ушёл. Логи — журнал на ресепшене. nginx — стойка регистрации: каждый гость сначала приходит туда, и его направляют в нужный номер.
+
+</Analogy>
+
+## Пакеты и обновления
+
+```bash
+sudo apt update && sudo apt upgrade -y     # Debian/Ubuntu
+sudo apt install -y nginx git
+```
+
+## Пользователи и права
+
+```bash
+sudo adduser deploy
+sudo usermod -aG sudo deploy           # allow admin commands
+ls -l
+# -rw-r----- 1 deploy deploy  220 .env
+#  └owner┘└group┘└others┘
+chmod 640 .env                          # owner rw, group r, others none
+chown deploy:deploy -R /srv/cafe
+```
+
+Числа: чтение 4, запись 2, выполнение 1 — `7 = rwx`, `6 = rw-`, `4 = r--`.
+
+## Процессы и сигналы
+
+```bash
+ps aux | grep node
+htop                         # interactive (install it)
+kill 4123                    # polite stop (SIGTERM)
+kill -KILL 4123              # force (SIGKILL) — only if it won't stop
+df -h; free -h               # disk and memory
+```
+
+## Службы systemd
+
+```ini
+# /etc/systemd/system/cafe-api.service
+[Unit]
+Description=Cafe API
+After=network.target
+
+[Service]
+User=deploy
+WorkingDirectory=/srv/cafe/api
+EnvironmentFile=/srv/cafe/api/.env
+ExecStart=/usr/bin/node dist/server.js
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now cafe-api    # start now and on boot
+systemctl status cafe-api
+journalctl -u cafe-api -f               # live logs
+```
+
+## nginx как обратный прокси
+
+```nginx
+# /etc/nginx/sites-available/cafe
+server {
+  server_name api.beanthere.cafe;
+  location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+}
+```
+
+```bash
+sudo ln -s /etc/nginx/sites-available/cafe /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d api.beanthere.cafe   # free HTTPS certificate
+```
+
+Приложение слушает только `127.0.0.1:3000`; мир достигает его через nginx на 443.
+
+## Логи
+
+- Логи приложения: `journalctl -u cafe-api`.
+- nginx: `/var/log/nginx/access.log` и `error.log` — смотрите их через `tail -f` во время проверки.
+
+<Note>Многие команды сейчас поставляют контейнеры, а не настраивают серверы вручную (см. *Контейнеры и облако*). Те же идеи — процессы, порты, логи, обратный прокси — работают и внутри.</Note>

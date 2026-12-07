@@ -1,0 +1,84 @@
+---
+title: "CLI amaliyoti: serverni terminaldan chiqarish"
+summary: "GUIʼga tegmasdan butun kursni birlashtiring: loyiha yarating, kichkina Node server yozing, uni ishga tushiring, curl bilan sinang, toping va toʻxtating, keyin uni SSH orqali Linux serverga nginx ortida systemd xizmati sifatida deploy qiling."
+takeaways:
+  - "Kichik xizmatni yaratish va deploy qilishning har bir qadamini terminaldan bajarish mumkin — CI pipelineʼlar va serverlar aynan shunday ishlaydi."
+  - "curl -i bilan sinang, loglarni tail -f / journalctl -f bilan kuzating, jarayonlarni ss -tulpn yoki lsof -i :3000 bilan toping."
+  - "Ishlatgan buyruqlaringizni yozib boring: ular READMEʼngizga, keyinroq esa deploy skriptingizga aylanadi."
+quiz:
+  - q: "3000-port “allaqachon band”. Uni kim egallaganini qanday topasiz?"
+    options: ["Kompyuterni qayta yoqish", "lsof -i :3000 (yoki ss -tulpn | grep 3000), keyin oʻsha jarayonni toʻxtatish", "node_modules ni oʻchirish", "DNSʼni oʻzgartirish"]
+  - q: "Endpointning HTTP holati va sarlavhalarini terminaldan qanday tekshirasiz?"
+    options: ["cat http://localhost:3000", "curl -i http://localhost:3000/health", "ping localhost:3000", "ls localhost"]
+  - q: "Deploydan keyin sayt nginx dan 502 Bad Gateway koʻrsatyapti. Bu odatda nimani anglatadi?"
+    options: ["DNS notoʻgʻri", "nginx ilovaga yeta olmayapti — u ishlamayapti yoki boshqa portni tinglayapti", "Sertifikat muddati tugagan", "Brauzer keshi"]
+cards:
+  - q: "nginx dan 502 nimani anglatadi?"
+    a: "nginx ishlayapti, lekin u proksi qiladigan ilova javob bermadi (ishdan chiqqan, ishga tushmagan yoki port notoʻgʻri)."
+---
+
+Hamma narsani klaviaturadan qilish vaqti. Terminalni oching (Windowsʼda WSL yoki Git Bash) va sichqonchaga tegmang.
+
+<Analogy title="uchuvchining nazorat roʻyxati">
+
+Uchuvchilar xotiradan uchmaydi — ular nazorat roʻyxatidan oʻtadi. Bu amaliyot — sizning birinchi terminal nazorat roʻyxatingiz, oxirida yozgan roʻyxatingiz esa siz yozadigan har bir deploy skriptining boshlanishi.
+
+</Analogy>
+
+## 1-qism — lokal
+
+```bash
+mkdir -p ~/projects/hello-api && cd ~/projects/hello-api
+npm init -y
+cat > server.js <<'JS'
+const http = require('node:http');
+const port = process.env.PORT || 3000;
+http.createServer((req, res) => {
+  if (req.url === '/health') return res.end('ok');
+  res.setHeader('content-type', 'application/json');
+  res.end(JSON.stringify({ hello: 'world', time: new Date() }));
+}).listen(port, '127.0.0.1', () => console.log(`listening on ${port}`));
+JS
+node server.js &          # run in the background
+curl -i http://localhost:3000/health
+curl -s http://localhost:3000 | head
+lsof -i :3000             # who is listening?
+kill %1                   # stop the background job
+```
+
+Nazorat roʻyxati:
+
+- [ ] `curl -i` `HTTP/1.1 200 OK` va `ok` tanasini koʻrsatadi.
+- [ ] Jarayonni port boʻyicha topib, toʻxtata olasiz.
+- [ ] `git init`, `node_modules` va `.env` li `.gitignore`, birinchi commit, GitHubʼga push.
+
+## 2-qism — server
+
+Istalgan kichik VPS (yoki oʻrnini bosuvchi lokal Linux VM / WSL) mos keladi.
+
+```bash
+ssh deploy@SERVER_IP
+sudo apt update && sudo apt install -y nodejs npm nginx git
+git clone https://github.com/<you>/hello-api.git /srv/hello-api
+```
+
+Keyin, oldingi darsdan foydalanib:
+
+- [ ] `Restart=always` li, `deploy` nomidan ishlaydigan `hello-api.service` `systemd` uniti;
+- [ ] `systemctl status hello-api` — **active (running)**; serverda `curl -i localhost:3000/health` ishlaydi;
+- [ ] nginx `/` ni `127.0.0.1:3000` ga proksi qiladi; `sudo nginx -t` muvaffaqiyatli;
+- [ ] firewall faqat SSH, 80 va 443 ni oʻtkazadi;
+- [ ] noutbukdan `curl -i http://SERVER_IP/health` ishlaydi;
+- [ ] (domen bilan) A yozuv serverga yoʻnaltirilgan va `certbot` HTTPS qoʻshgan.
+
+## 3-qism — ataylab buzing
+
+1. `sudo systemctl stop hello-api` → sahifani yangilang: **502**. `/var/log/nginx/error.log` ni oʻqing. Qayta ishga tushiring.
+2. node jarayonini majburan toʻxtating (`kill -KILL <pid>`) → systemd uni bir necha soniyada qayta ishga tushiradi (`journalctl -u hello-api`).
+3. Unitdagi portni nginxʼni yangilamasdan 4000 ga oʻzgartiring → yana 502. Tuzating.
+
+## Natija
+
+Ishlatgan barcha buyruqlaringiz tartib bilan va har biri nima qilishi haqida bir qator yozilgan `README.md`. Bu fayl — sizning birinchi runbookʼingiz.
+
+<Note>Sirlarni hech qachon repozitoriyaga qoʻymang. `.env` ni serverda qoʻlda yarating (`nano .env`, `chmod 600 .env`) va uni `EnvironmentFile=` bilan ulang.</Note>

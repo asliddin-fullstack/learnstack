@@ -1,0 +1,97 @@
+---
+title: "Tarmoq: DNS, portlar va SSH"
+summary: "Internetdagi har bir soʻrov IP manzil va portga boradi. DNS beanthere.cafe kabi nomlarni IPʼga aylantiradi; port mashinadagi dasturni tanlaydi; firewall qaysi portlar ochiqligini hal qiladi. SSH masofaviy serverda xavfsiz shell beradi — yaxshisi parollar emas, kalitlar bilan."
+takeaways:
+  - "IP manzil — qaysi mashina; port — undagi qaysi dastur (80 HTTP, 443 HTTPS, 22 SSH, 5432 Postgres). localhost / 127.0.0.1 doim “shu mashina” degani."
+  - "DNS yozuvlari: A (nom → IPv4), AAAA (IPv6), CNAME (nom → boshqa nom), MX (pochta), TXT (tasdiqlash). Ularni dig yoki nslookup bilan tekshiring; oʻzgarishlar tarqalishiga vaqt ketadi (TTL)."
+  - "ssh user@host masofaviy shellni ochadi. SSH kalit juftligidan foydalaning (ssh-keygen -t ed25519), ochiq kalitni serverga qoʻying, yopiq kalitni sir saqlang va parol bilan kirishni oʻchiring."
+quiz:
+  - q: "DNS nima qiladi?"
+    options: ["Trafikni shifrlaydi", "Domen nomlarini IP manzillarga aylantiradi", "Parollarni saqlaydi", "Protsessorni tezlashtiradi"]
+  - q: "APIʼngiz serverda 3000-portda ishlaydi, lekin http://SERVER_IP:3000 noutbukdan javob bermaydi. Ehtimoliy sabab?"
+    options: ["DNS buzilgan", "Firewall 3000-portni yopgan yoki ilova faqat 127.0.0.1 ni tinglaydi", "Port raqamlari 100 dan kichik boʻlishi kerak", "SSH oʻchiq"]
+  - q: "Qaysi SSH kalit fayli kompyuteringizdan hech qachon chiqmasligi kerak?"
+    options: ["id_ed25519.pub", "id_ed25519 (yopiq kalit)", "known_hosts", "Serverdagi authorized_keys"]
+cards:
+  - q: "A yozuv yoki CNAME?"
+    a: "A yozuv nomni IP manzilga yoʻnaltiradi; CNAME nomni boshqa nomga yoʻnaltiradi."
+  - q: "0.0.0.0 ni tinglash nimani anglatadi?"
+    a: "Dastur faqat localhostʼdan emas, barcha tarmoq interfeyslaridan ulanishlarni qabul qiladi."
+  - q: "Ochiq kalitni serverga qanday nusxalash mumkin?"
+    a: "ssh-copy-id user@host (yoki .pub faylni serverdagi ~/.ssh/authorized_keys ga qoʻshish)."
+---
+
+Ilovangiz `localhost` dan haqiqiy serverga koʻchganda, soʻrov u yerga qanday yetib borishini tasavvur qilish kerak.
+
+<Analogy title="bino va xonadonlar">
+
+**IP manzil** — binoning koʻcha manzili. **Port** — xonadon raqami: bitta binoda veb-server 443-xonadonda, maʼlumotlar bazasi esa 5432-xonadonda yashaydi. **DNS** — “Bean There kafesi”ni koʻcha manziliga aylantiradigan telefon kitobi. **Firewall** — mehmonlar qaysi xonadonlarga qoʻngʻiroq qila olishini hal qiladigan qorovul.
+
+</Analogy>
+
+## IPʼlar, portlar, localhost
+
+```bash
+curl -I https://beanthere.cafe      # talk HTTP from the terminal
+ss -tulpn                           # which ports are listening here (Linux)
+```
+
+| Port | Odatda |
+|---|---|
+| 22 | SSH |
+| 80 / 443 | HTTP / HTTPS |
+| 3000, 5173, 8000 | dev serverlar |
+| 5432 / 3306 / 6379 / 27017 | Postgres / MySQL / Redis / MongoDB |
+
+`localhost` (`127.0.0.1`) — mashinaning oʻzi. Faqat `127.0.0.1` ni tinglaydigan serverga tashqaridan ulanib boʻlmaydi; `0.0.0.0` — “barcha interfeyslar”.
+
+## DNS
+
+```bash
+dig beanthere.cafe +short           # → 76.76.21.21
+dig www.beanthere.cafe CNAME +short
+nslookup beanthere.cafe             # Windows-friendly
+```
+
+| Yozuv | Vazifasi |
+|---|---|
+| A / AAAA | nom → IPv4 / IPv6 |
+| CNAME | nom → boshqa nom (`www` → `cname.vercel-dns.com`) |
+| MX | pochta qayerga boradi |
+| TXT | egalikni tasdiqlash, pochta uchun SPF/DKIM |
+
+Har bir yozuvning **TTL** i bor — boshqalar uni qancha vaqt keshlay olishi. Oʻzgarishdan keyin baʼzi foydalanuvchilar TTL tugaguncha eski qiymatni koʻradi.
+
+## Firewall
+
+`ufw` li Linux serverda:
+
+```bash
+sudo ufw allow OpenSSH
+sudo ufw allow 80,443/tcp
+sudo ufw enable
+sudo ufw status
+```
+
+Faqat tashqi dunyoga kerak boʻlganini oching. Maʼlumotlar bazalari odatda internetdan **koʻrinmasligi** kerak.
+
+## SSH
+
+```bash
+ssh-keygen -t ed25519 -C "laptop"   # creates ~/.ssh/id_ed25519 and id_ed25519.pub
+ssh-copy-id deploy@203.0.113.10     # put the public key on the server
+ssh deploy@203.0.113.10             # log in — no password needed
+scp dump.sql deploy@203.0.113.10:/tmp/   # copy a file
+```
+
+`~/.ssh/config` dagi qisqa taxallus:
+
+```
+Host cafe
+  HostName 203.0.113.10
+  User deploy
+```
+
+Endi `ssh cafe` kifoya. Oʻsha kalit GitHub uchun ham ishlaydi (`git@github.com:…`).
+
+<Warning>Yopiq kalit (`id_ed25519`, `.pub` siz) unga ishonadigan har bir server uchun paroldek. Uni hech qachon commit qilmang, chatga qoʻymang yoki serverga nusxalamang. Serverlarda kalitlar ishlay boshlagach, parol bilan kirishni oʻchiring (`PasswordAuthentication no`).</Warning>

@@ -1,18 +1,102 @@
 ---
 title: "Networking: DNS, ports & SSH"
-summary: "Modes: normal, insert (i), command (:wq, :q!)"
-stub: true
-minutes: 6
-xp: 20
+summary: "Every request on the internet goes to an IP address and a port. DNS turns names like beanthere.cafe into IPs; ports pick the program on that machine; a firewall decides which ports are open. SSH gives you a secure shell on a remote server, ideally with keys instead of passwords."
+minutes: 16
+xp: 50
+takeaways:
+  - "IP address = which machine; port = which program on it (80 HTTP, 443 HTTPS, 22 SSH, 5432 Postgres). localhost / 127.0.0.1 always means 'this machine'."
+  - "DNS records: A (name → IPv4), AAAA (IPv6), CNAME (name → another name), MX (mail), TXT (verification). Check them with dig or nslookup; changes take time to propagate (TTL)."
+  - "ssh user@host opens a remote shell. Use an SSH key pair (ssh-keygen -t ed25519), put the public key on the server, keep the private key secret, and disable password login."
+quiz:
+  - q: What does DNS do?
+    options: ["Encrypts traffic", "Translates domain names into IP addresses", "Stores passwords", "Speeds up the CPU"]
+    answer: 1
+  - q: Your API runs on port 3000 on a server, but http://SERVER_IP:3000 doesn't respond from your laptop. What is a likely cause?
+    options: ["DNS is broken", "The firewall blocks port 3000, or the app listens only on 127.0.0.1", "Port numbers must be below 100", "SSH is off"]
+    answer: 1
+  - q: Which SSH key file must never leave your computer?
+    options: ["id_ed25519.pub", "id_ed25519 (the private key)", "known_hosts", "authorized_keys on the server"]
+    answer: 1
 cards:
-  - q: "How do you quit vim without saving?"
-    a: ":q!"
+  - q: A record vs CNAME?
+    a: "An A record points a name to an IP address; a CNAME points a name to another name."
+  - q: What does listening on 0.0.0.0 mean?
+    a: "The program accepts connections on all network interfaces, not only from localhost."
+  - q: How do you copy your public key to a server?
+    a: "ssh-copy-id user@host (or append the .pub file to ~/.ssh/authorized_keys on the server)."
 ---
-<Draft />
 
-## What you'll learn
+When your app moves from `localhost` to a real server, you need a mental model of how a request finds its way there.
 
-- Modes: normal, insert (i), command (:wq, :q!)
-- DNS maps names to IPs
-- ports, localhost and what a firewall does
-- ssh into a server; ssh keys
+<Analogy title="a building and its flats">
+
+The **IP address** is the building's street address. The **port** is the flat number — the same building has a web server in flat 443 and a database in flat 5432. **DNS** is the phone book that turns "Bean There Café" into a street address. The **firewall** is the doorman deciding which flats visitors may ring.
+
+</Analogy>
+
+## IPs, ports, localhost
+
+```bash
+curl -I https://beanthere.cafe      # talk HTTP from the terminal
+ss -tulpn                           # which ports are listening here (Linux)
+```
+
+| Port | Usually |
+|---|---|
+| 22 | SSH |
+| 80 / 443 | HTTP / HTTPS |
+| 3000, 5173, 8000 | dev servers |
+| 5432 / 3306 / 6379 / 27017 | Postgres / MySQL / Redis / MongoDB |
+
+`localhost` (`127.0.0.1`) is the machine itself. A server that listens only on `127.0.0.1` can't be reached from outside; `0.0.0.0` means "all interfaces".
+
+## DNS
+
+```bash
+dig beanthere.cafe +short           # → 76.76.21.21
+dig www.beanthere.cafe CNAME +short
+nslookup beanthere.cafe             # Windows-friendly
+```
+
+| Record | Purpose |
+|---|---|
+| A / AAAA | name → IPv4 / IPv6 |
+| CNAME | name → another name (`www` → `cname.vercel-dns.com`) |
+| MX | where email goes |
+| TXT | ownership verification, SPF/DKIM for email |
+
+Each record has a **TTL** — how long others may cache it. After a change, some users see the old value until the TTL expires.
+
+## Firewalls
+
+On a Linux server with `ufw`:
+
+```bash
+sudo ufw allow OpenSSH
+sudo ufw allow 80,443/tcp
+sudo ufw enable
+sudo ufw status
+```
+
+Only open what the outside world needs. Databases should usually **not** be reachable from the internet.
+
+## SSH
+
+```bash
+ssh-keygen -t ed25519 -C "laptop"   # creates ~/.ssh/id_ed25519 and id_ed25519.pub
+ssh-copy-id deploy@203.0.113.10     # put the public key on the server
+ssh deploy@203.0.113.10             # log in — no password needed
+scp dump.sql deploy@203.0.113.10:/tmp/   # copy a file
+```
+
+A short alias in `~/.ssh/config`:
+
+```
+Host cafe
+  HostName 203.0.113.10
+  User deploy
+```
+
+Now `ssh cafe` is enough. The same key works for GitHub (`git@github.com:…`).
+
+<Warning>The private key (`id_ed25519`, no `.pub`) is like a password for every server that trusts it. Never commit it, paste it in chat, or copy it to a server. On servers, disable password login (`PasswordAuthentication no`) once keys work.</Warning>

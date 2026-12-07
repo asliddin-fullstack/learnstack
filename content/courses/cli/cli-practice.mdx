@@ -1,16 +1,89 @@
 ---
-title: CLI practice
-summary: Create and run a server from the terminal only
-stub: true
-minutes: 6
-xp: 20
+title: "CLI practice: ship a server from the terminal"
+summary: "Put the whole course together without touching a GUI: create a project, write a tiny Node server, run it, test it with curl, find and stop it, then deploy it to a Linux server over SSH behind nginx as a systemd service."
+minutes: 40
+xp: 100
+takeaways:
+  - "Every step of building and deploying a small service can be done from the terminal — which is exactly how CI pipelines and servers work."
+  - "Test with curl -i, watch logs with tail -f / journalctl -f, find processes with ss -tulpn or lsof -i :3000."
+  - "Write down the commands you used: they become your README, and later your deploy script."
+quiz:
+  - q: 'Port 3000 is "already in use". How do you find what holds it?'
+    options: ["Restart the computer", "lsof -i :3000 (or ss -tulpn | grep 3000), then stop that process", "Delete node_modules", "Change DNS"]
+    answer: 1
+  - q: How do you check the HTTP status and headers of your endpoint from the terminal?
+    options: ["cat http://localhost:3000", "curl -i http://localhost:3000/health", "ping localhost:3000", "ls localhost"]
+    answer: 1
+  - q: After deploying, the site shows 502 Bad Gateway from nginx. What does that usually mean?
+    options: ["DNS is wrong", "nginx can't reach the app — it's not running or listens on another port", "The certificate expired", "The browser cache"]
+    answer: 1
 cards:
-  - q: Why learn the terminal?
-    a: Servers have no GUI.
+  - q: What does a 502 from nginx mean?
+    a: "nginx is up, but the upstream app it proxies to didn't answer (crashed, not started, or wrong port)."
 ---
-<Draft />
 
-## What you'll learn
+Time to do everything from the keyboard. Open a terminal (WSL or Git Bash on Windows) and don't touch the mouse.
 
-- Create and run a server from the terminal only
-- --
+<Analogy title="a pilot's checklist">
+
+Pilots don't fly from memory; they run a checklist. This practice is your first terminal checklist — and the list you write at the end is the start of every deploy script you'll ever write.
+
+</Analogy>
+
+## Part 1 — local
+
+```bash
+mkdir -p ~/projects/hello-api && cd ~/projects/hello-api
+npm init -y
+cat > server.js <<'JS'
+const http = require('node:http');
+const port = process.env.PORT || 3000;
+http.createServer((req, res) => {
+  if (req.url === '/health') return res.end('ok');
+  res.setHeader('content-type', 'application/json');
+  res.end(JSON.stringify({ hello: 'world', time: new Date() }));
+}).listen(port, '127.0.0.1', () => console.log(`listening on ${port}`));
+JS
+node server.js &          # run in the background
+curl -i http://localhost:3000/health
+curl -s http://localhost:3000 | head
+lsof -i :3000             # who is listening?
+kill %1                   # stop the background job
+```
+
+Checklist:
+
+- [ ] `curl -i` shows `HTTP/1.1 200 OK` and the body `ok`.
+- [ ] You can find the process by port and stop it.
+- [ ] `git init`, a `.gitignore` with `node_modules` and `.env`, first commit, pushed to GitHub.
+
+## Part 2 — a server
+
+Use any small VPS (or a local Linux VM / WSL as a stand-in).
+
+```bash
+ssh deploy@SERVER_IP
+sudo apt update && sudo apt install -y nodejs npm nginx git
+git clone https://github.com/<you>/hello-api.git /srv/hello-api
+```
+
+Then, using the previous lesson:
+
+- [ ] a `systemd` unit `hello-api.service` with `Restart=always`, running as `deploy`;
+- [ ] `systemctl status hello-api` is **active (running)**; `curl -i localhost:3000/health` works on the server;
+- [ ] nginx proxies `/` to `127.0.0.1:3000`; `sudo nginx -t` passes;
+- [ ] firewall allows only SSH, 80 and 443;
+- [ ] `curl -i http://SERVER_IP/health` works from your laptop;
+- [ ] (with a domain) an A record points to the server and `certbot` adds HTTPS.
+
+## Part 3 — break it on purpose
+
+1. `sudo systemctl stop hello-api` → reload the page: **502**. Read `/var/log/nginx/error.log`. Start it again.
+2. Force-kill the node process (`kill -KILL <pid>`) → systemd restarts it within seconds (`journalctl -u hello-api`).
+3. Change the port in the unit to 4000 without updating nginx → 502 again. Fix it.
+
+## Deliverable
+
+A `README.md` with every command you ran, in order, and one line on what each does. That file is your first runbook.
+
+<Note>Never put secrets in the repository. Create `.env` on the server by hand (`nano .env`, `chmod 600 .env`) and load it with `EnvironmentFile=`.</Note>
