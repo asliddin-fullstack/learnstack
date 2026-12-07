@@ -1,0 +1,105 @@
+---
+title: "Supabase: Postgres как сервис"
+summary: "Supabase даёт размещённую базу Postgres и всё, что большинству приложений нужно вокруг неё: аутентификацию, хранилище файлов, realtime-подписки, edge-функции и автоматически сгенерированный API — всё управляется из одной панели. Узнайте, что входит в комплект, как устроены проекты и API-ключи (publishable/anon и secret/service role) и как настроить клиент supabase-js в браузере, на сервере и локально с Supabase CLI."
+takeaways:
+  - "Supabase = настоящий Postgres + Auth + Storage + Realtime + Edge Functions + мгновенный REST API (PostgREST). Он открытый, поэтому его можно запустить локально через CLI и всегда можно подключиться обычным SQL, Prisma или psql."
+  - "Два вида ключей: publishable (anon) предназначен для браузеров и безопасен только потому, что Row Level Security ограничивает его возможности; secret (service_role) обходит RLS и должен жить только на серверах — никогда во фронтенд-коде или публичном репозитории."
+  - "createClient(url, publishableKey) даёт supabase.from('drinks').select(), supabase.auth, supabase.storage и supabase.channel(). Генерируйте типы TypeScript из схемы, чтобы запросы были типизированы."
+quiz:
+  - q: "Какой ключ может появиться в клиентских компонентах Next.js?"
+    options: ["Ключ service_role (secret)", "Ключ anon/publishable — при включённом Row Level Security на каждой таблице", "Пароль от базы", "Оба ключа"]
+  - q: "Какая база данных у Supabase под капотом?"
+    options: ["Проприетарное NoSQL-хранилище", "PostgreSQL", "MongoDB", "SQLite"]
+  - q: "Как разрабатывать с Supabase, не трогая продакшен-проект?"
+    options: ["Никак", "Запустить локальный стек через supabase start (Docker) и переносить изменения в продакшен миграциями", "Делить один проект на всех", "Править продакшен напрямую, но аккуратно"]
+cards:
+  - q: "Что такое PostgREST?"
+    a: "Сервер, который автоматически превращает схему Postgres в REST API; supabase-js строит свои запросы поверх него."
+  - q: "Supabase или своё API на Express/Nest?"
+    a: "Supabase закрывает CRUD, аутентификацию и хранилище почти без бэкенд-кода; своё API даёт полный контроль над бизнес-логикой. Многие приложения сочетают оба: Supabase для данных и входа, функции или сервер для сложных сценариев."
+---
+
+Вы строили API на Express и Nest, подключали Postgres через Prisma, вручную писали аутентификацию и загрузки. Supabase даёт всё это как сервис — и маленькая команда может выпустить полноценный продукт, написав в основном фронтенд.
+
+<Analogy title="офис с обслуживанием">
+
+Свой бэкенд — как строить офис: прокладываешь кабели, нанимаешь охрану, оборудуешь почтовую комнату. Supabase — офис с обслуживанием: здание (Postgres), ресепшен и пропуска (Auth), почтовая комната (Storage) и интерком (Realtime) уже на месте. Вы по-прежнему решаете, кого пускать в какую комнату, — это правила Row Level Security.
+
+</Analogy>
+
+## Что в комплекте
+
+| Возможность | Что это | Что заменяет |
+|---|---|---|
+| База данных | полноценный Postgres, SQL-редактор, редактор таблиц, бэкапы | свой сервер Postgres |
+| Авто-API | REST (PostgREST) и GraphQL, сгенерированные из таблиц | рукописные CRUD-маршруты |
+| Auth | email/пароль, magic link, OAuth (Google, GitHub…), телефон | ваш код регистрации/входа/JWT |
+| Storage | бакеты для файлов с правилами доступа и трансформацией изображений | S3 + маршруты загрузки |
+| Realtime | подписка на изменения таблиц, broadcast, присутствие | свой WebSocket-сервер |
+| Edge Functions | функции на TypeScript (Deno) рядом с пользователями | небольшие serverless-эндпоинты |
+
+## Создаём проект
+
+1. Войдите на supabase.com → **New project** → выберите регион поближе к пользователям, задайте надёжный пароль базы (сохраните в менеджере паролей).
+2. **Project Settings → API** показывает URL проекта и ключи.
+
+| Ключ | Где может жить | Возможности |
+|---|---|---|
+| publishable / `anon` | браузер, мобильное приложение, публичный репозиторий | то, что разрешают ваши политики RLS |
+| secret / `service_role` | только сервер и секреты CI | всё — обходит RLS |
+
+```bash
+# .env.local (Next.js)
+NEXT_PUBLIC_SUPABASE_URL=https://xyzcompany.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJhbGciOi...        # publishable: fine in the browser
+SUPABASE_SERVICE_ROLE_KEY=eyJhbGciOi...            # secret: server only, never NEXT_PUBLIC_
+```
+
+## Клиент
+
+```bash
+npm i @supabase/supabase-js
+```
+
+```ts
+// lib/supabase.ts
+import { createClient } from '@supabase/supabase-js';
+import type { Database } from './database.types';
+
+export const supabase = createClient<Database>(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+);
+
+const { data: drinks, error } = await supabase
+  .from('drinks')
+  .select('id, name, price')
+  .eq('active', true)
+  .order('price');
+```
+
+Каждый вызов возвращает `{ data, error }`, а не бросает исключение, — всегда проверяйте `error`.
+
+## Локальная разработка с CLI
+
+```bash
+npm i -D supabase
+npx supabase init                     # creates supabase/ with config and migrations
+npx supabase start                    # local Postgres, Auth, Storage, Studio in Docker
+npx supabase migration new drinks     # write SQL in supabase/migrations/…_drinks.sql
+npx supabase db reset                 # local only: rebuild from migrations + seed.sql
+npx supabase gen types typescript --local > lib/database.types.ts
+npx supabase link --project-ref <ref> && npx supabase db push   # apply migrations to the cloud project
+```
+
+`supabase start` выводит локальные URL и ключи; в разработке приложение использует их, а в продакшене — облачные.
+
+## Когда Supabase подходит
+
+| Подходит | Стоит подумать |
+|---|---|
+| CRUD-приложения, дашборды, MVP SaaS, бэкенды мобильных приложений | тяжёлые кастомные бизнес-процессы в одном месте |
+| команды, сильные во фронтенде | строгие требования on-premise или к размещению данных, которым не подходят регионы |
+| нужен Postgres, а не проприетарная база | нужна база, отличная от Postgres |
+
+<Warning>Ключ `service_role` — мастер-ключ. Если он попал в клиентский код, переменную `NEXT_PUBLIC_`, скриншот или публичный репозиторий, немедленно перевыпустите его в панели. Всё чувствительное, что делается с ним, должно жить в серверном маршруте, Server Action или Edge Function.</Warning>

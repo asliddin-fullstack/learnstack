@@ -1,0 +1,136 @@
+---
+title: "Row Level Security"
+summary: "Поскольку браузер обращается к базе напрямую с публичным ключом anon, данные на самом деле защищает Row Level Security. Узнайте, как работает RLS, пишите политики для select, insert, update и delete с auth.uid() и ролями, держите проверки админов во вспомогательных функциях, избегайте типичных дыр, добавляйте индексы для скорости политик и тестируйте политики, чтобы знать, что они держат."
+takeaways:
+  - "При включённом RLS и отсутствии политик таблица ничего не отдаёт ролям anon/authenticated. Каждая политика добавляет доступ: для select/insert/update/delete, для каких ролей, using (какие существующие строки) и with check (какие новые или изменённые строки допустимы)."
+  - "Классическая политика владельца: using (user_id = (select auth.uid())) для чтения и изменения своих строк и with check (user_id = (select auth.uid())), чтобы никто не мог создать строки за другого. Публичное чтение: using (true) только на select."
+  - "Логику ролей держите в функции с security definer вроде is_staff(), никогда не доверяйте для прав столбцам, которые может править пользователь, или user_metadata, индексируйте столбцы, по которым фильтруют политики, и тестируйте как anon, как покупатель и как персонал."
+quiz:
+  - q: "У таблицы включён RLS, но политик нет. Что получит ключ anon от select?"
+    options: ["Все строки", "Ни одной строки (а вставки упадут)", "Только публичные столбцы", "Ошибку, что RLS настроен неверно"]
+  - q: "Чем отличаются using и with check?"
+    options: ["Ничем", "using фильтрует, какие существующие строки пользователь видит или затрагивает; with check проверяет новые значения при вставке или изменении", "using — для админов, with check — для пользователей", "with check работает только в SQL-редакторе"]
+  - q: "Ваша политика для админов читает роль из auth.jwt() -> 'user_metadata'. Почему это дыра?"
+    options: ["Это медленно", "Пользователи могут сами править свои user_metadata, так что любой может сделать себя админом", "В JWT нет метаданных", "Это работает только по понедельникам"]
+cards:
+  - q: "Зачем писать в политиках (select auth.uid()), а не auth.uid()?"
+    a: "Подзапрос позволяет Postgres вычислить значение один раз на запрос, а не для каждой строки, — большое ускорение на больших таблицах."
+  - q: "Соблюдает ли ключ service_role RLS?"
+    a: "Нет — он полностью обходит RLS, поэтому должен оставаться на сервере."
+---
+
+В классическом API ваш сервер стоит между пользователями и базой и решает, кто что видит. С Supabase браузер сам запрашивает базу. Row Level Security переносит охранника внутрь базы.
+
+<Analogy title="банковские ячейки">
+
+Банк пускает в хранилище всех (ключ anon достаёт до ваших таблиц). Это безопасно лишь потому, что у каждой ячейки свой замок, который открывается ключом владельца (политики с auth.uid()). У сотрудников есть особый бейдж, открывающий ячейки, которыми они управляют (проверка is_staff()). Забудьте поставить замок на одну ячейку — таблица без RLS — и любой проходящий по хранилищу сможет её открыть.
+
+</Analogy>
+
+## Включаем
+
+```sql
+alter table orders enable row level security;
+```
+
+С этого момента для ролей `anon` и `authenticated` каждый запрос молча фильтруется вашими политиками. Нет политики — нет доступа.
+
+## Устройство политики
+
+```sql
+create policy "customers read own orders"
+on orders
+for select                       -- select | insert | update | delete | all
+to authenticated                 -- which database roles
+using ( user_id = (select auth.uid()) );   -- which existing rows are visible / affected
+```
+
+| Команда | `using` | `with check` |
+|---|---|---|
+| select | строки, которые можно читать | — |
+| insert | — | строки, которые можно создавать |
+| update | строки, которые можно менять | во что их можно превратить |
+| delete | строки, которые можно удалять | — |
+
+## Политики для кафе
+
+```sql
+-- drinks: everyone can read active drinks; only staff manage them
+create policy "menu is public" on drinks for select to anon, authenticated using ( active );
+create policy "staff manage drinks" on drinks for all to authenticated
+  using ( (select public.is_staff()) ) with check ( (select public.is_staff()) );
+
+-- orders: customers see and create their own; staff see all and change status
+create policy "read own orders" on orders for select to authenticated
+  using ( user_id = (select auth.uid()) or (select public.is_staff()) );
+
+create policy "create own orders" on orders for insert to authenticated
+  with check ( user_id = (select auth.uid()) );
+
+create policy "customers cancel new orders" on orders for update to authenticated
+  using ( user_id = (select auth.uid()) and status = 'new' )
+  with check ( user_id = (select auth.uid()) and status = 'cancelled' );
+
+create policy "staff update orders" on orders for update to authenticated
+  using ( (select public.is_staff()) ) with check ( (select public.is_staff()) );
+
+-- order_items: visible if the parent order is visible
+create policy "items of visible orders" on order_items for select to authenticated
+  using ( exists (select 1 from orders o where o.id = order_id) );   -- the orders policy applies inside
+
+-- profiles: read and edit only yourself, but never your role
+create policy "own profile" on profiles for select to authenticated using ( id = (select auth.uid()) );
+create policy "edit own profile" on profiles for update to authenticated
+  using ( id = (select auth.uid()) )
+  with check ( id = (select auth.uid()) and role = (select p.role from profiles p where p.id = auth.uid()) );
+```
+
+## Проверка ролей в одном месте
+
+```sql
+create function public.is_staff() returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (
+    select 1 from public.profiles
+    where id = auth.uid() and role in ('barista', 'admin')
+  );
+$$;
+```
+
+`security definer` позволяет функции читать `profiles`, хотя RLS прячет чужие строки; `set search_path = ''` защищает от трюков с похожими таблицами. Другой вариант — положить роль в JWT через custom access token hook и читать `auth.jwt() ->> 'user_role'`.
+
+## Типичные дыры
+
+- **Таблица без RLS** в схеме `public` — Security Advisor в панели их подсвечивает. Включайте RLS на каждой таблице, даже «безобидной».
+- **Права из `user_metadata`** — пользователи могут править их через `auth.updateUser`. Используйте `app_metadata` (его задаёт только сервер) или свою таблицу.
+- **`insert` без `with check`** — пользователи могут создавать строки от имени других.
+- **Представления (views)** — по умолчанию выполняются с правами создателя; используйте `with (security_invoker = true)`.
+- **Функции с `security definer`**, которые может вызвать кто угодно — отзовите execute у `anon` или проверяйте `auth.uid()` внутри.
+
+## Производительность
+
+Политики выполняются для каждой строки, которую затрагивает запрос:
+
+```sql
+create index on orders (user_id);                     -- the column the policy filters on
+```
+
+- Оборачивайте вызовы функций: `(select auth.uid())`, `(select public.is_staff())`.
+- Добавляйте тот же фильтр в запрос (`.eq('user_id', user.id)`), чтобы Postgres мог использовать индекс.
+- Указывайте роли через `to authenticated`, чтобы политики не выполнялись для `anon` зря.
+
+## Тестирование политик
+
+```sql
+-- in the SQL editor, impersonate a user inside a transaction
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-000000000001","role":"authenticated"}';
+select count(*) from orders;                  -- only this user's orders?
+insert into orders (user_id) values ('00000000-0000-0000-0000-000000000002');   -- must fail
+rollback;
+```
+
+Также тестируйте из приложения с двумя настоящими аккаунтами и автоматизируйте: тесты pgTAP в `supabase/tests` запускаются через `npx supabase test db` в CI.
+
+<Warning>SQL-редактор и ключ `service_role` обходят RLS, поэтому «в панели работает» ничего не говорит о безопасности. Всегда тестируйте политики от имени `anon` и обычного вошедшего пользователя перед релизом.</Warning>

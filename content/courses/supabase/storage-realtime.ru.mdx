@@ -1,0 +1,143 @@
+---
+title: "Хранилище и realtime"
+summary: "Храните файлы в бакетах Supabase Storage — публичных для фото меню и приватных для чеков и аватаров — с политиками загрузки, ограничениями размера и типа, подписанными URL для временного доступа и трансформацией изображений на лету. Затем оживите приложение через Supabase Realtime: подписка на изменения Postgres в таблице, broadcast эфемерных сообщений и отслеживание присутствия — всё с фильтрацией через RLS."
+takeaways:
+  - "Бакеты хранят файлы; доступ контролируют политики RLS на storage.objects (часто по папке: user-id/filename). Публичные бакеты дают постоянные URL через getPublicUrl; для приватных нужен createSignedUrl со сроком действия."
+  - "Загружайте через supabase.storage.from('avatars').upload(path, file, { upsert, contentType }), задайте бакету разрешённые MIME-типы и лимит размера и храните в таблице только путь. Трансформация изображений меняет размер по запросу."
+  - "Realtime: supabase.channel('orders').on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'orders', filter: 'id=eq.…' }, cb).subscribe(). Добавьте таблицу в публикацию supabase_realtime; RLS решает, кто получит какие строки. Для чатоподобных эфемерных событий используйте broadcast и presence."
+quiz:
+  - q: "Покупатели загружают чеки, которые могут видеть только они и персонал. Какая настройка подходит?"
+    options: ["Публичный бакет", "Приватный бакет с RLS на storage.objects и истекающими подписанными URL", "Хранить файлы в текстовом столбце", "Положить их в /public приложения Next.js"]
+  - q: "Ваша realtime-подписка на orders никогда не срабатывает. Вероятная причина?"
+    options: ["Realtime нужен WebSocket на порту 25", "Таблица не добавлена в публикацию supabase_realtime (или RLS не даёт пользователю читать эти строки)", "Сначала нужно опрашивать", "Отключён Storage"]
+  - q: "Что должна хранить таблица orders для загруженного чека?"
+    options: ["Байты файла", "Путь в хранилище, например user-id/order-id.pdf, — URL генерируйте по необходимости", "Подписанный URL, истекающий через час", "Ключ service_role"]
+cards:
+  - q: "Postgres changes или broadcast?"
+    a: "Postgres changes стримят зафиксированные вставки, изменения и удаления из базы (с учётом RLS); broadcast пересылает эфемерные сообщения между клиентами через канал, не трогая базу."
+  - q: "Что делает подписанный URL?"
+    a: "Даёт ограниченный по времени доступ к приватному файлу любому, у кого есть ссылка, — удобно для скачиваний и превью."
+---
+
+Последние две части офиса с обслуживанием: почтовая комната для файлов и интерком для живых обновлений.
+
+<Analogy title="шкафчики и громкая связь">
+
+Storage — стена шкафчиков: одни со стеклянной дверцей, в которые может заглянуть каждый (публичные бакеты — фото меню), другие под вашим личным ключом (приватные бакеты — чеки), и временный талон, который можно дать другу, чтобы он открыл ваш шкафчик на час (подписанный URL). Realtime — громкая связь кафе: когда в книге меняется статус заказа, объявление звучит только в тех комнатах, которым разрешено его слышать.
+
+</Analogy>
+
+## Бакеты
+
+Создайте их в панели (**Storage → New bucket**) или миграцией:
+
+```sql
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values
+  ('menu', 'menu', true, 5242880, array['image/jpeg','image/png','image/webp']),
+  ('avatars', 'avatars', false, 2097152, array['image/jpeg','image/png','image/webp']);
+```
+
+## Политики хранилища
+
+Файлы — это строки в `storage.objects`, поэтому доступ — снова RLS. Соглашение: файлы каждого пользователя лежат в папке с его id.
+
+```sql
+create policy "users upload own avatar" on storage.objects for insert to authenticated
+  with check ( bucket_id = 'avatars' and (storage.foldername(name))[1] = (select auth.uid())::text );
+
+create policy "users read own avatar" on storage.objects for select to authenticated
+  using ( bucket_id = 'avatars' and (storage.foldername(name))[1] = (select auth.uid())::text );
+
+create policy "staff manage menu photos" on storage.objects for all to authenticated
+  using ( bucket_id = 'menu' and (select public.is_staff()) )
+  with check ( bucket_id = 'menu' and (select public.is_staff()) );
+```
+
+## Загрузка и выдача
+
+```ts
+async function uploadAvatar(file: File, userId: string) {
+  if (file.size > 2 * 1024 * 1024) throw new Error('Max 2 MB');
+  const path = `${userId}/avatar.${file.name.split('.').pop()}`;
+
+  const { error } = await supabase.storage
+    .from('avatars')
+    .upload(path, file, { upsert: true, contentType: file.type, cacheControl: '3600' });
+  if (error) throw error;
+
+  await supabase.from('profiles').update({ avatar_url: path }).eq('id', userId);   // store the path
+}
+
+// public bucket: a permanent URL, with an optional image transform
+const { data } = supabase.storage.from('menu').getPublicUrl('latte.webp', {
+  transform: { width: 400, height: 400, resize: 'cover' },
+});
+
+// private bucket: a URL that works for 10 minutes
+const { data: signed } = await supabase.storage.from('avatars').createSignedUrl(path, 600);
+```
+
+Для больших файлов используйте `createSignedUploadUrl` на сервере, чтобы браузер загружал прямо туда, или возобновляемые (TUS) загрузки.
+
+## Realtime: изменения в базе
+
+Включается для каждой таблицы:
+
+```sql
+alter publication supabase_realtime add table orders;
+```
+
+```ts
+// customer: watch one order
+const channel = supabase
+  .channel(`order-${orderId}`)
+  .on(
+    'postgres_changes',
+    { event: 'UPDATE', schema: 'public', table: 'orders', filter: `id=eq.${orderId}` },
+    (payload) => setStatus(payload.new.status),
+  )
+  .subscribe();
+
+// later (component unmount)
+supabase.removeChannel(channel);
+```
+
+```ts
+// barista screen: every new order
+supabase
+  .channel('barista-queue')
+  .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'orders' }, (p) => addToQueue(p.new))
+  .subscribe();
+```
+
+RLS действует: покупатель получает события только по строкам, которые разрешает его политика select. При загрузке страницы сначала получите текущее состояние, затем подпишитесь на изменения.
+
+## Broadcast и presence
+
+Для того, что не нужно хранить, — индикаторы набора текста, «бариста готовит ваш напиток», курсоры:
+
+```ts
+const room = supabase.channel(`order-chat-${orderId}`, { config: { presence: { key: user.id } } });
+
+room
+  .on('broadcast', { event: 'typing' }, ({ payload }) => showTyping(payload.userId))
+  .on('presence', { event: 'sync' }, () => setOnline(Object.keys(room.presenceState())))
+  .subscribe(async (status) => {
+    if (status === 'SUBSCRIBED') await room.track({ name: profile.full_name });
+  });
+
+room.send({ type: 'broadcast', event: 'typing', payload: { userId: user.id } });
+```
+
+Используйте приватные каналы (`config: { private: true }`) с политиками на `realtime.messages`, когда broadcast должен быть доступен только участникам.
+
+## Supabase Realtime или свои сокеты?
+
+| Supabase Realtime | Свой сервер Socket.IO |
+|---|---|
+| сервер запускать не нужно, масштабируется за вас | полный контроль над событиями и логикой |
+| изменения приходят прямо из базы с фильтрацией RLS | можно объединять много источников, своя аутентификация |
+| отлично для статусов, лент, простого чата | сложные игры, тяжёлая логика рассылки, свои протоколы |
+
+<Note>У Realtime есть лимиты проекта на число соединений и сообщений в секунду. Подписывайтесь на узкие фильтры (один заказ, одна комната), а не на целые таблицы, и отписывайтесь при размонтировании компонентов.</Note>

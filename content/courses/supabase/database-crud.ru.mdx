@@ -1,0 +1,173 @@
+---
+title: "База данных и CRUD"
+summary: "Создавайте таблицы в панели или SQL-миграциями, а затем читайте и пишите их из приложения через supabase-js: select с фильтрами, сортировкой и пагинацией, insert, update, upsert и delete, вложенные выборки по внешним ключам, подсчёт и вызов функций Postgres через rpc. Научитесь правильно обрабатывать { data, error } и держать запросы типизированными."
+takeaways:
+  - "Таблицы — обычный Postgres: создавайте их в Table Editor, пока исследуете, но настоящую схему держите в SQL-миграциях (supabase/migrations), чтобы все окружения совпадали. Всегда включайте Row Level Security на новых таблицах."
+  - "supabase.from('orders').select('id, status, items:order_items(qty, drink:drinks(name))') идёт по внешним ключам как JOIN; фильтры (.eq, .in, .gte, .ilike), .order, .range и .limit формируют результат. Каждый вызов возвращает { data, error } — проверяйте error."
+  - "insert/update/upsert/delete возвращают строки только с .select(). У update и delete всегда должен быть фильтр. Многошаговую логику (атомарно создать заказ с позициями) кладите в функцию Postgres и вызывайте через supabase.rpc()."
+quiz:
+  - q: "Как одним запросом загрузить заказы вместе с названием напитка каждой позиции?"
+    options: ["Три отдельных запроса, склеенных в JavaScript", "select('id, status, order_items(qty, drinks(name))') — вложенная выборка по внешним ключам", "GraphQL-сервер", "С supabase-js это невозможно"]
+  - q: "supabase.from('drinks').insert({ … }) проходит успешно, но data равно null. Почему?"
+    options: ["Вставка молча не удалась", "Запись не возвращает строки, пока не добавить .select()", "RLS скрыл таблицу", "insert всегда возвращает null"]
+  - q: "Оформление заказа должно вставить заказ и его позиции вместе или не вставить ничего. Где должна жить эта логика?"
+    options: ["Две вставки из браузера и надежда", "Функция Postgres (транзакция), вызываемая через supabase.rpc('place_order', …)", "localStorage", "Cron-задача"]
+cards:
+  - q: "Как делать пагинацию с supabase-js?"
+    a: ".range(from, to) для страниц по смещению (0–19, 20–39…) или по ключу: .lt('created_at', lastSeen).order('created_at', { ascending: false }).limit(20)."
+  - q: "Как получить общее количество?"
+    a: "select('*', { count: 'exact', head: true }) возвращает только количество; без head — строки плюс количество."
+---
+
+База Supabase — это просто Postgres, поэтому всё из курса SQL по-прежнему работает. supabase-js добавляет поверх удобный типизированный построитель запросов.
+
+<Analogy title="официант, говорящий на SQL">
+
+Можно зайти на кухню и приготовить самому (чистый SQL). А можно сказать официанту: «два латте на овсяном и принесите меню выпечки» (`select` с фильтрами и вложенными связями) — официант переведёт это в точные заказы для кухни и вернётся с тарелками или с запиской о том, что пошло не так (`error`).
+
+</Analogy>
+
+## Схема как миграция
+
+```sql
+-- supabase/migrations/20261207090000_cafe.sql
+create table drinks (
+  id      text primary key,                 -- 'latte'
+  name    text not null,
+  price   numeric(6,2) not null check (price > 0),
+  active  boolean not null default true
+);
+
+create table orders (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null references auth.users (id) on delete cascade,
+  status      text not null default 'new' check (status in ('new','brewing','ready','done','cancelled')),
+  created_at  timestamptz not null default now()
+);
+
+create table order_items (
+  order_id  uuid references orders (id) on delete cascade,
+  drink_id  text references drinks (id),
+  qty       int not null check (qty between 1 and 20),
+  price     numeric(6,2) not null,
+  primary key (order_id, drink_id)
+);
+
+create index on orders (user_id, created_at desc);
+
+alter table drinks enable row level security;
+alter table orders enable row level security;
+alter table order_items enable row level security;
+-- policies come in the Row Level Security lesson
+```
+
+Затем перегенерируйте типы: `npx supabase gen types typescript --local > lib/database.types.ts`.
+
+## Чтение
+
+```ts
+// a filtered, sorted, paginated list
+const { data: drinks, error } = await supabase
+  .from('drinks')
+  .select('id, name, price')
+  .eq('active', true)
+  .lte('price', 4)
+  .ilike('name', '%latte%')
+  .order('price', { ascending: true })
+  .range(0, 19);                                   // first 20 rows
+
+if (error) throw error;
+
+// one row
+const { data: latte } = await supabase.from('drinks').select('*').eq('id', 'latte').single();
+
+// nested select through foreign keys
+const { data: orders } = await supabase
+  .from('orders')
+  .select('id, status, created_at, items:order_items(qty, price, drink:drinks(name))')
+  .order('created_at', { ascending: false })
+  .limit(10);
+
+// count only
+const { count } = await supabase.from('orders').select('*', { count: 'exact', head: true }).eq('status', 'new');
+```
+
+| Фильтр | SQL |
+|---|---|
+| `.eq('status', 'new')` / `.neq` | `=` / `<>` |
+| `.gt`, `.gte`, `.lt`, `.lte` | `>`, `>=`, `<`, `<=` |
+| `.in('status', ['new', 'brewing'])` | `IN (…)` |
+| `.ilike('name', '%oat%')` | `ILIKE` |
+| `.is('deleted_at', null)` | `IS NULL` |
+| `.or('price.lt.3,active.eq.false')` | `… OR …` |
+
+## Запись
+
+```ts
+// insert and return the new row
+const { data: drink, error } = await supabase
+  .from('drinks')
+  .insert({ id: 'flat-white', name: 'Flat white', price: 3.6 })
+  .select()
+  .single();
+if (error?.code === '23505') console.log('A drink with this id already exists');   // unique violation
+
+// update with a filter
+await supabase.from('orders').update({ status: 'ready' }).eq('id', orderId).eq('status', 'brewing');
+
+// upsert by primary key
+await supabase.from('drinks').upsert([{ id: 'latte', name: 'Latte', price: 3.5 }]);
+
+// delete with a filter
+await supabase.from('orders').delete().eq('id', orderId).eq('status', 'new');
+```
+
+Запись возвращает строки, только если добавить `.select()`. `update` или `delete` без фильтра по умолчанию отклоняется — так и оставьте.
+
+## Транзакции через rpc
+
+supabase-js отправляет каждый вызов отдельным запросом, поэтому «вставить заказ и его позиции» из браузера может пройти наполовину. Делайте это одной функцией Postgres:
+
+```sql
+create function place_order(items jsonb)
+returns uuid
+language plpgsql
+security invoker                       -- runs with the caller's permissions, so RLS still applies
+as $$
+declare
+  new_id uuid;
+begin
+  insert into orders (user_id) values (auth.uid()) returning id into new_id;
+
+  insert into order_items (order_id, drink_id, qty, price)
+  select new_id, d.id, (i->>'qty')::int, d.price
+  from jsonb_array_elements(items) as i
+  join drinks d on d.id = i->>'drinkId' and d.active;
+
+  if not found then raise exception 'No valid items'; end if;
+  return new_id;
+end;
+$$;
+```
+
+```ts
+const { data: orderId, error } = await supabase.rpc('place_order', {
+  items: [{ drinkId: 'latte', qty: 2 }],
+});
+```
+
+Цена берётся из базы, а не от клиента, — клиент не может изменить, сколько он платит.
+
+## Ошибки
+
+У `error` есть `message`, `code` (код ошибки Postgres), `details` и `hint`. Частые:
+
+| Код | Значение |
+|---|---|
+| `23505` | нарушение уникальности |
+| `23503` | нарушение внешнего ключа |
+| `23514` | не прошла проверка check |
+| `42501` | доступ запрещён — обычно не хватает политики RLS |
+| `PGRST116` | `.single()` получил ноль или несколько строк |
+
+<Note>Пустой результат без ошибки обычно означает, что RLS отфильтровал все строки, а не что таблица пуста. Если запрос работает в SQL-редакторе (он выполняется от имени админа), а из приложения возвращает пустоту, сначала проверьте политики.</Note>

@@ -1,0 +1,154 @@
+---
+title: "Аутентификация"
+summary: "Supabase Auth берёт на себя регистрацию, вход, сессии и OAuth и хранит пользователей в auth.users. Изучите вход по email и паролю, magic link и Google, устройство сессий (короткоживущий JWT плюс refresh-токен) в браузере, то, как @supabase/ssr хранит сессию в cookie для серверных компонентов, обработчиков маршрутов и proxy в Next.js, и как держать таблицу profiles в синхроне с пользователями."
+takeaways:
+  - "supabase.auth.signUp / signInWithPassword / signInWithOtp (magic link) / signInWithOAuth({ provider: 'google' }) / signOut. Провайдеры и разрешённые URL перенаправления настраиваются в панели."
+  - "Сессия — это access-токен (JWT, ~1 час) плюс refresh-токен; supabase-js обновляет их сам. В Next.js используйте @supabase/ssr, чтобы сессия жила в cookie и серверный код мог её читать; обновляйте её в proxy.ts и защищайте страницы на сервере."
+  - "На сервере доверяйте supabase.auth.getUser() (или getClaims()), который проверяет токен, а не getSession(), который просто читает cookie. Данные приложения о пользователях храните в таблице public.profiles с ключом auth.users.id, которую заполняет триггер."
+quiz:
+  - q: "Какой вызов должен использовать серверный компонент, чтобы решить, вошёл ли посетитель?"
+    options: ["getSession() — он читает cookie", "getUser() (или getClaims()) — он проверяет токен", "localStorage.getItem('user')", "Проверить, есть ли cookie с email"]
+  - q: "После входа через Google пользователь попадает на страницу ошибки о неверном перенаправлении. Что не так?"
+    options: ["Google не работает", "URL перенаправления (например, https://cafe.example/auth/callback) не добавлен в разрешённые в настройках Supabase Auth / консоли Google", "Неверный ключ anon", "Включён RLS"]
+  - q: "Где хранить отображаемое имя и аватар пользователя?"
+    options: ["Править auth.users напрямую", "В таблице public.profiles с id, ссылающимся на auth.users, которую при регистрации заполняет триггер", "В JWT", "В localStorage"]
+cards:
+  - q: "Что такое magic link?"
+    a: "Вход без пароля: пользователь вводит email, получает одноразовую ссылку (или код), и переход по ней выполняет вход."
+  - q: "Что возвращает auth.uid() в SQL?"
+    a: "id пользователя, который делает запрос, взятый из его JWT, — основа политик Row Level Security."
+---
+
+В курсе Auth вы сами хешировали пароли, подписывали JWT и ротировали refresh-токены. Supabase делает эту работу — ваша задача правильно встроить её в приложение.
+
+<Analogy title="стойка регистрации в отеле">
+
+Supabase Auth — стойка регистрации: проверяет документы (пароль, ссылка в письме, Google), выдаёт ключ-карту, которая истекает каждый час (access-токен), и ваучер, чтобы получить новую карту без очереди (refresh-токен). Каждая дверь в здании (политики RLS) читает карту и решает, открываться ли. Задача приложения — правильно носить карту и никогда не раздавать мастер-ключ.
+
+</Analogy>
+
+## Регистрация и вход в браузере
+
+```ts
+// email + password
+const { data, error } = await supabase.auth.signUp({
+  email, password,
+  options: { emailRedirectTo: `${location.origin}/auth/callback`, data: { full_name: name } },
+});
+
+await supabase.auth.signInWithPassword({ email, password });
+
+// magic link / one-time code
+await supabase.auth.signInWithOtp({ email, options: { emailRedirectTo: `${location.origin}/auth/callback` } });
+
+// Google
+await supabase.auth.signInWithOAuth({
+  provider: 'google',
+  options: { redirectTo: `${location.origin}/auth/callback` },
+});
+
+await supabase.auth.signOut();
+
+// react to changes (login in another tab, token refreshed, signed out)
+supabase.auth.onAuthStateChange((event, session) => console.log(event, session?.user.email));
+```
+
+Чек-лист в панели: **Authentication → Providers** (включить Email, Google с client id/secret), **URL Configuration** (URL сайта и разрешённые URL перенаправления для localhost, превью и продакшена), шаблоны писем и лимиты частоты.
+
+## Next.js и @supabase/ssr
+
+```bash
+npm i @supabase/supabase-js @supabase/ssr
+```
+
+```ts
+// lib/supabase/server.ts
+import { createServerClient } from '@supabase/ssr';
+import { cookies } from 'next/headers';
+
+export async function createClient() {
+  const cookieStore = await cookies();
+  return createServerClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
+    cookies: {
+      getAll: () => cookieStore.getAll(),
+      setAll: (list) => {
+        try { list.forEach(({ name, value, options }) => cookieStore.set(name, value, options)); }
+        catch { /* called from a server component: proxy refreshes cookies instead */ }
+      },
+    },
+  });
+}
+
+// lib/supabase/client.ts
+import { createBrowserClient } from '@supabase/ssr';
+export const createClient = () =>
+  createBrowserClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!);
+```
+
+Колбэк OAuth / magic link обменивает код на cookie сессии:
+
+```ts
+// app/auth/callback/route.ts
+import { NextResponse } from 'next/server';
+import { createClient } from '@/lib/supabase/server';
+
+export async function GET(request: Request) {
+  const url = new URL(request.url);
+  const code = url.searchParams.get('code');
+  if (code) {
+    const supabase = await createClient();
+    await supabase.auth.exchangeCodeForSession(code);
+  }
+  return NextResponse.redirect(new URL('/orders', url.origin));
+}
+```
+
+`proxy.ts` (middleware в Next.js 16) обновляет сессию на каждом запросе через `createServerClient` и `supabase.auth.getUser()`, копируя обновлённые cookie в ответ, — точный фрагмент есть в документации Supabase.
+
+## Защита страниц и действий
+
+```tsx
+// app/orders/page.tsx
+import { redirect } from 'next/navigation';
+import { createClient } from '@/lib/supabase/server';
+
+export default async function OrdersPage() {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();      // verified with Supabase Auth
+  if (!user) redirect('/login');
+
+  const { data: orders } = await supabase.from('orders').select('id, status, created_at');  // RLS: only theirs
+  return <OrderList orders={orders ?? []} />;
+}
+```
+
+Server Actions и обработчики маршрутов делают ту же проверку перед записью. Проверка в proxy — для удобства (ранний редирект); настоящая защита — RLS в базе.
+
+## Таблица profiles
+
+```sql
+create table public.profiles (
+  id          uuid primary key references auth.users (id) on delete cascade,
+  full_name   text,
+  avatar_url  text,
+  role        text not null default 'customer'
+);
+alter table public.profiles enable row level security;
+
+create function public.handle_new_user() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  insert into public.profiles (id, full_name)
+  values (new.id, new.raw_user_meta_data ->> 'full_name');
+  return new;
+end;
+$$;
+
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+```
+
+Не позволяйте пользователям самим менять `role` — этот столбец меняют только админы или серверный код (это обеспечивается RLS в следующем уроке).
+
+<Warning>`getSession()` на сервере доверяет тому, что лежит в cookie, и не перепроверяет это. Для решений используйте `getUser()`/`getClaims()`, не пускайте ключ `service_role` в браузер и помните: спрятанная кнопка — это не безопасность, безопасность — это RLS.</Warning>
