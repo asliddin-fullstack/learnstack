@@ -1,0 +1,154 @@
+---
+title: "Внедрение зависимостей"
+summary: "Depends в FastAPI объявляет, что нужно операции пути — настройки, сессия базы, текущий пользователь, пагинация, — и FastAPI собирает это для каждого запроса. Изучите зависимости-функции и зависимости-классы, подзависимости, зависимости с yield для очистки, псевдонимы через Annotated, зависимости на уровне роутера и приложения, кэширование в рамках запроса и подмену зависимостей в тестах."
+takeaways:
+  - "def get_settings() -> Settings и def route(settings: Annotated[Settings, Depends(get_settings)]) — FastAPI вызывает зависимость, передаёт результат и показывает её параметры в документации. Зависимости могут зависеть от других зависимостей."
+  - "Зависимость с yield (yield session, затем close) выполняет подготовку до запроса и очистку после ответа — стандартный способ выдать сессию базы или транзакцию на запрос."
+  - "Создавайте псевдонимы вроде SessionDep = Annotated[Session, Depends(get_session)], чтобы сигнатуры были короткими; dependencies=[Depends(require_staff)] на роутере защищает все его маршруты; в тестах любую зависимость заменяет app.dependency_overrides."
+quiz:
+  - q: "Для чего нужен Depends?"
+    options: ["Для установки пакетов", "Чтобы объявить, что нужно маршруту (сессия БД, пользователь, настройки), и FastAPI это предоставил", "Для импорта модулей", "Для фоновых задач"]
+  - q: "Зависимость использует yield. Когда выполняется код после yield?"
+    options: ["Никогда", "После формирования ответа — идеально для закрытия сессий или коммита", "До функции маршрута", "Только при ошибках"]
+  - q: "Как защитить все маршруты роутера admin?"
+    options: ["Скопировать проверку в каждую функцию", "APIRouter(prefix='/admin', dependencies=[Depends(require_admin)])", "Переименовать маршруты", "Использовать глобальную переменную"]
+cards:
+  - q: "Для чего нужен Depends?"
+    a: "Чтобы объявить, что нужно маршруту (сессия БД, пользователь, настройки), и FastAPI это предоставил."
+  - q: "Зависимость вызывается один раз или много раз за запрос?"
+    a: "Один раз — если get_session нужна нескольким зависимостям, FastAPI кэширует результат на этот запрос (use_cache=True по умолчанию)."
+---
+
+В NestJS вы встречали провайдеры и внедрение через конструктор. FastAPI делает то же самое обычными функциями: маршрут перечисляет, что ему нужно, а FastAPI собирает это для каждого запроса.
+
+<Analogy title="мизанплас">
+
+Перед сменой повар не бегает за молоком, стаканами и зёрнами, пока гость ждёт, — станция подготовлена так, что каждый заказ приходит со всем нужным. `Depends` — это мизанплас: маршрут говорит «мне нужны сессия базы и текущий пользователь», и они уже лежат на стойке, когда приходит запрос, — а потом убираются.
+
+</Analogy>
+
+## Первая зависимость
+
+```python
+from functools import lru_cache
+from typing import Annotated
+from fastapi import Depends, FastAPI
+from pydantic_settings import BaseSettings
+
+class Settings(BaseSettings):
+    database_url: str
+    jwt_secret: str
+    open_hour: int = 7
+
+@lru_cache                                 # read env vars once
+def get_settings() -> Settings:
+    return Settings()
+
+SettingsDep = Annotated[Settings, Depends(get_settings)]
+
+app = FastAPI()
+
+@app.get("/info")
+async def info(settings: SettingsDep):
+    return {"opens_at": settings.open_hour}
+```
+
+## Зависимости с параметрами
+
+```python
+from fastapi import Query
+
+class Page:
+    def __init__(self, limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0)):
+        self.limit = limit
+        self.offset = offset
+
+PageDep = Annotated[Page, Depends()]       # class used as a dependency
+
+@app.get("/orders")
+async def list_orders(page: PageDep):
+    return await repo.list(limit=page.limit, offset=page.offset)
+```
+
+`limit` и `offset` появляются в `/docs` как параметры запроса — и переиспользуются каждым списочным эндпоинтом.
+
+## yield: подготовка и очистка
+
+```python
+from sqlalchemy.orm import Session
+
+def get_session():
+    session = SessionLocal()
+    try:
+        yield session                      # the route runs here
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+SessionDep = Annotated[Session, Depends(get_session)]
+```
+
+Каждый запрос получает свою сессию: при успехе она коммитится, при ошибке откатывается.
+
+## Подзависимости: текущий пользователь
+
+```python
+from fastapi import Header, HTTPException
+
+def get_current_user(session: SessionDep, authorization: str = Header()) -> User:
+    user = users_from_token(session, authorization)      # details in the JWT lesson
+    if user is None:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return user
+
+CurrentUser = Annotated[User, Depends(get_current_user)]
+
+def require_staff(user: CurrentUser) -> User:
+    if user.role not in ("barista", "admin"):
+        raise HTTPException(status_code=403, detail="Staff only")
+    return user
+
+@app.get("/me/orders")
+async def my_orders(user: CurrentUser, session: SessionDep):   # same session as get_current_user
+    return orders_for(session, user.id)
+```
+
+## Зависимости на уровне роутера и приложения
+
+```python
+from fastapi import APIRouter
+
+staff = APIRouter(prefix="/staff", tags=["staff"], dependencies=[Depends(require_staff)])
+
+@staff.post("/orders/{order_id}/ready")
+async def mark_ready(order_id: str, session: SessionDep): ...
+
+app.include_router(staff)
+# app = FastAPI(dependencies=[Depends(verify_api_version)])  # for every route
+```
+
+## Подмена в тестах
+
+```python
+from fastapi.testclient import TestClient
+
+def fake_user():
+    return User(id="u1", role="barista")
+
+app.dependency_overrides[get_current_user] = fake_user
+client = TestClient(app)
+assert client.post("/staff/orders/o81/ready").status_code == 200
+app.dependency_overrides.clear()
+```
+
+| NestJS | FastAPI |
+|---|---|
+| провайдер `@Injectable()` | функция или класс |
+| внедрение через конструктор | параметры `Annotated[T, Depends(fn)]` |
+| guard'ы | зависимости, поднимающие 401/403 |
+| `overrideProvider` в тестах | `app.dependency_overrides` |
+
+<Note>Держите зависимости маленькими и узкими — настройки, сессия, пользователь, права, пагинация. Бизнес-логика живёт в сервисных функциях, которые получают эти значения, — так её можно тестировать без HTTP.</Note>

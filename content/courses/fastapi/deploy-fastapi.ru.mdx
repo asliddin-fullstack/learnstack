@@ -1,0 +1,141 @@
+---
+title: "Деплой FastAPI"
+summary: "Выпустите API кафе: продакшен-настройки через pydantic-settings, компактный Dockerfile с uv, запуск Uvicorn с воркерами, миграции базы при релизе, health check, CORS, структурированные логи, деплой на Render (или любой контейнерный хостинг) за HTTPS и чек-лист запуска."
+takeaways:
+  - "В продакшене работает fastapi run / uvicorn app.main:app --host 0.0.0.0 --port $PORT (несколько воркеров или один на контейнер с масштабированием контейнеров) внутри небольшого Docker-образа — никогда не dev-сервер с --reload."
+  - "Конфигурация берётся только из переменных окружения, проверенных классом Settings; миграции (alembic upgrade head) выполняются как шаг релиза до того, как новый код получит трафик; /health проверяет приложение и базу для health check платформы."
+  - "Отключите то, что продакшену не нужно (debug, открытый CORS, публичные /docs у внутреннего API), пишите логи JSON в stdout, задайте таймауты и лимиты — а тяжёлую работу оставьте HTTPS, автомасштабированию и инструментам логов платформы."
+quiz:
+  - q: "Как запускать FastAPI в продакшене?"
+    options: ["fastapi dev main.py с --reload", "Воркеры Uvicorn (часто под gunicorn) в контейнере, за HTTPS", "python main.py на ноутбуке", "В Jupyter"]
+  - q: "Когда должен выполняться alembic upgrade head?"
+    options: ["Вручную, когда кто-нибудь вспомнит", "Как шаг релиза / pre-deploy до того, как новая версия получит трафик", "На каждый запрос", "Никогда в продакшене"]
+  - q: "Какая настройка CORS подходит продакшен-API, которым пользуется https://cafe.example?"
+    options: ["allow_origins=['*'] с credentials", "allow_origins=['https://cafe.example'] (плюс URL превью при необходимости)", "Вообще без CORS-мидлвара для любых клиентов", "Только allow_origins=['http://localhost:3000']"]
+cards:
+  - q: "Как запускать FastAPI в продакшене?"
+    a: "Воркеры Uvicorn (часто под gunicorn) в контейнере, за HTTPS."
+  - q: "Зачем многоэтапный Dockerfile?"
+    a: "Инструменты сборки и кэши остаются на этапе сборки; финальный образ содержит только виртуальное окружение и код — меньше, быстрее и меньше поверхность атаки."
+---
+
+API работает на вашем ноутбуке. Деплой идёт по тому же сценарию, что в курсе NestJS: контейнер, переменные окружения, миграции, health check — с особенностями Python.
+
+<Analogy title="открытие второго кафе">
+
+Нельзя каждое утро перевозить кухню через весь город. Вы записываете точную расстановку (Dockerfile), закупаете всё по списку (переменные окружения), делаете перепланировку до дня открытия (миграции), а управляющий каждые несколько минут проверяет свет и кофемашину (health check). После этого любой филиал открывается одинаково.
+
+</Analogy>
+
+## Продакшен-настройки
+
+```python
+# app/settings.py
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    env: str = "development"
+    database_url: str
+    jwt_secret: str
+    redis_url: str | None = None
+    cors_origins: list[str] = ["http://localhost:3000"]
+    docs_enabled: bool = True
+```
+
+Отсутствие `DATABASE_URL` или `JWT_SECRET` останавливает приложение при старте с понятной ошибкой — гораздо лучше, чем 500 на первом запросе.
+
+```python
+# app/main.py
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+settings = get_settings()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # startup: warm connections, start background relays
+    yield
+    # shutdown: close pools, cancel tasks
+
+app = FastAPI(lifespan=lifespan, docs_url="/docs" if settings.docs_enabled else None, redoc_url=None)
+app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins,
+                   allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+
+@app.get("/health")
+def health(session: SessionDep):
+    session.execute(text("select 1"))
+    return {"status": "ok"}
+```
+
+## Dockerfile с uv
+
+```dockerfile
+FROM python:3.13-slim AS build
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+COPY . .
+RUN uv sync --frozen --no-dev
+
+FROM python:3.13-slim
+WORKDIR /app
+RUN useradd --create-home app
+COPY --from=build --chown=app /app /app
+ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
+USER app
+EXPOSE 8000
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 2 --proxy-headers"]
+```
+
+Добавьте `.dockerignore` с `.venv`, `.env`, `__pycache__`, `.git` и тестовыми данными.
+
+```bash
+docker build -t cafe-api .
+docker run --env-file .env -p 8000:8000 cafe-api
+```
+
+## Воркеры
+
+- Каждый воркер Uvicorn — отдельный процесс со своим циклом событий; эмпирическое правило — `2 × ядра CPU` для приложений с большим количеством синхронного кода, меньше для асинхронных.
+- На платформах, масштабирующих контейнеры (Render, Fly, Cloud Run, Kubernetes), запускайте 1–2 воркера на контейнер и добавляйте инстансы.
+- `--proxy-headers` делает `request.url` и IP клиентов правильными за балансировщиком платформы.
+
+## Деплой на Render
+
+1. Запушьте в GitHub. Render → **New Web Service** → среда Docker (или Python со сборкой `uv sync --frozen` и запуском `uvicorn …`).
+2. Окружение: `DATABASE_URL` (Render Postgres или Supabase), `JWT_SECRET`, `REDIS_URL`, `CORS_ORIGINS='["https://cafe.example"]'`, `ENV=production`.
+3. **Pre-Deploy Command**: `alembic upgrade head` — выполняется до переключения трафика на новую версию.
+4. **Health Check Path**: `/health`.
+5. Направьте фронтенд на URL сервиса и добавьте origin этого URL в CORS.
+
+## Логирование
+
+```python
+import logging, sys, json
+
+class JsonFormatter(logging.Formatter):
+    def format(self, record):
+        return json.dumps({"level": record.levelname, "msg": record.getMessage(),
+                           "logger": record.name, "time": self.formatTime(record)})
+
+handler = logging.StreamHandler(sys.stdout)
+handler.setFormatter(JsonFormatter())
+logging.basicConfig(level=logging.INFO, handlers=[handler])
+```
+
+Пишите в stdout; платформа соберёт логи. Добавьте id запросов и отправляйте ошибки в Sentry для оповещений.
+
+## Чек-лист запуска
+
+- [ ] Секреты только в переменных окружения; `.env` нет ни в образе, ни в репозитории.
+- [ ] Миграции выполняются автоматически перед деплоем; у базы включены бэкапы.
+- [ ] CORS ограничен реальными origin; `/docs` отключены или защищены, если API внутренний.
+- [ ] Health check, таймауты, лимиты размера запроса, ограничение частоты на маршрутах аутентификации.
+- [ ] CI запускает ruff, mypy и pytest перед деплоем; деплой автоматический из `main`.
+- [ ] Настроены отслеживание ошибок и мониторинг доступности.
+
+<Warning>Никогда не выкатывайте в продакшен `fastapi dev` или `uvicorn --reload` — перезагрузчик следит за файлами, ест больше памяти и не рассчитан на реальный трафик. И никогда не запекайте `.env` в образ: любой, кто может скачать образ, прочитает все секреты в нём.</Warning>

@@ -1,0 +1,164 @@
+---
+title: "Базы данных с SQLAlchemy"
+summary: "Подключите FastAPI к PostgreSQL через SQLAlchemy 2.0: типизированные модели с Mapped и mapped_column, связи, сессии и транзакции, запросы select, борьба с N+1 через selectinload, миграции Alembic, превращение строк в модели ответа Pydantic и когда нужен асинхронный движок."
+takeaways:
+  - "Объявляйте таблицы классами: class Order(Base) с id: Mapped[str] = mapped_column(primary_key=True) и items: Mapped[list['OrderItem']] = relationship(). Один движок на приложение и одна сессия на запрос (зависимость с yield)."
+  - "Запросы: session.scalars(select(Order).where(Order.user_id == uid).order_by(Order.created_at.desc())).all(); связи загружайте заранее через options(selectinload(Order.items)), чтобы избежать N+1. Запись — session.add(obj), затем commit."
+  - "Alembic генерирует и применяет миграции по изменениям моделей (alembic revision --autogenerate, alembic upgrade head) — проверяйте каждый сгенерированный файл. Строки превращайте в ответы моделями Pydantic с from_attributes=True."
+quiz:
+  - q: "Что делает Alembic?"
+    options: ["Кэширует запросы", "Генерирует и применяет миграции базы для моделей SQLAlchemy", "Хеширует пароли", "Раздаёт статические файлы"]
+  - q: "Вывод 50 заказов делает 51 SQL-запрос. Как исправить?"
+    options: ["Добавить базе памяти", "Загрузить связь заранее: select(Order).options(selectinload(Order.items))", "Взять сессию побольше", "Перейти на MongoDB"]
+  - q: "Где сессию создавать и закрывать?"
+    options: ["Одна глобальная сессия на всё приложение", "На каждый запрос, в зависимости с yield, которая коммитит или откатывает, а затем закрывает", "Внутри каждой вспомогательной функции", "В модели Pydantic"]
+cards:
+  - q: "Что делает Alembic?"
+    a: "Генерирует и применяет миграции базы для моделей SQLAlchemy."
+  - q: "session.get или select?"
+    a: "session.get(Order, id) загружает по первичному ключу (через identity map); select() строит любой запрос — фильтры, join'ы, сортировку, пагинацию."
+---
+
+Prisma давала типизированные модели и миграции в Node. В Python стандарт — SQLAlchemy (ORM и инструментарий SQL) плюс Alembic (миграции). Версия 2.0 полностью типизирована и читается почти как SQL.
+
+<Analogy title="гроссбух кафе и его клерк">
+
+База данных — гроссбух. Модели SQLAlchemy — напечатанные заголовки колонок, сессия — клерк, который принимает ваши изменения, держит их в блокноте и вносит в гроссбух разом при commit — или вырывает страницу при rollback. Alembic — журнал изменений макета гроссбуха: «7 декабря добавлена колонка milk».
+
+</Analogy>
+
+## Настройка
+
+```bash
+uv add sqlalchemy "psycopg[binary]" alembic
+```
+
+```python
+# app/db.py
+from sqlalchemy import create_engine
+from sqlalchemy.orm import DeclarativeBase, sessionmaker
+
+engine = create_engine(settings.database_url, pool_pre_ping=True)   # postgresql+psycopg://…
+SessionLocal = sessionmaker(engine, expire_on_commit=False)
+
+class Base(DeclarativeBase):
+    pass
+```
+
+## Модели
+
+```python
+# app/models.py
+from datetime import datetime
+from decimal import Decimal
+from uuid import uuid4
+from sqlalchemy import ForeignKey, Numeric, String, func
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+from app.db import Base
+
+class Drink(Base):
+    __tablename__ = "drinks"
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    name: Mapped[str]
+    price: Mapped[Decimal] = mapped_column(Numeric(6, 2))
+    active: Mapped[bool] = mapped_column(default=True)
+
+class Order(Base):
+    __tablename__ = "orders"
+    id: Mapped[str] = mapped_column(primary_key=True, default=lambda: uuid4().hex)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="new")
+    note: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    items: Mapped[list["OrderItem"]] = relationship(back_populates="order", cascade="all, delete-orphan")
+
+class OrderItem(Base):
+    __tablename__ = "order_items"
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"), primary_key=True)
+    drink_id: Mapped[str] = mapped_column(ForeignKey("drinks.id"), primary_key=True)
+    qty: Mapped[int]
+    price: Mapped[Decimal] = mapped_column(Numeric(6, 2))
+    order: Mapped[Order] = relationship(back_populates="items")
+    drink: Mapped[Drink] = relationship()
+```
+
+`Mapped[str | None]` означает nullable-колонку; `Mapped[str]` — `NOT NULL`.
+
+## Миграции с Alembic
+
+```bash
+uv run alembic init migrations
+# in migrations/env.py: target_metadata = Base.metadata, and read the URL from settings
+uv run alembic revision --autogenerate -m "create drinks and orders"
+uv run alembic upgrade head
+```
+
+Autogenerate сравнивает модели с базой; всегда открывайте сгенерированный файл и проверяйте его перед применением — например, переименования инструмент видит как «удалить и добавить».
+
+## Запросы в эндпоинтах
+
+```python
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+
+@app.get("/me/orders", response_model=list[OrderOut])
+def my_orders(user: CurrentUser, session: SessionDep, page: PageDep):
+    stmt = (
+        select(Order)
+        .where(Order.user_id == user.id)
+        .options(selectinload(Order.items).selectinload(OrderItem.drink))   # 3 queries total, not N+1
+        .order_by(Order.created_at.desc())
+        .limit(page.limit)
+        .offset(page.offset)
+    )
+    return session.scalars(stmt).all()
+```
+
+```python
+@app.post("/orders", response_model=OrderOut, status_code=201)
+def create_order(body: OrderIn, user: CurrentUser, session: SessionDep):
+    ids = [i.drink_id for i in body.items]
+    drinks = {d.id: d for d in session.scalars(select(Drink).where(Drink.id.in_(ids), Drink.active))}
+    missing = set(ids) - drinks.keys()
+    if missing:
+        raise HTTPException(422, detail=f"Unknown drinks: {sorted(missing)}")
+
+    order = Order(user_id=user.id, note=body.note)
+    order.items = [OrderItem(drink_id=i.drink_id, qty=i.qty, price=drinks[i.drink_id].price) for i in body.items]
+    session.add(order)
+    session.flush()               # assigns defaults; the dependency commits after the route
+    return order
+```
+
+Цены берутся из базы, а не от клиента. Зависимость с yield коммитит один раз в конце, так что заказ и его позиции сохраняются вместе или не сохраняются вовсе.
+
+## Из строк в ответы
+
+```python
+class OrderItemOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    drink_id: str
+    qty: int
+    price: Decimal
+
+class OrderOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    status: str
+    created_at: datetime
+    items: list[OrderItemOut]
+```
+
+`response_model=OrderOut` читает атрибуты объекта SQLAlchemy и отбрасывает всё остальное.
+
+## Синхронный или асинхронный движок?
+
+| Синхронный (`create_engine`, маршруты `def`) | Асинхронный (`create_async_engine`, маршруты `async def`) |
+|---|---|
+| проще, работает с любой библиотекой | нужны асинхронные `asyncpg`/`psycopg` и `AsyncSession` |
+| FastAPI выполняет маршруты в пуле потоков | лучше всего для очень высокой конкурентности |
+| ленивая загрузка работает | ленивая загрузка падает — загружайте всё заранее |
+
+Оба варианта нормальны; начинайте с синхронного, если точно не знаете, что нужен асинхронный.
+
+<Warning>Никогда не собирайте SQL форматированием строк с пользовательским вводом. `select().where(...)` и `text("... :id").bindparams(id=x)` в SQLAlchemy отправляют параметры отдельно — именно это защищает от SQL-инъекций.</Warning>

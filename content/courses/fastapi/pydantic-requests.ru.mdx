@@ -1,0 +1,154 @@
+---
+title: "Модели Pydantic и валидация"
+summary: "Описывайте тела запросов и ответов моделями Pydantic: обязательные и необязательные поля, ограничения через Field, вложенные модели и списки, свои валидаторы, раздельные схемы ввода и вывода, чтобы никогда не раскрывать внутренние поля, response_model для фильтрации и формат ошибки 422, который получают клиенты."
+takeaways:
+  - "Параметр с типом-наследником BaseModel читается из JSON-тела: async def create_order(order: OrderIn). Field(ge=1, le=20), min_length, pattern и Literal выражают правила; вложенные модели и list[Item] проверяют целые деревья."
+  - "Используйте раздельные схемы: OrderIn — то, что присылают клиенты, OrderOut — то, что вы возвращаете. response_model=OrderOut (или аннотация возврата) фильтрует ответ, и внутренние поля вроде себестоимости или хешей паролей никогда не утекут."
+  - "На неверный ввод приходит 422 Unprocessable Entity со списком ошибок — место, сообщение и тип для каждого поля. Добавляйте @field_validator / @model_validator для правил на несколько полей и model_config для настроек вроде from_attributes."
+quiz:
+  - q: "Какой статус FastAPI возвращает на неверный ввод?"
+    options: ["400 Bad Request с простым сообщением", "422 Unprocessable Entity с подробностями по каждому неверному полю", "500 Internal Server Error", "200 с флагом ошибки"]
+  - q: "Зачем нужны и UserIn, и UserOut?"
+    options: ["FastAPI требует две модели на маршрут", "Чтобы ввод мог содержать, например, пароль, а вывод никогда его (и внутренние поля) не показывал", "Ради скорости", "Для поддержки XML"]
+  - q: "Что объявляет «qty от 1 до 20»?"
+    options: ["qty: int  # 1-20", "qty: int = Field(ge=1, le=20)", "qty: range(1, 20)", "@validate(qty=1..20)"]
+cards:
+  - q: "Какой статус FastAPI возвращает на неверный ввод?"
+    a: "422 Unprocessable Entity с подробностями по каждому неверному полю."
+  - q: "Что делает from_attributes=True?"
+    a: "Позволяет строить модель Pydantic из атрибутов объекта (например, строки SQLAlchemy) — OrderOut.model_validate(order_row)."
+---
+
+Параметры запроса хороши для фильтров, но заказы, регистрации и обновления приходят JSON-телами. Модели Pydantic описывают эти тела один раз, а остальное делает FastAPI.
+
+<Analogy title="таможенная декларация">
+
+Модель Pydantic — таможенная декларация для входящих данных: у каждой графы есть тип и правило («вес: число, меньше 20 кг»). Сотрудники (FastAPI) сверяют с ней каждую посылку и возвращают точный список проблем («графа 3: должно быть меньше 20»). У исходящих посылок своя декларация, так что ничего личного по ошибке не отправится.
+
+</Analogy>
+
+## Тела запросов
+
+```python
+from typing import Literal
+from pydantic import BaseModel, Field
+
+class OrderItemIn(BaseModel):
+    drink_id: str = Field(min_length=2, max_length=40)
+    qty: int = Field(ge=1, le=20)
+    size: Literal["S", "M", "L"] = "M"
+    milk: Literal["whole", "oat", "soy"] | None = None
+
+class OrderIn(BaseModel):
+    items: list[OrderItemIn] = Field(min_length=1, max_length=10)
+    pickup: bool = True
+    note: str | None = Field(default=None, max_length=200)
+
+@app.post("/orders", status_code=201)
+async def create_order(order: OrderIn):
+    return {"items": len(order.items), "pickup": order.pickup}
+```
+
+```json
+{ "items": [{ "drink_id": "latte", "qty": 2, "milk": "oat" }], "note": "extra hot" }
+```
+
+## Ответ 422
+
+```json
+{
+  "detail": [
+    {
+      "type": "less_than_equal",
+      "loc": ["body", "items", 0, "qty"],
+      "msg": "Input should be less than or equal to 20",
+      "input": 50,
+      "ctx": { "le": 20 }
+    }
+  ]
+}
+```
+
+`loc` указывает точно на плохое поле — фронтенд может подсветить его в форме.
+
+## Схемы ввода и вывода
+
+```python
+from datetime import datetime
+from decimal import Decimal
+
+class OrderOut(BaseModel):
+    id: str
+    status: Literal["new", "brewing", "ready", "done", "cancelled"]
+    total: Decimal
+    created_at: datetime
+    items: list[OrderItemIn]
+
+class OrderRecord(OrderOut):
+    user_id: str
+    cost_price: Decimal                     # internal — never returned
+
+@app.get("/orders/{order_id}", response_model=OrderOut)
+async def get_order(order_id: str):
+    record: OrderRecord = await load_order(order_id)
+    return record                            # filtered down to OrderOut's fields
+```
+
+Аннотация возврата (`-> OrderOut`) работает так же. Модели ответа тоже видны в `/docs`, так что клиенты знают, что именно получат.
+
+## Валидаторы
+
+```python
+from pydantic import field_validator, model_validator
+
+class SignUp(BaseModel):
+    email: str
+    password: str = Field(min_length=10)
+    password_again: str
+    phone: str | None = None
+
+    @field_validator("email")
+    @classmethod
+    def normalise_email(cls, v: str) -> str:
+        v = v.strip().lower()
+        if "@" not in v:
+            raise ValueError("not a valid email")
+        return v
+
+    @model_validator(mode="after")
+    def passwords_match(self):
+        if self.password != self.password_again:
+            raise ValueError("passwords do not match")
+        return self
+```
+
+Для настоящих email `pydantic[email]` даёт тип `EmailStr`.
+
+## Частичные обновления
+
+```python
+class OrderPatch(BaseModel):
+    status: Literal["brewing", "ready", "done", "cancelled"] | None = None
+    note: str | None = None
+
+@app.patch("/orders/{order_id}", response_model=OrderOut)
+async def patch_order(order_id: str, patch: OrderPatch):
+    changes = patch.model_dump(exclude_unset=True)     # only fields the client sent
+    return await update_order(order_id, changes)
+```
+
+## Модели из объектов ORM
+
+```python
+from pydantic import ConfigDict
+
+class DrinkOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    name: str
+    price: Decimal
+
+DrinkOut.model_validate(drink_row)       # works with SQLAlchemy objects (next lessons)
+```
+
+<Warning>Никогда не возвращайте из эндпоинта объекты базы или словари «со всем подряд». Всегда объявляйте модель ответа — это та самая строка, которая не даёт хешам паролей, внутренним заметкам и себестоимости утечь в ответы API.</Warning>

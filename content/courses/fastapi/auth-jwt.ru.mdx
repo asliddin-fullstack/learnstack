@@ -1,0 +1,151 @@
+---
+title: "Аутентификация с JWT"
+summary: "Добавьте в кафе на FastAPI регистрацию и вход: хешируйте пароли Argon2 (pwdlib), выдавайте короткоживущие JWT-токены доступа через PyJWT, читайте их с OAuth2PasswordBearer, чтобы в /docs появилась кнопка Authorize, определяйте текущего пользователя в зависимости, проверяйте роли и безопасно работайте с refresh-токенами и выходом."
+takeaways:
+  - "Храните только хеши паролей (Argon2 через pwdlib или bcrypt) и проверяйте их сравнением за постоянное время. При входе возвращайте подписанный JWT (sub = id пользователя, exp = 15 минут), созданный jwt.encode(payload, secret, algorithm='HS256')."
+  - "oauth2_scheme = OAuth2PasswordBearer(tokenUrl='auth/token') читает заголовок Bearer; зависимость get_current_user декодирует токен (проверяя подпись и срок), загружает пользователя, а иначе поднимает 401. Проверки ролей — зависимости, поднимающие 403."
+  - "Держите токены доступа короткоживущими и дополняйте их ротируемым refresh-токеном в httpOnly-cookie, хешированным в базе, — тогда выход и отзыв украденного токена действительно работают. Секрет берётся из настроек, никогда из кода."
+quiz:
+  - q: "Как защитить маршрут?"
+    options: ["Проверять параметр ?user=", "Добавить зависимость, которая декодирует токен и возвращает текущего пользователя или поднимает 401", "Скрыть его из /docs", "Сделать длинный URL"]
+  - q: "Что должна хранить база вместо пароля?"
+    options: ["Пароль, зашифрованный секретом JWT", "Только хеш Argon2/bcrypt", "Пароль открытым текстом в отдельной таблице", "Строку base64"]
+  - q: "Вошедший пользователь — не админ — вызывает админский маршрут. Какой код статуса?"
+    options: ["401 Unauthorized", "403 Forbidden", "404 Not Found", "422"]
+cards:
+  - q: "Как защитить маршрут?"
+    a: "Добавить зависимость, которая декодирует токен и возвращает текущего пользователя или поднимает 401."
+  - q: "Что даёт OAuth2PasswordBearer?"
+    a: "Зависимость, достающую Bearer-токен из заголовка Authorization, и кнопку Authorize в /docs, подключённую к вашему URL токена."
+---
+
+Вы реализовывали JWT-аутентификацию вручную в Express и через guard'ы в NestJS. В FastAPI идеи те же самые; связывание делается через зависимости.
+
+<Analogy title="фестивальный браслет">
+
+На входе вы один раз показываете билет и документ (вход по паролю). Вам выдают браслет, действующий до вечера (токен доступа), — на каждой сцене проверяют браслет, а не документ. На нём защищённый узор (подпись), поэтому подделку видно сразу. В VIP-зоне смотрят на цвет браслета (роль). Потеряли его — охрана может аннулировать пропуск на входе (отзыв refresh-токена).
+
+</Analogy>
+
+## Хеширование паролей
+
+```bash
+uv add pyjwt "pwdlib[argon2]"
+```
+
+```python
+# app/security.py
+from datetime import datetime, timedelta, timezone
+import jwt
+from pwdlib import PasswordHash
+
+password_hash = PasswordHash.recommended()        # Argon2id
+
+def hash_password(raw: str) -> str:
+    return password_hash.hash(raw)
+
+def verify_password(raw: str, hashed: str) -> bool:
+    return password_hash.verify(raw, hashed)
+
+def create_access_token(user_id: str, role: str, settings) -> str:
+    now = datetime.now(timezone.utc)
+    payload = {"sub": user_id, "role": role, "iat": now, "exp": now + timedelta(minutes=15)}
+    return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
+```
+
+## Регистрация и вход
+
+```python
+from fastapi import APIRouter, HTTPException, status
+from fastapi.security import OAuth2PasswordRequestForm
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+
+@router.post("/signup", status_code=201, response_model=UserOut)
+def signup(body: SignUp, session: SessionDep):
+    if session.scalar(select(User).where(User.email == body.email)):
+        raise HTTPException(409, detail="Email already registered")
+    user = User(email=body.email, password_hash=hash_password(body.password))
+    session.add(user)
+    session.flush()
+    return user
+
+@router.post("/token")
+def login(form: Annotated[OAuth2PasswordRequestForm, Depends()], session: SessionDep, settings: SettingsDep):
+    user = session.scalar(select(User).where(User.email == form.username.lower()))
+    if not user or not verify_password(form.password, user.password_hash):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Wrong email or password")
+    return {"access_token": create_access_token(user.id, user.role, settings), "token_type": "bearer"}
+```
+
+Одно и то же сообщение для «нет такого пользователя» и «неверный пароль» не подсказывает злоумышленникам, какие email существуют. Добавьте на этот маршрут ограничение частоты запросов.
+
+## Текущий пользователь
+
+```python
+from fastapi.security import OAuth2PasswordBearer
+
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/token")
+
+def get_current_user(
+    token: Annotated[str, Depends(oauth2_scheme)], session: SessionDep, settings: SettingsDep
+) -> User:
+    unauthorized = HTTPException(401, detail="Invalid or expired token",
+                                 headers={"WWW-Authenticate": "Bearer"})
+    try:
+        payload = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])   # checks exp too
+    except jwt.InvalidTokenError:
+        raise unauthorized
+    user = session.get(User, payload.get("sub"))
+    if user is None or not user.active:
+        raise unauthorized
+    return user
+
+CurrentUser = Annotated[User, Depends(get_current_user)]
+
+def require_role(*roles: str):
+    def checker(user: CurrentUser) -> User:
+        if user.role not in roles:
+            raise HTTPException(403, detail="Not allowed")
+        return user
+    return checker
+
+@app.get("/me", response_model=UserOut)
+def me(user: CurrentUser):
+    return user
+
+@app.post("/staff/orders/{order_id}/ready", dependencies=[Depends(require_role("barista", "admin"))])
+def ready(order_id: str, session: SessionDep): ...
+```
+
+В `/docs` нажмите **Authorize**, войдите — и каждый запрос будет нести токен.
+
+## Refresh-токены и выход
+
+```python
+import secrets, hashlib
+from fastapi import Response, Cookie
+
+def issue_refresh(user_id: str, session) -> str:
+    raw = secrets.token_urlsafe(48)
+    session.add(RefreshToken(user_id=user_id, token_hash=hashlib.sha256(raw.encode()).hexdigest(),
+                             expires_at=datetime.now(timezone.utc) + timedelta(days=30)))
+    return raw
+
+@router.post("/refresh")
+def refresh(response: Response, session: SessionDep, settings: SettingsDep,
+            refresh_token: str | None = Cookie(default=None)):
+    record = find_valid_refresh(session, refresh_token)        # by hash, not expired, not revoked
+    if record is None:
+        raise HTTPException(401, detail="Please log in again")
+    record.revoked = True                                        # rotate: each refresh token works once
+    new_raw = issue_refresh(record.user_id, session)
+    response.set_cookie("refresh_token", new_raw, httponly=True, secure=True, samesite="lax",
+                        path="/auth", max_age=30 * 24 * 3600)
+    user = session.get(User, record.user_id)
+    return {"access_token": create_access_token(user.id, user.role, settings), "token_type": "bearer"}
+```
+
+Выход помечает refresh-токен отозванным и очищает cookie; короткий токен доступа сам истечёт через несколько минут.
+
+<Warning>Генерируйте секрет JWT через `secrets.token_urlsafe(64)`, храните его в переменных окружения и всегда передавайте `algorithms=["HS256"]` в `jwt.decode` — принимать любой алгоритм, заявленный токеном, — классическая уязвимость. Не кладите персональные данные в payload: декодировать JWT может кто угодно, подпись лишь мешает его изменить.</Warning>

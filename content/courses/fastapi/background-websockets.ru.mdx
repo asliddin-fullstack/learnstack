@@ -1,0 +1,151 @@
+---
+title: "Фоновые задачи и WebSocket"
+summary: "Выполняйте работу после ответа и отправляйте обновления в реальном времени. Используйте BackgroundTasks из FastAPI для мелких задач «запустил и забыл», поймите, когда переходить на настоящую очередь (Celery, arq, RQ), стримьте прогресс через Server-Sent Events и стройте эндпоинты WebSocket с аутентификацией, менеджером соединений, комнатами на каждый заказ и Redis pub/sub при нескольких инстансах."
+takeaways:
+  - "background_tasks.add_task(send_receipt, order.id) выполняется после отправки ответа, в том же процессе, — годится для быстрых писем или логов. Всё медленное, важное или с повторами требует очереди с отдельными воркерами, которые переживают перезапуски."
+  - "@app.websocket('/ws/orders/{order_id}') с await websocket.accept(), receive_text/json и send_json даёт живой канал. Аутентифицируйте при рукопожатии (токен в параметре запроса или cookie), обрабатывайте WebSocketDisconnect и храните соединения в менеджере."
+  - "Процесс видит только свои сокеты: при нескольких инстансах публикуйте события в Redis pub/sub, а каждый инстанс пусть пересылает их своим клиентам. Для односторонних обновлений SSE (StreamingResponse с text/event-stream) проще."
+quiz:
+  - q: "BackgroundTasks или очередь?"
+    options: ["Это одно и то же", "BackgroundTasks выполняются в том же процессе после ответа; очередь переживает перезапуски и масштабирует воркеров", "Очередь всегда быстрее", "BackgroundTasks выполняются на другом сервере"]
+  - q: "Запущено три инстанса API. Бариста отмечает заказ готовым на инстансе A, а сокет клиента — на инстансе C. Как сообщение туда попадёт?"
+    options: ["Никак", "Опубликовать событие в Redis pub/sub; каждый инстанс подписан и пересылает его своим сокетам", "Заставить клиента переподключиться к A", "Сохранить в глобальной переменной"]
+  - q: "Где эндпоинт WebSocket должен проверять, кто пользователь?"
+    options: ["После первого сообщения в чате", "При рукопожатии, до accept(), — при неверном токене закрывать с кодом закрытия", "Аутентификация не нужна", "Только на фронтенде"]
+cards:
+  - q: "BackgroundTasks или очередь?"
+    a: "BackgroundTasks выполняются в том же процессе после ответа; очередь переживает перезапуски и масштабирует воркеров."
+  - q: "SSE или WebSocket?"
+    a: "SSE — для обновлений сервер → клиент по обычному HTTP (автопереподключение, простота); WebSocket — когда клиент тоже шлёт сообщения в реальном времени."
+---
+
+Курс Real-time разбирал опрос, SSE и WebSocket в Node. FastAPI поддерживает те же подходы из коробки, плюс крошечный встроенный инструмент «сделать это после ответа».
+
+<Analogy title="экран заказов над стойкой">
+
+Фоновая задача — бариста говорит «чек пришлю на почту через минутку», уже отдав стакан: быстро, делает тот же человек. Очередь — отдельная команда бэк-офиса со своим списком дел, так что чеки уходят, даже если бариста ушёл домой. WebSocket — экран заказов над стойкой: он меняется в момент смены статуса для всех, кто следит за этим заказом.
+
+</Analogy>
+
+## BackgroundTasks
+
+```python
+from fastapi import BackgroundTasks
+
+def send_receipt(order_id: str, email: str) -> None:
+    ...   # render and send — runs after the response
+
+@app.post("/orders", status_code=201, response_model=OrderOut)
+def create_order(body: OrderIn, user: CurrentUser, session: SessionDep, tasks: BackgroundTasks):
+    order = place_order(session, user, body)
+    tasks.add_task(send_receipt, order.id, user.email)
+    return order
+```
+
+Клиент сразу получает свой 201. Но если процесс перезапустится, ожидающие задачи потеряются, и повторов нет.
+
+## Когда нужна очередь
+
+| BackgroundTasks | Очередь (Celery, arq, RQ, Dramatiq) |
+|---|---|
+| от миллисекунд до секунды | от секунд до часов |
+| потерять одну допустимо | должна выполниться, с повторами |
+| тот же процесс | отдельные воркеры, масштабируются независимо |
+| без расписания | задачи по расписанию / периодические |
+
+```python
+# arq (asyncio + Redis) — enqueue from the API
+await redis_pool.enqueue_job("generate_invoice", order.id)
+```
+
+## Server-Sent Events
+
+```python
+import asyncio, json
+from fastapi.responses import StreamingResponse
+
+@app.get("/orders/{order_id}/events")
+async def order_events(order_id: str, user: CurrentUser):
+    async def stream():
+        last = None
+        while True:
+            status = await get_status(order_id, user.id)
+            if status != last:
+                yield f"event: status\ndata: {json.dumps({'status': status})}\n\n"
+                last = status
+            if status in ("done", "cancelled"):
+                break
+            await asyncio.sleep(2)
+    return StreamingResponse(stream(), media_type="text/event-stream")
+```
+
+`EventSource` в браузере переподключается автоматически.
+
+## WebSocket
+
+```python
+from fastapi import WebSocket, WebSocketDisconnect, status
+from collections import defaultdict
+
+class ConnectionManager:
+    def __init__(self):
+        self.rooms: dict[str, set[WebSocket]] = defaultdict(set)
+
+    async def join(self, room: str, ws: WebSocket):
+        await ws.accept()
+        self.rooms[room].add(ws)
+
+    def leave(self, room: str, ws: WebSocket):
+        self.rooms[room].discard(ws)
+
+    async def broadcast(self, room: str, message: dict):
+        for ws in list(self.rooms[room]):
+            try:
+                await ws.send_json(message)
+            except Exception:
+                self.leave(room, ws)
+
+manager = ConnectionManager()
+
+@app.websocket("/ws/orders/{order_id}")
+async def order_socket(ws: WebSocket, order_id: str, token: str):
+    user = user_from_token(token)                         # handshake auth
+    if user is None or not can_see_order(user, order_id):
+        await ws.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+    room = f"order:{order_id}"
+    await manager.join(room, ws)
+    try:
+        while True:
+            msg = await ws.receive_json()                  # e.g. {"type": "typing"}
+            await manager.broadcast(room, {"type": msg.get("type"), "from": user.id})
+    except WebSocketDisconnect:
+        manager.leave(room, ws)
+```
+
+Когда бариста отмечает заказ готовым (обычный HTTP-маршрут), вызовите `await manager.broadcast(f"order:{order_id}", {"type": "status", "status": "ready"})`.
+
+Браузеры не умеют ставить заголовки на запросы WebSocket, поэтому передавайте короткоживущий токен в строке запроса или полагайтесь на cookie сессии — и проверяйте заголовок `Origin`.
+
+## Несколько инстансов: Redis pub/sub
+
+```python
+import redis.asyncio as redis
+
+r = redis.from_url(settings.redis_url)
+
+async def publish_status(order_id: str, status: str):
+    await r.publish("order-events", json.dumps({"order_id": order_id, "status": status}))
+
+async def relay():                                   # start in the app's lifespan
+    pubsub = r.pubsub()
+    await pubsub.subscribe("order-events")
+    async for msg in pubsub.listen():
+        if msg["type"] == "message":
+            event = json.loads(msg["data"])
+            await manager.broadcast(f"order:{event['order_id']}", {"type": "status", **event})
+```
+
+Каждый инстанс пересылает каждое событие своим сокетам, поэтому неважно, к какому инстансу подключён клиент.
+
+<Note>Долгоживущие задачи вроде `relay()` запускайте из контекстного менеджера `lifespan` в FastAPI — стартуйте при запуске и аккуратно отменяйте при остановке, чтобы деплои не оставляли осиротевших соединений.</Note>

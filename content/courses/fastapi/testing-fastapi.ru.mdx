@@ -1,0 +1,160 @@
+---
+title: "Тестирование FastAPI"
+summary: "Тестируйте API кафе с pytest: TestClient для запросов без сервера, фикстуры для приложения, клиента и аутентифицированного пользователя, настоящая тестовая база PostgreSQL, где каждый тест идёт внутри откатываемой транзакции, подмена зависимостей для аутентификации и внешних сервисов, асинхронные тесты с httpx.AsyncClient и что покрывать на каждом уровне."
+takeaways:
+  - "TestClient(app) вызывает приложение в том же процессе: client.post('/orders', json=…, headers=…) возвращает ответ со status_code и json(). Не нужны ни сервер, ни порты; события lifespan выполняются при использовании как контекстного менеджера."
+  - "Подменяйте зависимости в каждом тесте: app.dependency_overrides[get_session] = lambda: test_session и [get_current_user] = lambda: a_barista. Внешние сервисы (платежи, почту) подделывайте так же."
+  - "Для интеграционных тестов используйте настоящий Postgres (Docker или сервис в CI), создавайте таблицы один раз на сессию и оборачивайте каждый тест в откатываемую транзакцию — быстро и изолированно. Сервисные функции тестируйте напрямую; HTTP-тесты оставьте для маршрутизации, валидации, аутентификации и кодов статуса."
+quiz:
+  - q: "Как подменить базу в тестах?"
+    options: ["Отредактировать main.py перед тестами", "app.dependency_overrides[get_db] = функция, возвращающая тестовую сессию", "Указать DATABASE_URL на продакшен", "Никак"]
+  - q: "Зачем откатывать транзакцию после каждого теста?"
+    options: ["Чтобы тесты были медленнее", "Каждый тест начинает с одних и тех же чистых данных без пересоздания таблиц", "Этого требует Postgres", "Чтобы экономить диск"]
+  - q: "Какой тест место на уровне HTTP, а не unit-теста?"
+    options: ["Расчёт суммы заказа", "POST /orders с qty=50 возвращает 422, а вызов без аутентификации — 401", "Форматирование строки чека", "Разбор строки CSV"]
+cards:
+  - q: "Как подменить базу в тестах?"
+    a: "app.dependency_overrides[get_db] = функция, возвращающая тестовую сессию."
+  - q: "TestClient или httpx.AsyncClient?"
+    a: "TestClient — для синхронных тестов (большинство случаев); httpx.AsyncClient с ASGITransport — когда сам тест должен ждать async-код, например с pytest-asyncio или anyio."
+---
+
+Идеи тестирования из курсов «API и тестирование» и NestJS переносятся без изменений: быстрые unit-тесты для логики, меньше HTTP-тестов для связки, настоящая тестовая база, подделки на краях. Система зависимостей FastAPI делает подмену простой.
+
+<Analogy title="репетиционная кухня">
+
+Новые рецепты не испытывают в обеденный наплыв. На репетиционной кухне то же оборудование (настоящий Postgres), дублёр вместо курьера (поддельный платёжный сервис), а после каждой попытки столы вытирают ровно до прежнего состояния (откат транзакции). Подмена зависимостей — шеф-повар, который говорит: «Сегодня поставщик — Боб из соседнего дома».
+
+</Analogy>
+
+## Настройка
+
+```bash
+uv add --dev pytest httpx pytest-cov
+```
+
+```python
+# tests/conftest.py
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from app.main import app
+from app.db import Base, get_session
+from app.security import get_current_user
+
+TEST_DB = "postgresql+psycopg://postgres:postgres@localhost:5433/cafe_test"
+engine = create_engine(TEST_DB)
+
+@pytest.fixture(scope="session", autouse=True)
+def schema():
+    Base.metadata.create_all(engine)          # or run Alembic migrations once
+    yield
+
+@pytest.fixture
+def session():
+    conn = engine.connect()
+    tx = conn.begin()
+    s = Session(bind=conn, join_transaction_mode="create_savepoint")   # app commits become savepoints
+    yield s
+    s.close()
+    tx.rollback()                             # everything this test wrote disappears
+    conn.close()
+
+@pytest.fixture
+def client(session):
+    app.dependency_overrides[get_session] = lambda: session
+    with TestClient(app) as c:                # runs lifespan startup/shutdown
+        yield c
+    app.dependency_overrides.clear()
+
+@pytest.fixture
+def as_customer(session):
+    user = make_user(session, role="customer")
+    app.dependency_overrides[get_current_user] = lambda: user
+    return user
+```
+
+Запустите тестовую базу: `docker run -d -p 5433:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=cafe_test postgres:17`.
+
+## HTTP-тесты
+
+```python
+def test_menu_is_public(client, session):
+    seed_drinks(session, [("latte", "3.50"), ("tea", "2.00")])
+    res = client.get("/drinks")
+    assert res.status_code == 200
+    assert [d["id"] for d in res.json()] == ["latte", "tea"]
+
+def test_order_requires_login(client):
+    res = client.post("/orders", json={"items": [{"drink_id": "latte", "qty": 1}]})
+    assert res.status_code == 401
+
+def test_place_order_uses_db_prices(client, session, as_customer):
+    seed_drinks(session, [("latte", "3.50")])
+    res = client.post("/orders", json={"items": [{"drink_id": "latte", "qty": 2}]})
+    assert res.status_code == 201
+    body = res.json()
+    assert body["status"] == "new"
+    assert body["items"][0]["price"] == "3.50"
+
+@pytest.mark.parametrize("qty", [0, 21, "two"])
+def test_rejects_bad_qty(client, as_customer, qty):
+    res = client.post("/orders", json={"items": [{"drink_id": "latte", "qty": qty}]})
+    assert res.status_code == 422
+    assert res.json()["detail"][0]["loc"][-1] == "qty"
+```
+
+## Настоящая аутентификация — один раз
+
+Подмена `get_current_user` делает большинство тестов короткими, но один тест должен пройти реальный путь:
+
+```python
+def test_signup_login_and_me(client):
+    client.post("/auth/signup", json={"email": "aziz@example.com", "password": "long-enough-pass",
+                                      "password_again": "long-enough-pass"})
+    token = client.post("/auth/token", data={"username": "aziz@example.com",
+                                             "password": "long-enough-pass"}).json()["access_token"]
+    res = client.get("/me", headers={"Authorization": f"Bearer {token}"})
+    assert res.status_code == 200 and res.json()["email"] == "aziz@example.com"
+```
+
+## Подделка внешних сервисов
+
+```python
+class FakePayments:
+    def __init__(self): self.charges = []
+    def charge(self, order_id, amount): self.charges.append((order_id, amount)); return "ch_test"
+
+def test_checkout_charges_once(client, session, as_customer):
+    fake = FakePayments()
+    app.dependency_overrides[get_payments] = lambda: fake
+    order_id = make_order(session, as_customer, total="7.00")
+    assert client.post(f"/orders/{order_id}/pay").status_code == 200
+    assert fake.charges == [(order_id, Decimal("7.00"))]
+```
+
+## Асинхронные тесты
+
+```python
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+@pytest.mark.anyio
+async def test_health_async():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.get("/health")
+    assert res.json() == {"status": "ok"}
+```
+
+## Что где тестировать
+
+| Unit-тесты (большинство) | HTTP-тесты (меньше) |
+|---|---|
+| суммы заказов, переходы статусов, правила доступа | маршруты существуют, коды статуса, форма ответов |
+| валидаторы Pydantic | поведение 401/403, подробности 422 |
+| сервисные функции с сессией | полные сценарии: регистрация → заказ → оплата |
+
+Запускайте `uv run pytest --cov=app` в CI с сервисным контейнером Postgres вместе с `ruff` и `mypy`.
+
+<Note>Всегда очищайте `app.dependency_overrides` после каждого теста (фикстуры выше это делают), иначе подмена из одного теста молча утечёт в следующий и скроет настоящие падения.</Note>

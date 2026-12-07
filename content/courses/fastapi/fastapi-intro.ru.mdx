@@ -1,0 +1,135 @@
+---
+title: "FastAPI: первый API"
+summary: "Соберите первый API на Python с FastAPI: установите его, напишите операции путей с декораторами, читайте параметры пути и запроса через аннотации типов, возвращайте JSON, запускайте dev-сервер fastapi dev и изучите автоматическую интерактивную документацию на /docs. Посмотрите, как он соотносится с Express и NestJS и почему весь фокус — в аннотациях типов."
+takeaways:
+  - "app = FastAPI(); @app.get('/drinks/{drink_id}') async def get_drink(drink_id: str): … — декоратор регистрирует маршрут, аннотации типов функции задают параметры пути и запроса, а возвращаемое значение становится JSON."
+  - "FastAPI проверяет и преобразует входные данные по аннотациям: qty: int = 1 в сигнатуре превращает ?qty=2 в int, а на плохой ввод отвечает 422 с подробностями — без ручного разбора."
+  - "fastapi dev main.py запускает dev-сервер с перезагрузкой; /docs (Swagger UI) и /redoc генерируются из кода и всегда синхронны с ним. Для ошибок поднимайте HTTPException(status_code=404, detail=…)."
+quiz:
+  - q: "Где документация FastAPI?"
+    options: ["Вы пишете её в README.md", "Генерируется автоматически на /docs (Swagger UI) и /redoc", "Только в платном тарифе", "В отдельном файле OpenAPI, который вы поддерживаете"]
+  - q: "def list_drinks(max_price: float | None = None) — как передаётся max_price?"
+    options: ["Как параметр пути", "Как необязательный параметр запроса: /drinks?max_price=3.5", "В JSON-теле", "Как заголовок"]
+  - q: "Как вернуть 404 из операции пути?"
+    options: ["return 404", "raise HTTPException(status_code=404, detail='Drink not found')", "res.status(404)", "print('404')"]
+cards:
+  - q: "Где документация FastAPI?"
+    a: "Генерируется автоматически на /docs (Swagger) и /redoc."
+  - q: "Параметр пути или запроса в FastAPI?"
+    a: "Параметр, названный в пути ('/drinks/{drink_id}'), — параметр пути; любой другой параметр простого типа — параметр запроса."
+---
+
+Вы уже строили API на Express и NestJS. FastAPI — ответ Python: стартует так же быстро, как Express, структурирован как Nest и использует аннотации типов из курса Python, чтобы бесплатно проверять ввод и генерировать документацию.
+
+<Analogy title="меню, которое одновременно бланк заказа">
+
+В большинстве кафе меню описывает напитки, а отдельный листок фиксирует заказ — и со временем они расходятся. В FastAPI сигнатура функции — и то и другое: она описывает, что принимает эндпоинт (для документации), и сверяет с ней каждый входящий заказ (валидация). Изменили сигнатуру — изменились и документация, и проверки.
+
+</Analogy>
+
+## Установка и запуск
+
+```bash
+uv init cafe-api && cd cafe-api
+uv add "fastapi[standard]"        # FastAPI + Uvicorn + useful extras
+```
+
+```python
+# main.py
+from fastapi import FastAPI
+
+app = FastAPI(title="Route Café API", version="1.0.0")
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+```
+
+```bash
+uv run fastapi dev main.py        # http://127.0.0.1:8000, auto-reload
+```
+
+Откройте `http://127.0.0.1:8000/docs` — интерактивную страницу, где можно вызвать любой эндпоинт.
+
+## Параметры пути и запроса
+
+```python
+from fastapi import FastAPI, HTTPException
+
+app = FastAPI()
+
+DRINKS = {
+    "latte": {"id": "latte", "name": "Latte", "price": 3.5},
+    "tea": {"id": "tea", "name": "Tea", "price": 2.0},
+}
+
+@app.get("/drinks")
+async def list_drinks(max_price: float | None = None, limit: int = 20):
+    drinks = list(DRINKS.values())
+    if max_price is not None:
+        drinks = [d for d in drinks if d["price"] <= max_price]
+    return drinks[:limit]
+
+@app.get("/drinks/{drink_id}")
+async def get_drink(drink_id: str):
+    drink = DRINKS.get(drink_id)
+    if drink is None:
+        raise HTTPException(status_code=404, detail="Drink not found")
+    return drink
+```
+
+| Запрос | Результат |
+|---|---|
+| `GET /drinks?max_price=3` | `[{"id": "tea", …}]` |
+| `GET /drinks?limit=abc` | `422` — "Input should be a valid integer" |
+| `GET /drinks/mocha` | `404` — `{"detail": "Drink not found"}` |
+
+## Express, Nest, FastAPI
+
+| | Express | NestJS | FastAPI |
+|---|---|---|---|
+| Маршрут | `app.get('/x', handler)` | `@Get()` в контроллере | `@app.get("/x")` над функцией |
+| Параметры | `req.params`, `req.query` (строки) | `@Param()`, `@Query()` + пайпы | типизированные параметры функции |
+| Валидация | добавить zod | DTO с class-validator | Pydantic, встроен |
+| Документация | добавить swagger-jsdoc | `@nestjs/swagger` | автоматически |
+| DI | нет | модули и провайдеры | `Depends` |
+
+## Коды статуса и ответы
+
+```python
+from fastapi import status
+
+@app.post("/orders", status_code=status.HTTP_201_CREATED)
+async def create_order(drink_id: str, qty: int = 1):
+    return {"id": "o81", "drink_id": drink_id, "qty": qty}
+```
+
+Возвращайте словари, списки, модели Pydantic или dataclass — FastAPI сериализует их в JSON. В следующем уроке заказ переедет в полноценное JSON-тело.
+
+## Организация маршрутов
+
+```python
+# app/routers/drinks.py
+from fastapi import APIRouter
+router = APIRouter(prefix="/drinks", tags=["drinks"])
+
+@router.get("")
+async def list_drinks(): ...
+
+# app/main.py
+from fastapi import FastAPI
+from app.routers import drinks, orders
+
+app = FastAPI()
+app.include_router(drinks.router)
+app.include_router(orders.router)
+```
+
+Роутеры — версия FastAPI для роутеров Express и контроллеров Nest; `tags` группируют эндпоинты в документации.
+
+## async def или def?
+
+- `async def`, когда функция ждёт асинхронные библиотеки (httpx.AsyncClient, асинхронные драйверы БД).
+- Обычный `def`, когда она вызывает блокирующие библиотеки — FastAPI выполнит её в пуле потоков, чтобы не блокировать цикл событий.
+
+<Note>Документация на `/docs` генерируется из схемы OpenAPI на `/openapi.json`. Фронтенд-команды могут сгенерировать из того же файла типизированный клиент на TypeScript, так что ваши типы Python доходят до самого React.</Note>
