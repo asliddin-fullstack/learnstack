@@ -1,17 +1,121 @@
 ---
 title: Build a CLI
-summary: 'Shebang #!/usr/bin/env node'
-stub: true
-minutes: 6
-xp: 20
+summary: "A command-line tool is a Node script with a shebang line, a bin entry in package.json, and code that reads arguments, prints results and sets an exit code. util.parseArgs handles flags, readline asks questions, and npm link installs your tool locally while you build it."
+minutes: 16
+xp: 50
+takeaways:
+  - "Start the file with #!/usr/bin/env node and add \"bin\": { \"cafe\": \"./bin/cafe.js\" } to package.json. npm link makes the cafe command available in your terminal."
+  - "Parse arguments with parseArgs from node:util (flags, options, positionals). Print data to stdout, messages and errors to stderr, and exit with a non-zero code on failure."
+  - "Good CLIs have --help, clear errors, sensible defaults, and work in pipes (e.g. --json output)."
+quiz:
+  - q: "What does the first line #!/usr/bin/env node do?"
+    options: ["It's a comment for humans", "Tells the OS to run the file with Node when executed directly", "Imports Node", "Sets the version"]
+    answer: 1
+  - q: How do you make your CLI command available globally while developing?
+    options: ["Copy it to /usr/bin by hand", "npm link inside the project", "npm publish", "Rename the file"]
+    answer: 1
+  - q: Where should error messages go?
+    options: ["stdout via console.log", "stderr via console.error, with a non-zero exit code", "A popup", "Nowhere"]
+    answer: 1
 cards:
-  - q: What does the bin field do?
-    a: Registers a command name for your script.
+  - q: What does util.parseArgs return?
+    a: "{ values, positionals } — values holds parsed options (--count 3 → { count: '3' }), positionals the plain arguments."
+  - q: Why separate stdout and stderr?
+    a: "So output can be piped or saved (cafe list > menu.txt) while errors still appear on screen."
 ---
-<Draft />
 
-## What you'll learn
+Half of a developer's tools are CLIs: git, npm, prisma, vercel. Writing your own is the best way to learn how Node talks to the outside world.
 
-- Shebang #!/usr/bin/env node
-- bin in package.json
-- npm link
+<Analogy title="a vending machine">
+
+A CLI is a vending machine: you press buttons (arguments and flags), it gives you exactly one product (output) or a clear error light (stderr + exit code). No conversation, no surprises — which is why other machines (scripts, CI) can use it too.
+
+</Analogy>
+
+## Project setup
+
+```
+cafe-cli/
+├─ bin/cafe.js
+├─ src/orders.js
+└─ package.json
+```
+
+```json
+{
+  "name": "cafe-cli",
+  "type": "module",
+  "bin": { "cafe": "./bin/cafe.js" }
+}
+```
+
+## The entry file
+
+```js
+#!/usr/bin/env node
+import { parseArgs } from 'node:util';
+import { addOrder, listOrders } from '../src/orders.js';
+
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    qty: { type: 'string', short: 'q', default: '1' },
+    json: { type: 'boolean' },
+    help: { type: 'boolean', short: 'h' },
+  },
+});
+
+const [command, ...rest] = positionals;
+
+if (values.help || !command) {
+  console.log(`Usage:
+  cafe add <drink> [-q 2]   add an order
+  cafe list [--json]        list orders`);
+  process.exit(0);
+}
+
+try {
+  if (command === 'add') {
+    const drink = rest[0];
+    if (!drink) throw new Error('Which drink? e.g. cafe add latte');
+    const order = await addOrder(drink, Number(values.qty));
+    console.log(`Added ${order.qty} × ${order.drink}`);
+  } else if (command === 'list') {
+    const orders = await listOrders();
+    console.log(values.json ? JSON.stringify(orders, null, 2) : orders.map((o) => `${o.qty} × ${o.drink}`).join('\n'));
+  } else {
+    throw new Error(`Unknown command: ${command}`);
+  }
+} catch (err) {
+  console.error(`✖ ${err.message}`);
+  process.exitCode = 1;
+}
+```
+
+```bash
+chmod +x bin/cafe.js     # macOS/Linux
+npm link                 # now `cafe` works anywhere
+cafe add latte -q 2
+cafe list --json | jq length
+```
+
+## Asking questions
+
+```js
+import readline from 'node:readline/promises';
+import { stdin as input, stdout as output } from 'node:process';
+
+const rl = readline.createInterface({ input, output });
+const name = await rl.question('Your name? ');
+rl.close();
+```
+
+## CLI checklist
+
+- `--help` and a usage line when arguments are missing.
+- Output for humans by default, `--json` for machines.
+- Errors to stderr, exit code `1`.
+- Colours only when output is a terminal (`process.stdout.isTTY`).
+- Libraries like **commander** or **yargs** help when commands grow.
+
+<Note>`npm unlink -g cafe-cli` removes the link. Publishing to npm (`npm publish`) makes it installable for everyone with `npx cafe-cli`.</Note>

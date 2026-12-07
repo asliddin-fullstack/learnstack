@@ -1,16 +1,93 @@
 ---
-title: Globals & modules
-summary: 'ES modules (.mjs or type: module), import/export'
-stub: true
-minutes: 6
-xp: 20
+title: "Globals & modules"
+summary: "Node code is split into modules. Modern Node uses ES modules — import and export, enabled with \"type\": \"module\" in package.json or the .mjs extension. Older code uses CommonJS — require and module.exports. Built-in modules are imported with the node: prefix."
+minutes: 14
+xp: 40
+takeaways:
+  - "ES modules: export function / export default, then import { x } from './file.js'. Relative imports need the file extension in Node."
+  - "Built-ins: import fs from 'node:fs/promises', import path from 'node:path'. Globals you can use without import: process, console, setTimeout, fetch, URL, structuredClone."
+  - "In ESM there's no __dirname or require; use import.meta.dirname (or fileURLToPath(import.meta.url)) and import. In CommonJS use require() and module.exports."
+quiz:
+  - q: How do you turn on ES modules for .js files in a Node project?
+    options: ["Write 'use module' at the top", "Set \"type\": \"module\" in package.json", "Rename node_modules", "It's impossible"]
+    answer: 1
+  - q: Which import works in Node ESM?
+    options: ["import { sum } from './math'", "import { sum } from './math.js'", "require('./math') inside an .mjs file", "include './math.js'"]
+    answer: 1
+  - q: How do you get the current folder in an ES module?
+    options: ["__dirname", "import.meta.dirname", "process.folder", "window.location"]
+    answer: 1
 cards:
-  - q: How do you get the current folder in ESM?
-    a: path.dirname(fileURLToPath(import.meta.url))
+  - q: CommonJS vs ES modules?
+    a: "CommonJS: require() / module.exports, loaded synchronously. ESM: import / export, the standard used by browsers and modern Node."
+  - q: "Why the node: prefix?"
+    a: "It marks built-in modules (node:fs, node:path) clearly, so they can't be confused with npm packages of the same name."
 ---
-<Draft />
 
-## What you'll learn
+A real program is many files. Modules let each file keep its own variables and share only what it exports.
 
-- ES modules (.mjs or type: module), import/export
-- no __dirname in ESM
+<Analogy title="departments in a company">
+
+Each department (module) keeps its papers in its own office. It sends out only the reports it chooses to publish (`export`), and asks other departments for theirs by name (`import`). Nobody wanders into another office and rearranges the desks.
+
+</Analogy>
+
+## ES modules (the modern way)
+
+```json
+// package.json
+{ "type": "module" }
+```
+
+```js
+// lib/price.js
+export const VAT = 0.12;
+export function withVat(price) {
+  return Math.round(price * (1 + VAT) * 100) / 100;
+}
+export default function format(price) {
+  return `€${price.toFixed(2)}`;
+}
+```
+
+```js
+// app.js
+import format, { withVat } from './lib/price.js';
+import fs from 'node:fs/promises';
+
+console.log(format(withVat(3.4)));
+```
+
+- Relative imports need the extension (`./lib/price.js`).
+- `await` works at the top level of a module.
+- Each module runs once; every importer gets the same instance.
+
+## CommonJS (you'll still meet it)
+
+```js
+// price.cjs
+const VAT = 0.12;
+function withVat(price) { return price * (1 + VAT); }
+module.exports = { VAT, withVat };
+
+// app.cjs
+const { withVat } = require('./price.cjs');
+```
+
+Many older packages and tutorials use it. ESM can import most CommonJS packages; mixing the other way round is harder — prefer ESM for new code.
+
+## Paths in ESM
+
+```js
+import path from 'node:path';
+
+const dataFile = path.join(import.meta.dirname, 'data', 'menu.json');
+```
+
+`__dirname` and `__filename` only exist in CommonJS. In ESM use `import.meta.dirname` / `import.meta.filename` (Node 20.11+), or `fileURLToPath(import.meta.url)` on older versions.
+
+## Globals
+
+Available everywhere without importing: `process`, `console`, `setTimeout`/`setInterval`, `fetch`, `URL`, `AbortController`, `structuredClone`, `globalThis`. Avoid adding your own globals — export and import instead.
+
+<Note>TypeScript projects compile to either format. Set `"module": "NodeNext"` in tsconfig so TypeScript follows Node's real rules, including file extensions in imports.</Note>

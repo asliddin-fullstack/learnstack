@@ -1,16 +1,117 @@
 ---
 title: HTTP server
-summary: 'http.createServer((req,res)=>…)'
-stub: true
-minutes: 6
-xp: 20
+summary: "node:http creates a web server with no framework. Every request calls your function with req (method, URL, headers, body stream) and res (status, headers, body). Building one by hand shows exactly what Express and Next.js do for you."
+minutes: 16
+xp: 50
+takeaways:
+  - "http.createServer((req, res) => { … }).listen(3000). Read req.method and new URL(req.url, 'http://localhost') for path and query."
+  - "Respond with res.statusCode, res.setHeader('content-type', 'application/json') and res.end(body). Always end every response, including errors."
+  - "The request body arrives as a stream: collect chunks (for await (const chunk of req)), then JSON.parse inside try/catch, and limit its size."
+quiz:
+  - q: What must every request handler eventually call?
+    options: ["res.close()", "res.end()", "req.finish()", "server.stop()"]
+    answer: 1
+  - q: How do you read ?sort=price from the request?
+    options: ["req.query.sort", "new URL(req.url, 'http://localhost').searchParams.get('sort')", "req.body.sort", "process.argv"]
+    answer: 1
+  - q: A client sends invalid JSON in a POST. What should the server return?
+    options: ["500 and crash", "400 Bad Request with an error message", "200 with empty data", "Nothing"]
+    answer: 1
 cards:
-  - q: What three parts does a response have?
-    a: 'Status code, headers, body.'
+  - q: Which status for a created resource?
+    a: "201 Created (often with a Location header or the new object in the body)."
+  - q: Why does req.body not exist in node:http?
+    a: "The body is a stream; you must read and parse it yourself (frameworks like Express do it with middleware)."
 ---
-<Draft />
 
-## What you'll learn
+Express, NestJS and Next.js all sit on top of the same thing: Node's `http` module. Writing a server with it once makes every framework easier to understand.
 
-- http.createServer((req,res)=>…)
-- status, headers, listen(8000)
+<Analogy title="a hotel reception desk">
+
+Every guest (request) arrives with a form: what they want (method), which room (path), extra notes (headers) and maybe a parcel (body). The receptionist (your handler) must always answer — with a key, a "sorry, no such room", or "please fill the form properly". Leaving a guest standing without an answer is the one thing not allowed.
+
+</Analogy>
+
+## The smallest server
+
+```js
+import http from 'node:http';
+
+const server = http.createServer((req, res) => {
+  res.statusCode = 200;
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Hello from Node ☕');
+});
+
+server.listen(3000, () => console.log('http://localhost:3000'));
+```
+
+## Routing by hand
+
+```js
+const drinks = [{ id: 'latte', name: 'Latte', price: 3.4 }];
+
+function sendJson(res, status, data) {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(data));
+}
+
+http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+
+  if (req.method === 'GET' && url.pathname === '/drinks') {
+    const max = Number(url.searchParams.get('max') ?? Infinity);
+    return sendJson(res, 200, drinks.filter((d) => d.price <= max));
+  }
+
+  const match = url.pathname.match(/^\/drinks\/([\w-]+)$/);
+  if (req.method === 'GET' && match) {
+    const drink = drinks.find((d) => d.id === match[1]);
+    return drink ? sendJson(res, 200, drink) : sendJson(res, 404, { error: 'Not found' });
+  }
+
+  sendJson(res, 404, { error: 'Not found' });
+}).listen(3000);
+```
+
+## Reading a JSON body
+
+```js
+async function readJson(req, limit = 1_000_000) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw Object.assign(new Error('Body too large'), { status: 413 });
+    chunks.push(chunk);
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  catch { throw Object.assign(new Error('Invalid JSON'), { status: 400 }); }
+}
+
+// in the handler
+if (req.method === 'POST' && url.pathname === '/drinks') {
+  try {
+    const body = await readJson(req);
+    if (!body.name || typeof body.price !== 'number') return sendJson(res, 400, { error: 'name and price required' });
+    const drink = { id: body.name.toLowerCase(), ...body };
+    drinks.push(drink);
+    return sendJson(res, 201, drink);
+  } catch (err) {
+    return sendJson(res, err.status ?? 500, { error: err.status ? err.message : 'Server error' });
+  }
+}
+```
+
+## Status codes you'll use most
+
+| Code | Meaning |
+|---|---|
+| 200 / 201 / 204 | OK / Created / No content |
+| 400 / 401 / 403 / 404 | Bad input / Not signed in / Not allowed / Not found |
+| 409 / 413 / 422 / 429 | Conflict / Too large / Invalid data / Too many requests |
+| 500 / 503 | Server bug / Temporarily unavailable |
+
+Test from the terminal: `curl -i localhost:3000/drinks`, `curl -i -X POST localhost:3000/drinks -H 'content-type: application/json' -d '{"name":"Mocha","price":3.9}'`.
+
+<Note>Doing routing, body parsing, errors and CORS by hand gets repetitive fast — that's exactly what Express does, and it's the next course.</Note>

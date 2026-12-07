@@ -1,16 +1,95 @@
 ---
 title: File system
-summary: 'fs/promises readFile, writeFile, appendFile'
-stub: true
-minutes: 6
-xp: 20
+summary: "node:fs/promises reads and writes files with async/await: readFile, writeFile, appendFile, mkdir, readdir, stat, rm. node:path builds paths that work on every OS. Together they power scripts, config loading, uploads and simple JSON storage."
+minutes: 14
+xp: 50
+takeaways:
+  - "await readFile(file, 'utf8') returns text; JSON.parse it for JSON. writeFile replaces the file, appendFile adds to the end, mkdir(dir, { recursive: true }) creates folders."
+  - "Build paths with path.join / path.resolve and import.meta.dirname — never by gluing strings with '/'. path.extname, basename and dirname split them."
+  - "Handle missing files: catch errors and check err.code === 'ENOENT'. For big files use streams instead of reading everything into memory."
+quiz:
+  - q: How do you read a UTF-8 text file with modern Node?
+    options: ["fs.read(file)", "await readFile(file, 'utf8') from node:fs/promises", "file.text()", "require(file)"]
+    answer: 1
+  - q: Why use path.join('data', 'menu.json') instead of 'data/' + 'menu.json'?
+    options: ["It's shorter", "It uses the right separator for the OS and normalises the path", "It reads the file", "It's required by npm"]
+    answer: 1
+  - q: readFile throws an error with code ENOENT. What does it mean?
+    options: ["Permission denied", "The file or folder doesn't exist", "The disk is full", "The file is too big"]
+    answer: 1
 cards:
-  - q: Why use fs/promises?
-    a: Non-blocking reads and writes with async/await.
+  - q: writeFile vs appendFile?
+    a: "writeFile replaces the whole file (creating it if needed); appendFile adds to the end."
+  - q: How do you list files in a folder?
+    a: "await readdir(dir) — or readdir(dir, { withFileTypes: true }) to know which entries are folders."
 ---
-<Draft />
 
-## What you'll learn
+Servers and scripts constantly touch files: config, logs, uploads, exports, data for a quick prototype.
 
-- fs/promises readFile, writeFile, appendFile
-- paths
+<Analogy title="a filing cabinet with a librarian">
+
+`fs` is the librarian who fetches and files documents for you; `path` is the system of drawer labels. You ask "bring me data/menu.json", the librarian goes to the right drawer — and tells you clearly if it isn't there.
+
+</Analogy>
+
+## Reading and writing
+
+```js
+import { readFile, writeFile, appendFile, mkdir } from 'node:fs/promises';
+import path from 'node:path';
+
+const dataDir = path.join(import.meta.dirname, 'data');
+const menuFile = path.join(dataDir, 'menu.json');
+
+await mkdir(dataDir, { recursive: true });
+
+const menu = [{ id: 'latte', name: 'Latte', price: 3.4 }];
+await writeFile(menuFile, JSON.stringify(menu, null, 2));
+
+const loaded = JSON.parse(await readFile(menuFile, 'utf8'));
+await appendFile(path.join(dataDir, 'orders.log'), `${new Date().toISOString()} latte\n`);
+```
+
+## Folders and info
+
+```js
+import { readdir, stat, rm, rename, copyFile } from 'node:fs/promises';
+
+const entries = await readdir(dataDir, { withFileTypes: true });
+for (const e of entries) console.log(e.isDirectory() ? '📁' : '📄', e.name);
+
+const info = await stat(menuFile);
+console.log(info.size, info.mtime);
+
+await rename('old.txt', 'new.txt');
+await rm('tmp', { recursive: true, force: true });   // careful: permanent
+```
+
+## Paths
+
+```js
+path.join('data', 'menu.json');          // data/menu.json (or data\menu.json on Windows)
+path.resolve('data');                    // absolute path from the current folder
+path.extname('photo.jpg');               // .jpg
+path.basename('/a/b/photo.jpg', '.jpg'); // photo
+path.dirname('/a/b/photo.jpg');          // /a/b
+```
+
+Prefer `import.meta.dirname` over `process.cwd()` for files that ship with your code — `cwd` depends on where the command was started.
+
+## Errors
+
+```js
+async function loadMenu() {
+  try {
+    return JSON.parse(await readFile(menuFile, 'utf8'));
+  } catch (err) {
+    if (err.code === 'ENOENT') return [];   // no file yet → empty menu
+    throw err;                               // anything else is a real problem
+  }
+}
+```
+
+Common codes: `ENOENT` (not found), `EACCES` (permission), `EEXIST` (already exists), `EISDIR` (it's a folder).
+
+<Warning>Never build a file path from user input without checking it. `path.join(uploads, req.query.name)` with `name = "../../.env"` reads your secrets. Normalise the path and make sure it stays inside the allowed folder.</Warning>

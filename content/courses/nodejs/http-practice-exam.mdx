@@ -1,16 +1,95 @@
 ---
-title: HTTP practice & exam
-summary: Build routes by hand with the http module
-stub: true
-minutes: 6
-xp: 20
+title: "HTTP practice & exam"
+summary: "Build a small JSON API with only node:http and node:fs: CRUD routes for a café menu, request validation, correct status codes, file-based storage, logging and graceful shutdown — then test it with curl and node:test."
+minutes: 45
+xp: 100
+takeaways:
+  - "A framework-free API needs: a router (method + path), body parsing with limits, validation, consistent JSON errors, and correct status codes."
+  - "Write data safely: write to a temp file and rename, so a crash never leaves half-written JSON."
+  - "node:test and fetch can test the server end to end without extra packages."
+quiz:
+  - q: PUT /drinks/unicorn for an id that doesn't exist. Which status?
+    options: ["200", "404 Not Found", "500", "302"]
+    answer: 1
+  - q: Why write to menu.json.tmp and then rename it?
+    options: ["It's faster", "Rename is atomic, so readers never see a half-written file if the process crashes", "JSON requires it", "To hide the file"]
+    answer: 1
+  - q: How should the server react to SIGTERM?
+    options: ["Ignore it", "Stop accepting new connections, finish current requests, then exit", "Delete the data", "Restart itself"]
+    answer: 1
 cards:
-  - q: Why learn raw http before Express?
-    a: To understand what Express does for you.
+  - q: How do you close a Node HTTP server gracefully?
+    a: "server.close(callback) stops new connections and calls back when existing ones finish; listen for SIGTERM/SIGINT to trigger it."
 ---
-<Draft />
 
-## What you'll learn
+Your exam for the Node course: a complete API with no framework. When it works, you'll understand everything Express is about to do for you.
 
-- Build routes by hand with the http module
-- --
+<Analogy title="building a bicycle from parts">
+
+You'll ride a ready-made bike (Express) for the rest of your career. Building one from frame, chain and wheels once means that when it squeaks, you know exactly which part to oil.
+
+</Analogy>
+
+## The brief
+
+`menu-api` — a JSON API for drinks, stored in `data/menu.json`.
+
+| Method & path | Result |
+|---|---|
+| `GET /health` | `200 { ok: true }` |
+| `GET /drinks?max=4&sort=price` | `200` filtered, sorted list |
+| `GET /drinks/:id` | `200` drink or `404` |
+| `POST /drinks` | `201` created drink; `400` invalid; `409` id exists |
+| `PUT /drinks/:id` | `200` updated; `400`; `404` |
+| `DELETE /drinks/:id` | `204`; `404` |
+| anything else | `404 { error }`; wrong method on a known path → `405` |
+
+A drink: `{ id: string (a-z, -), name: string (1–40), price: number > 0, tags?: string[] }`.
+
+## Requirements
+
+1. **Router:** a small table of `{ method, pattern, handler }`; no `if` chains of 50 lines.
+2. **Body:** JSON only (`415` otherwise), max 100 KB (`413`), invalid JSON → `400`.
+3. **Validation:** a `validateDrink(body)` function returning a list of errors.
+4. **Errors:** always `{ "error": "message" }` with the right status; never leak stack traces; unexpected errors → `500` and a log line.
+5. **Storage:** load once at startup; save with write-to-temp + `rename`.
+6. **Logging:** one line per request: method, path, status, ms.
+7. **Config:** `PORT` from the environment (`node --env-file=.env`).
+8. **Shutdown:** on `SIGINT`/`SIGTERM`, `server.close()` then exit.
+
+## Test it
+
+```bash
+curl -i localhost:3000/drinks
+curl -i -X POST localhost:3000/drinks -H 'content-type: application/json' -d '{"id":"mocha","name":"Mocha","price":3.9}'
+curl -i -X DELETE localhost:3000/drinks/mocha
+```
+
+```js
+// test/api.test.js — run with: node --test
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../src/app.js';
+
+let server, base;
+before(async () => {
+  server = createApp({ dataFile: 'test/tmp-menu.json' }).listen(0);
+  base = `http://localhost:${server.address().port}`;
+});
+after(() => server.close());
+
+test('rejects invalid drinks with 400', async () => {
+  const res = await fetch(`${base}/drinks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"name":""}' });
+  assert.equal(res.status, 400);
+});
+```
+
+## Self-check
+
+- [ ] Every route returns the documented status codes.
+- [ ] Killing the process mid-save never corrupts `menu.json`.
+- [ ] A 1 MB body is rejected with `413`.
+- [ ] `node --test` passes; at least one test per route.
+- [ ] README with the route table and `curl` examples.
+
+<Note>Keep `createApp()` separate from `listen()` — it lets tests start the server on a random port (`listen(0)`), and it's the same pattern you'll use with Express.</Note>

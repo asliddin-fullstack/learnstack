@@ -1,17 +1,104 @@
 ---
 title: Error handling
-summary: try/catch around async calls
-stub: true
-minutes: 6
-xp: 20
+summary: "Things go wrong on servers: files are missing, networks time out, input is invalid. Node code catches errors with try/catch around await, older APIs use error-first callbacks, and processes report failure with non-zero exit codes. Unhandled errors crash the process — handle them deliberately."
+minutes: 14
+xp: 50
+takeaways:
+  - "Wrap awaited calls in try/catch; catch only what you can handle, and rethrow the rest. Always throw Error objects, not strings."
+  - "Old callback APIs pass the error first: fs.readFile(file, (err, data) => { if (err) … }). Use the promise versions (node:fs/promises, util.promisify) in new code."
+  - "Exit with process.exitCode = 1 on failure so scripts and CI notice. Listen for unhandledRejection / uncaughtException to log and exit — don't keep running in an unknown state."
+quiz:
+  - q: What happens to a rejected promise that nobody catches in modern Node?
+    options: ["Nothing", "Node prints the error and the process exits with a non-zero code", "It retries automatically", "It becomes null"]
+    answer: 1
+  - q: Which is the best practice?
+    options: ["throw 'not found'", "throw new Error('Menu not found', { cause: err })", "return -1 everywhere", "console.log the error and continue"]
+    answer: 1
+  - q: Why should a failing script exit with code 1?
+    options: ["It's faster", "So shells, CI and other programs know it failed", "To delete logs", "Code 1 means success"]
+    answer: 1
 cards:
-  - q: What happens on an unhandled promise rejection?
-    a: Modern Node crashes the process by default.
+  - q: What is an error-first callback?
+    a: "A callback whose first argument is an error (or null): (err, result) => { … } — the old Node convention."
+  - q: What does { cause } do in new Error(msg, { cause })?
+    a: "Keeps the original error attached, so logs show both your message and the low-level reason."
 ---
-<Draft />
 
-## What you'll learn
+Good backend code isn't code that never fails — it's code that fails clearly, cleans up, and tells someone.
 
-- try/catch around async calls
-- error-first callbacks
-- exit codes
+<Analogy title="a kitchen when something burns">
+
+A good kitchen doesn't pretend the toast didn't burn. The cook who notices deals with it if they can (make new toast), or calls the chef with a clear message ("oven 2 is broken") — and if the kitchen is on fire, everyone stops and leaves. Errors are the same: handle, escalate, or shut down.
+
+</Analogy>
+
+## try/catch with async/await
+
+```js
+import { readFile } from 'node:fs/promises';
+
+export async function loadConfig(file) {
+  try {
+    return JSON.parse(await readFile(file, 'utf8'));
+  } catch (err) {
+    if (err.code === 'ENOENT') return {};                       // expected: use defaults
+    throw new Error(`Could not load config ${file}`, { cause: err }); // unexpected: add context
+  }
+}
+```
+
+- Catch where you can **do** something; otherwise let it bubble up.
+- Add context with `{ cause }` instead of losing the original error.
+- `finally` runs either way — close files, release locks.
+
+## Custom error classes
+
+```js
+export class NotFoundError extends Error {
+  constructor(what) { super(`${what} not found`); this.name = 'NotFoundError'; }
+}
+
+try { await getDrink('unicorn'); }
+catch (err) {
+  if (err instanceof NotFoundError) res.statusCode = 404;
+  else throw err;
+}
+```
+
+## Error-first callbacks
+
+```js
+import fs from 'node:fs';
+
+fs.readFile('menu.json', 'utf8', (err, text) => {
+  if (err) return console.error('Failed:', err.message);
+  console.log(text);
+});
+```
+
+That's how Node worked before promises. Convert with `util.promisify(fn)` or use the `/promises` versions.
+
+## Exit codes and global handlers
+
+```js
+async function main() {
+  const orders = await loadOrders();
+  if (orders.length === 0) {
+    console.error('No orders to export');
+    process.exitCode = 1;          // fail, but let the process finish cleanly
+    return;
+  }
+  // …
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});
+
+process.on('unhandledRejection', (err) => { console.error('Unhandled:', err); process.exit(1); });
+```
+
+`0` means success, anything else means failure — `npm test`, CI and shell `&&` all depend on it.
+
+<Warning>Don't swallow errors with an empty `catch {}`. A silent failure is worse than a crash: data goes missing and nobody knows why. At minimum, log the error with enough context to find it.</Warning>

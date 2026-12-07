@@ -1,20 +1,116 @@
 ---
 title: "Event loop, streams & worker threads"
-summary: "How Node runs concurrent work on one thread, and the tools for big data and CPU-heavy tasks"
-stub: true
-minutes: 12
-xp: 20
+summary: "Node runs your JavaScript on one thread and handles thousands of connections by never waiting: I/O is handed to the system and callbacks run when it's done. Anything that blocks that thread blocks every user. Streams process big data piece by piece; worker threads move CPU-heavy work off the main thread."
+minutes: 18
+xp: 50
+takeaways:
+  - "The event loop runs one callback at a time. After each, it runs all microtasks (promise callbacks, queueMicrotask) before the next macrotask (timers, I/O, setImmediate)."
+  - "Blocking the loop — a long loop, JSON.parse of a huge file, sync crypto, readFileSync in a request — freezes every request. Keep handlers short and async."
+  - "Streams read/write in chunks with constant memory: pipeline(createReadStream(src), zlib.createGzip(), createWriteStream(dst)). Worker threads run CPU-heavy code (images, hashing, parsing) in parallel."
+quiz:
+  - q: "What prints first? setTimeout(() => log('timeout')); Promise.resolve().then(() => log('promise')); log('sync')"
+    options: ["timeout, promise, sync", "sync, promise, timeout", "promise, sync, timeout", "sync, timeout, promise"]
+    answer: 1
+  - q: An endpoint computes a 3-second report synchronously. What happens to other users meanwhile?
+    options: ["Nothing, Node is multi-threaded", "All other requests wait — the event loop is blocked", "They get a cached response", "They are redirected"]
+    answer: 1
+  - q: Which is the right tool to compress a 5 GB log file?
+    options: ["readFile then gzip in memory", "A stream pipeline: read stream → gzip → write stream", "A for loop over bytes", "JSON.parse"]
+    answer: 1
 cards:
-  - q: "Why is a long synchronous loop bad in Node?"
-    a: "It blocks the single event loop, so no other request is handled until it ends."
-  - q: "When do you use streams?"
-    a: "For data too big to hold in memory at once — files, uploads, large responses."
+  - q: Microtask vs macrotask?
+    a: "Microtasks (promise callbacks) run right after the current code, before any new timer or I/O callback (macrotasks)."
+  - q: What is backpressure?
+    a: "When a fast source would overwhelm a slow destination; streams pause reading until the writer catches up. pipeline() handles it."
+  - q: Worker threads vs async I/O?
+    a: "Async I/O already doesn't block; worker threads are for CPU-heavy JavaScript that would otherwise block the event loop."
 ---
-<Draft />
 
-## What you'll learn
+How can one thread serve ten thousand users? Because Node almost never **waits** — and this lesson is about keeping it that way.
 
-- the event loop phases, microtasks vs macrotasks
-- why blocking the loop freezes every request
-- streams and pipeline() for large files
-- worker threads for CPU-heavy work
+<Analogy title="one very fast waiter">
+
+A café has one waiter (the main thread). They take an order, hand it to the kitchen (the OS / thread pool), and go straight to the next table. When a dish is ready, it goes on a list (the queue) and the waiter delivers it between orders. This works brilliantly — until the waiter stops to peel 200 potatoes themselves. Then every table waits. That's a blocked event loop.
+
+</Analogy>
+
+## The order things run
+
+```js
+console.log('1 sync');
+setTimeout(() => console.log('4 timeout'), 0);
+setImmediate(() => console.log('5 immediate'));
+Promise.resolve().then(() => console.log('3 promise'));
+process.nextTick(() => console.log('2 nextTick'));
+```
+
+1. All synchronous code finishes.
+2. Then microtasks: `process.nextTick`, then promise callbacks.
+3. Then the loop moves through its phases: **timers** → pending I/O → **poll** (wait for I/O) → **check** (`setImmediate`) → close callbacks — running microtasks again after each callback.
+
+(Timer vs immediate order can vary at startup; inside an I/O callback, immediate always comes first.)
+
+## Don't block the loop
+
+```js
+// ❌ every user waits 2 seconds
+app.get('/report', (req, res) => {
+  const result = heavyCalculation(); // synchronous CPU work
+  res.json(result);
+});
+```
+
+Blockers to watch for: big synchronous loops, `JSON.parse`/`stringify` of huge data, `fs.*Sync` in request handlers, sync `crypto` (`pbkdf2Sync`), catastrophic regular expressions. Measure with `--cpu-prof` or Clinic.js; watch event-loop delay with `perf_hooks.monitorEventLoopDelay()`.
+
+## Streams
+
+```js
+import { createReadStream, createWriteStream } from 'node:fs';
+import { createGzip } from 'node:zlib';
+import { pipeline } from 'node:stream/promises';
+
+await pipeline(
+  createReadStream('access.log'),
+  createGzip(),
+  createWriteStream('access.log.gz'),
+);
+```
+
+- Memory stays constant whether the file is 5 MB or 50 GB.
+- `pipeline` handles **backpressure** and closes every stream on error.
+- HTTP requests and responses are streams too: `pipeline(createReadStream(file), res)` serves a large download.
+
+Read line by line:
+
+```js
+import readline from 'node:readline';
+for await (const line of readline.createInterface({ input: createReadStream('orders.csv') })) {
+  // process one line
+}
+```
+
+## Worker threads
+
+```js
+// hash-worker.js
+import { parentPort, workerData } from 'node:worker_threads';
+import { scryptSync } from 'node:crypto';
+parentPort.postMessage(scryptSync(workerData.password, workerData.salt, 64).toString('hex'));
+```
+
+```js
+// main.js
+import { Worker } from 'node:worker_threads';
+
+function hashInWorker(password, salt) {
+  return new Promise((resolve, reject) => {
+    const w = new Worker(new URL('./hash-worker.js', import.meta.url), { workerData: { password, salt } });
+    w.once('message', resolve);
+    w.once('error', reject);
+  });
+}
+```
+
+For real use, keep a **pool** of workers (e.g. the `piscina` package) instead of starting one per request. For heavy jobs that can wait, a background queue (later lesson) is often better still.
+
+<Note>Node's async built-ins (`fs/promises`, `crypto.scrypt` with a callback, `zlib`) already run in a background thread pool. Worker threads are for **your own** CPU-heavy JavaScript.</Note>
