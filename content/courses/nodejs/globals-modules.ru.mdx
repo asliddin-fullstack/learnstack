@@ -1,0 +1,88 @@
+---
+title: "Глобальные объекты и модули"
+summary: "Код на Node разбивается на модули. Современный Node использует ES-модули — import и export, включаются через \"type\": \"module\" в package.json или расширение .mjs. Старый код использует CommonJS — require и module.exports. Встроенные модули импортируются с префиксом node:."
+takeaways:
+  - "ES-модули: export function / export default, затем import { x } from './file.js'. В Node относительный импорт требует расширение файла."
+  - "Встроенные: import fs from 'node:fs/promises', import path from 'node:path'. Глобальные объекты без импорта: process, console, setTimeout, fetch, URL, structuredClone."
+  - "В ESM нет __dirname и require; используйте import.meta.dirname (или fileURLToPath(import.meta.url)) и import. В CommonJS — require() и module.exports."
+quiz:
+  - q: "Как включить ES-модули для .js-файлов в проекте Node?"
+    options: ["Написать 'use module' в начале", "Указать \"type\": \"module\" в package.json", "Переименовать node_modules", "Это невозможно"]
+  - q: "Какой импорт работает в Node ESM?"
+    options: ["import { sum } from './math'", "import { sum } from './math.js'", "require('./math') внутри .mjs-файла", "include './math.js'"]
+  - q: "Как получить текущую папку в ES-модуле?"
+    options: ["__dirname", "import.meta.dirname", "process.folder", "window.location"]
+cards:
+  - q: "CommonJS или ES-модули?"
+    a: "CommonJS: require() / module.exports, загрузка синхронная. ESM: import / export — стандарт браузеров и современного Node."
+  - q: "Зачем префикс node:?"
+    a: "Он явно помечает встроенные модули (node:fs, node:path), чтобы их нельзя было спутать с одноимёнными npm-пакетами."
+---
+
+Настоящая программа — это много файлов. Модули позволяют каждому файлу хранить свои переменные и делиться только тем, что он экспортирует.
+
+<Analogy title="отделы компании">
+
+Каждый отдел (модуль) хранит бумаги в своём кабинете. Наружу он отправляет только те отчёты, которые решил опубликовать (`export`), а у других отделов просит их отчёты по имени (`import`). Никто не заходит в чужой кабинет переставлять столы.
+
+</Analogy>
+
+## ES-модули (современный способ)
+
+```json
+// package.json
+{ "type": "module" }
+```
+
+```js
+// lib/price.js
+export const VAT = 0.12;
+export function withVat(price) {
+  return Math.round(price * (1 + VAT) * 100) / 100;
+}
+export default function format(price) {
+  return `€${price.toFixed(2)}`;
+}
+```
+
+```js
+// app.js
+import format, { withVat } from './lib/price.js';
+import fs from 'node:fs/promises';
+
+console.log(format(withVat(3.4)));
+```
+
+- Относительный импорт требует расширение (`./lib/price.js`).
+- `await` работает на верхнем уровне модуля.
+- Каждый модуль выполняется один раз; все импортёры получают один и тот же экземпляр.
+
+## CommonJS (ещё встретится)
+
+```js
+// price.cjs
+const VAT = 0.12;
+function withVat(price) { return price * (1 + VAT); }
+module.exports = { VAT, withVat };
+
+// app.cjs
+const { withVat } = require('./price.cjs');
+```
+
+Его используют многие старые пакеты и туториалы. ESM умеет импортировать большинство CommonJS-пакетов; наоборот смешивать сложнее — для нового кода выбирайте ESM.
+
+## Пути в ESM
+
+```js
+import path from 'node:path';
+
+const dataFile = path.join(import.meta.dirname, 'data', 'menu.json');
+```
+
+`__dirname` и `__filename` существуют только в CommonJS. В ESM используйте `import.meta.dirname` / `import.meta.filename` (Node 20.11+) или `fileURLToPath(import.meta.url)` на старых версиях.
+
+## Глобальные объекты
+
+Доступны везде без импорта: `process`, `console`, `setTimeout`/`setInterval`, `fetch`, `URL`, `AbortController`, `structuredClone`, `globalThis`. Не добавляйте свои глобальные переменные — экспортируйте и импортируйте.
+
+<Note>Проекты на TypeScript компилируются в любой из форматов. Укажите `"module": "NodeNext"` в tsconfig, чтобы TypeScript следовал реальным правилам Node, включая расширения файлов в импортах.</Note>

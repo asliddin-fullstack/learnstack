@@ -1,0 +1,111 @@
+---
+title: "Цикл событий, потоки и worker threads"
+summary: "Node выполняет ваш JavaScript в одном потоке и обслуживает тысячи соединений, потому что никогда не ждёт: ввод-вывод передаётся системе, а колбэки выполняются, когда он завершён. Всё, что блокирует этот поток, блокирует каждого пользователя. Потоки (streams) обрабатывают большие данные по частям; worker threads уносят тяжёлые вычисления с основного потока."
+takeaways:
+  - "Цикл событий выполняет по одному колбэку за раз. После каждого он выполняет все микрозадачи (колбэки промисов, queueMicrotask) до следующей макрозадачи (таймеры, ввод-вывод, setImmediate)."
+  - "Блокировка цикла — долгий цикл, JSON.parse огромного файла, синхронная криптография, readFileSync в запросе — замораживает все запросы. Делайте обработчики короткими и асинхронными."
+  - "Потоки читают и пишут кусками при постоянной памяти: pipeline(createReadStream(src), zlib.createGzip(), createWriteStream(dst)). Worker threads параллельно выполняют тяжёлый для CPU код (изображения, хеширование, парсинг)."
+quiz:
+  - q: "Что выведется первым? setTimeout(() => log('timeout')); Promise.resolve().then(() => log('promise')); log('sync')"
+    options: ["timeout, promise, sync", "sync, promise, timeout", "promise, sync, timeout", "sync, timeout, promise"]
+  - q: "Эндпоинт синхронно считает отчёт 3 секунды. Что в это время происходит с другими пользователями?"
+    options: ["Ничего, Node многопоточный", "Все остальные запросы ждут — цикл событий заблокирован", "Они получают кешированный ответ", "Их перенаправляют"]
+  - q: "Какой инструмент подходит, чтобы сжать лог-файл на 5 ГБ?"
+    options: ["readFile, затем gzip в памяти", "Конвейер потоков: поток чтения → gzip → поток записи", "Цикл for по байтам", "JSON.parse"]
+cards:
+  - q: "Микрозадача или макрозадача?"
+    a: "Микрозадачи (колбэки промисов) выполняются сразу после текущего кода, до любого нового колбэка таймера или ввода-вывода (макрозадачи)."
+  - q: "Что такое backpressure?"
+    a: "Ситуация, когда быстрый источник завалил бы медленного получателя; потоки приостанавливают чтение, пока запись не догонит. pipeline() это учитывает."
+  - q: "Worker threads или асинхронный ввод-вывод?"
+    a: "Асинхронный ввод-вывод и так не блокирует; worker threads нужны для тяжёлого для CPU JavaScript, который иначе заблокировал бы цикл событий."
+---
+
+Как один поток обслуживает десять тысяч пользователей? Node почти никогда **не ждёт** — и этот урок о том, как это сохранить.
+
+<Analogy title="один очень быстрый официант">
+
+В кафе один официант (основной поток). Он принимает заказ, отдаёт его на кухню (ОС / пул потоков) и сразу идёт к следующему столику. Когда блюдо готово, оно попадает в список (очередь), и официант разносит его между заказами. Это работает отлично — пока официант не начнёт сам чистить 200 картофелин. Тогда ждут все столики. Это и есть заблокированный цикл событий.
+
+</Analogy>
+
+## В каком порядке всё выполняется
+
+```js
+console.log('1 sync');
+setTimeout(() => console.log('4 timeout'), 0);
+setImmediate(() => console.log('5 immediate'));
+Promise.resolve().then(() => console.log('3 promise'));
+process.nextTick(() => console.log('2 nextTick'));
+```
+
+1. Сначала завершается весь синхронный код.
+2. Затем микрозадачи: `process.nextTick`, потом колбэки промисов.
+3. Затем цикл проходит фазы: **timers** → отложенный ввод-вывод → **poll** (ожидание ввода-вывода) → **check** (`setImmediate`) → колбэки закрытия — снова выполняя микрозадачи после каждого колбэка.
+
+(Порядок таймера и immediate при старте может различаться; внутри колбэка ввода-вывода immediate всегда идёт первым.)
+
+## Не блокируйте цикл
+
+```js
+// ❌ every user waits 2 seconds
+app.get('/report', (req, res) => {
+  const result = heavyCalculation(); // synchronous CPU work
+  res.json(result);
+});
+```
+
+Чего остерегаться: больших синхронных циклов, `JSON.parse`/`stringify` огромных данных, `fs.*Sync` в обработчиках запросов, синхронной `crypto` (`pbkdf2Sync`), катастрофических регулярных выражений. Измеряйте через `--cpu-prof` или Clinic.js; задержку цикла отслеживайте через `perf_hooks.monitorEventLoopDelay()`.
+
+## Потоки (streams)
+
+```js
+import { createReadStream, createWriteStream } from 'node:fs';
+import { createGzip } from 'node:zlib';
+import { pipeline } from 'node:stream/promises';
+
+await pipeline(
+  createReadStream('access.log'),
+  createGzip(),
+  createWriteStream('access.log.gz'),
+);
+```
+
+- Память постоянна, будь файл 5 МБ или 50 ГБ.
+- `pipeline` учитывает **backpressure** и закрывает все потоки при ошибке.
+- HTTP-запросы и ответы — тоже потоки: `pipeline(createReadStream(file), res)` отдаёт большой файл на скачивание.
+
+Чтение построчно:
+
+```js
+import readline from 'node:readline';
+for await (const line of readline.createInterface({ input: createReadStream('orders.csv') })) {
+  // process one line
+}
+```
+
+## Worker threads
+
+```js
+// hash-worker.js
+import { parentPort, workerData } from 'node:worker_threads';
+import { scryptSync } from 'node:crypto';
+parentPort.postMessage(scryptSync(workerData.password, workerData.salt, 64).toString('hex'));
+```
+
+```js
+// main.js
+import { Worker } from 'node:worker_threads';
+
+function hashInWorker(password, salt) {
+  return new Promise((resolve, reject) => {
+    const w = new Worker(new URL('./hash-worker.js', import.meta.url), { workerData: { password, salt } });
+    w.once('message', resolve);
+    w.once('error', reject);
+  });
+}
+```
+
+В реальных проектах держите **пул** воркеров (например, пакет `piscina`), а не запускайте по одному на запрос. Для тяжёлых задач, которые могут подождать, ещё лучше фоновая очередь (будет в следующих уроках).
+
+<Note>Асинхронные встроенные модули Node (`fs/promises`, `crypto.scrypt` с колбэком, `zlib`) уже работают в фоновом пуле потоков. Worker threads нужны для **вашего собственного** тяжёлого для CPU JavaScript.</Note>

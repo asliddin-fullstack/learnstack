@@ -1,0 +1,90 @@
+---
+title: "Файловая система"
+summary: "node:fs/promises читает и пишет файлы через async/await: readFile, writeFile, appendFile, mkdir, readdir, stat, rm. node:path строит пути, работающие на любой ОС. Вместе они нужны для скриптов, загрузки конфигов, аплоадов и простого хранения в JSON."
+takeaways:
+  - "await readFile(file, 'utf8') возвращает текст; для JSON передайте его в JSON.parse. writeFile заменяет файл, appendFile дописывает в конец, mkdir(dir, { recursive: true }) создаёт папки."
+  - "Собирайте пути через path.join / path.resolve и import.meta.dirname — а не склейкой строк через '/'. path.extname, basename и dirname разбирают их на части."
+  - "Обрабатывайте отсутствие файлов: ловите ошибку и проверяйте err.code === 'ENOENT'. Для больших файлов используйте потоки вместо чтения всего в память."
+quiz:
+  - q: "Как прочитать текстовый UTF-8 файл в современном Node?"
+    options: ["fs.read(file)", "await readFile(file, 'utf8') из node:fs/promises", "file.text()", "require(file)"]
+  - q: "Почему path.join('data', 'menu.json'), а не 'data/' + 'menu.json'?"
+    options: ["Так короче", "Он использует правильный разделитель для ОС и нормализует путь", "Он читает файл", "Этого требует npm"]
+  - q: "readFile бросает ошибку с кодом ENOENT. Что это значит?"
+    options: ["Нет прав", "Файла или папки не существует", "Диск заполнен", "Файл слишком большой"]
+cards:
+  - q: "writeFile или appendFile?"
+    a: "writeFile заменяет весь файл (создавая его при необходимости); appendFile дописывает в конец."
+  - q: "Как получить список файлов в папке?"
+    a: "await readdir(dir) — или readdir(dir, { withFileTypes: true }), чтобы знать, какие записи — папки."
+---
+
+Серверы и скрипты постоянно работают с файлами: конфиги, логи, загрузки, экспорты, данные для быстрого прототипа.
+
+<Analogy title="картотека с библиотекарем">
+
+`fs` — библиотекарь, который приносит и раскладывает документы; `path` — система подписей на ящиках. Вы просите «принесите data/menu.json», библиотекарь идёт к нужному ящику — и чётко говорит, если там пусто.
+
+</Analogy>
+
+## Чтение и запись
+
+```js
+import { readFile, writeFile, appendFile, mkdir } from 'node:fs/promises';
+import path from 'node:path';
+
+const dataDir = path.join(import.meta.dirname, 'data');
+const menuFile = path.join(dataDir, 'menu.json');
+
+await mkdir(dataDir, { recursive: true });
+
+const menu = [{ id: 'latte', name: 'Latte', price: 3.4 }];
+await writeFile(menuFile, JSON.stringify(menu, null, 2));
+
+const loaded = JSON.parse(await readFile(menuFile, 'utf8'));
+await appendFile(path.join(dataDir, 'orders.log'), `${new Date().toISOString()} latte\n`);
+```
+
+## Папки и сведения о файлах
+
+```js
+import { readdir, stat, rm, rename, copyFile } from 'node:fs/promises';
+
+const entries = await readdir(dataDir, { withFileTypes: true });
+for (const e of entries) console.log(e.isDirectory() ? '📁' : '📄', e.name);
+
+const info = await stat(menuFile);
+console.log(info.size, info.mtime);
+
+await rename('old.txt', 'new.txt');
+await rm('tmp', { recursive: true, force: true });   // careful: permanent
+```
+
+## Пути
+
+```js
+path.join('data', 'menu.json');          // data/menu.json (or data\menu.json on Windows)
+path.resolve('data');                    // absolute path from the current folder
+path.extname('photo.jpg');               // .jpg
+path.basename('/a/b/photo.jpg', '.jpg'); // photo
+path.dirname('/a/b/photo.jpg');          // /a/b
+```
+
+Для файлов, которые идут вместе с кодом, предпочитайте `import.meta.dirname`, а не `process.cwd()` — `cwd` зависит от того, откуда запущена команда.
+
+## Ошибки
+
+```js
+async function loadMenu() {
+  try {
+    return JSON.parse(await readFile(menuFile, 'utf8'));
+  } catch (err) {
+    if (err.code === 'ENOENT') return [];   // no file yet → empty menu
+    throw err;                               // anything else is a real problem
+  }
+}
+```
+
+Частые коды: `ENOENT` (не найден), `EACCES` (нет прав), `EEXIST` (уже существует), `EISDIR` (это папка).
+
+<Warning>Никогда не собирайте путь к файлу из пользовательского ввода без проверки. `path.join(uploads, req.query.name)` с `name = "../../.env"` прочитает ваши секреты. Нормализуйте путь и убедитесь, что он остаётся внутри разрешённой папки.</Warning>

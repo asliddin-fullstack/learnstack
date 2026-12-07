@@ -1,0 +1,99 @@
+---
+title: "Обработка ошибок"
+summary: "На серверах всё ломается: файлов нет, сеть отваливается по таймауту, ввод некорректен. В Node ошибки ловят через try/catch вокруг await, старые API используют колбэки с ошибкой первым аргументом, а процессы сообщают о сбое ненулевым кодом выхода. Необработанные ошибки роняют процесс — обрабатывайте их осознанно."
+takeaways:
+  - "Оборачивайте вызовы с await в try/catch; ловите только то, что можете обработать, остальное пробрасывайте дальше. Всегда бросайте объекты Error, а не строки."
+  - "Старые callback-API передают ошибку первой: fs.readFile(file, (err, data) => { if (err) … }). В новом коде используйте промис-версии (node:fs/promises, util.promisify)."
+  - "При сбое выходите с process.exitCode = 1, чтобы скрипты и CI это заметили. Слушайте unhandledRejection / uncaughtException, чтобы залогировать и выйти — не продолжайте работу в неизвестном состоянии."
+quiz:
+  - q: "Что происходит в современном Node с отклонённым промисом, который никто не поймал?"
+    options: ["Ничего", "Node печатает ошибку, и процесс завершается с ненулевым кодом", "Он автоматически повторяется", "Он становится null"]
+  - q: "Какая практика лучшая?"
+    options: ["throw 'not found'", "throw new Error('Menu not found', { cause: err })", "Везде возвращать -1", "Вывести ошибку в console.log и продолжить"]
+  - q: "Зачем упавшему скрипту выходить с кодом 1?"
+    options: ["Так быстрее", "Чтобы оболочка, CI и другие программы знали о сбое", "Чтобы удалить логи", "Код 1 означает успех"]
+cards:
+  - q: "Что такое error-first callback?"
+    a: "Колбэк, первый аргумент которого — ошибка (или null): (err, result) => { … } — старое соглашение Node."
+  - q: "Что делает { cause } в new Error(msg, { cause })?"
+    a: "Сохраняет исходную ошибку, чтобы в логах было видно и ваше сообщение, и низкоуровневую причину."
+---
+
+Хороший бэкенд-код — не тот, что никогда не падает, а тот, что падает понятно, прибирает за собой и кому-то сообщает.
+
+<Analogy title="кухня, когда что-то подгорело">
+
+Хорошая кухня не делает вид, что тост не сгорел. Повар, который заметил, справляется сам, если может (делает новый тост), или зовёт шефа с ясным сообщением («духовка 2 сломалась») — а если кухня горит, все останавливаются и выходят. С ошибками так же: обработать, передать выше или остановиться.
+
+</Analogy>
+
+## try/catch с async/await
+
+```js
+import { readFile } from 'node:fs/promises';
+
+export async function loadConfig(file) {
+  try {
+    return JSON.parse(await readFile(file, 'utf8'));
+  } catch (err) {
+    if (err.code === 'ENOENT') return {};                       // expected: use defaults
+    throw new Error(`Could not load config ${file}`, { cause: err }); // unexpected: add context
+  }
+}
+```
+
+- Ловите там, где можете **что-то сделать**; иначе пусть ошибка всплывает.
+- Добавляйте контекст через `{ cause }`, не теряя исходную ошибку.
+- `finally` выполняется в любом случае — закройте файлы, снимите блокировки.
+
+## Свои классы ошибок
+
+```js
+export class NotFoundError extends Error {
+  constructor(what) { super(`${what} not found`); this.name = 'NotFoundError'; }
+}
+
+try { await getDrink('unicorn'); }
+catch (err) {
+  if (err instanceof NotFoundError) res.statusCode = 404;
+  else throw err;
+}
+```
+
+## Колбэки с ошибкой первым аргументом
+
+```js
+import fs from 'node:fs';
+
+fs.readFile('menu.json', 'utf8', (err, text) => {
+  if (err) return console.error('Failed:', err.message);
+  console.log(text);
+});
+```
+
+Так Node работал до промисов. Преобразуйте через `util.promisify(fn)` или используйте версии из `/promises`.
+
+## Коды выхода и глобальные обработчики
+
+```js
+async function main() {
+  const orders = await loadOrders();
+  if (orders.length === 0) {
+    console.error('No orders to export');
+    process.exitCode = 1;          // fail, but let the process finish cleanly
+    return;
+  }
+  // …
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});
+
+process.on('unhandledRejection', (err) => { console.error('Unhandled:', err); process.exit(1); });
+```
+
+`0` — успех, всё остальное — сбой; от этого зависят `npm test`, CI и `&&` в оболочке.
+
+<Warning>Не глотайте ошибки пустым `catch {}`. Тихий сбой хуже падения: данные пропадают, и никто не знает почему. Как минимум логируйте ошибку с достаточным контекстом, чтобы её найти.</Warning>

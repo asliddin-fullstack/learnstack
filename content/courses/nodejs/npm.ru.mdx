@@ -1,0 +1,85 @@
+---
+title: npm
+summary: "npm устанавливает пакеты, от которых зависит проект на Node, и запускает его скрипты. package.json перечисляет зависимости и скрипты; package-lock.json фиксирует точные версии. Нужно понимать install и ci, dependencies и devDependencies, npx, обновления и проверку пакетов на уязвимости."
+takeaways:
+  - "npm init -y создаёт package.json; npm install zod добавляет зависимость; npm install -D vitest — зависимость только для разработки. node_modules никогда не коммитят — коммитят lock-файл."
+  - "npm run <script> запускает скрипты из package.json; npm start и npm test — сокращения. npx <tool> запускает команду пакета без глобальной установки."
+  - "Следите за зависимостями: npm outdated, npm update, npm audit. Несколько хорошо поддерживаемых пакетов безопаснее множества крошечных."
+quiz:
+  - q: "Какие пакеты относятся к devDependencies?"
+    options: ["express и zod, используемые при работе приложения", "Инструменты только для разработки и сборки, например vitest, eslint, typescript", "Все", "Никакие — это устарело"]
+  - q: "Что делает npx create-vite@latest?"
+    options: ["Навсегда ставит Vite глобально", "Скачивает и один раз запускает команду create-vite без глобальной установки", "Удаляет Vite", "Публикует ваш пакет"]
+  - q: "Нужно ли коммитить node_modules в Git?"
+    options: ["Да, всегда", "Нет — коммитьте package.json и lock-файл; node_modules восстанавливается через npm ci", "Только в Windows", "Только devDependencies"]
+cards:
+  - q: "Что делает npm audit?"
+    a: "Сверяет установленные пакеты с базой известных уязвимостей и предлагает исправления (npm audit fix)."
+  - q: "Как запустить скрипт с аргументами?"
+    a: "npm run seed -- --count 10 (всё после -- передаётся скрипту)."
+---
+
+С npm вы уже встречались в уроке про инструменты. На бэкенде он важнее: каждый установленный пакет работает с полным доступом к вашему серверу.
+
+<Analogy title="поставщик для кухни">
+
+npm — поставщик. `package.json` — ваш постоянный заказ; lock-файл — точная накладная с номерами партий, чтобы каждая кухня получила одинаковые продукты. И как с любым поставщиком, проверяйте, что привезли: плохая партия (скомпрометированный пакет) может отравить всех гостей.
+
+</Analogy>
+
+## Начинаем проект
+
+```bash
+npm init -y
+npm pkg set type=module          # use ES modules
+npm install express zod          # runtime dependencies
+npm install -D typescript vitest @types/node   # dev only
+```
+
+```json
+{
+  "name": "cafe-api",
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/server.js",
+    "start": "node src/server.js",
+    "test": "vitest run"
+  },
+  "dependencies": { "express": "^5.1.0", "zod": "^4.0.0" },
+  "devDependencies": { "vitest": "^3.2.0" }
+}
+```
+
+`node --watch` перезапускает процесс при изменении файлов — nodemon в современном Node не нужен. `node --env-file=.env` загружает переменные окружения без dotenv.
+
+## Установка в CI и продакшене
+
+```bash
+npm ci                 # exact versions from the lockfile, clean node_modules
+npm ci --omit=dev      # production install without devDependencies
+```
+
+## Запуск
+
+```bash
+npm run dev
+npm test
+npx prisma migrate dev       # run a tool from node_modules/.bin (or download it)
+npm run seed -- --count 10   # pass arguments
+```
+
+## Следим за зависимостями
+
+```bash
+npm outdated           # what's behind
+npm update             # update within the ^ ranges
+npm install zod@latest # jump a major version (read the changelog!)
+npm audit              # known vulnerabilities
+npm ls express         # why is this installed, which version
+```
+
+## Выбор пакета
+
+Перед `npm install` проверьте: загрузки в неделю, дату последней публикации, открытые issues, лицензию, размер (bundlephobia / packagephobia) и не умеет ли это уже платформа (`fetch`, `crypto.randomUUID()`, `node --watch`, `structuredClone`).
+
+<Warning>Пакеты могут запускать install-скрипты и читать ваши файлы и переменные окружения. Тайпсквоттинг (`expresss`, `lodahs`) — реальная атака. Копируйте имена из официальной документации, просматривайте изменения lock-файла на ревью и с подозрением относитесь к совсем новым пакетам с малым числом пользователей.</Warning>

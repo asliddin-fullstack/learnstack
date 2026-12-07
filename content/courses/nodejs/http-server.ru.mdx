@@ -1,0 +1,112 @@
+---
+title: "HTTP-сервер"
+summary: "node:http создаёт веб-сервер без фреймворка. Каждый запрос вызывает вашу функцию с req (метод, URL, заголовки, поток тела) и res (статус, заголовки, тело). Написав такой сервер вручную, вы увидите, что именно делают за вас Express и Next.js."
+takeaways:
+  - "http.createServer((req, res) => { … }).listen(3000). Читайте req.method и new URL(req.url, 'http://localhost') для пути и query."
+  - "Отвечайте через res.statusCode, res.setHeader('content-type', 'application/json') и res.end(body). Всегда завершайте каждый ответ, включая ошибки."
+  - "Тело запроса приходит потоком: соберите чанки (for await (const chunk of req)), затем JSON.parse внутри try/catch, и ограничьте размер."
+quiz:
+  - q: "Что каждый обработчик запроса обязан в итоге вызвать?"
+    options: ["res.close()", "res.end()", "req.finish()", "server.stop()"]
+  - q: "Как прочитать ?sort=price из запроса?"
+    options: ["req.query.sort", "new URL(req.url, 'http://localhost').searchParams.get('sort')", "req.body.sort", "process.argv"]
+  - q: "Клиент прислал в POST некорректный JSON. Что должен вернуть сервер?"
+    options: ["500 и упасть", "400 Bad Request с сообщением об ошибке", "200 с пустыми данными", "Ничего"]
+cards:
+  - q: "Какой статус для созданного ресурса?"
+    a: "201 Created (часто с заголовком Location или новым объектом в теле)."
+  - q: "Почему в node:http нет req.body?"
+    a: "Тело — это поток; его нужно прочитать и разобрать самому (фреймворки вроде Express делают это через middleware)."
+---
+
+Express, NestJS и Next.js стоят на одном и том же — модуле `http` из Node. Один раз написав на нём сервер, вы будете понимать любой фреймворк.
+
+<Analogy title="стойка регистрации в отеле">
+
+Каждый гость (запрос) приходит с анкетой: что он хочет (метод), какой номер (путь), дополнительные пометки (заголовки) и, может быть, посылка (тело). Администратор (ваш обработчик) обязан ответить всегда — ключом, «извините, такого номера нет» или «заполните анкету правильно». Оставить гостя стоять без ответа — единственное, что запрещено.
+
+</Analogy>
+
+## Минимальный сервер
+
+```js
+import http from 'node:http';
+
+const server = http.createServer((req, res) => {
+  res.statusCode = 200;
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Hello from Node ☕');
+});
+
+server.listen(3000, () => console.log('http://localhost:3000'));
+```
+
+## Маршрутизация вручную
+
+```js
+const drinks = [{ id: 'latte', name: 'Latte', price: 3.4 }];
+
+function sendJson(res, status, data) {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(data));
+}
+
+http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+
+  if (req.method === 'GET' && url.pathname === '/drinks') {
+    const max = Number(url.searchParams.get('max') ?? Infinity);
+    return sendJson(res, 200, drinks.filter((d) => d.price <= max));
+  }
+
+  const match = url.pathname.match(/^\/drinks\/([\w-]+)$/);
+  if (req.method === 'GET' && match) {
+    const drink = drinks.find((d) => d.id === match[1]);
+    return drink ? sendJson(res, 200, drink) : sendJson(res, 404, { error: 'Not found' });
+  }
+
+  sendJson(res, 404, { error: 'Not found' });
+}).listen(3000);
+```
+
+## Читаем JSON-тело
+
+```js
+async function readJson(req, limit = 1_000_000) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw Object.assign(new Error('Body too large'), { status: 413 });
+    chunks.push(chunk);
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  catch { throw Object.assign(new Error('Invalid JSON'), { status: 400 }); }
+}
+
+// in the handler
+if (req.method === 'POST' && url.pathname === '/drinks') {
+  try {
+    const body = await readJson(req);
+    if (!body.name || typeof body.price !== 'number') return sendJson(res, 400, { error: 'name and price required' });
+    const drink = { id: body.name.toLowerCase(), ...body };
+    drinks.push(drink);
+    return sendJson(res, 201, drink);
+  } catch (err) {
+    return sendJson(res, err.status ?? 500, { error: err.status ? err.message : 'Server error' });
+  }
+}
+```
+
+## Самые нужные коды статуса
+
+| Код | Значение |
+|---|---|
+| 200 / 201 / 204 | OK / Создано / Нет содержимого |
+| 400 / 401 / 403 / 404 | Плохой ввод / Не вошёл / Нельзя / Не найдено |
+| 409 / 413 / 422 / 429 | Конфликт / Слишком большое / Неверные данные / Слишком много запросов |
+| 500 / 503 | Ошибка сервера / Временно недоступен |
+
+Проверяйте из терминала: `curl -i localhost:3000/drinks`, `curl -i -X POST localhost:3000/drinks -H 'content-type: application/json' -d '{"name":"Mocha","price":3.9}'`.
+
+<Note>Маршрутизация, разбор тела, ошибки и CORS вручную быстро становятся рутиной — именно это делает Express, и это следующий курс.</Note>

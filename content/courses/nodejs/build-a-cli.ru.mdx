@@ -1,0 +1,116 @@
+---
+title: "Пишем CLI"
+summary: "Консольная утилита — это скрипт на Node со строкой shebang, полем bin в package.json и кодом, который читает аргументы, печатает результат и выставляет код выхода. util.parseArgs разбирает флаги, readline задаёт вопросы, а npm link устанавливает утилиту локально, пока вы её пишете."
+takeaways:
+  - "Начните файл с #!/usr/bin/env node и добавьте \"bin\": { \"cafe\": \"./bin/cafe.js\" } в package.json. npm link делает команду cafe доступной в терминале."
+  - "Разбирайте аргументы через parseArgs из node:util (флаги, опции, позиционные). Данные печатайте в stdout, сообщения и ошибки — в stderr, при сбое выходите с ненулевым кодом."
+  - "У хорошей CLI есть --help, понятные ошибки, разумные значения по умолчанию, и она работает в конвейерах (например, вывод --json)."
+quiz:
+  - q: "Что делает первая строка #!/usr/bin/env node?"
+    options: ["Это комментарий для людей", "Говорит ОС запускать файл через Node при прямом выполнении", "Импортирует Node", "Задаёт версию"]
+  - q: "Как сделать команду CLI доступной глобально во время разработки?"
+    options: ["Скопировать в /usr/bin вручную", "npm link внутри проекта", "npm publish", "Переименовать файл"]
+  - q: "Куда выводить сообщения об ошибках?"
+    options: ["В stdout через console.log", "В stderr через console.error, с ненулевым кодом выхода", "Во всплывающее окно", "Никуда"]
+cards:
+  - q: "Что возвращает util.parseArgs?"
+    a: "{ values, positionals } — в values разобранные опции (--count 3 → { count: '3' }), в positionals обычные аргументы."
+  - q: "Зачем разделять stdout и stderr?"
+    a: "Чтобы вывод можно было передать в конвейер или сохранить (cafe list > menu.txt), а ошибки всё равно были видны на экране."
+---
+
+Половина инструментов разработчика — CLI: git, npm, prisma, vercel. Написать свою — лучший способ понять, как Node общается с внешним миром.
+
+<Analogy title="торговый автомат">
+
+CLI — торговый автомат: вы нажимаете кнопки (аргументы и флаги), он выдаёт ровно один товар (вывод) или чётко зажигает лампочку ошибки (stderr + код выхода). Никаких разговоров и сюрпризов — поэтому им могут пользоваться и другие машины (скрипты, CI).
+
+</Analogy>
+
+## Структура проекта
+
+```
+cafe-cli/
+├─ bin/cafe.js
+├─ src/orders.js
+└─ package.json
+```
+
+```json
+{
+  "name": "cafe-cli",
+  "type": "module",
+  "bin": { "cafe": "./bin/cafe.js" }
+}
+```
+
+## Входной файл
+
+```js
+#!/usr/bin/env node
+import { parseArgs } from 'node:util';
+import { addOrder, listOrders } from '../src/orders.js';
+
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    qty: { type: 'string', short: 'q', default: '1' },
+    json: { type: 'boolean' },
+    help: { type: 'boolean', short: 'h' },
+  },
+});
+
+const [command, ...rest] = positionals;
+
+if (values.help || !command) {
+  console.log(`Usage:
+  cafe add <drink> [-q 2]   add an order
+  cafe list [--json]        list orders`);
+  process.exit(0);
+}
+
+try {
+  if (command === 'add') {
+    const drink = rest[0];
+    if (!drink) throw new Error('Which drink? e.g. cafe add latte');
+    const order = await addOrder(drink, Number(values.qty));
+    console.log(`Added ${order.qty} × ${order.drink}`);
+  } else if (command === 'list') {
+    const orders = await listOrders();
+    console.log(values.json ? JSON.stringify(orders, null, 2) : orders.map((o) => `${o.qty} × ${o.drink}`).join('\n'));
+  } else {
+    throw new Error(`Unknown command: ${command}`);
+  }
+} catch (err) {
+  console.error(`✖ ${err.message}`);
+  process.exitCode = 1;
+}
+```
+
+```bash
+chmod +x bin/cafe.js     # macOS/Linux
+npm link                 # now `cafe` works anywhere
+cafe add latte -q 2
+cafe list --json | jq length
+```
+
+## Задаём вопросы
+
+```js
+import readline from 'node:readline/promises';
+import { stdin as input, stdout as output } from 'node:process';
+
+const rl = readline.createInterface({ input, output });
+const name = await rl.question('Your name? ');
+rl.close();
+```
+
+## Чек-лист CLI
+
+- `--help` и строка использования, если не хватает аргументов.
+- По умолчанию вывод для людей, `--json` — для машин.
+- Ошибки в stderr, код выхода `1`.
+- Цвета только когда вывод идёт в терминал (`process.stdout.isTTY`).
+- Когда команд становится много, помогают библиотеки **commander** или **yargs**.
+
+<Note>`npm unlink -g cafe-cli` убирает ссылку. Публикация в npm (`npm publish`) позволяет всем запускать утилиту через `npx cafe-cli`.</Note>
