@@ -1,4 +1,4 @@
-export type Track = 'frontend' | 'backend' | 'fullstack' | 'ai' | 'ml';
+export type Track = 'frontend' | 'backend' | 'fullstack' | 'ai' | 'ml' | 'se';
 
 export interface CourseLessonEntry {
   slug: string;
