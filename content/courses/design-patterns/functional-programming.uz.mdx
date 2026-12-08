@@ -1,0 +1,131 @@
+---
+title: "Funksional dasturlash"
+summary: "Funksional dasturlashning eng foydali gʻoyalarini oling: sinash juda oson boʻlgan sof funksiyalar, butun bir xatolar sinfini yoʻqotadigan oʻzgarmaslik, qoʻlda yozilgan sikllar oʻrniga map, filter va reduce, konveyerlarga yigʻilgan kichik funksiyalar va yon taʼsirlarni — maʼlumotlar bazasi, tarmoq, vaqt, tasodifiylik — dasturning chetlariga chiqaradigan “funksional yadro, imperativ qobiq” dizayni."
+takeaways:
+  - "Sof funksiya bir xil kirish uchun bir xil natija qaytaradi va oʻzidan tashqarida hech narsani oʻzgartirmaydi. Sof funksiyalarni sinash uchun mock kerak emas, ularni keshlash va parallel bajarish mumkin, ular haqida fikrlash oson — iloji boricha koʻp mantiqni ularga joylang."
+  - "Oʻzgarmaslik — eskisini oʻzgartirish oʻrniga yangi qiymatlar yaratish (spread, map, toSorted, Object.freeze). U dasturning bir qismi boshqa qismi hali ishlatayotgan maʼlumotni jimgina oʻzgartiradigan xatolarni yoʻqotadi va aynan shu tufayli React holat oʻzgarishlarini sezadi."
+  - "Mantiqni map, filter va reduce bilan yigʻilgan kichik funksiyalardan quring, yon taʼsirlarni (kiritish-chiqarish, Date.now(), Math.random(), loglash) esa yupqa tashqi qobiqda saqlang. Yadro qarorlarni maʼlumot sifatida hisoblaydi; qobiq kirishni oʻqiydi, yadroni chaqiradi va taʼsirlarni bajaradi."
+quiz:
+  - q: "Qaysi funksiya sof?"
+    options: ["(order) => { order.total = sum(order.items); }", "(items) => items.reduce((s, i) => s + i.price * i.qty, 0)", "() => Date.now() > closingTime", "(o) => db.save(o)"]
+  - q: "Holat massiviga yangi buyurtmani push qilganingizdan keyin React roʻyxati qayta chizilmaydi. Nega?"
+    options: ["React massivlarni eʼtiborsiz qoldiradi", "Massiv joyida oʻzgartirildi, shuning uchun havola oʻzgarmadi; yangi massiv yarating", "push juda sekin", "Holat buyurtmalarni saqlay olmaydi"]
+  - q: "“Funksional yadro, imperativ qobiq” yondashuvida maʼlumotlar bazasi chaqiruvi qayerda boʻladi?"
+    options: ["Har bir sof funksiya ichida", "Qobiqda — u yadroga oddiy maʼlumot uzatadi va yadro qaytargan taʼsirlarni bajaradi", "Hech qayerda — FD maʼlumotlar bazasini taqiqlaydi", "Global oʻzgaruvchida"]
+cards:
+  - q: "Sof funksiya nima?"
+    a: "Bir xil kirish doim bir xil natija beradi, yon taʼsirlarsiz."
+  - q: "map, filter yoki reduce?"
+    a: "map har bir elementni oʻzgartiradi, filter tekshiruvdan oʻtgan elementlarni qoldiradi, reduce barcha elementlarni bitta qiymatga birlashtiradi."
+---
+
+Siz Reactʼda `.map()` yoki Pythonʼda roʻyxat generatoridan har safar foydalanganingizda funksional kod yozasiz. Bu dars gʻoyalarni aniq koʻrsatadi, toki ularni ongli ishlata olasiz — ular kodni sinashni bu kursdagi boshqa har qanday usuldan koʻproq osonlashtiradi.
+
+<Analogy title="retsept va oshpaz">
+
+Retsept sof: bir xil masalliqlar bilan u har safar bir xil latteni tasvirlaydi va uni oʻqish sutni sarflamaydi. Oshpaz — yon taʼsir: u muzlatkichdan sut oladi, mashinadan foydalanadi, chashkani uzatadi. Retseptni stolingizda tekshirish mumkin; oshpazni esa faqat haqiqiy oshxonada. Yaxshi kod asosan retseptlardan va chetlardagi yupqa pishirish qatlamidan iborat.
+
+</Analogy>
+
+## Sof funksiyalar
+
+Funksiya quyidagi hollarda **sof**:
+
+1. bir xil argumentlar doim bir xil natija beradi va
+2. unda **yon taʼsirlar** yoʻq — argumentlar yoki global oʻzgaruvchilarni oʻzgartirmaydi, kiritish-chiqarish qilmaydi, soat yoki tasodifiy sonlarni oʻqimaydi.
+
+```ts
+// pure
+const lineTotal = (item: Item) => item.price * item.qty;
+const orderTotal = (items: Item[]) => items.reduce((sum, i) => sum + lineTotal(i), 0);
+
+// impure: depends on the clock
+const isHappyHour = () => new Date().getHours() >= 16;
+
+// pure version: the time is an argument
+const isHappyHourAt = (date: Date) => date.getHours() >= 16;
+```
+
+Sof versiya istalgan vaqt bilan bir qatorda sinaladi — soxta taymerlar kerak emas:
+
+```ts
+expect(isHappyHourAt(new Date('2026-12-08T16:30'))).toBe(true);
+```
+
+## Oʻzgarmaslik
+
+Mutatsiya — qiymatni joyida oʻzgartirish. Qiymatni dasturning ikki qismi boʻlishganda u xatolarga olib keladi:
+
+```ts
+const menu = [{ name: 'latte', price: 350 }];
+const sorted = menu.sort((a, b) => a.price - b.price);   // sort() mutates menu too!
+```
+
+Buning oʻrniga yangi qiymatlar yarating:
+
+```ts
+const sorted = menu.toSorted((a, b) => a.price - b.price);         // or [...menu].sort(…)
+const withMocha = [...menu, { name: 'mocha', price: 400 }];
+const discounted = menu.map((d) => ({ ...d, price: Math.round(d.price * 0.9) }));
+const updated = { ...order, status: 'paid' };
+```
+
+React bunga tayanadi: qayta chizish kerakligini hal qilish uchun havolalarni solishtiradi, shuning uchun `setOrders([...orders, newOrder])` ishlaydi, `orders.push(newOrder)` esa yoʻq. Pythonʼda kortejlar va `@dataclass(frozen=True)` bor; TypeScriptʼda — `readonly` va `as const`.
+
+## map, filter, reduce va kompozitsiya
+
+Koʻpchilik sikllar uch shakldan biriga ega:
+
+```ts
+const orders: Order[] = await loadToday();
+
+const paid = orders.filter((o) => o.status === 'paid');            // keep some
+const totals = paid.map((o) => orderTotal(o.items));               // transform each
+const revenue = totals.reduce((sum, t) => sum + t, 0);             // combine all
+```
+
+Kichik funksiyalar konveyerlarga birlashadi:
+
+```ts
+const pipe = <T>(...fns: Array<(x: T) => T>) => (x: T) => fns.reduce((acc, f) => f(acc), x);
+
+const prepareReceipt = pipe<Item[]>(
+  removeZeroQty,
+  applyLoyaltyFreeCoffee,
+  sortByPrice,
+);
+```
+
+Har bir qadam sof va alohida sinaladi; konveyer esa biznes qoidasi kabi oʻqiladi.
+
+```python
+paid = [o for o in orders if o.status == "paid"]
+revenue = sum(order_total(o.items) for o in paid)
+```
+
+## Chetlardagi yon taʼsirlar
+
+Dasturlarda taʼsirlar boʻlishi shart — aks holda ular hech narsa qilmaydi. Sir ularni qayerga joylashda. **Funksional yadro, imperativ qobiq**:
+
+```ts
+// core: pure — decides what should happen, returns data
+function planClosing(orders: Order[], now: Date): ClosingPlan {
+  const unpaid = orders.filter((o) => o.status === 'open');
+  return {
+    cancel: unpaid.filter((o) => now.getTime() - o.createdAt.getTime() > 30 * 60_000).map((o) => o.id),
+    report: { revenue: orderTotal(orders.flatMap((o) => o.items)), count: orders.length },
+  };
+}
+
+// shell: does the I/O
+async function closeDay() {
+  const orders = await repo.today();                 // effect: read
+  const plan = planClosing(orders, new Date());      // pure decision
+  await repo.cancel(plan.cancel);                    // effect: write
+  await mailer.sendReport(plan.report);              // effect: email
+}
+```
+
+Barcha qiziqarli mantiq `planClosing` da va oddiy maʼlumotlar bilan sinaladi. Qobiq shunchalik yupqaki, unga deyarli test kerak emas.
+
+<Note>Funksional va obyektga yoʻnaltirilgan uslublar yaxshi birlashadi: klasslar chegaralarda holatni himoya qiladi, sof funksiyalar ularning ichida hisoblaydi. Kodni tushunarliroq qiladiganini ishlating — lekin funksiyani u oʻqiydigan narsani uzatib sof qilish mumkin boʻlsa, doim shunday qiling.</Note>

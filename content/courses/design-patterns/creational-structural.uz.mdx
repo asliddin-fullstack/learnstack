@@ -1,0 +1,138 @@
+---
+title: "Yaratuvchi va tuzilmaviy patternlar"
+summary: "Haqiqatan duch keladigan dizayn patternlarini oʻrganing: obyektlarni toza yaratish uchun fabrika va quruvchi, tashqi API ni interfeysingizga moslash uchun adapter, klassni oʻzgartirmasdan keshlash yoki loglash kabi xatti-harakat qoʻshish uchun dekorator, chalkash quyi tizimga bitta oddiy kirish nuqtasini berish uchun fasad — va pattern qachon yordam berishini, qachon oddiy funksiya yetarli boʻlishini qanday aniqlash."
+takeaways:
+  - "Yaratuvchi patternlar obyektlar qanday yaratilishini boshqaradi. Fabrika konfiguratsiya yoki kirishga qarab toʻgʻri amalga oshirishni bitta joyda tanlaydi va quradi; quruvchi murakkab obyektlarni oʻqilishi oson, tekshirilgan chaqiruvlar bilan qadamma-qadam yigʻadi. JavaScriptʼda obyekt qaytaradigan oddiy funksiya koʻpincha butun fabrikaning oʻzi."
+  - "Tuzilmaviy patternlar obyektlar bir-biriga qanday moslashishini boshqaradi. Adapter birovning API sini interfeysingizga mos qilib oʻraydi; dekorator obyektni oʻsha interfeys bilan oʻrab, xatti-harakat qoʻshadi (keshlash, qayta urinish, loglash); fasad murakkab quyi tizimni bir nechta oddiy metod ortiga yashiradi."
+  - "Patternlar — maqsad emas, takrorlanuvchi muammolar yechimlarining nomlari. Muammoni his qilganingizda patternni qoʻllang — ikkinchi toʻlov provayderi, oʻnta klassga qoʻshilgan loglash — va tilingiz beradigan eng oddiy shaklni tanlang. Yagona amalga oshirishli pattern odatda ortiqcha."
+quiz:
+  - q: "Kafe Stripeʼdan API si boshqacha boʻlgan boshqa toʻlov provayderiga oʻtadi. Qaysi pattern qolgan kodni oʻzgarishsiz qoldiradi?"
+    options: ["Singleton", "Adapter — yangi API ni PaymentMethod interfeysingizni amalga oshiradigan qilib oʻrash", "Quruvchi", "Kuzatuvchi"]
+  - q: "MenuRepository ni tahrirlamasdan unga keshlash kerak. Qaysi pattern mos?"
+    options: ["Fasad", "Dekorator — CachedMenuRepository haqiqiysini oʻraydi va oʻsha interfeysni amalga oshiradi", "Fabrika", "Adapter"]
+  - q: "Pattern qachon ortiqcha?"
+    options: ["Jamoa uning nomini bilganda", "U sizda yoʻq muammo uchun qatlamlar qoʻshganda, masalan yagona mahsulotli fabrika", "Kodda testlar boʻlganda", "Hech qachon"]
+cards:
+  - q: "Adapter nima qiladi?"
+    a: "Bitta interfeysni kodingiz kutadigan boshqasiga oʻxshatib oʻraydi."
+  - q: "Dekorator yoki adapter?"
+    a: "Dekorator interfeysni saqlab, xatti-harakat qoʻshadi; adapter interfeysni chaqiruvchilar kutganiga moslab oʻzgartiradi."
+---
+
+“Toʻrtlik toʻdasi” kitobi 1994-yilda 23 ta dizayn patternini tasvirlagan. Ularning hammasi sizga kerak emas, lekin bir nechtasi har bir kod bazasi va freymvorkda uchraydi. Nomlarini bilsangiz, ularni taniysiz va dizaynni tez muhokama qilasiz.
+
+<Analogy title="kafedagi vilka adapterlari">
+
+Kafe chet eldan yangi qahva maydalagich sotib oladi: vilkasi rozetkaga mos kelmaydi. Butun kafe simlarini qayta tortmaysiz; vilka **adapterini** qoʻshasiz. Keyinroq rozetka va maydalagich orasiga kuchlanish himoyachisini qoʻyasiz — ikki tomonda ham vilka shakli bir xil, himoya qoʻshildi: bu **dekorator**. Eshik oldidagi chiroq, musiqa va mashinalarni birdan yoqadigan yagona “kafeni ochish” kaliti esa — **fasad**.
+
+</Analogy>
+
+## Fabrika
+
+**Fabrika** qaysi obyektni yaratish haqidagi qarorni bitta joyga yigʻadi:
+
+```ts
+function createPayment(method: 'card' | 'cash' | 'gift', deps: Deps): PaymentMethod {
+  switch (method) {
+    case 'card': return new CardPayment(deps.stripe);
+    case 'cash': return new CashPayment();
+    case 'gift': return new GiftCardPayment(deps.giftCards);
+  }
+}
+```
+
+Switch bitta joyda yashaydi; qolgan hamma narsa `PaymentMethod` oladi. Keng tarqalgan qoʻllanishlar: konfiguratsiyaga qarab saqlash turini tanlash (`local` yoki `s3`), test maʼlumotlarini yaratish (`makeOrder({ status: 'paid' })`) va butun ilovangiz uchun fabrika boʻlgan DI konteynerlar.
+
+## Quruvchi
+
+**Quruvchi** murakkab narsani qadamma-qadam yigʻadi:
+
+```ts
+const query = db.selectFrom('orders')
+  .select(['id', 'total'])
+  .where('status', '=', 'paid')
+  .orderBy('created_at', 'desc')
+  .limit(20);
+```
+
+Soʻrov quruvchilari (Kysely, Knex, supabase-js), `new URL()` bilan `searchParams` va test maʼlumotlari quruvchilari — hammasi shu pattern. TypeScriptʼda oddiy holatlar uchun quruvchi oʻrniga koʻpincha parametrlar obyekti ishlatiladi:
+
+```ts
+createOrder({ items, customerId, pickupAt, note: 'extra hot' });
+```
+
+## Adapter
+
+**Adapter** birovning interfeysini sizniki bilan moslaydi:
+
+```ts
+interface PaymentMethod { charge(amountCents: number): Promise<{ ok: boolean; reference: string }> }
+
+// the new provider's SDK has a different shape
+class NewPayAdapter implements PaymentMethod {
+  constructor(private client: NewPayClient) {}
+  async charge(amountCents: number) {
+    const res = await this.client.payments.create({ value: amountCents / 100, currency: 'EUR' });
+    return { ok: res.state === 'SUCCEEDED', reference: res.paymentId };
+  }
+}
+```
+
+Buyurtmani rasmiylashtirish kodingiz NewPay lugʻatini hech qachon oʻrganmaydi. Adapterlar tashqi API bilan har bir chegarada kerak — ular xatolar va oʻlchov birliklarini tarjima qilish uchun ham bitta joy beradi.
+
+## Dekorator
+
+**Dekorator** obyektni oʻraydi, interfeysini saqlaydi va xatti-harakat qoʻshadi:
+
+```ts
+class CachedMenu implements MenuRepository {
+  private cache = new Map<string, { at: number; value: Drink[] }>();
+  constructor(private inner: MenuRepository, private ttlMs = 60_000) {}
+
+  async list(branch: string) {
+    const hit = this.cache.get(branch);
+    if (hit && Date.now() - hit.at < this.ttlMs) return hit.value;
+    const value = await this.inner.list(branch);
+    this.cache.set(branch, { at: Date.now(), value });
+    return value;
+  }
+}
+
+const menu: MenuRepository = new CachedMenu(new LoggedMenu(new PostgresMenu(pool)));
+```
+
+Dekoratorlar ustma-ust qoʻyiladi: haqiqiy obyekt atrofida loglash, uning atrofida keshlash. Express va Nest middleware, Reactʼdagi yuqori tartibli komponentlar va Pythonʼdagi `@functools.cache` — mohiyatan dekoratorlar.
+
+## Fasad
+
+**Fasad** chalkash quyi tizimga bitta oddiy kirish nuqtasini beradi:
+
+```ts
+class Checkout {
+  constructor(private pricing: Pricing, private payments: PaymentMethod, private orders: OrderRepository,
+              private stock: Stock, private mailer: ReceiptMailer) {}
+
+  async complete(cart: Cart) {
+    const total = this.pricing.total(cart.items);
+    await this.stock.reserve(cart.items);
+    const payment = await this.payments.charge(total);
+    const order = await this.orders.create(cart, total, payment.reference);
+    await this.mailer.sendReceipt(order);
+    return order;
+  }
+}
+```
+
+Marshrut ishlovchisi `checkout.complete(cart)` ni chaqiradi va beshta qism haqida hech narsa bilmaydi. `supabase-js` kabi SDKlar koʻplab HTTP API lar ustidagi fasadlardir.
+
+## Pattern qachon ortiqcha
+
+<Warning>Patternlar haddan oshganining belgilari: doim faqat bitta narsani yaratadigan fabrika, aynan bitta amalga oshirishli va test soxtasi yoʻq interfeys, uch maydonli obyekt uchun quruvchi yoki `AbstractOrderProcessorFactoryImpl` kabi nomli klasslar. Funksiyadan boshlang. Patternni ikkinchi holat paydo boʻlgan kuni kiriting.</Warning>
+
+| Pattern | Qachon kerak… | TS/JS dagi eng oddiy shakli |
+|---|---|---|
+| Fabrika | amalga oshirishni tanlash kirish yoki konfiguratsiyaga bogʻliq boʻlsa | obyekt qaytaradigan funksiya |
+| Quruvchi | yaratishda koʻp ixtiyoriy, tartibli qadamlar boʻlsa | parametrlar obyekti yoki kutubxonadagi fluent API |
+| Adapter | tashqi API interfeysingizga mos kelmasa | mijozni oʻraydigan kichik klass yoki obyekt |
+| Dekorator | mavjud obyektga kesib oʻtuvchi xatti-harakat kerak boʻlsa | oʻsha interfeysli oʻram yoki yuqori tartibli funksiya |
+| Fasad | chaqiruvchilar koʻp qismlarni toʻgʻri tartibda boshqarishi kerak boʻlsa | bir nechta aniq metodli bitta servis |

@@ -1,0 +1,174 @@
+---
+title: "Amaliyot: patternlar bilan refaktoring"
+summary: "Amaliyot: kafe buyurtma rasmiylashtiruvidagi 120 qatorli chalkash narx modulini oling — kanallar, chegirmalar va sodiqlik uchun ichma-ich if/else, qattiq yozilgan maʼlumotlar bazasi chaqiruvi va ichkarida oʻqiladigan soat — uning xatti-harakatini xarakterlovchi testlar bilan mahkamlang, keyin uni qadamma-qadam sof funksiyalar, strategiyalar va inyeksiya qilingan bogʻliqliklarga refaktoring qiling, har bir kichik qadamdan keyin barcha testlarni yashil saqlab."
+takeaways:
+  - "Refaktoringdan oldin kod bugun nima qilayotganini — gʻalati holatlar bilan birga — mahkamlaydigan xarakterlovchi testlar yozing. Refaktoring — xatti-harakatni oʻzgartirmasdan tuzilmani oʻzgartirish, xatti-harakat oʻzgarmaganini esa faqat testlar isbotlay oladi."
+  - "Kichik, xavfsiz qadamlar bilan harakatlaning va har biridan keyin testlarni ishga tushiring: sof funksiyalarni ajrating, kod oʻqiydigan narsalarni (soat, mijoz) tashqaridan uzating, if/else zanjirini strategiyalar jadvali bilan almashtiring va repozitoriyni interfeys ortida inyeksiya qiling."
+  - "Natijani kengaytirish osonroq (yangi chegirma — bitta obyekt), uni bazasiz sinash oson va u kichikroq. Kod tushunarli boʻlganda toʻxtang — joriy talablarga kerak boʻlmagan patternlarni qoʻshmang."
+quiz:
+  - q: "Narx modulini refaktoring qilishni boshlashdan oldin nima boʻlishi kerak?"
+    options: ["Yangi freymvork", "Hech narsa oʻzgarmaganini isbotlash uchun uning joriy xatti-harakatini mahkamlaydigan testlar", "Dizayn hujjati", "Qayta yozish rejasi"]
+  - q: "Funksiya baxtli soatni tekshirish uchun ichkarida new Date() ni chaqiradi. Uni sinaladigan qilishning birinchi qadami qanday?"
+    options: ["Tizim soatini global almashtirish", "Vaqtni parametr sifatida uzatish", "Baxtli soat qoidasini oʻchirish", "Testlarni faqat soat 16:00 da ishga tushirish"]
+  - q: "Refaktoringdan keyin yangi “tugʻilgan kun” chegirmasi qanday qoʻshiladi?"
+    options: ["Asosiy funksiyaga yana bitta else-if", "Roʻyxatga oʻz testi bilan yangi DiscountRule obyekti", "PricingService ning yangi quyi klassi", "Maʼlumotlar bazasi migratsiyasi"]
+cards:
+  - q: "Refaktoring hech narsani oʻzgartirmaganini qanday bilasiz?"
+    a: "Oldin ham, keyin ham oʻsha testlar oʻtadi."
+  - q: "Xarakterlovchi test nima?"
+    a: "Mavjud kod aslida nima qilishini (nima qilishi kerakligini emas) yozib qoʻyadigan test; oʻzgartirishdan oldin xavfsizlik toʻri sifatida ishlatiladi."
+---
+
+Butun kursni real kodga qoʻllash vaqti. Har safar bittadan imkoniyat qoʻshilib oʻsgan, endi hech kim tegishga jurʼat etmaydigan narx funksiyasini refaktoring qilasiz.
+
+<Analogy title="smena oʻrtasida barni qayta tartiblash">
+
+Barni qayta joylashtirish uchun kafeni yopib boʻlmaydi. Siz narsalarni bittadan koʻchirasiz — chashkalar, keyin siroplar, keyin maydalagich — va har bir koʻchirishdan keyin hammasi ishlayotganini tekshirish uchun sinov ichimligi tayyorlaysiz. Ichimlik notoʻgʻri chiqsa, qaysi koʻchirish sababchi ekanini aniq bilasiz.
+
+</Analogy>
+
+## Boshlangʻich nuqta
+
+```ts
+// pricing.ts — the module everyone is scared of
+import { db } from './db';
+
+export async function calculatePrice(order: any, customerId: string | null, channel: string) {
+  let total = 0;
+  for (const item of order.items) {
+    let p = item.price * item.qty;
+    if (channel === 'takeaway') p += 20 * item.qty;
+    if (channel === 'delivery') p += 30 * item.qty;
+    total += p;
+  }
+  if (channel === 'delivery' && total < 1500) total += 300;
+
+  const h = new Date().getHours();
+  if (h >= 16 && h < 18 && channel !== 'delivery') total = total * 0.8;
+
+  if (customerId) {
+    const c = await db.query('select * from customers where id = $1', [customerId]);
+    if (c.rows[0]?.is_student) total = total * 0.9;
+    if (c.rows[0]?.stamps >= 9) {
+      const cheapest = Math.min(...order.items.map((i: any) => i.price));
+      total -= cheapest;
+      await db.query('update customers set stamps = 0 where id = $1', [customerId]);
+    }
+  }
+  return Math.round(total);
+}
+```
+
+Payqash kerak boʻlgan muammolar: bitta funksiyada uchta vazifa, `any` turlari, ichkarida oʻqiladigan soat, “hisoblash” funksiyasida yashiringan bazadan oʻqish va **yozish**, hech kim ongli ravishda tanlamagan tartibda qoʻshiladigan chegirmalar va birorta ham test yoʻq.
+
+## 1-qadam — xatti-harakatni mahkamlash
+
+Funksiya asinxron va baza hamda soatga murojaat qiladi, shuning uchun ikkalasini boshqaradigan testlardan boshlang. Soxta taymerlar va test bazasi yoki `db` uchun modul mockʼidan foydalaning va funksiya bugun nima qaytarishini yozib qoʻying:
+
+```ts
+describe('calculatePrice (characterisation)', () => {
+  beforeEach(() => vi.useFakeTimers());
+
+  it('dine-in, no customer, 10:00', async () => {
+    vi.setSystemTime(new Date('2026-12-08T10:00'));
+    expect(await calculatePrice({ items: [{ price: 350, qty: 2 }] }, null, 'dine-in')).toBe(700);
+  });
+
+  it('delivery under the minimum adds a fee', async () => { /* 1 latte → 350 + 30 + 300 */ });
+  it('happy hour skips delivery', async () => { /* … */ });
+  it('student discount applies after happy hour', async () => { /* records today's order */ });
+  it('tenth coffee free resets stamps', async () => { /* checks the db write too */ });
+});
+```
+
+Har bir tarmoq uchun bitta testni maqsad qiling. Gʻalati xatti-harakatni topganingizda (“talaba chegirmasi baxtli soat bilan qoʻshiladi”), kod nima **qilayotgani** uchun test yozing va mahsulot egasi uchun savolni qayd eting — refaktoring paytida xatti-harakatni tuzatmang.
+
+## 2-qadam — taʼsirlarni hisoblashdan ajratish
+
+Baza va soatni chaqiruvchi kodga koʻchiring. Hisoblash sof va sinxron boʻladi:
+
+```ts
+type Channel = 'dine-in' | 'takeaway' | 'delivery';
+interface Item { price: number; qty: number }
+interface Customer { isStudent: boolean; stamps: number }
+interface PriceInput { items: Item[]; channel: Channel; customer: Customer | null; now: Date }
+
+export function priceOrder(input: PriceInput): { total: number; usedFreeCoffee: boolean } { /* same logic, no I/O */ }
+```
+
+Taʼsirlar qobiqda qoladi:
+
+```ts
+export async function calculatePrice(order: { items: Item[] }, customerId: string | null, channel: Channel) {
+  const customer = customerId ? await customers.byId(customerId) : null;
+  const result = priceOrder({ items: order.items, channel, customer, now: new Date() });
+  if (result.usedFreeCoffee && customerId) await customers.resetStamps(customerId);
+  return result.total;
+}
+```
+
+Testlarni ishga tushiring: hali ham yashil. Endi `priceOrder` uchun tez, sof testlar yozing — soxta taymerlarsiz, bazasiz.
+
+## 3-qadam — kanallar uchun strategiyalar
+
+Kanallar boʻyicha if zanjirlarini jadval bilan almashtiring:
+
+```ts
+interface ChannelRule { perItemFee: number; minimum?: { below: number; fee: number }; happyHour: boolean }
+
+const channels: Record<Channel, ChannelRule> = {
+  'dine-in':  { perItemFee: 0,  happyHour: true },
+  takeaway:   { perItemFee: 20, happyHour: true },
+  delivery:   { perItemFee: 30, minimum: { below: 1500, fee: 300 }, happyHour: false },
+};
+```
+
+Yana yashil. Yangi kanal endi bitta yozuv.
+
+## 4-qadam — chegirmalar qoidalar roʻyxati sifatida
+
+```ts
+interface DiscountRule {
+  name: string;
+  apply(total: number, ctx: PriceInput): { total: number; usedFreeCoffee?: boolean };
+}
+
+const discounts: DiscountRule[] = [
+  { name: 'happy-hour', apply: (t, c) => ({ total: isHappyHour(c.now) && channels[c.channel].happyHour ? t * 0.8 : t }) },
+  { name: 'student',    apply: (t, c) => ({ total: c.customer?.isStudent ? t * 0.9 : t }) },
+  { name: 'tenth-free', apply: (t, c) => c.customer && c.customer.stamps >= 9
+      ? { total: t - Math.min(...c.items.map((i) => i.price)), usedFreeCoffee: true }
+      : { total: t } },
+];
+```
+
+Roʻyxat tartibi endi chegirmalarning aniq tartibi — 1-qadamda qayd etgan savolingizga koʻrinadigan javob paydo boʻldi. Har bir qoidani koʻchirgandan keyin testlarni ishga tushiring.
+
+## 5-qadam — repozitoriyni inyeksiya qilish
+
+`calculatePrice` hali ham `customers` ni bevosita import qiladi. Uni interfeys ortida tashqaridan uzating:
+
+```ts
+interface Customers { byId(id: string): Promise<Customer | null>; resetStamps(id: string): Promise<void> }
+
+export const makeCalculatePrice = (customers: Customers, clock: () => Date = () => new Date()) =>
+  async (order: { items: Item[] }, customerId: string | null, channel: Channel) => { /* as in step 2 */ };
+```
+
+Prodakshnda Postgres versiyasi ulanadi; testlar xotiradagi versiyani uzatadi. Xarakterlovchi testlar modul mockʼidan voz kechishi mumkin.
+
+## Natijani tekshiring
+
+- [ ] Barcha xarakterlovchi testlar har bir qadamdan keyin oʻzgarishsiz oʻtadi.
+- [ ] `priceOrder` sof va har bir qoida uchun tez unit testlarga ega.
+- [ ] `any` yoʻq; kanal — birlashma turi.
+- [ ] “Tugʻilgan kun: 15% chegirma” qoʻshish — `discounts` dagi bitta obyekt va bitta test.
+- [ ] Bazaga yozish hisoblashda emas, qobiqda sodir boʻladi.
+
+## Qoʻshimcha topshiriqlar
+
+- Chek har bir chegirmani koʻrsata olishi uchun tafsilotni qaytaring (`[{ rule: 'student', amount: -70 }]`).
+- Pulni hamma joyda butun sentlarga oʻtkazing va oxirida bir marta yaxlitlang.
+- Xususiyatlarga asoslangan test qoʻshing (fast-check): jami hech qachon manfiy emas va hech qachon chegirmasiz jami va yigʻimlardan katta emas.
+
+<Note>Nimani **qoʻshmaganingizga** eʼtibor bering: abstrakt asos klasslar yoʻq, kanallar uchun fabrika yoʻq, plagin tizimi yoʻq. Refaktoring kod tushunarli va kengaytirish oson boʻlgan joyda toʻxtadi. Bu vazminlik ham mahoratning bir qismi.</Note>

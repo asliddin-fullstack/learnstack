@@ -1,0 +1,141 @@
+---
+title: "SOLID tamoyillari"
+summary: "Beshta SOLID tamoyilini xavfsiz oʻzgartirish mumkin boʻlgan kod uchun amaliy sinovlar sifatida oʻrganing: yagona masʼuliyat (oʻzgarish uchun bitta sabab), ochiqlik/yopiqlik (tahrirlamasdan kengaytirish), Liskov almashtirish (quyi turlar ota-turning vaʼdalarini saqlaydi), interfeyslarni ajratish (kichik, aniq interfeyslar) va bogʻliqlikni teskari aylantirish (tashqaridan uzatiladigan abstraksiyalarga tayanish) — kafe misollari va haddan oshirib yuborganingiz belgilari bilan."
+takeaways:
+  - "Yagona masʼuliyat: modul oʻzgarishi uchun bitta sabab boʻlishi kerak — soliq oʻzgarishi pochtaga tegmasligi uchun narx hisoblash, saqlash va pochtani ajrating. Ochiqlik/yopiqlik: yangi xatti-harakatni if/else bilan toʻla sinovdan oʻtgan kodni tahrirlab emas, kod qoʻshib (yangi strategiya yoki klass) qoʻshing."
+  - "Liskov almashtirish: turni qabul qiladigan har qanday narsa uning har bir quyi turi bilan ishlashi kerak, shuning uchun quyi tur ota-tur xato tashlamagan joyda xato tashlashi yoki shartnomaning bir qismini eʼtiborsiz qoldirishi mumkin emas. Interfeyslarni ajratish: klasslar qoʻllab-quvvatlay olmaydigan metodlarni amalga oshirmasligi uchun bitta semiz interfeysdan bir nechta kichigi yaxshiroq."
+  - "Bogʻliqlikni teskari aylantirish: yuqori darajadagi mantiq abstraksiyalarga (OrderRepository interfeysi) tayanadi, aniq tafsilotlar (Postgres, Stripe) esa tashqaridan uzatiladi. Bu kodni soxta obyektlar bilan sinovdan oʻtkaziladigan qiladi va biznes qoidalarini qayta yozmasdan infratuzilmani almashtirishga imkon beradi. SOLID ni hamma joyda emas, oʻzgarish haqiqiy boʻlgan joyda qoʻllang."
+quiz:
+  - q: "OrderService jamini hisoblaydi, Postgresʼga saqlaydi va chek xatlarini yuboradi. U qaysi tamoyilni eng aniq buzadi?"
+    options: ["Liskov almashtirish", "Yagona masʼuliyat — uning oʻzgarishi uchun uchta sabab bor", "Interfeyslarni ajratish", "Hech qaysini"]
+  - q: "ReadOnlyMenu Menu dan meros oladi, lekin addDrink() da xato tashlaydi. Har qanday Menu ga ichimlik qoʻshadigan kod endi qulaydi. Qaysi tamoyil buzilgan?"
+    options: ["Ochiqlik/yopiqlik", "Liskov almashtirish", "Bogʻliqlikni teskari aylantirish", "Yagona masʼuliyat"]
+  - q: "Nega OrderService PostgresRepository ni oʻzi yaratmasdan, OrderRepository ni konstruktorda qabul qiladi?"
+    options: ["Konstruktorlar tezroq", "Abstraksiyaga tayanishi va testlar xotiradagi soxta obyektni uzata olishi uchun", "TypeScript klass ichida new ni taqiqlaydi", "Koʻproq xotira ishlatish uchun"]
+cards:
+  - q: "Yagona masʼuliyat nimani anglatadi?"
+    a: "Modul oʻzgarishi uchun bitta sabab boʻlishi kerak."
+  - q: "Bogʻliqlikni teskari aylantirish nima?"
+    a: "Yuqori darajadagi kod abstraksiyalarga tayanadi; aniq amalga oshirishlar ichkarida yaratilmay, tashqaridan uzatiladi (inyeksiya qilinadi)."
+---
+
+SOLID — Robert Martin yigʻgan beshta tamoyil. Ular qonun emas, kodni oʻzgartirish qiyinlashganda beriladigan savollar. Har birining kod-reviewda payqash mumkin boʻlgan “hidi” bor.
+
+<Analogy title="yaxshi ishlaydigan kafe oshxonasi">
+
+Yaxshi tashkil etilgan oshxonada har bir stansiyaning bitta vazifasi bor — gril, pishiriqlar, ichimliklar (**yagona masʼuliyat**). Yangi desert — pechni qayta qurish emas, yangi retsept kartasi (**ochiqlik/yopiqlik**). Har qanday oʻqitilgan barista istalgan smenani qoplay oladi, chunki hammasi bir xil vaʼdalarni bajaradi (**Liskov**). Idish yuvuvchiga kokteyl menyusini bilish shart emas (**interfeyslarni ajratish**). Bosh oshpaz esa “fermer Joning yuk mashinasi”ni emas, “sut yetkazib beruvchi”ni soʻraydi — shuning uchun yetkazib beruvchini almashtirish oshxonada hech narsani oʻzgartirmaydi (**bogʻliqlikni teskari aylantirish**).
+
+</Analogy>
+
+## S — Yagona masʼuliyat
+
+> Modul oʻzgarishi uchun bitta sabab boʻlishi kerak.
+
+```ts
+// three reasons to change: pricing rules, database, email template
+class OrderService {
+  async place(items: Item[]) {
+    let total = items.reduce((s, i) => s + i.price * i.qty, 0);
+    if (total > 2000) total *= 0.9;
+    const row = await pg.query('insert into orders … returning id', [total]);
+    await smtp.send({ to: user.email, html: `<h1>Thanks! ${total}</h1>` });
+  }
+}
+```
+
+Oʻzgarish sabablari boʻyicha ajrating:
+
+```ts
+class Pricing { total(items: Item[]) { /* rules only */ } }
+class PostgresOrders implements OrderRepository { /* SQL only */ }
+class ReceiptMailer { /* email only */ }
+
+class PlaceOrder {
+  constructor(private pricing: Pricing, private orders: OrderRepository, private mailer: ReceiptMailer) {}
+  async run(userId: string, items: Item[]) {
+    const total = this.pricing.total(items);
+    const order = await this.orders.create(userId, items, total);
+    await this.mailer.sendReceipt(order);
+    return order;
+  }
+}
+```
+
+**Hid:** deyarli har bir pull requestʼda bogʻliq boʻlmagan sabablarga koʻra oʻzgaradigan fayl.
+
+## O — Ochiqlik/yopiqlik
+
+> Kengaytirish uchun ochiq, oʻzgartirish uchun yopiq.
+
+```ts
+// every new discount edits this tested function
+function discount(order: Order, type: string) {
+  if (type === 'student') return order.total * 0.1;
+  if (type === 'happy-hour') return order.total * 0.2;
+  // …
+}
+```
+
+Oʻzgaruvchan qismni ulanadigan qiling:
+
+```ts
+interface DiscountRule { applies(order: Order): boolean; amount(order: Order): number; }
+
+const rules: DiscountRule[] = [studentDiscount, happyHour, loyaltyTenthCoffee];
+const best = Math.max(0, ...rules.filter((r) => r.applies(order)).map((r) => r.amount(order)));
+```
+
+Yangi chegirma — roʻyxatdagi yangi obyekt; hisoblashning oʻzi oʻzgarmaydi. **Hid:** har bir yangi imkoniyat bilan oʻsib boradigan oʻsha uzun if/else yoki switch.
+
+## L — Liskov almashtirish
+
+> Quyi turlar ota-tur kutilgan har qanday joyda ishlatilishi mumkin boʻlishi kerak.
+
+```ts
+class Menu { addDrink(d: Drink) { /* … */ } }
+class SeasonalMenu extends Menu { addDrink(d: Drink) { throw new Error('read-only'); } }   // breaks the promise
+```
+
+`Menu` ni qabul qilib, ichimlik qoʻshadigan har qanday kod endi `SeasonalMenu` bilan qulaydi. Buning oʻrniga modelni tuzating: ikkalasi ham mos keladigan faqat oʻqish uchun `MenuView` interfeysi va faqat baʼzilari mos keladigan `EditableMenu`. **Hid:** “not supported” tashlaydigan quyi klasslar yoki metodni chaqirishdan oldin `instanceof` ni tekshiradigan chaqiruvchilar.
+
+## I — Interfeyslarni ajratish
+
+> Mijozlar foydalanmaydigan metodlarga bogʻliq boʻlmasligi kerak.
+
+```ts
+interface Staff { brew(): void; cook(): void; doAccounts(): void; }   // too much
+```
+
+Barista klassi `cook` va `doAccounts` ni soxtalashtirishga majbur boʻladi. Ajrating:
+
+```ts
+interface Brews { brew(order: Order): Drink; }
+interface Cooks { cook(order: Order): Dish; }
+interface KeepsBooks { closeDay(): Report; }
+```
+
+Har bir isteʼmolchi faqat kerakli narsani soʻraydi, bu esa test soxtalarini ham juda kichik qiladi. **Hid:** boʻsh metodlar yoki `throw new Error('not implemented')` bilan toʻla amalga oshirishlar.
+
+## D — Bogʻliqlikni teskari aylantirish
+
+> Abstraksiyalarga tayaning; tafsilotlarni tashqaridan uzating.
+
+```ts
+interface OrderRepository {
+  create(userId: string, items: Item[], total: number): Promise<Order>;
+  byId(id: string): Promise<Order | null>;
+}
+
+// production
+new PlaceOrder(new Pricing(), new PostgresOrders(pool), new ReceiptMailer(resend));
+
+// test
+class InMemoryOrders implements OrderRepository { /* a Map */ }
+new PlaceOrder(new Pricing(), new InMemoryOrders(), fakeMailer);
+```
+
+`PlaceOrder` Postgres mavjudligini bilmaydi. NestJS provayderlari va konstruktor orqali inyeksiya — aynan shu tamoyil, ulashni esa konteyner bajaradi. **Hid:** biznes mantiqning chuqur ichida `new SomeDatabaseClient()` yoki aniq mijozning global importi, bu esa uni haqiqiy bazasiz sinovdan oʻtkazib boʻlmaydigan qiladi.
+
+## Haddan oshirmang
+
+<Warning>Hamma joyda qoʻllangan SOLID hech qachon oʻzgarmaydigan kod uchun bitta metodli interfeyslar va fabrikalar labirintiga aylanadi. Tamoyilni u davolaydigan ogʻriqni his qilganingizda qoʻllang — ikkinchi toʻlov provayderi, soxta obyekt kerak boʻlgan test, uch marta tahrirlagan switch. Ungacha oddiy va toʻgʻridan-toʻgʻri yechim yaxshiroq.</Warning>

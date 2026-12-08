@@ -1,0 +1,133 @@
+---
+title: "Xatolar uchun loyihalash"
+summary: "Xatolarni keyingi oʻy emas, dizaynning bir qismi deb biling: kutilgan nosozliklar va xatolar (bug) orasidagi farq, istisnolar va natija turlari hamda har biri qachon mos kelishi, tez yiqilish va ishonchsiz kirishni chegaralarda tekshirish, maʼno tashiydigan oʻz xato turlaringiz, xatolarni qayerda ushlash va qayerda yuqoriga koʻtarilishiga yoʻl qoʻyish, hamda foydalanuvchilar va navbatchi muhandislarga keyin nima qilishni aytadigan xato xabarlari."
+takeaways:
+  - "Kutilgan nosozliklarni (karta rad etildi, mahsulot tugadi, notoʻgʻri kirish) xatolardan (undefined is not a function) ajrating. Kutilgan nosozliklar — predmet sohasining bir qismi: ularni qaytariladigan qiymatlar yoki aniq xato turlari sifatida modellashtiring va qayta ishlang. Xatolar esa baland ovozda yiqilishi, loglanishi va tuzatilishi kerak, yutib yuborilmasligi kerak."
+  - "Chegaralarda — HTTP soʻrov tanalari, muhit oʻzgaruvchilari, fayllar, tashqi servis javoblari — sxema (Zod, Pydantic) bilan tekshiring va aniq xabar bilan darhol yiqiling. Yadro ichida turlarga ishoning. Xatolarni faqat foydali ish qila oladigan joyda ushlang: qayta urinish, zaxira variantga oʻtish, HTTP statusga tarjima qilish yoki kontekst qoʻshish."
+  - "Yaxshi xato xabari nima boʻlganini, nega va keyin nima qilishni oʻquvchining tilida aytadi: foydalanuvchilar stek izisiz xotirjam, amaliy jumla oladi; loglar esa tafsilotlar, sabablar zanjiri va soʻrov id sini oladi. Javoblarda hech qachon maxfiy maʼlumot yoki ichki tafsilotlarni oshkor qilmang."
+quiz:
+  - q: "Mijozning kartasi rad etildi. Kod bunga qanday munosabatda boʻlishi kerak?"
+    options: ["Xato deb — istisno tashlab, server 500 qaytarsin", "Kutilgan natija deb — aniq PaymentDeclined natijasini qaytarish yoki tashlash va foydali xabar koʻrsatish", "Eʼtiborsiz qoldirib, buyurtmani toʻlangan deb belgilash", "Abadiy qayta urinish"]
+  - q: "Soʻrov tanasini qayerda tekshirish kerak?"
+    options: ["Narx hisoblash funksiyasining chuqur ichida", "Chegarada, u kirishi bilanoq (marshrut ishlovchisi yoki DTO pipe), biznes mantiqqa yetmasdan", "Faqat brauzerda", "Hech qayerda — TypeScript tekshiradi"]
+  - q: "Qaysi catch bloki muammo?"
+    options: ["catch (e) { throw new OrderError('Could not save order', { cause: e }) }", "catch (e) { }", "catch (e) { if (isRetryable(e)) return retry(); throw e; }", "catch (e) { logger.error({ err: e, orderId }); throw e; }"]
+cards:
+  - q: "Kirishni qayerda tekshirish kerak?"
+    a: "Tizimga ishonchsiz maʼlumot kiradigan chegaralarda."
+  - q: "Istisnolar yoki natija turlari?"
+    a: "Istisnolar stekni ochishi kerak boʻlgan kamdan-kam, kutilmagan nosozliklarga mos; natija turlari kutilgan nosozliklarni qaytariladigan qiymatning bir qismiga aylantiradi, shunda chaqiruvchi ularni unutolmaydi."
+---
+
+Har bir dastur qandaydir yiqiladi — tarmoq uziladi, foydalanuvchilar bemaʼni narsa kiritadi, kartalar rad etiladi. Moʻrt va ishonchli kod orasidagi farq asosan shu nosozliklar loyihalashda hisobga olinganmi-yoʻqligida. Bu dars xatolarni zerikarli qiladigan odatlarni yigʻadi.
+
+<Analogy title="kafedagi ikki turdagi muammo">
+
+“Suli suti tugadi” — **kutilgan** muammo: barista nima deyishni biladi, bodom sutini taklif qiladi va ishni davom ettiradi. “Espresso mashinasi yonmoqda” — **xato darajasidagi** muammo: toʻxtash, hammani chiqarish, ustani chaqirish. Yaxshi kafeda birinchi tur uchun ssenariy, ikkinchisi uchun baland signal bor — va ular hech qachon chalkashtirilmaydi.
+
+</Analogy>
+
+## Kutilgan nosozliklar va xatolar
+
+| | Kutilgan nosozlik | Xato (bug) |
+|---|---|---|
+| Misollar | karta rad etildi, tugadi, notoʻgʻri email, topilmadi | null ga murojaat, notoʻgʻri tur, buzilgan invariant |
+| Kim sababchi | dunyo yoki foydalanuvchi | dasturchi |
+| Nima qilish kerak | qayta ishlash, foydalanuvchiga aytish, davom etish | soʻrovni yiqitish, loglash, ogohlantirish, kodni tuzatish |
+| HTTP status | 4xx (yoki 402/409…) | 500 |
+
+Xatolarni qayta ishlashdagi tartibsizlikning koʻpi bu ikkisini aralashtirishdan: hamma narsani bir xil ushlash yoki xatolarni “Nimadir notoʻgʻri ketdi” ga aylantirib, davom etish.
+
+## Istisnolar va natija turlari
+
+**Istisnolar** kimdir ushlaguncha stekni ochadi. Ular koʻpchilik chaqiruvchilar joyida hal qila olmaydigan kamdan-kam nosozliklar uchun yaxshi.
+
+```ts
+class SoldOutError extends Error {
+  constructor(public drink: string) { super(`${drink} is sold out`); this.name = 'SoldOutError'; }
+}
+```
+
+**Natija turlari** nosozlikni qaytariladigan qiymatning bir qismiga aylantiradi, shunda chaqiruvchi uni unutolmaydi:
+
+```ts
+type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
+
+async function charge(amount: number): Promise<Result<Payment, 'declined' | 'insufficient_funds'>> {
+  const res = await provider.charge(amount);
+  if (res.status === 'declined') return { ok: false, error: 'declined' };
+  return { ok: true, value: res.payment };
+}
+
+const result = await charge(total);
+if (!result.ok) return reply.status(402).send({ message: messages[result.error] });
+```
+
+Amaliy qoida: **kutilgan soha nosozliklari → natijalar yoki aniq xato turlari; xatolar va infratuzilma uzilishlari → istisnolar.** Go `(value, err)` qaytaradi; Rustʼda `Result` bor; Python asosan aniq klassli istisnolardan foydalanadi. Kod bazasi uchun bitta kelishuvni tanlang va unga amal qiling.
+
+## Tez yiqilish va chegaralarda tekshirish
+
+Ishonchsiz maʼlumot chetlardan kiradi: soʻrov tanalari, soʻrov satrlari, sarlavhalar, muhit oʻzgaruvchilari, fayllar, vebhuklar, tashqi API javoblari. Ularni oʻsha yerda, bir marta, sxema bilan tekshiring:
+
+```ts
+const PlaceOrder = z.object({
+  items: z.array(z.object({ drinkId: z.string(), qty: z.number().int().min(1).max(20) })).min(1),
+  pickupAt: z.coerce.date().optional(),
+});
+
+app.post('/orders', async (req, reply) => {
+  const parsed = PlaceOrder.safeParse(req.body);
+  if (!parsed.success) return reply.status(400).send({ errors: parsed.error.flatten().fieldErrors });
+  return placeOrder(parsed.data);           // the core receives clean, typed data
+});
+
+const env = z.object({ DATABASE_URL: z.string().url(), PORT: z.coerce.number() }).parse(process.env);
+// a missing env var stops the app at startup, not at 3 a.m. on the first request that needs it
+```
+
+**Tez yiqilish**: muammoni iloji boricha erta aniqlab, toʻxtash — yomon maʼlumotni tizim chuqurligiga olib kirmaslik, aks holda nosozlik sababidan uzoqda namoyon boʻladi.
+
+## Qayerda ushlash
+
+Xatoni faqat u bilan foydali ish qila olsangiz ushlang:
+
+- **Qayta urinish** — vaqtinchalik tarmoq xatolari, kechikish va cheklov bilan.
+- **Zaxira variant** — menyu servisi ishlamasa, keshdagi menyuni berish.
+- **Tarjima** — HTTP qatlamida `SoldOutError` ni 409 javobiga aylantirish.
+- **Kontekst qoʻshish** — asl xatoni `cause` da saqlab, qoʻshimcha maʼlumot bilan qayta tashlash.
+
+```ts
+try {
+  await repo.save(order);
+} catch (err) {
+  throw new Error(`Could not save order ${order.id}`, { cause: err });   // context + original
+}
+```
+
+Qolgan hamma narsa loglab, xavfsiz javob qaytaradigan **bitta** markaziy ishlovchigacha (Express error middleware, Nest exception filter, FastAPI istisno ishlovchilari) koʻtarilishi kerak.
+
+<Warning>`catch (e) {}` — dasturlashdagi eng qimmat qator. Nosozlik baribir sodir boʻladi; siz shunchaki dalillarni yoʻqotasiz. Agar xatoni haqiqatan eʼtiborsiz qoldirmoqchi boʻlsangiz, nega ekanini izohda yozing va uni debug darajasida loglang.</Warning>
+
+## Amal qilish mumkin boʻlgan xabarlar
+
+Xato xabarining ikki auditoriyasi bor:
+
+| Foydalanuvchilar uchun | Muhandislar uchun (loglar) |
+|---|---|
+| Nima boʻlgani, oddiy soʻzlar bilan | Xato turi, xabar va stek izi |
+| Hozir nima qila olishlari | Sabablar zanjiri |
+| Ichki tafsilotlarsiz, stek izlarisiz | Soʻrov id si, foydalanuvchi id si, buyurtma id si |
+| “Kartangiz rad etildi. Boshqa kartani sinab koʻring yoki kassada toʻlang.” | `PaymentDeclined code=do_not_honor order=o_42 req=7f3a…` |
+
+```ts
+app.setErrorHandler((err, req, reply) => {
+  const known = err instanceof DomainError;
+  req.log.error({ err, reqId: req.id }, 'request failed');
+  reply.status(known ? err.status : 500).send({
+    message: known ? err.publicMessage : 'Something went wrong on our side. Please try again.',
+    requestId: req.id,                      // lets support find the log line
+  });
+});
+```
+
+<Note>Javoblarga hech qachon maxfiy maʼlumotlar, SQL, fayl yoʻllari yoki stek izlarini qoʻymang — ular foydalanuvchilardan koʻra hujumchilarga koʻproq yordam beradi. Buning oʻrniga javobga soʻrov id sini qoʻying, shunda qoʻllab-quvvatlash xizmati tafsilotlarni loglardan topa oladi.</Note>

@@ -1,0 +1,133 @@
+---
+title: "Xulq-atvor patternlari"
+summary: "Obyektlar qanday muloqot qilishi va qaror qabul qilishini tartibga soladigan xulq-atvor patternlarini oʻrganing: algoritmlarni bitta interfeys ortida almashtirish uchun strategiya, koʻp tinglovchilarga hodisalar haqida xabar berish uchun kuzatuvchi, amallarni navbatga qoʻyish, jurnalga yozish va bekor qilish mumkin boʻlgan obyektlarga aylantirish uchun buyruq, hamda xatti-harakati bosqichiga bogʻliq obyektlar uchun holat — va ularning har biridan React, Node.js va Expressʼda allaqachon qayerda foydalanayotganingiz."
+takeaways:
+  - "Strategiya almashtiriladigan algoritmlarni (narx qoidalari, saralash, toʻlov provayderlari) bitta interfeys ortiga qoʻyadi va ish vaqtida bittasini tanlaydi — JavaScriptʼda koʻpincha argument sifatida uzatilgan oddiy funksiya. Kuzatuvchi bitta obyektga hodisalarni kimligini bilmagan holda istalgancha obunachiga eʼlon qilishga imkon beradi."
+  - "Buyruq amalni uni bajarish uchun kerakli hamma narsaga ega obyektga (yoki oddiy maʼlumotga) aylantiradi, shuning uchun uni navbatga qoʻyish, qayta urinish, jurnalga yozish, ishchiga yuborish yoki bekor qilish mumkin. Holat ruxsat etilgan amallari bosqichiga bogʻliq obyektni modellashtiradi va tarqoq status tekshiruvlarini aniq oʻtishlar bilan almashtiradi."
+  - "Siz ulardan har kuni foydalanasiz: array.sort(compareFn) va Passport strategiyalari — strategiya; addEventListener, EventEmitter, RxJS va React useEffect obunalari — kuzatuvchi; Redux amallari va vazifalar navbatlari — buyruq; buyurtma statusi uchun useReducer — holat mashinasi."
+quiz:
+  - q: "Narxlar zalda, olib ketishda va yetkazib berishda turlicha hisoblanadi. Qaysi pattern mos?"
+    options: ["Singleton", "Strategiya — bitta PricingStrategy interfeysi, har bir kanal uchun bitta amalga oshirish", "Fasad", "Quruvchi"]
+  - q: "Buyurtma toʻlanganda oshxona ekrani, sodiqlik servisi va chek yuboruvchi — hammasi javob berishi kerak. Qaysi pattern ularni ajratadi?"
+    options: ["Adapter", "Kuzatuvchi — ular 'order.paid' hodisasiga obuna boʻladi", "Quruvchi", "Buyruq"]
+  - q: "Buyurtmani faqat 'new' holatida bekor qilish, 'brewing' holatida esa tayyor deb belgilash mumkin. Qaysi pattern bu qoidalarni aniq qiladi?"
+    options: ["Dekorator", "Holat — har bir status uchun ruxsat etilgan oʻtishlarga ega holat mashinasi", "Fabrika", "Kuzatuvchi"]
+cards:
+  - q: "Strategiya patterni nima?"
+    a: "Almashtiriladigan algoritmlarni bitta interfeys ortida almashtirish."
+  - q: "Buyruq patterni qaysi muammoni hal qiladi?"
+    a: "U soʻrovni mustaqil obyektga aylantiradi, shuning uchun uni navbatga qoʻyish, yozib qoʻyish, qayta urinish, boshqa joyga yuborish yoki bekor qilish mumkin."
+---
+
+Yaratuvchi va tuzilmaviy patternlar obyektlarni shakllantiradi. Xulq-atvor patternlari ular orasida nima boʻlishini shakllantiradi: kim qaror qiladi, kimga xabar beriladi va qaysi tartibda. Siz ulardan JavaScript kursidan beri foydalanasiz — endi ular nom oladi.
+
+<Analogy title="tigʻiz paytdagi kafe">
+
+Boshqaruvchi bugungi narx rejimini tanlaydi — oddiy, baxtli soatlar, xodimlar uchun — va hamma unga amal qiladi (**strategiya**). Buyurtma tayyor boʻlganda barista qoʻngʻiroq chaladi va kimga kerak boʻlsa, javob beradi (**kuzatuvchi**). Buyurtmalar navbatda kutishi, boshqa baristaga berilishi yoki yirtib tashlanishi mumkin boʻlgan cheklarga yoziladi (**buyruq**). Chek esa aniq bosqichlardan oʻtadi — yangi, tayyorlanmoqda, tayyor, olib ketildi — va har birida nima qilish mumkinligi haqida qoidalar bor (**holat**).
+
+</Analogy>
+
+## Strategiya
+
+```ts
+interface PricingStrategy { price(items: Item[]): number; }
+
+const dineIn: PricingStrategy = { price: (items) => sum(items) };
+const takeaway: PricingStrategy = { price: (items) => sum(items) + 20 * items.length };   // cup fee
+const staff: PricingStrategy = { price: (items) => Math.round(sum(items) * 0.5) };
+
+function checkoutTotal(items: Item[], strategy: PricingStrategy) {
+  return strategy.price(items);
+}
+```
+
+JavaScriptʼda strategiya koʻpincha shunchaki funksiya:
+
+```ts
+drinks.toSorted((a, b) => a.price - b.price);   // the comparator is a strategy
+passport.use(new GoogleStrategy(/* … */));       // auth strategies, literally named so
+```
+
+Butun algoritmlar orasida tanlaydigan `if (mode === …)` ni koʻrganingizda undan foydalaning.
+
+## Kuzatuvchi
+
+Bitta subyekt, koʻp tinglovchi, subyekt esa ular kimligini bilmaydi:
+
+```ts
+import { EventEmitter } from 'node:events';
+
+const events = new EventEmitter();
+
+events.on('order.paid', (order) => kitchen.show(order));
+events.on('order.paid', (order) => loyalty.addStamp(order.customerId));
+events.on('order.paid', (order) => mailer.sendReceipt(order));
+
+events.emit('order.paid', order);   // checkout doesn't import kitchen, loyalty or mailer
+```
+
+Xuddi shu gʻoya `addEventListener`, WebSocket xabarlari, Supabase Realtime, RxJS observableʼlari va servislar orasidagi xabar brokerlari orqali oʻtadi. Yangi reaksiya qoʻshish — yangi tinglovchi qoʻshish; hodisa manbai oʻzgarmaydi.
+
+<Warning>Kuzatuvchilar oqimni kuzatishni qiyinlashtiradi: “buyurtma toʻlanganda nima boʻladi?” savoliga kodda endi bitta javob yoʻq. Hodisa nomlarini bitta joyda saqlang, yuborilgan hodisalarni loglang va obunani bekor qilishni unutmang (`off`, `useEffect` ning tozalash funksiyasi) — unutilgan tinglovchilar klassik xotira oqishi.</Warning>
+
+## Buyruq
+
+Amalni maʼlumotga aylantiring:
+
+```ts
+type Command =
+  | { type: 'addItem'; orderId: string; drink: string; qty: number }
+  | { type: 'cancel'; orderId: string; reason: string };
+
+async function execute(cmd: Command) {
+  switch (cmd.type) {
+    case 'addItem': return orders.addItem(cmd.orderId, cmd.drink, cmd.qty);
+    case 'cancel': return orders.cancel(cmd.orderId, cmd.reason);
+  }
+}
+
+await queue.add('order-command', { type: 'cancel', orderId: 'o_42', reason: 'customer left' });
+```
+
+Buyruq qiymat boʻlgani uchun uni vazifalar navbatiga (BullMQ) qoʻyish, audit jurnaliga yozish, qayta urinish, boshqa servisga yuborish yoki bekor qilish uchun stekda saqlash mumkin. Redux amallari va `useReducer` dispatchʼlari — buyruqlar.
+
+## Holat
+
+Xatti-harakati bosqichiga bogʻliq obyekt — **holat mashinasi**. Usiz tekshiruvlar hamma joyga tarqaladi:
+
+```ts
+if (order.status === 'new' || order.status === 'brewing') { /* can cancel? */ }
+```
+
+Oʻtishlarni aniq qiling:
+
+```ts
+type Status = 'new' | 'brewing' | 'ready' | 'collected' | 'cancelled';
+
+const transitions: Record<Status, Partial<Record<string, Status>>> = {
+  new:       { start: 'brewing', cancel: 'cancelled' },
+  brewing:   { finish: 'ready' },
+  ready:     { collect: 'collected' },
+  collected: {},
+  cancelled: {},
+};
+
+function next(status: Status, event: string): Status {
+  const to = transitions[status][event];
+  if (!to) throw new Error(`Cannot ${event} an order that is ${status}`);
+  return to;
+}
+```
+
+Bitta jadval “hozir nima boʻlishi mumkin?” savoliga javob beradi, notoʻgʻri oʻtishlar esa baland ovozda yiqiladi. Murakkab oqimlar uchun XState kabi kutubxonalar shartlar, taymerlar va diagrammalar qoʻshadi. Maʼlumotlar bazasida buni status ustunidagi `check` cheklovi qoʻllab-quvvatlaydi.
+
+## Allaqachon foydalanayotgan patternlaringiz
+
+| Pattern | Real kodda |
+|---|---|
+| Strategiya | `sort(compareFn)`, Passport strategiyalari, Reactʼdagi render props, Pythonʼdagi `key=` |
+| Kuzatuvchi | DOM hodisalari, `EventEmitter`, WebSocket, RxJS, Postgresʼdagi `LISTEN/NOTIFY` |
+| Buyruq | Redux amallari, vazifalar navbatlari, CLI quyi buyruqlari, maʼlumotlar bazasi migratsiyalari |
+| Holat | `useReducer`, buyurtma va toʻlov statuslari, TCP ulanish holatlari |
+| Middleware zanjiri | Express/Nest middleware — masʼuliyatlar zanjiri |
+| Iterator | `for…of`, generatorlar, oqimlar boʻyicha asinxron iteratorlar |

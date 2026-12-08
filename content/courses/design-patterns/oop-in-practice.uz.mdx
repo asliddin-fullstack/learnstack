@@ -1,0 +1,135 @@
+---
+title: "Amaliyotda OOP"
+summary: "Obyektga yoʻnaltirilgan dasturlashdan ishlayotgan jamoalar kabi foydalaning: klasslar va obyektlar — maʼlumot va uni himoya qiladigan xatti-harakat, yopiq holat va invariantlar bilan inkapsulyatsiya, nega kompozitsiya odatda merosdan yaxshiroq, hamda interfeyslar va polimorfizm — oʻsib boruvchi if/else uyumisiz koʻp turdagi narsalar bilan ishlaydigan kod yozish usuli."
+takeaways:
+  - "Obyekt holatni uni oʻzgartirishga ruxsat berilgan metodlar bilan birlashtiradi. Inkapsulyatsiya — holat yopiq va har bir oʻzgarish qoidalarni (invariantlarni) saqlaydigan metodlar orqali oʻtishi demak: buyurtma jami hech qachon pozitsiyalariga zid kelmaydi, chunki tashqaridan ularning birortasini ham bevosita tahrirlab boʻlmaydi."
+  - "Meros quyi klassni ota-klassning har bir tafsilotiga bogʻlaydi va ierarxiyalar oʻsganda buziladi. Kompozitsiya — biror narsaning turi emas, yordamchilarga ega obyekt — kichik xatti-harakatlarni erkin birlashtiradi, uni sinash va oʻzgartirish osonroq. Faqat haqiqiy “boʻladi” munosabati va barqaror asos boʻlganda meros oling."
+  - "Interfeys narsa nima ekanini emas, nima qila olishini tasvirlaydi. Interfeysga qarab yozilgan kod (PaymentMethod.charge) har qanday amalga oshirish — karta, naqd pul, sovgʻa kartasi — bilan ishlaydi, shuning uchun yangisini qoʻshish oʻnta joydagi switchʼni tahrirlash emas, bitta klass qoʻshishdir. Bu polimorfizm."
+quiz:
+  - q: "Nega Order ning items massivini yopiq qilib, tashqariga addItem() ni chiqarish kerak?"
+    options: ["Yopiq maydonlar tezroq", "Har bir oʻzgarish jami va qoidalarni izchil saqlaydigan kod orqali oʻtishi uchun", "TypeScript buni talab qiladi", "Xatolarni yashirish uchun"]
+  - q: "Muzli, kofeinsiz, suli sutli yoki istalgan birikmadagi ichimliklar kerak. Qaysi dizayn kengayadi?"
+    options: ["Har bir birikma uchun quyi klass (IcedDecafOatLatte…)", "Ichimlikni asos va modifikatorlar roʻyxatidan yigʻish", "20 ta mantiqiy bayroq va hamma joyda if/else boʻlgan ulkan klass", "Har bir ichimlik uchun klassni nusxalash"]
+  - q: "checkout(payment: PaymentMethod) kartalar, naqd pul va sovgʻa kartalari bilan qaysi biri ekanini bilmasdan ishlaydi. Bu…"
+    options: ["Inkapsulyatsiya", "Interfeys orqali polimorfizm", "Meros", "Rekursiya"]
+cards:
+  - q: "Nega kompozitsiyani merosdan afzal koʻrish kerak?"
+    a: "U kichik xatti-harakatlarni moʻrt, chuqur klass ierarxiyalarisiz moslashuvchan birlashtiradi."
+  - q: "Invariant nima?"
+    a: "Obyekt holati haqidagi doim bajarilishi kerak boʻlgan qoida (masalan, jami pozitsiyalar yigʻindisiga teng); inkapsulyatsiya klassga uni kafolatlash imkonini beradi."
+---
+
+Siz TypeScript, Python va NestJSʼda klasslardan foydalangansiz. Bu kurs ular bilan loyihalash haqida: nima birga boʻlishi, nimani yashirish va kod oʻzgartirishga oson qolishi uchun qismlarni qanday bogʻlashni hal qilish.
+
+<Analogy title="espresso mashinasi">
+
+Espresso mashinasining old tomonida bir nechta tugma, ichida esa koʻp quvurlar bor. Barista “ikki porsiya” tugmasini bosadi; u hech qachon qozonni ochib, bosimni qoʻlda sozlamaydi. Mashina oʻz qoidalarini — suv toʻgʻri haroratda, bosim meʼyorda — faqat tugmalardan foydalanishga ruxsat berib himoya qiladi. Bu **inkapsulyatsiya**. Xuddi shunday tugmalari bor har qanday mashinadan, qaysi brend boʻlishidan qatʼi nazar, bir xil foydalanish mumkin: bu **interfeys**.
+
+</Analogy>
+
+## Obyektlar: holat va uni himoya qiladigan qoidalar
+
+Oddiy obyekt istalgan kishiga istalgan narsani oʻzgartirishga imkon beradi:
+
+```ts
+const order = { items: [] as Item[], total: 0 };
+order.items.push({ drink: 'latte', price: 350, qty: 2 });
+// forgot to update total — now the order lies
+```
+
+Klass holatni yopiq saqlaydi va faqat xavfsiz amallarni ochadi:
+
+```ts
+class Order {
+  #items: Item[] = [];
+  #status: 'open' | 'paid' = 'open';
+
+  addItem(item: Item) {
+    if (this.#status !== 'open') throw new Error('Order is already paid');
+    if (item.qty < 1) throw new Error('Quantity must be at least 1');
+    this.#items.push(item);
+  }
+
+  get total() {                       // derived, so it can never be out of date
+    return this.#items.reduce((sum, i) => sum + i.price * i.qty, 0);
+  }
+
+  pay() { this.#status = 'paid'; }
+}
+```
+
+“Toʻlovdan keyin oʻzgarish yoʻq” va “jami pozitsiyalarga mos” qoidalari — **invariantlar**. Maydonlar yopiq (`#` yoki `private`) boʻlgani uchun ularni buzishi mumkin boʻlgan yagona joy — klass, demak tekshirish kerak boʻlgan yagona joy ham shu.
+
+<Note>Hamma narsaga klass kerak emas. Oddiy maʼlumot (DTO, JSON javob, konfiguratsiya) tur va obyekt sifatida yaxshi yashaydi. Himoya qilinadigan qoidalar yoki maʼlumotga tegishli xatti-harakat boʻlsa, klassni oling.</Note>
+
+## Meros oʻrniga kompozitsiya
+
+Meros kichik misollarda chiroyli koʻrinadi:
+
+```ts
+class Drink { price() { return 300; } }
+class Latte extends Drink { price() { return 350; } }
+class IcedLatte extends Latte { price() { return super.price() + 50; } }
+class DecafIcedLatte extends IcedLatte { /* … */ }
+class OatDecafIcedLatte extends DecafIcedLatte { /* … every combination is a class */ }
+```
+
+Har bir birikmaga oʻz klassi kerak, `Drink` dagi oʻzgarish esa hammasiga toʻlqindek tarqaladi. Bu **moʻrt asos klass** muammosi.
+
+Kompozitsiya xuddi shu narsani qismlardan yigʻadi:
+
+```ts
+type Modifier = { name: string; extra: number };
+
+class Drink {
+  constructor(private base: { name: string; price: number }, private modifiers: Modifier[] = []) {}
+  price() { return this.base.price + this.modifiers.reduce((s, m) => s + m.extra, 0); }
+  describe() { return [this.base.name, ...this.modifiers.map((m) => m.name)].join(', '); }
+}
+
+const iced = { name: 'iced', extra: 50 };
+const oat = { name: 'oat milk', extra: 40 };
+new Drink({ name: 'latte', price: 350 }, [iced, oat]).price();   // 440
+```
+
+Yangi modifikatorlar klass emas, maʼlumot. Merosning ham oʻrni bor — barqaror asosli haqiqiy “boʻladi” munosabati, masalan freymvork asos klasslari — lekin “ega” standart holatda xavfsizroq tanlov.
+
+## Interfeyslar va polimorfizm
+
+**Interfeys** obyekt nima qila olishini aytadi:
+
+```ts
+interface PaymentMethod {
+  charge(amountCents: number): Promise<{ ok: boolean; reference: string }>;
+}
+
+class CardPayment implements PaymentMethod {
+  constructor(private stripe: Stripe, private token: string) {}
+  async charge(amount: number) { /* call the card provider */ return { ok: true, reference: 'ch_1' }; }
+}
+
+class CashPayment implements PaymentMethod {
+  async charge(amount: number) { return { ok: true, reference: `cash-${Date.now()}` }; }
+}
+
+async function checkout(order: Order, payment: PaymentMethod) {
+  const result = await payment.charge(order.total);   // doesn't care which kind
+  if (result.ok) order.pay();
+}
+```
+
+`checkout` har qanday toʻlov usuli bilan ishlaydi — bu **polimorfizm**: bitta chaqiruv, koʻp xatti-harakat. Sovgʻa kartalarini qoʻshish — bitta yangi klass; `checkout` oʻzgarmaydi. Muqobil bilan solishtiring:
+
+```ts
+if (method === 'card') { … } else if (method === 'cash') { … } else if (method === 'gift') { … }
+// repeated in checkout, refunds, receipts and reports
+```
+
+<Warning>Bir necha joyda uchraydigan tur maydoni boʻyicha switch — interfeys yetishmayotganining belgisi. Har bir yangi holat switchʼning har bir nusxasini qidirishni anglatadi, birortasini oʻtkazib yuborish esa xato.</Warning>
+
+## Amaliy qoidalar
+
+- Klasslarni kichik va bir maqsadga qaratilgan saqlang; nomiga “And” yoki “Manager” kerak boʻlsa, ehtimol bu ikki narsa.
+- Maydonlarni standart holatda yopiq qiling; maʼlumotni emas, xatti-harakatni oching.
+- Hamkorlarni ichkarida yaratish oʻrniga konstruktorga uzating — nega ekanini SOLID darsida koʻrasiz.
+- Chegaralarda (toʻlovlar, saqlash, pochta), amalga oshirishni almashtirish ehtimoli bor joylarda interfeyslarga tayaning.
