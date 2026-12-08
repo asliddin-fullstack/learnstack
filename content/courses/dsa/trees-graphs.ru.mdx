@@ -1,0 +1,207 @@
+---
+title: "Деревья и графы"
+summary: "Моделируйте иерархии и сети: двоичные деревья и их обходы (прямой, симметричный, обратный и по уровням), двоичные деревья поиска и почему важна сбалансированность, графы как списки смежности, поиск в глубину и в ширину, кратчайшие пути в невзвешенных графах, подсчёт компонент связности и островов на сетке, обнаружение циклов и топологическая сортировка для зависимостей, а также знакомство с Дейкстрой."
+takeaways:
+  - "Дерево — узлы с потомками и без циклов; двоичное дерево поиска держит меньшие ключи слева, а бо́льшие справа, что даёт поиск, вставку и удаление за O(log n) при сбалансированности (O(n), если оно выродилось в линию). Симметричный обход BST выдаёт ключи в отсортированном порядке."
+  - "Представляйте графы списками смежности (словарь узел → соседи). DFS (рекурсия или стек) идёт сначала вглубь — отлично для связности, циклов и путей; BFS (очередь) идёт по уровням и находит кратчайший путь в невзвешенном графе. Оба — O(V + E); отмечайте посещённые узлы."
+  - "Сетки — это графы, где соседи — вверх/вниз/влево/вправо. Топологическая сортировка упорядочивает задачи так, чтобы каждая зависимость шла раньше (и обнаруживает циклы); Дейкстра с кучей находит кратчайшие пути при неотрицательных весах рёбер."
+quiz:
+  - q: "Какой обход находит кратчайший путь в невзвешенном графе?"
+    options: ["DFS", "BFS", "Симметричный обход", "Случайное блуждание"]
+  - q: "Что будет, если в поиске по графу с циклами не отмечать посещённые узлы?"
+    options: ["Он ускорится", "Он может зациклиться или посещать узлы много раз", "Он станет BFS", "Ничего"]
+  - q: "У шагов сборки кафе есть зависимости (install → build → test → deploy). Какой алгоритм их упорядочит?"
+    options: ["Бинарный поиск", "Топологическая сортировка", "Сортировка слиянием", "Два указателя"]
+cards:
+  - q: "Какой обход находит кратчайший путь в невзвешенном графе?"
+    a: "BFS."
+  - q: "Что даёт симметричный (in-order) обход BST?"
+    a: "Ключи в отсортированном (возрастающем) порядке."
+---
+
+В меню есть категории с подкатегориями (дерево). Клиенты рекомендуют друзей, а маршруты доставки соединяют улицы (графы). Научившись обходить эти структуры с помощью DFS и BFS, вы откроете огромное семейство задач.
+
+<Analogy title="дерево меню и карта доставки">
+
+Меню — дерево: «Напитки» ветвятся на «Кофе» и «Чай», «Кофе» — на «Латте» и «Эспрессо», у каждого пункта ровно один родитель. Карта доставки — граф: улицы соединяются в петли, и до одного перекрёстка можно дойти разными путями. Пройти одну улицу до конца и только потом вернуться — это DFS; обойти все перекрёстки в одном квартале, затем в двух — это BFS.
+
+</Analogy>
+
+## Двоичные деревья
+
+```python
+class TreeNode:
+    def __init__(self, val, left=None, right=None):
+        self.val, self.left, self.right = val, left, right
+
+def depth(node):
+    if not node:
+        return 0
+    return 1 + max(depth(node.left), depth(node.right))
+
+def inorder(node, out):          # left, node, right
+    if node:
+        inorder(node.left, out)
+        out.append(node.val)
+        inorder(node.right, out)
+```
+
+| Обход | Порядок | Типичное применение |
+|---|---|---|
+| прямой (pre-order) | узел, левый, правый | копирование/сериализация дерева |
+| симметричный (in-order) | левый, узел, правый | отсортированный вывод BST |
+| обратный (post-order) | левый, правый, узел | удаление/вычисление размеров снизу вверх |
+| по уровням | по глубине (BFS) | вывод уровней, ближайший лист |
+
+## Двоичные деревья поиска
+
+```python
+def bst_contains(node, x):
+    while node:
+        if x == node.val:
+            return True
+        node = node.left if x < node.val else node.right
+    return False
+```
+
+Сбалансированные (AVL, красно-чёрные, B-деревья в базах): O(log n). Вставка отсортированных данных в наивное BST превращает его в связный список: O(n). Именно поэтому индексы баз данных — это B-деревья.
+
+## Графы как списки смежности
+
+```python
+from collections import defaultdict
+
+edges = [("A", "B"), ("A", "C"), ("B", "D"), ("C", "D"), ("D", "E")]
+graph = defaultdict(list)
+for u, v in edges:
+    graph[u].append(v)
+    graph[v].append(u)          # undirected
+```
+
+В ориентированных графах добавляется только `graph[u].append(v)`. Взвешенные графы хранят пары `(neighbour, weight)`.
+
+## DFS
+
+```python
+def dfs(graph, start):
+    visited = set()
+    stack = [start]
+    while stack:
+        node = stack.pop()
+        if node in visited:
+            continue
+        visited.add(node)
+        for nxt in graph[node]:
+            if nxt not in visited:
+                stack.append(nxt)
+    return visited
+```
+
+## BFS и кратчайшие пути
+
+```python
+from collections import deque
+
+def shortest_steps(graph, start, goal):
+    dist = {start: 0}
+    q = deque([start])
+    while q:
+        node = q.popleft()
+        if node == goal:
+            return dist[node]
+        for nxt in graph[node]:
+            if nxt not in dist:
+                dist[nxt] = dist[node] + 1
+                q.append(nxt)
+    return -1
+```
+
+BFS впервые достигает каждого узла по наименьшему числу рёбер, поэтому, когда вы впервые видите цель, её расстояние минимально.
+
+## Сетки: подсчёт островов
+
+```python
+def count_islands(grid):
+    rows, cols = len(grid), len(grid[0])
+    seen = set()
+
+    def sink(r, c):
+        stack = [(r, c)]
+        while stack:
+            r, c = stack.pop()
+            if (r, c) in seen or not (0 <= r < rows and 0 <= c < cols) or grid[r][c] != "1":
+                continue
+            seen.add((r, c))
+            stack += [(r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)]
+
+    count = 0
+    for r in range(rows):
+        for c in range(cols):
+            if grid[r][c] == "1" and (r, c) not in seen:
+                sink(r, c)
+                count += 1
+    return count
+```
+
+Та же идея считает компоненты связности (группы друзей, связанные аккаунты).
+
+## Топологическая сортировка
+
+```python
+from collections import deque
+
+def topo_order(tasks, deps):              # deps: (before, after)
+    indegree = {t: 0 for t in tasks}
+    graph = defaultdict(list)
+    for a, b in deps:
+        graph[a].append(b)
+        indegree[b] += 1
+    q = deque(t for t in tasks if indegree[t] == 0)
+    order = []
+    while q:
+        t = q.popleft()
+        order.append(t)
+        for nxt in graph[t]:
+            indegree[nxt] -= 1
+            if indegree[nxt] == 0:
+                q.append(nxt)
+    if len(order) != len(tasks):
+        raise ValueError("cycle in dependencies")
+    return order
+```
+
+Используется в инструментах сборки, менеджерах пакетов, миграциях и пересчёте таблиц.
+
+## Взвешенные кратчайшие пути: Дейкстра
+
+```python
+import heapq
+
+def dijkstra(graph, start):               # graph[u] = [(v, minutes), ...]
+    dist = {start: 0}
+    pq = [(0, start)]
+    while pq:
+        d, u = heapq.heappop(pq)
+        if d > dist.get(u, float("inf")):
+            continue
+        for v, w in graph[u]:
+            nd = d + w
+            if nd < dist.get(v, float("inf")):
+                dist[v] = nd
+                heapq.heappush(pq, (nd, v))
+    return dist
+```
+
+O((V + E) log V); требует неотрицательных весов.
+
+## Выбор
+
+| Вопрос | Инструмент |
+|---|---|
+| наименьшее число шагов, ближайший, по уровням | BFS |
+| достижимо ли, подсчёт групп, поиск циклов, все пути | DFS |
+| порядок с зависимостями | топологическая сортировка |
+| самый дешёвый маршрут с весами | Дейкстра |
+| быстрые упорядоченные поиски | сбалансированное BST / B-дерево |
+
+<Note>Рекурсивный DFS элегантен, но предел рекурсии Python по умолчанию — около 1000 кадров. Для больших графов и сеток используйте явный стек, как показано выше.</Note>
