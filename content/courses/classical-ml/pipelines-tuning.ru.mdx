@@ -1,0 +1,119 @@
+---
+title: "Пайплайны и настройка"
+summary: "Упакуйте препроцессинг и модель в один объект: Pipeline и ColumnTransformer из scikit-learn для смешанных числовых и категориальных столбцов, кросс-валидация всего пайплайна без утечек, поиск по сетке, случайный поиск и Optuna для гиперпараметров, вложенная оценка и сохранение обученного пайплайна через joblib для продакшна."
+takeaways:
+  - "Pipeline соединяет трансформеры и итоговую модель в один эстиматор: fit обучает каждый шаг только на обучающих данных, а predict применяет те же шаги к новым данным. ColumnTransformer направляет разные столбцы в разный препроцессинг — импутировать и масштабировать числа, импутировать и кодировать one-hot категории."
+  - "Поскольку препроцессинг живёт внутри пайплайна, кросс-валидация обучает его на каждом фолде, что предотвращает утечку. Подбирайте гиперпараметры через GridSearchCV для маленьких сеток, RandomizedSearchCV или Optuna для больших пространств, используя имена вида step__param. Оценивайте выбранную конфигурацию на тесте один раз."
+  - "Сохраняйте весь обученный пайплайн через joblib, чтобы продакшн применял ровно тот же препроцессинг. Записывайте рядом версии библиотек, список признаков и даты обучающих данных, загружайте только из доверенных источников и проверяйте, что после загрузки предсказания те же."
+quiz:
+  - q: "Зачем помещать препроцессинг в Pipeline?"
+    options: ["Это делает модель больше", "Он обучается только на обучающих фолдах, что предотвращает утечку", "Это обязательно для случайного леса", "Это убирает необходимость в тестовой выборке"]
+  - q: "Как назвать параметр C шага LogisticRegression с именем 'model' в поиске по сетке?"
+    options: ["'C'", "'model__C'", "'model.C'", "'LogisticRegression_C'"]
+  - q: "Чем опасна загрузка файла joblib или pickle из неизвестного источника?"
+    options: ["Это медленно", "Распаковка pickle может выполнить произвольный код", "Это занимает слишком много памяти", "Это меняет предсказания модели"]
+cards:
+  - q: "Зачем помещать препроцессинг в Pipeline?"
+    a: "Он обучается только на обучающих фолдах, что предотвращает утечку."
+  - q: "Что делает ColumnTransformer?"
+    a: "Применяет разный препроцессинг к разным столбцам (например, масштабирует числа, кодирует категории one-hot) и объединяет результаты."
+---
+
+К этому моменту модели нужно несколько шагов, прежде чем она сможет учиться: заполнить пропуски, закодировать категории, масштабировать числа, возможно, добавить признаки. Делать это вручную — источник утечек и багов «в ноутбуке работает, в продакшне ломается». Пайплайны исправляют и то и другое.
+
+<Analogy title="записанная карточка рецепта">
+
+Отличного бариста, который импровизирует каждый напиток, невозможно повторить. Записанная карточка рецепта — помол, доза, температура, молоко, именно в таком порядке — значит, что любой бариста в любую смену сделает одинаковый латте. Пайплайн — такая карточка рецепта для данных: каждый шаг по порядку, одинаково применяемый при обучении и в продакшне.
+
+</Analogy>
+
+## Pipeline и ColumnTransformer
+
+```python
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.linear_model import LogisticRegression
+
+numeric = ['visits_30d', 'avg_spend', 'days_since_last', 'age']
+categorical = ['loyalty_tier', 'favourite_drink', 'store_id']
+
+preprocess = ColumnTransformer([
+    ('num', Pipeline([('impute', SimpleImputer(strategy='median', add_indicator=True)),
+                      ('scale', StandardScaler())]), numeric),
+    ('cat', Pipeline([('impute', SimpleImputer(strategy='constant', fill_value='unknown')),
+                      ('onehot', OneHotEncoder(handle_unknown='ignore', min_frequency=20))]), categorical),
+])
+
+pipe = Pipeline([('prep', preprocess), ('model', LogisticRegression(max_iter=2000))])
+pipe.fit(X_train, y_train)            # every step learns from training data only
+pipe.predict_proba(X_test)[:, 1]      # same steps applied to test data
+```
+
+- `add_indicator=True` добавляет флаги «был пропуск» (курс анализа данных, урок 3).
+- `handle_unknown='ignore'` означает, что новая точка в продакшне не уронит модель.
+- `pipe[:-1].get_feature_names_out()` выводит итоговые столбцы признаков.
+
+## Кросс-валидация целиком
+
+```python
+from sklearn.model_selection import cross_validate
+res = cross_validate(pipe, X_train, y_train, cv=5, scoring=['roc_auc', 'average_precision'])
+```
+
+Медианы импутера и статистики скейлера пересчитываются внутри каждого фолда — валидационный фолд на них никогда не влияет.
+
+## Поиск гиперпараметров
+
+**Параметры** находит `fit` (коэффициенты, разбиения деревьев). **Гиперпараметры** задаёте вы (C, глубина, скорость обучения). Подбирайте их через CV:
+
+```python
+from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
+from scipy.stats import loguniform
+
+grid = GridSearchCV(pipe, {'model__C': [0.01, 0.1, 1, 10]}, cv=5, scoring='roc_auc', n_jobs=-1)
+grid.fit(X_train, y_train)
+grid.best_params_, grid.best_score_
+
+rand = RandomizedSearchCV(pipe, {'model__C': loguniform(1e-3, 1e2)}, n_iter=40, cv=5,
+                          scoring='roc_auc', random_state=0, n_jobs=-1)
+```
+
+| Метод | Когда |
+|---|---|
+| поиск по сетке | 1–3 гиперпараметра, по несколько значений |
+| случайный поиск | много гиперпараметров; обычно находит хорошие значения быстрее сетки |
+| Optuna (байесовский) | дорогие модели вроде бустинга; узнаёт, какие области перспективны |
+
+```python
+import optuna
+
+def objective(trial):
+    params = {'learning_rate': trial.suggest_float('learning_rate', 0.01, 0.2, log=True),
+              'num_leaves': trial.suggest_int('num_leaves', 15, 127),
+              'min_child_samples': trial.suggest_int('min_child_samples', 10, 200)}
+    model = Pipeline([('prep', preprocess), ('model', lgb.LGBMClassifier(n_estimators=500, **params))])
+    return cross_val_score(model, X_train, y_train, cv=5, scoring='roc_auc').mean()
+
+study = optuna.create_study(direction='maximize')
+study.optimize(objective, n_trials=50)
+```
+
+Лучшая оценка CV немного оптимистична — вы выбрали максимум из многих шумных оценок. Поэтому финальное несмещённое число даёт **тестовая выборка**.
+
+## Сохранение и загрузка
+
+```python
+import joblib, sklearn
+
+final = grid.best_estimator_.fit(X_train, y_train)
+joblib.dump(final, 'models/churn-2026-12-09.joblib')
+meta = {'sklearn': sklearn.__version__, 'features': list(X_train.columns),
+        'trained_on': '2026-01-01..2026-11-30', 'test_roc_auc': 0.84}
+
+model = joblib.load('models/churn-2026-12-09.joblib')
+assert (model.predict_proba(X_test) == final.predict_proba(X_test)).all()
+```
+
+<Warning>Файлы joblib и pickle могут выполнять код при загрузке. Загружайте только модели, созданные вами или вашим пайплайном, храните их в доверенных местах и фиксируйте версии библиотек, на которых они обучены, — модель, сохранённая одной версией scikit-learn, может не загрузиться в другой.</Warning>
