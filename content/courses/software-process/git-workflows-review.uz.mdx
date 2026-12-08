@@ -1,0 +1,126 @@
+---
+title: "Branchlar, PR lar va relizlar"
+summary: "Git da bir-biringizga xalaqit bermasdan birga ishlang: trunk-based ishlab chiqish va git flow, qisqa umrli branchlar va feature flaglar, aniq tavsifli kichik pull requestlar, kod review ni qanday berish va qabul qilish, conventional commits, semantik versiyalash, changelog va reliz yozuvlari hamda main ni har doim deployga tayyor saqlash."
+takeaways:
+  - "Koʻp zamonaviy jamoalar trunk-based ishlab chiqishdan foydalanadi: CI orqali main ga birlashtiriladigan qisqa umrli branchlar (bir-ikki kun), tugallanmagan ish esa feature flaglar ortida yashiriladi. Git flow ning uzoq umrli develop va release branchlari versiyalangan va rejali relizli mahsulotlarga mos, lekin uzluksiz deploy qilinadigan veb-ilovalarda ogʻriqli birlashtirishlarga olib keladi."
+  - "Pull requestlarni kichik saqlang — bir necha yuz qatordan kam, bitta maqsad — nima, nega va qanday sinash tavsifi bilan. Kichik PR lar tezroq va sinchkovroq review qilinadi va ularni qaytarish oson. Review da toʻgʻrilik, dizayn va aniqlikka eʼtibor bering; aniq va xushmuomala boʻling; formatlashni vositalarga qoldiring."
+  - "Boshqalar bogʻliq boʻlgan narsani semantik versiyalash bilan versiyalang (MAJOR.MINOR.PATCH: buzuvchi, funksiya, tuzatish), odamlar uchun changelog yozing va main ni har doim relizga tayyor saqlang: himoyalangan branch, majburiy tekshiruvlar, toʻgʻridan-toʻgʻri push yoʻq va biror narsa buzilganda oldinga tuzatish oʻrniga qaytarish."
+quiz:
+  - q: "Nega pull requestlarni kichik saqlash kerak?"
+    options: ["Git PR hajmini cheklaydi", "Ular tezroq va sinchkovroq review qilinadi va ularni qaytarish osonroq", "Kichik PR larga test kerak emas", "Koʻproq commit boʻlishi uchun"]
+  - q: "Kutubxona 2.4.1 dan funksiya olib tashlangan versiyaga oʻtadi. Yangi versiya qanday boʻlishi kerak?"
+    options: ["2.4.2", "2.5.0", "3.0.0", "2.4.1-new"]
+  - q: "Funksiya uch hafta oladi, lekin jamoa trunk-based ishlaydi. Ishni foydalanuvchilarga koʻrsatmasdan har kuni qanday birlashtirishadi?"
+    options: ["Iloji yoʻq; uch haftalik branch kerak", "Prodakshnda oʻchirilgan feature flag ortida kichik boʻlaklarni birlashtirish", "Kodni izohga olish", "Faqat jumada deploy qilish"]
+cards:
+  - q: "Nega pull requestlarni kichik saqlash kerak?"
+    a: "Ular tezroq va sinchkovroq review qilinadi va ularni qaytarish osonroq."
+  - q: "Semantik versiyalashdagi uchta raqam nimani anglatadi?"
+    a: "MAJOR — buzuvchi oʻzgarishlar, MINOR — orqaga mos yangi funksiyalar, PATCH — orqaga mos xato tuzatishlari."
+---
+
+Butun yoʻnalish davomida git dan yolgʻiz foydalandingiz. Jamoada git muvofiqlashtirish vositasiga aylanadi: oʻzgarishlar qanday oqadi, qanday review qilinadi, foydalanuvchilarga qanday yetib boradi. Yaxshi jarayon hamkorlikni zerikarli qiladi — eng yaxshi maʼnoda.
+
+<Analogy title="umumiy retseptlar kitobi">
+
+Kafening retseptlar kitobidan barcha baristalar foydalanadi. Hech kim butun boʻlimni bir kechada qayta yozmaydi; oʻzgarishlar — kichik yozuvlar, ular bir smenada sinaladi, bosh baristaga koʻrsatiladi, keyin kitobga ozoda koʻchiriladi (**kichik PR lar, review, birlashtirish**). Yangi mavsumiy retseptlar yozib qoʻyilgan, lekin “hali menyuda emas” deb belgilangan (**feature flaglar**). Kitob qayta nashr etilganda muqovada oxirgi nashrdan beri nima oʻzgargani yoziladi (**changelog, versiya**).
+
+</Analogy>
+
+## Trunk-based va git flow
+
+```text
+trunk-based:   main ──●──●──●──●──●──●──▶   (deploys continuously)
+                       \─●─/  \─●─●─/        short branches, hours to 2 days
+
+git flow:      main    ──────●────────────●──▶   (tagged releases)
+               develop ──●──●──●──●──●──●──▶
+                          \──●──●──●──/          long feature branches
+                       release/1.4 ─●─●─/
+```
+
+| | Trunk-based | Git flow |
+|---|---|---|
+| Branch umri | soatlardan ikki kungacha | kunlardan haftalargacha |
+| Mos keladi | uzluksiz deployli veb-ilovalar va servislarga | versiyalangan mahsulotlar, mobil ilovalar, rejali relizlarga |
+| Tugallanmagan ish | feature flaglar ortida yashirilgan | branchda qoladi |
+| Xavf | yaxshi CI va flaglar kerak | katta, ogʻriqli birlashtirishlar |
+
+## Feature flaglar
+
+```ts
+if (flags.isEnabled('reorder-button', { userId })) {
+  return <ReorderButton />;
+}
+```
+
+Flaglar tugallanmagan ishni xavfsiz birlashtirish, avval xodimlarga chiqarish, foydalanuvchilarning 10% iga tarqatish va funksiyani deploysiz oʻchirishga imkon beradi. Funksiya toʻliq ishga tushgach flaglarni olib tashlang — eski flaglar oʻzicha texnik qarzga aylanadi.
+
+## Pull requestlar
+
+Yaxshi PR:
+
+- **Bitta maqsad** — funksiya boʻlagi, refaktoring yoki tuzatish, uchalasi birga emas.
+- **Kichik** — ideal holda ~300 oʻzgargan qatordan kam; kattalarini stekka boʻling.
+- Review chi amal qila oladigan **tavsif**:
+
+```markdown
+## What
+Adds "Order again" for customers with a previous order.
+
+## Why
+Regulars reorder the same drink 70% of the time (story CAFE-142).
+
+## How to test
+1. Log in as ana@example.com (seeded) → Menu → "Order again".
+2. Mark croissant sold out in admin → reorder shows the sold-out notice.
+
+## Notes
+New index on orders(user_id, created_at). Screenshots below.
+```
+
+- Review soʻrashdan oldin **yashil CI**; avval diffingizni oʻzingiz koʻrib chiqing.
+
+## Kod review
+
+Review chi sifatida:
+
+- Toʻgʻrilik, chegaraviy holatlar, xavfsizlik, testlar, dizayn va oʻqiluvchanlikni — shu tartibda qidiring.
+- Aniq boʻling va taklif qiling: “Bu soʻrov har bir pozitsiya uchun bajariladi — ularni bitta `where id in (…)` bilan yuklasak boʻladimi?”
+- Muhimlikni belgilang: **blocking**, **suggestion**, **nit**, **question**.
+- Bir ish kuni ichida review qiling; sekin review lar odamlarni katta PR larga undaydi.
+
+Muallif sifatida:
+
+- Yaxshi niyatni nazarda tuting; izoh tushunarsiz boʻlsa, soʻrang.
+- Har bir izohga javob bering (tuzatildi yoki nega yoʻq); hal qilgan muhokamalaringizni yoping.
+- Shaxsan qabul qilmang — kod review qilinadi va siz eng tez shu yerda oʻrganasiz.
+
+## Commitlar, versiyalar va changelog
+
+```text
+feat(orders): add reorder endpoint
+fix(menu): hide sold-out drinks from search
+docs: add ADR 007 on stock counter locking
+```
+
+Conventional commits (`feat`, `fix`, `docs`, `refactor`, `test`, `chore`) tarixni koʻz yugurtirishga qulay qiladi va changelog yaratishi mumkin. Koʻp jamoalar buning oʻrniga insoniy uslubni saqlaydi (“Add reorder endpoint”) — izchillik kelishuvdan muhimroq.
+
+Boshqalar bogʻliq boʻlgan har qanday narsa (kutubxonalar, ochiq API lar, mobil ilovalar) uchun **semantik versiyalash**:
+
+| Oʻzgarish | Oshirish | Misol |
+|---|---|---|
+| buzuvchi oʻzgarish | MAJOR | 2.4.1 → 3.0.0 |
+| orqaga mos yangi funksiya | MINOR | 2.4.1 → 2.5.0 |
+| orqaga mos tuzatish | PATCH | 2.4.1 → 2.4.2 |
+
+**Changelog** (`CHANGELOG.md`, “Keep a Changelog” formati) odamlar uchun oʻzgarishlarni versiyalar boʻyicha sanaydi: Added, Changed, Fixed, Removed, Security.
+
+## Main ni deployga tayyor saqlash
+
+- Branch himoyasi: toʻgʻridan-toʻgʻri push yoʻq, majburiy review va CI tekshiruvlari.
+- Jamoa kelishgan birlashtirish strategiyasi (squash birlashtirishlar har bir PR uchun bitta commit qoldiradi).
+- Main buzilsa, **avval qaytaring**, keyin tekshiring.
+- Prodakshnda aynan nima borligini koʻrish uchun relizlarga teg qoʻying (`v2.5.0`).
+
+<Note>Ishonchli review chiga aylanishning eng tez yoʻli: tez-tez review qiling, yaxshisini maqtang, buyruq oʻrniga savol bering va bloklovchi izoh ortidagi “nega”ni doim tushuntiring.</Note>

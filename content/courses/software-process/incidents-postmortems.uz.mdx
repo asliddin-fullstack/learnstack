@@ -1,0 +1,122 @@
+---
+title: "Navbatchilik, insidentlar va postmortemlar"
+summary: "Prodakshndagi muammolarni xotirjam hal qiling va ulardan oʻrganing: navbatchilik nimani oʻz ichiga oladi, jiddiylik darajalari, insidentdagi aniq rollar (insident rahbari, kommunikatsiya, tekshiruvchilar), birinchi ustuvorliklar — asosiy sabablarni topishdan oldin qaytarish va flaglar bilan qon ketishini toʻxtatish — xronologiyani yuritish, foydalanuvchilar bilan muloqot va harakat bandlari keyingi insidentning oldini haqiqatan oladigan aybsiz postmortemlar yozish."
+takeaways:
+  - "Insidentlar tuzilma bilan yaxshiroq oʻtadi: uni erta eʼlon qiling, jiddiylikni belgilang va rollarni ajrating — muvofiqlashtiradigan va qaror qabul qiladigan insident rahbari, manfaatdorlar va foydalanuvchilarni xabardor qiladigan kommunikator va chuqur tekshiradigan tekshiruvchilar. Bitta kanalda vaqt belgilari bilan jurnal yuriting."
+  - "Avval yumshating, keyin tashxis qoʻying: oxirgi deployni qaytaring, feature flagni oʻchiring, masshtablang yoki zaxiraga oʻting — xizmatni tiklang, keyin asosiy sababni toping. Yangilik boʻlmasa ham muntazam xabar bering; jimlik foydalanuvchilarni eng yomonini taxmin qilishga majbur qiladi."
+  - "Aybsiz postmortem nosozlikka kim sabab boʻlganini emas, tizim unga qanday yoʻl qoʻyganini soʻraydi — odamlar xato qiladi, tizimlar ularni ushlashi kerak. Xronologiya, taʼsir, hissa qoʻshgan omillar va egasi hamda muddati bor bir nechta aniq harakat bandini yozing va ular bajarilguncha kuzatib boring."
+quiz:
+  - q: "Postmortemni nima aybsiz qiladi?"
+    options: ["Hech kimga gapirishga ruxsat berilmaydi", "U kim xato qilganiga emas, tizimlar va jarayonlarga eʼtibor qaratadi", "Uni menejer yozadi", "Unda harakat bandlari yoʻq"]
+  - q: "Deploydan oʻn daqiqa oʻtib buyurtma rasmiylashtirish xatolari 30% gacha koʻtariladi. Birinchi ustuvorlik nima?"
+    options: ["Xatoli kodning aniq qatorini topish", "Yumshatish — deployni qaytarish yoki flagni oʻchirish — keyin tekshirish", "Postmortem yozish", "Oʻzi tiklanarmikan deb kutish"]
+  - q: "Qaysi harakat bandi eng foydali?"
+    options: ["“Migratsiyalarda ehtiyotkorroq boʻlish”", "“Katta jadvallarni bloklaydigan migratsiyalarni rad etadigan CI tekshiruvini qoʻshish — egasi: Bo, muddat 2026-12-20”", "“Tezroq tuzatish”", "“Stajyorni ayblash”"]
+cards:
+  - q: "Postmortemni nima aybsiz qiladi?"
+    a: "U kim xato qilganiga emas, tizimlar va jarayonlarga eʼtibor qaratadi."
+  - q: "Insident rahbari nima qiladi?"
+    a: "Javob choralarini muvofiqlashtiradi: rollarni taqsimlaydi, jamoani yumshatishga yoʻnaltirib turadi, qaror qabul qiladi va insident tugaganini eʼlon qiladi — odatda oʻzi debug qilmasdan."
+---
+
+Har bir tizim ertami-kechmi buziladi: yomon deploy, toʻlgan disk, provayderdagi nosozlik. Yaxshi jamoalar insidentlari boʻlmasligi bilan emas, ularni xotirjam hal qilishi va xuddi oʻsha insident takrorlanmasligiga ishonch hosil qilishi bilan ajralib turadi.
+
+<Analogy title="oshxonadagi yongʻin mashqi">
+
+Tushlik tirbandligida kafe pechidan tutun chiqa boshlaganda, bir kishi boshqaruvni oʻz qoʻliga olib koʻrsatmalar beradi (**insident rahbari**), boshqasi mehmonlarga biroz kechikish boʻlishini aytadi (**kommunikatsiya**), uchinchisi pech bilan shugʻullanadi (**tekshiruvchi**). Avval uni oʻchirib, derazalarni ochishadi (**yumshatish**); nega tutun chiqqanini faqat keyin aniqlashadi. Ertasi kuni ertalab buni hech kimni ayblamasdan muhokama qilishadi va pechni har hafta tozalashga qaror qilishadi (**aybsiz postmortem, harakat bandi**).
+
+</Analogy>
+
+## Navbatchilik
+
+- Ish vaqtidan tashqari alertlarga javob beradigan odamlar rotatsiyasi, odatda bir haftadan.
+- Alertlar **amalga oshiriladigan** (kimdir hozir biror narsa qilishi kerak) va **ranbukka** havola qiladigan boʻlishi kerak.
+- Shovqinli yoki foydasiz alertlar odamlarni charchatadi — ularni tuzating yoki oʻchiring.
+- Yaxshi jamoalar navbatchilik uchun toʻlaydi yoki kompensatsiya beradi, topshirish yozuvlarini yuritadi va har bir rotatsiyadan keyin alertlarni koʻrib chiqadi.
+
+## Jiddiylik darajalari
+
+| Daraja | Maʼnosi | Misol | Javob |
+|---|---|---|---|
+| SEV1 | kritik: koʻp foydalanuvchilar zarar koʻrgan, maʼlumot yoki pul xavf ostida | buyurtma rasmiylashtirish ishlamayapti, maʼlumot sizib chiqishi | hamma, hozir, ommaviy holat yangilanishlari |
+| SEV2 | yirik funksiya koʻpchilik uchun buzilgan yoki yomonlashgan | buyurtmalar 10 daqiqaga kechikmoqda | navbatchi + yordam, daqiqalar ichida |
+| SEV3 | kichik yoki aylanma yoʻl bor | chek emaillari kechikmoqda | ish vaqtida |
+
+Insidentni juda erta eʼlon qilish arzon; juda kech eʼlon qilish qimmat. Shubha boʻlsa, eʼlon qiling, darajasini keyin pasaytirish mumkin.
+
+## Rollar
+
+| Rol | Nima qiladi |
+|---|---|
+| Insident rahbari (IC) | muvofiqlashtiradi, vazifalar beradi, qaror qabul qiladi, eʼtiborni yumshatishda ushlab turadi, tugaganini eʼlon qiladi |
+| Kommunikatsiya masʼuli | jadval boʻyicha (masalan, har 30 daq) manfaatdorlarni xabardor qiladi va holat sahifasini yangilaydi |
+| Tekshiruvchilar / operatorlar | tashxis qoʻyadi va tuzatishlarni qoʻllaydi, IC ga hisobot beradi |
+| Kotib | vaqt belgilari bilan xronologiyani yuritadi (kichik jamoalarda IC oʻzi) |
+
+Bitta kanal (`#inc-2026-12-08-checkout`) va bitta qoʻngʻiroq; qarorlar oʻsha yerda yoziladi.
+
+## Avval yumshatish
+
+| Vaziyat | Tez yumshatish |
+|---|---|
+| Deploydan keyin boshlandi | oldingi relizga qaytarish |
+| Yangi funksiya notoʻgʻri ishlayapti | feature flagni oʻchirish |
+| Trafik keskin oshishi | masshtablash, soʻrov limiti yoki keshlashni yoqish |
+| Provayder nosozligi | zaxiraga oʻtish, muloyim degradatsiya (“karta bilan toʻlov mavjud emas, kassada toʻlang”) |
+| Yomon maʼlumot yozilmoqda | yozuvchini toʻxtatish (vazifani oʻchirish), keyin tiklash |
+
+Asosiy sabab tahlili foydalanuvchilar yaxshi boʻlgandan keyin keladi. “12:14 da qaytardik, xatolar 12:16 da meʼyorga qaytdi” — nega ekanini hali bilmasangiz ham muvaffaqiyatli javob.
+
+## Muloqot
+
+```text
+12:05  Investigating: some customers can't complete checkout. Next update 12:35.
+12:20  Identified: caused by today's release; rolling back.
+12:40  Resolved: checkout working normally since 12:16. Orders placed 11:52–12:16 may need re-submitting.
+```
+
+Qisqa, halol, muntazam, oddiy tilda. Agar kerak boʻlsa, foydalanuvchilar nima qilishi kerakligini ayting.
+
+## Aybsiz postmortemlar
+
+Bir necha kun ichida, har bir SEV1/SEV2 uchun:
+
+```markdown
+# Postmortem: checkout errors after release 2026.12.08-1
+
+Impact: 24 minutes, ~30% of checkout attempts failed, ~140 orders affected.
+Severity: SEV1
+
+## Timeline
+11:50 release deployed · 11:52 error rate alert · 11:58 incident declared ·
+12:14 rollback · 12:16 errors normal · 12:40 resolved
+
+## What happened
+A migration added a NOT NULL column with no default; old app instances still
+running during the rollout failed to insert orders.
+
+## Contributing factors
+- Migration and code shipped together; no expand/contract step.
+- CI doesn't check migrations for breaking changes.
+- Alert fired at 11:52, but on-call was in a meeting with notifications off.
+
+## What went well
+Rollback took 2 minutes; status page updated within 10.
+
+## Action items
+- [ ] Add migration linting (squawk) to CI — Bo, 2026-12-15
+- [ ] Document expand/contract migrations in the runbook — Ana, 2026-12-12
+- [ ] Route SEV alerts to phone calls, not only chat — Dilnoza, 2026-12-10
+```
+
+Aybsizlik “bu xatoni qilishni nima oson va uni ushlashni nima qiyin qildi?” deb soʻrashni anglatadi. Ayblanishdan qoʻrqqan odamlar maʼlumotni yashiradi; oʻzini xavfsiz his qilganlar aslida nima boʻlganini aytib beradi — tizimni tuzatishning yagona yoʻli shu.
+
+## Insidentlarni yaxshilanishlarga aylantirish
+
+- Egasi va muddati bor bir nechta aniq harakat bandi uzun istaklar roʻyxatidan yaxshiroq.
+- Ularni boshqa har qanday ish kabi kuzating va ochiqlarini har hafta koʻrib chiqing.
+- Postmortemlarni keng ulashing — boshqa jamoalar ham ulardan oʻrganadi.
+- Insidentlar orasida qonuniyatlarni qidiring (har doim migratsiyalarmi? har doim bitta provayderdami?).
+- Mashq qiling: game days va staging da ataylab biror narsani buzadigan yongʻin mashqlari.
+
+<Warning>“Inson xatosi” hech qachon asosiy sabab boʻlmaydi. Agar bir kishining xatosi prodakshnni yiqita olgan boʻlsa, haqiqiy muammo — uni ushlab qolishi mumkin boʻlgan yetishmayotgan himoya: tekshiruv, review, xavfsizroq standart qiymat.</Warning>
