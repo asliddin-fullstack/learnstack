@@ -1,0 +1,127 @@
+---
+title: "Arxitektura va toza kod"
+summary: "Oʻzgartirish oson boʻlib qoladigan kod yozing: qatlamlar va masʼuliyatlarni ajratish, bogʻliqliklar yoʻnalishi va portlar hamda adapterlar gʻoyasi, amaliy misollar bilan SOLID tamoyillari, bogʻliqlik va ilashish, nomlash, kichik funksiyalar va tushunarli xatolarni qayta ishlash, testlar himoyasida refaktoring va muhim qarorlarni Architecture Decision Records (ADR) sifatida yozish."
+takeaways:
+  - "Masʼuliyatlarni qatlamlarga ajrating — transport (HTTP va bot ishlovchilari), ilova/servislar (foydalanish ssenariylari), domen (biznes qoidalari) va infratuzilma (baza, pochta, toʻlov adapterlari). Bogʻliqliklar ichkariga yoʻnalgan: biznes qoidalari freymvork yoki bazani import qilmaydi, shuning uchun ularni sinash va oʻzgartirish oson."
+  - "SOLID amalda: har bir modulda oʻzgarish uchun bitta sabab, hamma narsani tahrirlash oʻrniga yangi kod bilan kengaytirish, quyi turlarda kontraktlarga rioya qilish, kichik interfeyslar va tashqaridan uzatilgan abstraksiyalarga tayanish. Yuqori bogʻliqlik va past ilashish, aniq nomlar va kichik funksiyalarga intiling — va abstraksiyalarni kerak boʻlmaguncha qoʻshmang."
+  - "ADR — arxitektura qarori va u nima uchun qabul qilinganining qisqa yozuvi: kontekst, qaror, oqibatlar. ADR lar repoda yashaydi, shuning uchun kelajakdagi hamkasblar murosalarni taxmin qilmasdan yoki eski bahslarni takrorlamasdan tushunadi."
+quiz:
+  - q: "ADR nima?"
+    options: ["Baza turi", "Arxitektura qarori va u nima uchun qabul qilinganining qisqa yozuvi", "Avtomatik deploy qoidasi", "Linter konfiguratsiyasi"]
+  - q: "“Har 10-qahva bepul” qoidasi qayerda yashashi kerak?"
+    options: ["React komponentida", "HTTP va bazadan mustaqil domen/servis qatlamida", "Faqat SQL triggerida", "API shlyuzida"]
+  - q: "Servis funksiyasi buyurtma yaratadi, kartadan pul yechadi, xat yuboradi, tahlil yozadi va HTTP javobni formatlaydi. U qaysi tamoyilni eng koʻp buzadi?"
+    options: ["Liskov almashtirish", "Yagona masʼuliyat — unda oʻzgarish uchun koʻp sabab bor", "DRY", "YAGNI"]
+cards:
+  - q: "ADR nima?"
+    a: "Arxitektura qarori va u nima uchun qabul qilinganining qisqa yozuvi."
+  - q: "Bogʻliqlik va ilashish?"
+    a: "Bogʻliqlik (cohesion): modul ichidagi narsalar bir-biriga qanchalik tegishli (yuqori boʻlishi kerak). Ilashish (coupling): modullar bir-birining tafsilotlariga qanchalik bogʻliq (past boʻlishi kerak)."
+---
+
+Kod bazasi narxining katta qismi u yozilgandan keyin keladi: oʻqish, oʻzgartirish, xatolarini tuzatish. Toza arxitektura andozalar uchun andozalar emas — u keyingi oʻzgarishni arzon va xavfsiz qilish haqida.
+
+<Analogy title="yaxshi tashkil etilgan oshxona">
+
+Yaxshi oshxonada kassir buyurtmalarni qabul qiladi (transport), bosh barista har bir ichimlik qanday tayyorlanishini hal qiladi (biznes qoidalari), yetkazib beruvchilar esa sut va don olib keladi (infratuzilma). Baristalarni qayta oʻqitmasdan sut yetkazib beruvchini, retseptlarni oʻzgartirmasdan kassani almashtirish mumkin. Har bir stansiyaning bitta vazifasi va aniq topshirish tartibi bor.
+
+</Analogy>
+
+## Qatlamlar
+
+```
+handlers (HTTP routes, bot commands, CLI)      ← parse input, call a use case, format output
+   ↓
+services / use cases                           ← orchestrate: load, apply rules, save, publish
+   ↓
+domain                                         ← business rules, pure and testable
+   ↑ (implemented by)
+infrastructure (repositories, email, payments) ← talk to the outside world
+```
+
+```python
+# domain/loyalty.py — no framework, no DB
+REWARD_EVERY = 10
+
+def add_stamp(card: LoyaltyCard) -> LoyaltyCard:
+    stamps = card.stamps + 1
+    return card.with_(stamps=stamps, reward_ready=stamps % REWARD_EVERY == 0)
+
+# services/orders.py — orchestrates through interfaces
+class PlaceOrder:
+    def __init__(self, orders: OrderRepo, cards: CardRepo, payments: PaymentGateway, events: EventBus):
+        self.orders, self.cards, self.payments, self.events = orders, cards, payments, events
+
+    def __call__(self, customer_id: int, items: list[Item]) -> Order:
+        order = Order.create(customer_id, items)
+        self.payments.charge(order.total, order.id)
+        self.orders.save(order)
+        self.cards.save(add_stamp(self.cards.get(customer_id)))
+        self.events.publish(OrderPlaced(order.id))
+        return order
+
+# handlers/http.py — thin
+@app.post("/orders")
+def create_order(body: OrderIn, user=Depends(current_user)):
+    order = place_order(user.id, body.items)
+    return OrderOut.from_domain(order)
+```
+
+**Portlar va adapterlar**: servis `PaymentGateway` ga (port) tayanadi; `StripeGateway` va `FakeGateway` — adapterlar. Testlar soxtasini, production esa Stripeʼni uzatadi.
+
+## SOLID amalda
+
+| Tamoyil | Maʼnosi | Kafe misoli |
+|---|---|---|
+| **S** — yagona masʼuliyat | oʻzgarish uchun bitta sabab | chekni formatlash toʻlov mantiqidan alohida |
+| **O** — ochiqlik/yopiqlik | asosiy kodni tahrirlamasdan kengaytirish | yangi mukofot qoidasi — roʻyxatdagi yangi klass/funksiya |
+| **L** — Liskov almashtirish | quyi turlar kontraktga rioya qiladi | har bir `PaymentGateway` bir xil shakldagi natija va xatolarni qaytaradi |
+| **I** — interfeyslarni ajratish | kichik, maqsadli interfeyslar | 20 metodli “Messaging” interfeysi oʻrniga `Notifier.send()` |
+| **D** — bogʻliqliklar inversiyasi | tashqaridan uzatilgan abstraksiyalarga tayanish | ichida Stripeʼni import qilish oʻrniga `PlaceOrder(payments=...)` |
+
+## Toza kod odatlari
+
+- Nima va nima uchunligini aytadigan **nomlar**: `flag2` emas, `reward_ready`.
+- Bitta abstraksiya darajasida bitta ishni bajaradigan **kichik funksiyalar**.
+- **Aniq xatolar**: domen xatolarini (`OutOfStock`) tashlang va ularni chegarada HTTP 409 ga aylantiring.
+- **Yashirin yon taʼsirlar yoʻq**: `get_` deb nomlangan funksiya xat yubormasligi kerak.
+- **Izohlar nima uchunligini tushuntiradi**, kod esa nimani.
+- **Izchillik** shaxsiy didlardan muhimroq — kod bazasi kelishuvlariga amal qiling; uslubni formatlovchilar va linterlar hal qilsin.
+- **YAGNI**: xayoliy kelajak uchun abstraksiya qurmang; umumlashtirishdan oldin uchta oʻxshash holat.
+
+## Bogʻliqlik va ilashish
+
+- Birga oʻzgaradigan kodni guruhlang (turi boʻyicha emas, funksiya/domen boʻyicha: `models/`, `views/`, `utils/` oʻrniga `orders/`).
+- Tafsilotlarni modul interfeyslari ortiga yashiring; boshqa modullar ichiga kirmang.
+- “Drobovik bilan otish”dan ehtiyot boʻling: bitta kichik oʻzgarish oʻnta faylga tegsa, bu kuchli ilashish belgisi.
+
+## Xavfsiz refaktoring
+
+1. Testlar xatti-harakatni qamrab olishiga ishonch hosil qiling.
+2. Xatti-harakatni saqlaydigan bitta kichik oʻzgarish qiling (qayta nomlash, funksiyani ajratish, modulni koʻchirish).
+3. Testlarni ishga tushiring; commit qiling.
+4. Takrorlang. Refaktoring commitlarini funksiya commitlaridan alohida saqlang.
+
+## ADR
+
+```markdown
+# ADR 007: Keep loyalty rules in the domain layer
+
+Status: accepted — 2026-12-08
+
+## Context
+Reward rules are changing often (seasonal promos). They were spread across the
+React app, API handlers and a SQL view, and diverged twice.
+
+## Decision
+All reward calculations live in `domain/loyalty.py`. Handlers and SQL call or
+read its results; no other place computes rewards.
+
+## Consequences
++ One place to change and test rules; fast unit tests.
+− Reports must call the service or a materialised table instead of ad hoc SQL.
+```
+
+ADR larni qisqa, raqamlangan holda `docs/adr/` da saqlang va eskilarini hech qachon tahrirlamang — ularni yangi ADR bilan almashtiring.
+
+<Note>Arxitektura — oʻzgartirish qimmat boʻlgan qarorlar toʻplami. Eʼtiboringizni shu yerga sarflang — chegaralar, maʼlumotlarga egalik, bogʻliqliklar yoʻnalishi — qolgan hamma joyda esa amaliy boʻling.</Note>

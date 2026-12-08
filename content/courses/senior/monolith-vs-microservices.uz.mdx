@@ -1,0 +1,105 @@
+---
+title: "Monolit yoki mikroservislar"
+summary: "Haqiqatan sizda bor jamoa va mahsulotga mos arxitekturani tanlang: monolit va mikroservislar nima, taqsimlanganlikning haqiqiy narxi (tarmoq nosozliklari, maʼlumotlar izchilligi, deploy va kuzatuvchanlik), standart kuchli tanlov sifatida modulli monolit, jamoalar yoki masshtab talab qilganda biznes domenlari (chegaralangan kontekstlar) boʻyicha boʻlish, “boʻgʻuvchi anjir” usulida migratsiya, aloqa usullari va API shlyuzining roli."
+takeaways:
+  - "Monolitdan boshlang: bitta bazali bitta deploy qilinadigan ilovani qurish, sinash, deploy qilish va xatolarini tuzatish osonroq. Uni modulli monolit qiling — biznes domenlari boʻyicha aniq ichki modullar va ochiq interfeyslar — toki keyinchalik kerak boʻlsa, boʻlish mumkin boʻlsin."
+  - "Mustaqil jamoalar yoki masshtablash ehtiyojlari murakkablikni oqlaganda mikroservislarga boʻling — moda boʻlgani uchun emas. Har bir servis ishdan chiqadigan tarmoq chaqiruvlari, bazalar boʻylab tarqalgan maʼlumotlar, taqsimlangan tranzaksiyalar (sagalar), versiyalangan API lar va har bir servis uchun trassirovka, CI/CD va navbatchilik ehtiyojini olib keladi."
+  - "Agar boʻlsangiz, oʻz maʼlumotlariga egalik qiladigan biznes domenlari (chegaralangan kontekstlar) boʻyicha kesing, “boʻgʻuvchi anjir” usulida bosqichma-bosqich koʻching, servislar orasida asinxron hodisalarni afzal koʻring va marshrutlash, autentifikatsiya va limitlar uchun oldinga API shlyuz qoʻying."
+quiz:
+  - q: "Qachon mikroservislarga boʻlish kerak?"
+    options: ["Birinchi kundan, masshtablanish uchun", "Mustaqil jamoalar yoki masshtablash ehtiyojlari murakkablikni oqlaganda", "Kod 1000 qatordan oshganda", "Har safar yangi freymvork chiqqanda"]
+  - q: "Kafe platformasi uchun qaysi boʻlish chegarasi eng yaxshi?"
+    options: ["Har bir jadval uchun bitta servis", "Biznes domenlari boʻyicha: buyurtmalar, toʻlovlar, sodiqlik, xabarnomalar — har biri oʻz maʼlumotlariga ega", "Faqat frontend servis va backend servis", "Har bir dasturchi uchun bitta servis"]
+  - q: "Ikki servis bitta bazani boʻlishadi va ikkalasi ham orders jadvaliga yozadi. Asosiy muammo nima?"
+    options: ["Bu tezroq", "Ular sxema orqali bogʻlangan — hech biri uni oʻzgartira yoki mustaqil deploy qila olmaydi; bu taqsimlangan monolit", "Bazada ikkita mijoz boʻlishi mumkin emas", "Muammo yoʻq"]
+cards:
+  - q: "Qachon mikroservislarga boʻlish kerak?"
+    a: "Mustaqil jamoalar yoki masshtablash ehtiyojlari murakkablikni oqlaganda."
+  - q: "“Boʻgʻuvchi anjir” (strangler fig) usuli nima?"
+    a: "Monolit qismlarini bosqichma-bosqich almashtirish: eski kodni olib tashlash mumkin boʻlguncha proksi/shlyuz orqali bitta-bitta funksiyani yangi servisga yoʻnaltirish."
+---
+
+“Bizga mikroservislar kerakmi?” — eng koʻp beriladigan arxitektura savollaridan biri, va koʻp jamoalar uchun halol javob — “hozircha yoʻq”. Buning sababini tushunish sizni jamoaga oylab keraksiz murakkablikni tejab beradigan odamga aylantiradi.
+
+<Analogy title="bitta oshxona yoki fud-kort">
+
+Bitta kafe oshxonasi — umumiy joydagi bitta jamoa: tez muvofiqlashtirish, bitta muzlatgich, menyuni oson oʻzgartirish. Fud-kortda alohida rastalar bor — har birining oʻz xodimlari, muzlatgichi va kassasi — bu koʻp jamoalarga mustaqil ishlash va mashhur rastani masshtablash imkonini beradi. Lekin endi burger va smuzili buyurtma ikkita navbat, ikkita toʻlov va ularni birlashtiradigan kimnidir talab qiladi.
+
+</Analogy>
+
+## Taʼriflar
+
+| | Monolit | Mikroservislar |
+|---|---|---|
+| deploy | bitta ilova | mustaqil deploy qilinadigan koʻp servislar |
+| maʼlumotlar | bitta baza | har bir servis oʻz maʼlumotlariga ega |
+| chaqiruvlar | funksiya chaqiruvlari | tarmoq chaqiruvlari (HTTP/gRPC/hodisalar) |
+| jamoalar | bitta yoki bir nechta jamoa | aniq egalik qiluvchi koʻp jamoalar |
+
+## Taqsimlanganlikning haqiqiy narxi
+
+- **Tarmoq nosozliklari**: har qanday chaqiruv vaqt tugashi, ishdan chiqishi yoki sekin boʻlishi mumkin → qayta urinishlar, taymautlar, saqlagichlar (circuit breakers).
+- **Maʼlumotlar izchilligi**: servislararo tranzaksiyalar yoʻq → sagalar, outbox, yakuniy izchillik.
+- **Testlash**: kontrakt testlari, integratsiya muhitlari.
+- **Ekspluatatsiya**: har bir servis uchun CI/CD, monitoring, jurnallar, ogohlantirishlar va navbatchilik; bitta soʻrovni kuzatish uchun taqsimlangan trassirovka.
+- **Versiyalash**: API ni oʻzgartirish isteʼmolchilar bilan kelishishni talab qiladi.
+- **Kechikish**: beshta servis kerak boʻlgan sahifa eng sekinini kutadi.
+
+Oʻn ikkita servisli besh kishilik jamoa vaqtini mahsulotga emas, quvurlarga sarflaydi.
+
+## Modulli monolit (standart)
+
+```
+app/
+  ordering/     api.py  service.py  models.py   ← owns orders, order_items
+  payments/     api.py  service.py  models.py   ← owns payments
+  loyalty/      api.py  service.py  models.py   ← owns stamps, rewards
+  notifications/
+  shared/       db.py   auth.py
+```
+
+Qoidalar:
+
+- Modullar faqat ochiq interfeys orqali gaplashadi (`loyalty.service.add_stamp(...)`), hech qachon boshqa modul jadvallariga kirmaydi.
+- Har bir modul oʻz jadvallariga ega.
+- Modullararo yon taʼsirlar jarayon ichidagi hodisalar orqali (`OrderPaid` → sodiqlik muhr qoʻshadi).
+- Chegaralarni linter qoidalari yoki importlar tekshiruvi bilan mustahkamlang.
+
+Bu mikroservislar aniqligining katta qismini tarmoq xarajatlarisiz beradi — va keyingi boʻlishni oddiy qiladi.
+
+## Qachon boʻlish kerak
+
+Yaxshi sabablar:
+
+- **Jamoalar mustaqilligi**: bir nechta jamoa bitta kod bazasi va reliz poyezdida bir-biriga xalal beradi.
+- **Turli masshtablash**: bir qism (rasmlarni qayta ishlash, qidiruv) juda boshqacha resurslarni talab qiladi.
+- **Turli ishonchlilik yoki muvofiqlik talablari**: qatʼiyroq nazorat bilan ajratilgan toʻlovlar.
+- **Turli texnologiyalar**: Node ilovasi yonida Pythondagi ML servis.
+
+Yomon sabablar: “Netflix shunday qiladi”, rezyume uchun arxitektura, chalkash kod bazasi (chalkashlikni boʻlsangiz, taqsimlangan chalkashlik olasiz).
+
+## Qanday boʻlish kerak
+
+- Texnik qatlam boʻyicha emas, **biznes domenlari (chegaralangan kontekstlar) boʻyicha**: buyurtmalar, toʻlovlar, sodiqlik — har biri oʻz maʼlumotlari bilan.
+- **“Boʻgʻuvchi anjir”**: oldinga shlyuz qoʻying, bir vaqtda bitta imkoniyatni koʻchiring, uning trafigini yangi servisga yoʻnaltiring, keyin eski kodni olib tashlang.
+- **Har bir servisga baza**: boshqa servislar maʼlumotlarni API yoki hodisalar orqali oladi, hech qachon jadvallarga toʻgʻridan-toʻgʻri kirmaydi.
+- Yon taʼsirlar uchun **asinxron hodisalarni afzal koʻring** (`OrderPlaced`, `PaymentCaptured`); sinxron chaqiruvlarni faqat javob darhol kerak boʻlganda ishlating.
+
+## API shlyuz
+
+```
+clients ──► gateway ──► /orders/*   → ordering service
+                    ├──► /payments/* → payments service
+                    └──► /loyalty/*  → loyalty service
+```
+
+Marshrutlash, autentifikatsiya, limitlar, TLS va soʻrovlarni jurnallash uchun yagona kirish nuqtasi; sahifa uchun javoblarni yigʻishi ham mumkin (backend-for-frontend). Biznes mantiqni unga qoʻymang.
+
+## Antipatternlar
+
+- **Taqsimlangan monolit**: birga deploy qilinishi kerak boʻlgan yoki bazani boʻlishadigan servislar.
+- **Nanoservislar**: har bir funksiya uchun servis — faqat xarajat, foyda yoʻq.
+- **Gapdon servislar**: bitta sahifa oʻnlab sinxron chaqiruvlarni keltirib chiqaradi.
+- **Egasiz**: aniq egasi boʻlmagan servislar chiriydi.
+
+<Note>Arxitektura tashkilot tuzilishiga ergashadi (Konvey qonuni). Hozirgi jamoangizga xavfsiz chiqarish imkonini beradigan tuzilmani tanlang, modul chegaralarini toza saqlang va qachon boʻlishni bashorat emas, haqiqiy ogʻriq aytsin.</Note>

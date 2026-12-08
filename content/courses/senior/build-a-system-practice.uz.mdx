@@ -1,0 +1,177 @@
+---
+title: "Tizimni yigʻish (amaliyot)"
+summary: "Amaliyot: oʻrganilgan qismlardan kichik, lekin toʻliq tizim yigʻing — Next.js frontend, API, Postgres, Redis kesh, fon navbati va Telegram bot — uning arxitekturasi va maʼlumot oqimlarini chizing, murosalarni yozing, Docker Compose bilan ishga tushiring, keyin yuklama testini oʻtkazing, tor joyni toping va dalillarga tayanib tuzating."
+takeaways:
+  - "Har bir tizimni diagrammadan boshlang: asosiy komponentlar va eng muhim ikki-uchta soʻrov uchun maʼlumotlar ular orasida qanday harakatlanishi. Nima sinxron (soʻrov ichida), nima asinxron (navbat orqali) va haqiqat manbai qayerda ekanini hal qiling."
+  - "Qismlarni zerikarli, yaxshi tushunilgan vositalar bilan ulang — haqiqat manbai sifatida Postgres, kesh va vazifalar navbati uchun Redis, sekin vazifalar uchun worker, bot esa API ning yana bir mijozi — va hammasini mahalliy ravishda bitta docker compose up bilan ishga tushiring."
+  - "Taxmin qilishdan oldin yuklama testini oʻtkazing: real yuklama ostida oʻtkazuvchanlik, p95 kechikish va xatolar ulushini (k6) oʻlchang, metrikalar va EXPLAIN bilan tor joyni toping, bitta narsani oʻzgartiring va qayta oʻlchang. Murosalar va natijalarni qisqa ADR larga yozing."
+quiz:
+  - q: "Tizimni loyihalashda birinchi nimani chizasiz?"
+    options: ["Rang palitrasini", "Asosiy komponentlar va maʼlumotlar ular orasida qanday harakatlanishini", "CI quvurini", "Klasslar ierarxiyasini"]
+  - q: "“Buyurtma tayyor” xabarini Telegram orqali yuborish 1–2 soniya oladi. U qayerda bajarilishi kerak?"
+    options: ["Buyurtmani tayyor deb belgilaydigan HTTP soʻrov ichida", "Navbatdan vazifa oladigan fon workerida", "Brauzerda", "Telegramni chaqiradigan baza triggerida"]
+  - q: "Yuklama ostida p95 kechikish 80 ms dan 2 s ga sakraydi. Eng yaxshi keyingi qadam qaysi?"
+    options: ["Darhol koʻproq server qoʻshish", "Metrikalar va sekin soʻrovlarni koʻrib, tor joyni topish, bitta narsani oʻzgartirib, testni qayta oʻtkazish", "API ni boshqa tilda qayta yozish", "Jurnallashni oʻchirish"]
+cards:
+  - q: "Tizimni loyihalashda birinchi nimani chizasiz?"
+    a: "Asosiy komponentlar va maʼlumotlar ular orasida qanday harakatlanishini."
+  - q: "Yuklama testi nimani aytadi?"
+    a: "Yuklama oshgani sari oʻtkazuvchanlik, kechikish (p95/p99) va xatolar ulushi qanday oʻzgarishini — va tizim birinchi boʻlib qayerda buzilishini."
+---
+
+Seniorlarga faqat funksiyalar emas, butun tizimlar ishoniladi. Bu amaliyot yoʻnalish qismlarini bitta ishlaydigan tizimga birlashtiradi, keyin uning yuklama ostida oʻzini qanday tutishini isbotlashni soʻraydi.
+
+<Analogy title="yetkazib berish ham qiladigan kafe">
+
+Bitta kafe endi peshtaxta, onlayn menyu, oshxona buyurtmalari tasmasi, yetkazib berish boti va pishiriqlar vitrinasini yuritadi. Ega buyurtma qanday harakatlanishini chizadi: sayt → kassa → buyurtmalar tasmasi → barista → mijozga bot xabari. Tantanali ochilishdan oldin u navbat qayerda tiqilishini koʻrish uchun ellikta doʻstini birdaniga taklif qiladi — bu yuklama testi.
+
+</Analogy>
+
+## Tizim: “Café Orders”
+
+- Mijozlar menyuni koʻradi va veb-ilovada buyurtma beradi.
+- Baristalar yangi buyurtmalarni koʻradi va ularni tayyor deb belgilaydi.
+- Buyurtma tayyor boʻlganda mijozlar Telegramda xabar oladi.
+- Ega kunlik hisobotni koʻradi.
+
+## Arxitektura
+
+```
+ browser ──► Next.js (web) ──► API (FastAPI or Node) ──► Postgres  (source of truth)
+                                   │        │
+                                   │        └──► Redis cache  (menu, 60 s TTL)
+                                   └──► Redis queue ──► worker ──► Telegram Bot API
+ Telegram user ──► bot (webhook) ──► API  (link chat to customer, /status)
+```
+
+Uchta asosiy soʻrov uchun oqimni yozing:
+
+| Soʻrov | Yoʻl | Sinxron / asinxron |
+|---|---|---|
+| GET /menu | web → API → Redis (topildi) yoki Postgres (topilmadi) | sinxron |
+| POST /orders | web → API → Postgres (tranzaksiya) → navbatga “baristani xabardor qilish” | sinxron yozish, asinxron xabar |
+| PATCH /orders/:id ready | API → Postgres → navbatga “mijozni xabardor qilish” → worker → Telegram | sinxron yangilash, asinxron xabar |
+
+## Docker Compose bilan ishga tushirish
+
+```yaml
+services:
+  db:
+    image: postgres:16
+    environment: { POSTGRES_PASSWORD: dev, POSTGRES_DB: cafe }
+    volumes: [db:/var/lib/postgresql/data]
+  redis:
+    image: redis:7
+  api:
+    build: ./api
+    environment:
+      DATABASE_URL: postgres://postgres:dev@db:5432/cafe
+      REDIS_URL: redis://redis:6379
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+    depends_on: [db, redis]
+    ports: ["8000:8000"]
+  worker:
+    build: ./api
+    command: python -m app.worker
+    environment:
+      DATABASE_URL: postgres://postgres:dev@db:5432/cafe
+      REDIS_URL: redis://redis:6379
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+    depends_on: [db, redis]
+  web:
+    build: ./web
+    environment: { API_URL: http://api:8000 }
+    ports: ["3000:3000"]
+volumes:
+  db:
+```
+
+Bot tokenini git eʼtiborsiz qoldiradigan mahalliy `.env` faylida saqlang.
+
+## Kodning asosiy qismlari
+
+```python
+# api: cache-aside menu
+@app.get("/menu")
+async def menu():
+    if cached := await redis.get("menu:v1"):
+        return json.loads(cached)
+    rows = await db.fetch("SELECT id, name, price FROM drinks WHERE active ORDER BY name")
+    data = [dict(r) for r in rows]
+    await redis.set("menu:v1", json.dumps(data, default=str), ex=60)
+    return data
+
+# api: mark ready, notify asynchronously
+@app.patch("/orders/{order_id}/ready")
+async def ready(order_id: int):
+    await db.execute("UPDATE orders SET status = 'ready' WHERE id = $1", order_id)
+    await queue.enqueue("notify_ready", {"order_id": order_id})
+    return {"ok": True}
+```
+
+```python
+# worker: idempotent, retries on failure
+async def notify_ready(job):
+    order = await db.fetchrow("SELECT id, chat_id, notified FROM orders WHERE id = $1", job["order_id"])
+    if not order or order["notified"] or not order["chat_id"]:
+        return
+    await telegram.send_message(order["chat_id"], f"Order #{order['id']} is ready ☕")
+    await db.execute("UPDATE orders SET notified = true WHERE id = $1", order["id"])
+```
+
+## Murosalar (ADR sifatida yozing)
+
+```
+# ADR 003: Use a Redis-backed queue for notifications
+Status: accepted
+Context: Telegram calls take 0.5–2 s and sometimes fail; baristas shouldn't wait.
+Decision: enqueue jobs in Redis, process in a worker with retries and backoff.
+Consequences: + fast API, retries; − another process to run, eventual delivery.
+```
+
+Yozib qoʻyish kerak boʻlgan boshqa qarorlar: nega bitta Postgres (mikroservislar emas), kesh TTL, bot Telegram chatini mijoz bilan qanday bogʻlaydi.
+
+## Yuklama testi
+
+```js
+// load.js — k6 run load.js
+import http from 'k6/http';
+import { check } from 'k6';
+
+export const options = {
+  stages: [
+    { duration: '30s', target: 50 },
+    { duration: '1m', target: 200 },
+    { duration: '30s', target: 0 },
+  ],
+  thresholds: { http_req_duration: ['p(95)<300'], http_req_failed: ['rate<0.01'] },
+};
+
+export default function () {
+  const res = http.get('http://localhost:8000/menu');
+  check(res, { 'status 200': (r) => r.status === 200 });
+  http.post('http://localhost:8000/orders', JSON.stringify({ items: [{ drinkId: 1, qty: 1 }] }),
+    { headers: { 'Content-Type': 'application/json' } });
+}
+```
+
+Natijalar jadvalini yozing:
+
+| Urinish | Oʻzgarish | Soʻrov/s | p95 | Xatolar |
+|---|---|---|---|---|
+| 1 | bazaviy, keshsiz | 310 | 820 ms | 0,4% |
+| 2 | Redisda menyu keshi | 900 | 140 ms | 0% |
+| 3 | orders(status, created_at) indeksi | 950 | 95 ms | 0% |
+
+Har bir natijani tushuntirish uchun baza CPU si, sekin soʻrovlar jurnallari (`EXPLAIN ANALYZE`), ulanishlar puli limitlari va navbat chuqurligiga qarang.
+
+## Natijalar
+
+- [ ] Uchta asosiy soʻrov uchun maʼlumot oqimlari bilan arxitektura diagrammasi.
+- [ ] Ishlaydigan tizim: `docker compose up` web, API, worker, Postgres va Redisni ishga tushiradi.
+- [ ] Telegram bot “buyurtma tayyor” xabarlarini navbat orqali yuboradi.
+- [ ] Murosalar bilan kamida uchta ADR.
+- [ ] k6 skripti, kamida ikkita yaxshilanishli natijalar jadvali va tor joyni tushuntiruvchi xatboshi.
+- [ ] Ishga tushirish, sinash va yuklama testini oʻtkazish boʻyicha README.
+
+<Note>Maqsad yuklama testidagi eng katta raqam emas — raqam nega aynan shundayligini va keyin nimani oʻzgartirishingizni tushuntira olish. Senior suhbatlari va arxitektura koʻriklari aynan shu tushuntirishni izlaydi.</Note>
