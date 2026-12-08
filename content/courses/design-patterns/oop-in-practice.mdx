@@ -1,17 +1,140 @@
 ---
 title: "OOP in practice"
-summary: "classes, objects and encapsulation"
-stub: true
-minutes: 8
-xp: 20
+summary: "Use object-oriented programming the way working teams do: classes and objects as data plus the behaviour that protects it, encapsulation with private state and invariants, why composition usually beats inheritance, and interfaces and polymorphism as the way to write code that works with many kinds of things without a growing pile of if/else."
+minutes: 15
+xp: 50
+takeaways:
+  - "An object bundles state with the methods allowed to change it. Encapsulation means the state is private and every change goes through methods that keep the rules (invariants) true — an order's total can never disagree with its items, because nothing outside can edit either directly."
+  - "Inheritance couples a subclass to every detail of its parent and breaks when hierarchies grow. Composition — an object that has helpers rather than is a kind of something — combines small behaviours freely and is easier to test and change. Inherit only for a genuine is-a with a stable base."
+  - "An interface describes what something can do, not what it is. Code written against an interface (PaymentMethod.charge) works with every implementation — card, cash, gift card — so adding a new one means adding a class, not editing a switch statement in ten places. That is polymorphism."
+quiz:
+  - q: "Why make an Order's items array private and expose addItem() instead?"
+    options: ["Private fields are faster", "So every change goes through code that keeps the total and rules consistent", "TypeScript requires it", "To hide bugs"]
+    answer: 1
+  - q: "You need drinks that can be iced, decaf, oat-milk, or any combination. Which design scales?"
+    options: ["A subclass for every combination (IcedDecafOatLatte…)", "Compose a drink from a base plus a list of modifiers", "One giant class with 20 boolean flags and if/else everywhere", "Copy-paste a class per drink"]
+    answer: 1
+  - q: "checkout(payment: PaymentMethod) works with cards, cash and gift cards without knowing which. This is…"
+    options: ["Encapsulation", "Polymorphism through an interface", "Inheritance", "Recursion"]
+    answer: 1
 cards:
   - q: "Why prefer composition over inheritance?"
     a: "It combines small behaviours flexibly without fragile, deep class hierarchies."
+  - q: "What is an invariant?"
+    a: "A rule about an object's state that must always hold (e.g. total equals the sum of items); encapsulation lets the class guarantee it."
 ---
-<Draft />
 
-## What you'll learn
+You have used classes in TypeScript, Python and NestJS. This course is about designing with them: deciding what belongs together, what to hide, and how pieces connect so the code stays easy to change.
 
-- classes, objects and encapsulation
-- composition over inheritance
-- interfaces and polymorphism
+<Analogy title="the espresso machine">
+
+An espresso machine has a few buttons on the front and a lot of plumbing inside. Baristas press "double shot"; they never open the boiler and adjust the pressure by hand. The machine protects its own rules — water at the right temperature, pressure in range — by only letting you use the buttons. That's **encapsulation**. And any machine with the same buttons can be used the same way, whatever brand it is: that's an **interface**.
+
+</Analogy>
+
+## Objects: state plus the rules that protect it
+
+A plain object lets anyone change anything:
+
+```ts
+const order = { items: [] as Item[], total: 0 };
+order.items.push({ drink: 'latte', price: 350, qty: 2 });
+// forgot to update total — now the order lies
+```
+
+A class keeps the state private and exposes only safe operations:
+
+```ts
+class Order {
+  #items: Item[] = [];
+  #status: 'open' | 'paid' = 'open';
+
+  addItem(item: Item) {
+    if (this.#status !== 'open') throw new Error('Order is already paid');
+    if (item.qty < 1) throw new Error('Quantity must be at least 1');
+    this.#items.push(item);
+  }
+
+  get total() {                       // derived, so it can never be out of date
+    return this.#items.reduce((sum, i) => sum + i.price * i.qty, 0);
+  }
+
+  pay() { this.#status = 'paid'; }
+}
+```
+
+The rules "no changes after payment" and "total matches items" are **invariants**. Because the fields are private (`#` or `private`), the class is the only place that can break them — so it's the only place you need to check.
+
+<Note>Not everything needs a class. Plain data (a DTO, a JSON response, a config) is fine as a type and an object. Reach for a class when there are rules to protect or behaviour that belongs with the data.</Note>
+
+## Composition over inheritance
+
+Inheritance looks neat in small examples:
+
+```ts
+class Drink { price() { return 300; } }
+class Latte extends Drink { price() { return 350; } }
+class IcedLatte extends Latte { price() { return super.price() + 50; } }
+class DecafIcedLatte extends IcedLatte { /* … */ }
+class OatDecafIcedLatte extends DecafIcedLatte { /* … every combination is a class */ }
+```
+
+Every combination needs its own class, and a change to `Drink` ripples into all of them. That is the **fragile base class** problem.
+
+Composition builds the same thing from parts:
+
+```ts
+type Modifier = { name: string; extra: number };
+
+class Drink {
+  constructor(private base: { name: string; price: number }, private modifiers: Modifier[] = []) {}
+  price() { return this.base.price + this.modifiers.reduce((s, m) => s + m.extra, 0); }
+  describe() { return [this.base.name, ...this.modifiers.map((m) => m.name)].join(', '); }
+}
+
+const iced = { name: 'iced', extra: 50 };
+const oat = { name: 'oat milk', extra: 40 };
+new Drink({ name: 'latte', price: 350 }, [iced, oat]).price();   // 440
+```
+
+New modifiers are data, not classes. Inheritance still has its place — a genuine "is a" relationship with a stable base, such as framework base classes — but "has a" is the safer default.
+
+## Interfaces and polymorphism
+
+An **interface** says what an object can do:
+
+```ts
+interface PaymentMethod {
+  charge(amountCents: number): Promise<{ ok: boolean; reference: string }>;
+}
+
+class CardPayment implements PaymentMethod {
+  constructor(private stripe: Stripe, private token: string) {}
+  async charge(amount: number) { /* call the card provider */ return { ok: true, reference: 'ch_1' }; }
+}
+
+class CashPayment implements PaymentMethod {
+  async charge(amount: number) { return { ok: true, reference: `cash-${Date.now()}` }; }
+}
+
+async function checkout(order: Order, payment: PaymentMethod) {
+  const result = await payment.charge(order.total);   // doesn't care which kind
+  if (result.ok) order.pay();
+}
+```
+
+`checkout` works with every payment method — that's **polymorphism**: one call, many behaviours. Adding gift cards means one new class; `checkout` doesn't change. Compare that with the alternative:
+
+```ts
+if (method === 'card') { … } else if (method === 'cash') { … } else if (method === 'gift') { … }
+// repeated in checkout, refunds, receipts and reports
+```
+
+<Warning>A switch on a type field that appears in several places is a sign an interface is missing. Every new case means hunting down every copy of the switch — and missing one is a bug.</Warning>
+
+## Practical rules
+
+- Keep classes small and focused; if the name needs "And" or "Manager", it's probably two things.
+- Make fields private by default; expose behaviour, not data.
+- Prefer passing collaborators into the constructor over creating them inside — you'll see why in the SOLID lesson.
+- Depend on interfaces at the boundaries (payments, storage, email), where swapping implementations is likely.

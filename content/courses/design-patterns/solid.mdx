@@ -1,17 +1,146 @@
 ---
 title: "SOLID principles"
-summary: "single responsibility and open/closed"
-stub: true
-minutes: 8
-xp: 20
+summary: "Learn the five SOLID principles as practical tests for code you can change safely: single responsibility (one reason to change), open/closed (extend without editing), Liskov substitution (subtypes keep the promises of their parent), interface segregation (small, focused interfaces) and dependency inversion (depend on abstractions you inject) — with café examples and the signs that you're overdoing them."
+minutes: 15
+xp: 50
+takeaways:
+  - "Single responsibility: a module should have one reason to change — split pricing, persistence and email so a tax change doesn't touch the mailer. Open/closed: add new behaviour by adding code (a new strategy or class), not by editing tested code full of if/else."
+  - "Liskov substitution: anything that accepts a type must work with every subtype, so a subtype may not throw where the parent didn't or ignore part of the contract. Interface segregation: prefer several small interfaces over one fat one, so classes don't implement methods they can't support."
+  - "Dependency inversion: high-level logic depends on abstractions (an OrderRepository interface), and concrete details (Postgres, Stripe) are passed in. That makes code testable with fakes and lets infrastructure change without rewriting the business rules. Apply SOLID where change is real, not everywhere."
+quiz:
+  - q: "OrderService calculates totals, saves to Postgres and sends receipt emails. Which principle does it break most clearly?"
+    options: ["Liskov substitution", "Single responsibility — it has three reasons to change", "Interface segregation", "None"]
+    answer: 1
+  - q: "A ReadOnlyMenu extends Menu but throws on addDrink(). Code that adds drinks to any Menu now crashes. Which principle is broken?"
+    options: ["Open/closed", "Liskov substitution", "Dependency inversion", "Single responsibility"]
+    answer: 1
+  - q: "Why does OrderService take an OrderRepository in its constructor instead of creating a PostgresRepository itself?"
+    options: ["Constructors are faster", "So it depends on an abstraction and tests can pass an in-memory fake", "TypeScript forbids new inside classes", "To use more memory"]
+    answer: 1
 cards:
   - q: "What does single responsibility mean?"
     a: "A module should have one reason to change."
+  - q: "What is dependency inversion?"
+    a: "High-level code depends on abstractions; concrete implementations are passed in (injected) rather than created inside."
 ---
-<Draft />
 
-## What you'll learn
+SOLID is five principles collected by Robert C. Martin. They aren't laws; they're questions to ask when code is getting hard to change. Each one comes with a smell you can spot in a code review.
 
-- single responsibility and open/closed
-- Liskov substitution and interface segregation
-- dependency inversion
+<Analogy title="a café kitchen that runs well">
+
+In a well-run kitchen each station has one job — grill, pastry, drinks (**single responsibility**). A new dessert means a new recipe card, not rebuilding the oven (**open/closed**). Any trained barista can cover any shift because they all follow the same promises (**Liskov**). The dishwasher doesn't need to know the cocktail menu (**interface segregation**). And the head chef asks for "a supplier of milk", not "Farmer Joe's truck" — so switching suppliers changes nothing in the kitchen (**dependency inversion**).
+
+</Analogy>
+
+## S — Single responsibility
+
+> A module should have one reason to change.
+
+```ts
+// three reasons to change: pricing rules, database, email template
+class OrderService {
+  async place(items: Item[]) {
+    let total = items.reduce((s, i) => s + i.price * i.qty, 0);
+    if (total > 2000) total *= 0.9;
+    const row = await pg.query('insert into orders … returning id', [total]);
+    await smtp.send({ to: user.email, html: `<h1>Thanks! ${total}</h1>` });
+  }
+}
+```
+
+Split by reason to change:
+
+```ts
+class Pricing { total(items: Item[]) { /* rules only */ } }
+class PostgresOrders implements OrderRepository { /* SQL only */ }
+class ReceiptMailer { /* email only */ }
+
+class PlaceOrder {
+  constructor(private pricing: Pricing, private orders: OrderRepository, private mailer: ReceiptMailer) {}
+  async run(userId: string, items: Item[]) {
+    const total = this.pricing.total(items);
+    const order = await this.orders.create(userId, items, total);
+    await this.mailer.sendReceipt(order);
+    return order;
+  }
+}
+```
+
+**Smell:** a file that changes in almost every pull request, for unrelated reasons.
+
+## O — Open/closed
+
+> Open for extension, closed for modification.
+
+```ts
+// every new discount edits this tested function
+function discount(order: Order, type: string) {
+  if (type === 'student') return order.total * 0.1;
+  if (type === 'happy-hour') return order.total * 0.2;
+  // …
+}
+```
+
+Make the varying part pluggable:
+
+```ts
+interface DiscountRule { applies(order: Order): boolean; amount(order: Order): number; }
+
+const rules: DiscountRule[] = [studentDiscount, happyHour, loyaltyTenthCoffee];
+const best = Math.max(0, ...rules.filter((r) => r.applies(order)).map((r) => r.amount(order)));
+```
+
+A new discount is a new object in the list; the calculation never changes. **Smell:** the same long if/else or switch growing with each feature.
+
+## L — Liskov substitution
+
+> Subtypes must be usable anywhere their parent is expected.
+
+```ts
+class Menu { addDrink(d: Drink) { /* … */ } }
+class SeasonalMenu extends Menu { addDrink(d: Drink) { throw new Error('read-only'); } }   // breaks the promise
+```
+
+Any code that accepts a `Menu` and adds drinks now crashes with a `SeasonalMenu`. Fix the model instead: a read-only `MenuView` interface that both satisfy, and an `EditableMenu` that only some do. **Smell:** subclasses that throw "not supported", or callers checking `instanceof` before calling a method.
+
+## I — Interface segregation
+
+> Clients shouldn't depend on methods they don't use.
+
+```ts
+interface Staff { brew(): void; cook(): void; doAccounts(): void; }   // too much
+```
+
+A barista class would have to fake `cook` and `doAccounts`. Split it:
+
+```ts
+interface Brews { brew(order: Order): Drink; }
+interface Cooks { cook(order: Order): Dish; }
+interface KeepsBooks { closeDay(): Report; }
+```
+
+Each consumer asks for only what it needs, which also makes test fakes tiny. **Smell:** implementations full of empty methods or `throw new Error('not implemented')`.
+
+## D — Dependency inversion
+
+> Depend on abstractions; pass the details in.
+
+```ts
+interface OrderRepository {
+  create(userId: string, items: Item[], total: number): Promise<Order>;
+  byId(id: string): Promise<Order | null>;
+}
+
+// production
+new PlaceOrder(new Pricing(), new PostgresOrders(pool), new ReceiptMailer(resend));
+
+// test
+class InMemoryOrders implements OrderRepository { /* a Map */ }
+new PlaceOrder(new Pricing(), new InMemoryOrders(), fakeMailer);
+```
+
+`PlaceOrder` doesn't know Postgres exists. NestJS's providers and constructor injection are exactly this principle with a container doing the wiring. **Smell:** `new SomeDatabaseClient()` or a global import of a concrete client deep inside business logic, making it untestable without a real database.
+
+## Don't overdo it
+
+<Warning>SOLID applied everywhere produces a maze of one-method interfaces and factories for code that never changes. Apply a principle when you feel the pain it solves — a second payment provider, a test that needs a fake, a switch you've edited three times. Until then, simple and direct wins.</Warning>

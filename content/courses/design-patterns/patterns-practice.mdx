@@ -1,17 +1,179 @@
 ---
 title: "Practice: refactor with patterns"
-summary: "a tangled pricing module"
-stub: true
-minutes: 8
-xp: 20
+summary: "Practice: take a tangled 120-line pricing module from the café's checkout — nested if/else for channels, discounts and loyalty, a hard-coded database call and the clock read inside — pin its behaviour with characterisation tests, then refactor it step by step into pure functions, strategies and injected dependencies, keeping every test green after each small move."
+minutes: 40
+xp: 100
+takeaways:
+  - "Before refactoring, write characterisation tests that pin down what the code does today — including the odd cases. Refactoring means changing structure without changing behaviour, and only tests can prove the behaviour didn't change."
+  - "Move in small, safe steps and run the tests after each: extract pure functions, pass in what the code reads (the clock, the customer), replace the if/else chain with a table of strategies, and inject the repository behind an interface."
+  - "The result is easier to extend (a new discount is one object), easy to test without a database, and smaller. Stop when the code is clear — don't add patterns the current requirements don't need."
+quiz:
+  - q: "What must exist before you start refactoring the pricing module?"
+    options: ["A new framework", "Tests that capture its current behaviour, so you can prove nothing changed", "A design document", "A rewrite plan"]
+    answer: 1
+  - q: "The function calls new Date() inside to check happy hour. What's the first step to make it testable?"
+    options: ["Mock the system clock globally", "Pass the time in as a parameter", "Delete the happy-hour rule", "Run tests only at 4 p.m."]
+    answer: 1
+  - q: "After the refactor, how is a new 'birthday' discount added?"
+    options: ["Another else-if in the main function", "A new DiscountRule object added to the list, with its own test", "A new subclass of PricingService", "A database migration"]
+    answer: 1
 cards:
   - q: "How do you know a refactor changed nothing?"
     a: "The same tests pass before and after."
+  - q: "What is a characterisation test?"
+    a: "A test that records what existing code actually does (not what it should do), used as a safety net before changing it."
 ---
-<Draft />
 
-## What you'll learn
+Time to use the whole course on realistic code. You'll refactor a pricing function that grew one feature at a time, until nobody dares touch it.
 
-- a tangled pricing module
-- apply strategy and dependency injection
-- keep tests green throughout
+<Analogy title="reorganising the bar mid-service">
+
+You can't close the café to rearrange the bar. You move one thing at a time — the cups, then the syrups, then the grinder — and after each move you make a test drink to check everything still works. If a drink comes out wrong, you know exactly which move caused it.
+
+</Analogy>
+
+## The starting point
+
+```ts
+// pricing.ts — the module everyone is scared of
+import { db } from './db';
+
+export async function calculatePrice(order: any, customerId: string | null, channel: string) {
+  let total = 0;
+  for (const item of order.items) {
+    let p = item.price * item.qty;
+    if (channel === 'takeaway') p += 20 * item.qty;
+    if (channel === 'delivery') p += 30 * item.qty;
+    total += p;
+  }
+  if (channel === 'delivery' && total < 1500) total += 300;
+
+  const h = new Date().getHours();
+  if (h >= 16 && h < 18 && channel !== 'delivery') total = total * 0.8;
+
+  if (customerId) {
+    const c = await db.query('select * from customers where id = $1', [customerId]);
+    if (c.rows[0]?.is_student) total = total * 0.9;
+    if (c.rows[0]?.stamps >= 9) {
+      const cheapest = Math.min(...order.items.map((i: any) => i.price));
+      total -= cheapest;
+      await db.query('update customers set stamps = 0 where id = $1', [customerId]);
+    }
+  }
+  return Math.round(total);
+}
+```
+
+Problems to spot: three concerns in one function, `any` types, the clock read inside, a database read and a **write** hidden in a "calculate" function, discounts that stack in an order nobody chose on purpose, and no tests.
+
+## Step 1 — pin the behaviour
+
+The function is async and touches the database and the clock, so start with tests that control both. Use fake timers and a test database or a module mock for `db`, and record what it returns today:
+
+```ts
+describe('calculatePrice (characterisation)', () => {
+  beforeEach(() => vi.useFakeTimers());
+
+  it('dine-in, no customer, 10:00', async () => {
+    vi.setSystemTime(new Date('2026-12-08T10:00'));
+    expect(await calculatePrice({ items: [{ price: 350, qty: 2 }] }, null, 'dine-in')).toBe(700);
+  });
+
+  it('delivery under the minimum adds a fee', async () => { /* 1 latte → 350 + 30 + 300 */ });
+  it('happy hour skips delivery', async () => { /* … */ });
+  it('student discount applies after happy hour', async () => { /* records today's order */ });
+  it('tenth coffee free resets stamps', async () => { /* checks the db write too */ });
+});
+```
+
+Aim for one test per branch. When you find odd behaviour ("student discount compounds with happy hour"), write a test for what it **does**, and note the question for the product owner — don't fix behaviour during a refactor.
+
+## Step 2 — separate effects from the calculation
+
+Move the database and the clock to the caller. The calculation becomes pure and synchronous:
+
+```ts
+type Channel = 'dine-in' | 'takeaway' | 'delivery';
+interface Item { price: number; qty: number }
+interface Customer { isStudent: boolean; stamps: number }
+interface PriceInput { items: Item[]; channel: Channel; customer: Customer | null; now: Date }
+
+export function priceOrder(input: PriceInput): { total: number; usedFreeCoffee: boolean } { /* same logic, no I/O */ }
+```
+
+The shell keeps the effects:
+
+```ts
+export async function calculatePrice(order: { items: Item[] }, customerId: string | null, channel: Channel) {
+  const customer = customerId ? await customers.byId(customerId) : null;
+  const result = priceOrder({ items: order.items, channel, customer, now: new Date() });
+  if (result.usedFreeCoffee && customerId) await customers.resetStamps(customerId);
+  return result.total;
+}
+```
+
+Run the tests: still green. Now write fast, pure tests for `priceOrder` — no fake timers, no database.
+
+## Step 3 — strategies for channels
+
+Replace the channel if-chains with a table:
+
+```ts
+interface ChannelRule { perItemFee: number; minimum?: { below: number; fee: number }; happyHour: boolean }
+
+const channels: Record<Channel, ChannelRule> = {
+  'dine-in':  { perItemFee: 0,  happyHour: true },
+  takeaway:   { perItemFee: 20, happyHour: true },
+  delivery:   { perItemFee: 30, minimum: { below: 1500, fee: 300 }, happyHour: false },
+};
+```
+
+Green again. A new channel is now one entry.
+
+## Step 4 — discounts as a list of rules
+
+```ts
+interface DiscountRule {
+  name: string;
+  apply(total: number, ctx: PriceInput): { total: number; usedFreeCoffee?: boolean };
+}
+
+const discounts: DiscountRule[] = [
+  { name: 'happy-hour', apply: (t, c) => ({ total: isHappyHour(c.now) && channels[c.channel].happyHour ? t * 0.8 : t }) },
+  { name: 'student',    apply: (t, c) => ({ total: c.customer?.isStudent ? t * 0.9 : t }) },
+  { name: 'tenth-free', apply: (t, c) => c.customer && c.customer.stamps >= 9
+      ? { total: t - Math.min(...c.items.map((i) => i.price)), usedFreeCoffee: true }
+      : { total: t } },
+];
+```
+
+The order of the list is now the explicit order of discounts — the question you noted in step 1 has a visible answer. Run the tests after each rule you move.
+
+## Step 5 — inject the repository
+
+`calculatePrice` still imports `customers` directly. Pass it in, behind an interface:
+
+```ts
+interface Customers { byId(id: string): Promise<Customer | null>; resetStamps(id: string): Promise<void> }
+
+export const makeCalculatePrice = (customers: Customers, clock: () => Date = () => new Date()) =>
+  async (order: { items: Item[] }, customerId: string | null, channel: Channel) => { /* as in step 2 */ };
+```
+
+Production wires the Postgres version; tests pass an in-memory one. The characterisation tests can drop the module mock.
+
+## Check your result
+
+- [ ] All characterisation tests pass, unchanged, after every step.
+- [ ] `priceOrder` is pure and has fast unit tests for every rule.
+- [ ] No `any`; channel is a union type.
+- [ ] Adding "birthday: 15% off" is one object in `discounts` plus one test.
+- [ ] The database write happens in the shell, not in the calculation.
+
+## Stretch goals
+
+- Return a breakdown (`[{ rule: 'student', amount: -70 }]`) so the receipt can show each discount.
+- Move money to integer cents everywhere and round once, at the end.
+- Add a property-based test (fast-check): the total is never negative and never higher than the undiscounted total plus fees.
+
+<Note>Notice what you did **not** add: no abstract base classes, no factory for channels, no plugin system. The refactor stopped where the code became clear and easy to extend. That restraint is part of the skill.</Note>

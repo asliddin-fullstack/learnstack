@@ -1,17 +1,138 @@
 ---
 title: "Behavioral patterns"
-summary: "strategy and observer"
-stub: true
-minutes: 8
-xp: 20
+summary: "Learn the behavioural patterns that organise how objects talk and decide: strategy for swapping algorithms behind one interface, observer for notifying many listeners about events, command for turning actions into objects you can queue, log and undo, and state for objects whose behaviour depends on what stage they're in — plus where you already use each of them in React, Node.js and Express."
+minutes: 15
+xp: 50
+takeaways:
+  - "Strategy puts interchangeable algorithms (pricing rules, sorting, payment providers) behind one interface and picks one at runtime — in JavaScript often just a function passed as an argument. Observer lets one object announce events to any number of subscribers without knowing who they are."
+  - "Command turns an action into an object (or plain data) with everything needed to run it, so it can be queued, retried, logged, sent to a worker or undone. State models an object whose allowed actions depend on its stage, replacing scattered status checks with explicit transitions."
+  - "You already use these daily: array.sort(compareFn) and Passport strategies are strategy; addEventListener, EventEmitter, RxJS and React's useEffect subscriptions are observer; Redux actions and job queues are command; a useReducer for an order's status is a state machine."
+quiz:
+  - q: "Prices are calculated differently for dine-in, takeaway and delivery. Which pattern fits?"
+    options: ["Singleton", "Strategy — one PricingStrategy interface, one implementation per channel", "Facade", "Builder"]
+    answer: 1
+  - q: "When an order is paid, the kitchen screen, the loyalty service and the receipt mailer must all react. Which pattern decouples them?"
+    options: ["Adapter", "Observer — they subscribe to an 'order.paid' event", "Builder", "Command"]
+    answer: 1
+  - q: "An order can be cancelled only while 'new', and marked ready only while 'brewing'. Which pattern makes these rules explicit?"
+    options: ["Decorator", "State — a state machine with allowed transitions per status", "Factory", "Observer"]
+    answer: 1
 cards:
   - q: "What is the strategy pattern?"
     a: "Swapping interchangeable algorithms behind one interface."
+  - q: "What problem does the command pattern solve?"
+    a: "It turns a request into a self-contained object, so it can be queued, logged, retried, sent elsewhere or undone."
 ---
-<Draft />
 
-## What you'll learn
+Creational and structural patterns shape objects. Behavioural patterns shape what happens between them: who decides, who gets told, and in what order. You've been using them since the JavaScript course — now they get names.
 
-- strategy and observer
-- command and state
-- patterns you already use in React and Node
+<Analogy title="the café during a rush">
+
+The manager decides today's pricing mode — normal, happy hour, staff — and everyone follows it (**strategy**). When an order is ready, the barista rings a bell and whoever cares reacts (**observer**). Orders are written on tickets that can wait in a queue, be handed to another barista or torn up (**command**). And a ticket moves through clear stages — new, brewing, ready, collected — with rules about what can happen at each (**state**).
+
+</Analogy>
+
+## Strategy
+
+```ts
+interface PricingStrategy { price(items: Item[]): number; }
+
+const dineIn: PricingStrategy = { price: (items) => sum(items) };
+const takeaway: PricingStrategy = { price: (items) => sum(items) + 20 * items.length };   // cup fee
+const staff: PricingStrategy = { price: (items) => Math.round(sum(items) * 0.5) };
+
+function checkoutTotal(items: Item[], strategy: PricingStrategy) {
+  return strategy.price(items);
+}
+```
+
+In JavaScript a strategy is often just a function:
+
+```ts
+drinks.toSorted((a, b) => a.price - b.price);   // the comparator is a strategy
+passport.use(new GoogleStrategy(/* … */));       // auth strategies, literally named so
+```
+
+Use it whenever you see `if (mode === …)` choosing between whole algorithms.
+
+## Observer
+
+One subject, many listeners, and the subject doesn't know who they are:
+
+```ts
+import { EventEmitter } from 'node:events';
+
+const events = new EventEmitter();
+
+events.on('order.paid', (order) => kitchen.show(order));
+events.on('order.paid', (order) => loyalty.addStamp(order.customerId));
+events.on('order.paid', (order) => mailer.sendReceipt(order));
+
+events.emit('order.paid', order);   // checkout doesn't import kitchen, loyalty or mailer
+```
+
+The same idea runs through `addEventListener`, WebSocket messages, Supabase Realtime, RxJS observables and message brokers between services. Adding a new reaction means adding a listener — the emitter doesn't change.
+
+<Warning>Observers make flow harder to follow: "what happens when an order is paid?" now has no single answer in the code. Keep event names in one place, log emitted events, and remember to unsubscribe (`off`, the cleanup function of `useEffect`) — forgotten listeners are a classic memory leak.</Warning>
+
+## Command
+
+Turn an action into data:
+
+```ts
+type Command =
+  | { type: 'addItem'; orderId: string; drink: string; qty: number }
+  | { type: 'cancel'; orderId: string; reason: string };
+
+async function execute(cmd: Command) {
+  switch (cmd.type) {
+    case 'addItem': return orders.addItem(cmd.orderId, cmd.drink, cmd.qty);
+    case 'cancel': return orders.cancel(cmd.orderId, cmd.reason);
+  }
+}
+
+await queue.add('order-command', { type: 'cancel', orderId: 'o_42', reason: 'customer left' });
+```
+
+Because a command is a value, you can put it in a job queue (BullMQ), log it for an audit trail, retry it, send it to another service, or keep a stack of them for undo. Redux actions and `useReducer` dispatches are commands.
+
+## State
+
+An object whose behaviour depends on its stage is a **state machine**. Without one, checks scatter everywhere:
+
+```ts
+if (order.status === 'new' || order.status === 'brewing') { /* can cancel? */ }
+```
+
+Make the transitions explicit:
+
+```ts
+type Status = 'new' | 'brewing' | 'ready' | 'collected' | 'cancelled';
+
+const transitions: Record<Status, Partial<Record<string, Status>>> = {
+  new:       { start: 'brewing', cancel: 'cancelled' },
+  brewing:   { finish: 'ready' },
+  ready:     { collect: 'collected' },
+  collected: {},
+  cancelled: {},
+};
+
+function next(status: Status, event: string): Status {
+  const to = transitions[status][event];
+  if (!to) throw new Error(`Cannot ${event} an order that is ${status}`);
+  return to;
+}
+```
+
+One table answers "what can happen now?", and illegal moves fail loudly. For complex flows, libraries like XState add guards, timers and diagrams. In the database, a `check` constraint on the status column backs it up.
+
+## Patterns you already use
+
+| Pattern | In the wild |
+|---|---|
+| Strategy | `sort(compareFn)`, Passport strategies, React render props, Python's `key=` |
+| Observer | DOM events, `EventEmitter`, WebSockets, RxJS, Postgres `LISTEN/NOTIFY` |
+| Command | Redux actions, job queues, CLI subcommands, database migrations |
+| State | `useReducer`, order and payment statuses, TCP connection states |
+| Middleware chain | Express/Nest middleware — a chain of responsibility |
+| Iterator | `for…of`, generators, async iterators over streams |

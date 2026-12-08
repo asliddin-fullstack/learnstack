@@ -1,17 +1,138 @@
 ---
 title: "Designing for errors"
-summary: "exceptions vs result types"
-stub: true
-minutes: 8
-xp: 20
+summary: "Treat errors as part of the design, not an afterthought: the difference between expected failures and bugs, exceptions vs result types and when each fits, failing fast and validating untrusted input at the boundaries, custom error types that carry meaning, where to catch and where to let errors bubble, and error messages that tell users and on-call engineers what to do next."
+minutes: 15
+xp: 50
+takeaways:
+  - "Separate expected failures (card declined, item sold out, invalid input) from bugs (undefined is not a function). Expected failures are part of the domain — model them as return values or specific error types and handle them. Bugs should crash loudly, be logged and be fixed, not swallowed."
+  - "Validate at the boundaries — HTTP bodies, env vars, files, third-party responses — with a schema (Zod, Pydantic), and fail fast with a clear message. Inside the core, trust the types. Catch errors only where you can do something useful: retry, fall back, translate to an HTTP status, or add context."
+  - "Good error messages say what happened, why, and what to do next, in the reader's language: users get a calm, actionable sentence with no stack trace; logs get the details, the cause chain and a request id. Never leak secrets or internals in responses."
+quiz:
+  - q: "A customer's card is declined. How should the code treat it?"
+    options: ["As a bug — throw and let the server return 500", "As an expected outcome — return or throw a specific PaymentDeclined result and show a helpful message", "Ignore it and mark the order paid", "Retry forever"]
+    answer: 1
+  - q: "Where should a request body be validated?"
+    options: ["Deep inside the pricing function", "At the boundary, as soon as it enters (route handler or DTO pipe), before it reaches business logic", "Only in the browser", "Never — TypeScript checks it"]
+    answer: 1
+  - q: "Which catch block is a problem?"
+    options: ["catch (e) { throw new OrderError('Could not save order', { cause: e }) }", "catch (e) { }", "catch (e) { if (isRetryable(e)) return retry(); throw e; }", "catch (e) { logger.error({ err: e, orderId }); throw e; }"]
+    answer: 1
 cards:
   - q: "Where should you validate input?"
     a: "At the boundaries where untrusted data enters the system."
+  - q: "Exceptions vs result types?"
+    a: "Exceptions suit rare, unexpected failures that should unwind the stack; result types make expected failures part of the return value so callers can't forget them."
 ---
-<Draft />
 
-## What you'll learn
+Every program fails somehow — networks drop, users type nonsense, cards get declined. The difference between fragile and robust code is mostly whether those failures were designed for. This lesson collects the habits that make errors boring.
 
-- exceptions vs result types
-- fail fast and validate at boundaries
-- error messages people can act on
+<Analogy title="the café's two kinds of problems">
+
+"We're out of oat milk" is an **expected** problem: the barista knows what to say, offers almond milk and carries on. "The espresso machine is on fire" is a **bug-level** problem: stop, get everyone out, call the technician. A good café has a script for the first kind and a loud alarm for the second — and never confuses them.
+
+</Analogy>
+
+## Expected failures vs bugs
+
+| | Expected failure | Bug |
+|---|---|---|
+| Examples | card declined, sold out, invalid email, not found | null dereference, wrong type, broken invariant |
+| Who causes it | the world or the user | the programmer |
+| What to do | handle it, tell the user, carry on | crash the request, log, alert, fix the code |
+| HTTP status | 4xx (or 402/409…) | 500 |
+
+Most error-handling mess comes from mixing the two: catching everything the same way, or turning bugs into "Something went wrong" and moving on.
+
+## Exceptions vs result types
+
+**Exceptions** unwind the stack until someone catches them. They're good for rare failures that most callers can't handle locally.
+
+```ts
+class SoldOutError extends Error {
+  constructor(public drink: string) { super(`${drink} is sold out`); this.name = 'SoldOutError'; }
+}
+```
+
+**Result types** make failure part of the return value, so the caller can't forget it:
+
+```ts
+type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
+
+async function charge(amount: number): Promise<Result<Payment, 'declined' | 'insufficient_funds'>> {
+  const res = await provider.charge(amount);
+  if (res.status === 'declined') return { ok: false, error: 'declined' };
+  return { ok: true, value: res.payment };
+}
+
+const result = await charge(total);
+if (!result.ok) return reply.status(402).send({ message: messages[result.error] });
+```
+
+A practical rule: **expected domain failures → results or specific error types; bugs and infrastructure outages → exceptions.** Go returns `(value, err)`; Rust has `Result`; Python mostly uses exceptions with specific classes. Pick one convention per codebase and stick to it.
+
+## Fail fast and validate at the boundaries
+
+Untrusted data enters at the edges: request bodies, query strings, headers, env vars, files, webhooks, third-party API responses. Validate there, once, with a schema:
+
+```ts
+const PlaceOrder = z.object({
+  items: z.array(z.object({ drinkId: z.string(), qty: z.number().int().min(1).max(20) })).min(1),
+  pickupAt: z.coerce.date().optional(),
+});
+
+app.post('/orders', async (req, reply) => {
+  const parsed = PlaceOrder.safeParse(req.body);
+  if (!parsed.success) return reply.status(400).send({ errors: parsed.error.flatten().fieldErrors });
+  return placeOrder(parsed.data);           // the core receives clean, typed data
+});
+
+const env = z.object({ DATABASE_URL: z.string().url(), PORT: z.coerce.number() }).parse(process.env);
+// a missing env var stops the app at startup, not at 3 a.m. on the first request that needs it
+```
+
+**Fail fast**: detect a problem as early as possible and stop, rather than carrying bad data deep into the system where the failure shows up far from its cause.
+
+## Where to catch
+
+Catch an error only if you can do something useful with it:
+
+- **Retry** — transient network errors, with backoff and a limit.
+- **Fall back** — serve cached menu data if the menu service is down.
+- **Translate** — turn `SoldOutError` into a 409 response at the HTTP layer.
+- **Add context** — rethrow with more information, keeping the original as `cause`.
+
+```ts
+try {
+  await repo.save(order);
+} catch (err) {
+  throw new Error(`Could not save order ${order.id}`, { cause: err });   // context + original
+}
+```
+
+Everything else should bubble up to **one** central handler (Express error middleware, a Nest exception filter, FastAPI exception handlers) that logs and returns a safe response.
+
+<Warning>`catch (e) {}` is the most expensive line in software. The failure still happens; you just lose the evidence. If you truly mean to ignore an error, write why in a comment and log it at debug level.</Warning>
+
+## Messages people can act on
+
+An error message has two audiences:
+
+| For users | For engineers (logs) |
+|---|---|
+| What happened, in plain words | Error type, message and stack trace |
+| What they can do now | The cause chain |
+| No internals, no stack traces | Request id, user id, order id |
+| "Your card was declined. Try another card or pay at the counter." | `PaymentDeclined code=do_not_honor order=o_42 req=7f3a…` |
+
+```ts
+app.setErrorHandler((err, req, reply) => {
+  const known = err instanceof DomainError;
+  req.log.error({ err, reqId: req.id }, 'request failed');
+  reply.status(known ? err.status : 500).send({
+    message: known ? err.publicMessage : 'Something went wrong on our side. Please try again.',
+    requestId: req.id,                      // lets support find the log line
+  });
+});
+```
+
+<Note>Never put secrets, SQL, file paths or stack traces in responses — they help attackers more than users. Put a request id in the response instead, so support can find the details in the logs.</Note>

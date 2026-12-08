@@ -1,17 +1,143 @@
 ---
 title: "Creational & structural patterns"
-summary: "factory and builder"
-stub: true
-minutes: 8
-xp: 20
+summary: "Learn the design patterns you'll actually meet: factory and builder for creating objects cleanly, adapter to make a third-party API fit your interface, decorator to add behaviour like caching or logging without changing a class, facade to give a messy subsystem one simple entry point — and how to tell when a pattern is helping and when a plain function would do."
+minutes: 15
+xp: 50
+takeaways:
+  - "Creational patterns control how objects are made. A factory picks and builds the right implementation from a config or input in one place; a builder assembles complex objects step by step with readable, validated calls. In JavaScript, a plain function returning an object is often the whole factory."
+  - "Structural patterns control how objects fit together. An adapter wraps someone else's API so it matches your interface; a decorator wraps an object with the same interface and adds behaviour (caching, retries, logging); a facade hides a complicated subsystem behind a few simple methods."
+  - "Patterns are names for solutions to recurring problems, not goals. Use one when you feel the problem — a second payment provider, logging added to ten classes — and prefer the simplest form your language offers. A pattern with only one implementation is usually overkill."
+quiz:
+  - q: "The café switches from Stripe to another payment provider with a different API. Which pattern keeps the rest of the code unchanged?"
+    options: ["Singleton", "Adapter — wrap the new API so it implements your PaymentMethod interface", "Builder", "Observer"]
+    answer: 1
+  - q: "You want caching on MenuRepository without editing it. Which pattern fits?"
+    options: ["Facade", "Decorator — CachedMenuRepository wraps the real one and implements the same interface", "Factory", "Adapter"]
+    answer: 1
+  - q: "When is a pattern overkill?"
+    options: ["When the team knows its name", "When it adds layers for a problem you don't have, e.g. a factory with a single product", "When the code has tests", "Never"]
+    answer: 1
 cards:
   - q: "What does an adapter do?"
     a: "Wraps one interface so it looks like another that your code expects."
+  - q: "Decorator vs adapter?"
+    a: "A decorator keeps the same interface and adds behaviour; an adapter changes the interface to fit what callers expect."
 ---
-<Draft />
 
-## What you'll learn
+The "Gang of Four" book catalogued 23 design patterns in 1994. You don't need all of them, but a handful show up in every codebase and framework. Knowing their names lets you recognise them and discuss designs quickly.
 
-- factory and builder
-- adapter, decorator and facade
-- when a pattern is overkill
+<Analogy title="the café's plug adapters">
+
+The café buys a new grinder from abroad: the plug doesn't fit the wall. You don't rewire the café; you add a plug **adapter**. Later you put a surge protector between the socket and the grinder — same plug shape on both sides, extra protection added: that's a **decorator**. And the single "open café" switch by the door that turns on lights, music and machines at once is a **facade**.
+
+</Analogy>
+
+## Factory
+
+A **factory** centralises the decision of which object to create:
+
+```ts
+function createPayment(method: 'card' | 'cash' | 'gift', deps: Deps): PaymentMethod {
+  switch (method) {
+    case 'card': return new CardPayment(deps.stripe);
+    case 'cash': return new CashPayment();
+    case 'gift': return new GiftCardPayment(deps.giftCards);
+  }
+}
+```
+
+The switch lives in one place; everything else receives a `PaymentMethod`. Common uses: choosing a storage backend from config (`local` vs `s3`), creating test data (`makeOrder({ status: 'paid' })`), and DI containers, which are factories for your whole app.
+
+## Builder
+
+A **builder** assembles something complex step by step:
+
+```ts
+const query = db.selectFrom('orders')
+  .select(['id', 'total'])
+  .where('status', '=', 'paid')
+  .orderBy('created_at', 'desc')
+  .limit(20);
+```
+
+Query builders (Kysely, Knex, supabase-js), `new URL()` plus `searchParams`, and test-data builders are all this pattern. In TypeScript an options object often replaces a builder for simple cases:
+
+```ts
+createOrder({ items, customerId, pickupAt, note: 'extra hot' });
+```
+
+## Adapter
+
+An **adapter** makes someone else's interface fit yours:
+
+```ts
+interface PaymentMethod { charge(amountCents: number): Promise<{ ok: boolean; reference: string }> }
+
+// the new provider's SDK has a different shape
+class NewPayAdapter implements PaymentMethod {
+  constructor(private client: NewPayClient) {}
+  async charge(amountCents: number) {
+    const res = await this.client.payments.create({ value: amountCents / 100, currency: 'EUR' });
+    return { ok: res.state === 'SUCCEEDED', reference: res.paymentId };
+  }
+}
+```
+
+Your checkout code never learns NewPay's vocabulary. Adapters belong at every boundary with a third-party API — they also give you one place to translate errors and units.
+
+## Decorator
+
+A **decorator** wraps an object, keeps its interface and adds behaviour:
+
+```ts
+class CachedMenu implements MenuRepository {
+  private cache = new Map<string, { at: number; value: Drink[] }>();
+  constructor(private inner: MenuRepository, private ttlMs = 60_000) {}
+
+  async list(branch: string) {
+    const hit = this.cache.get(branch);
+    if (hit && Date.now() - hit.at < this.ttlMs) return hit.value;
+    const value = await this.inner.list(branch);
+    this.cache.set(branch, { at: Date.now(), value });
+    return value;
+  }
+}
+
+const menu: MenuRepository = new CachedMenu(new LoggedMenu(new PostgresMenu(pool)));
+```
+
+Decorators stack: caching around logging around the real thing. Express and Nest middleware, higher-order React components and Python's `@functools.cache` are all decorators in spirit.
+
+## Facade
+
+A **facade** gives a messy subsystem one simple entry point:
+
+```ts
+class Checkout {
+  constructor(private pricing: Pricing, private payments: PaymentMethod, private orders: OrderRepository,
+              private stock: Stock, private mailer: ReceiptMailer) {}
+
+  async complete(cart: Cart) {
+    const total = this.pricing.total(cart.items);
+    await this.stock.reserve(cart.items);
+    const payment = await this.payments.charge(total);
+    const order = await this.orders.create(cart, total, payment.reference);
+    await this.mailer.sendReceipt(order);
+    return order;
+  }
+}
+```
+
+The route handler calls `checkout.complete(cart)` and knows nothing about the five parts. SDKs like `supabase-js` are facades over many HTTP APIs.
+
+## When a pattern is overkill
+
+<Warning>Signs you've over-patterned: a factory that only ever creates one thing, an interface with exactly one implementation and no test fake, a builder for an object with three fields, or classes named `AbstractOrderProcessorFactoryImpl`. Start with a function. Introduce the pattern on the day the second case appears.</Warning>
+
+| Pattern | Reach for it when… | Simplest form in TS/JS |
+|---|---|---|
+| Factory | the choice of implementation depends on input or config | a function returning an object |
+| Builder | construction has many optional, ordered steps | an options object, or a fluent API from a library |
+| Adapter | a third-party API doesn't match your interface | a small class or object wrapping the client |
+| Decorator | you need cross-cutting behaviour on an existing object | a wrapper with the same interface, or a higher-order function |
+| Facade | callers must coordinate many parts in the right order | one service with a few clear methods |

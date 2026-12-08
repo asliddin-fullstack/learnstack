@@ -1,17 +1,136 @@
 ---
 title: "Functional programming"
-summary: "pure functions and immutability"
-stub: true
-minutes: 8
-xp: 20
+summary: "Borrow the most useful ideas from functional programming: pure functions that are trivial to test, immutability that removes a whole class of bugs, map, filter and reduce instead of hand-written loops, small functions composed into pipelines, and the 'functional core, imperative shell' design that pushes side effects — database, network, time, randomness — to the edges of your program."
+minutes: 15
+xp: 50
+takeaways:
+  - "A pure function returns the same output for the same input and changes nothing outside itself. Pure functions need no mocks to test, can be cached and run in parallel, and are easy to reason about — put as much logic as possible into them."
+  - "Immutability means creating new values instead of changing old ones (spread, map, toSorted, Object.freeze). It removes bugs where one part of the program silently changes data another part is still using, and it's what makes React state updates detectable."
+  - "Build logic from small functions composed with map, filter and reduce, and keep side effects (I/O, Date.now(), Math.random(), logging) in a thin outer shell. The core computes decisions as data; the shell reads input, calls the core and performs the effects."
+quiz:
+  - q: "Which function is pure?"
+    options: ["(order) => { order.total = sum(order.items); }", "(items) => items.reduce((s, i) => s + i.price * i.qty, 0)", "() => Date.now() > closingTime", "(o) => db.save(o)"]
+    answer: 1
+  - q: "A React list doesn't re-render after you push a new order into the state array. Why?"
+    options: ["React ignores arrays", "The array was mutated in place, so the reference didn't change; create a new array instead", "push is too slow", "State can't hold orders"]
+    answer: 1
+  - q: "In 'functional core, imperative shell', where does the database call belong?"
+    options: ["Inside every pure function", "In the shell, which passes plain data to the core and performs the effects it returns", "Nowhere — FP forbids databases", "In a global variable"]
+    answer: 1
 cards:
   - q: "What is a pure function?"
     a: "Same input always gives the same output, with no side effects."
+  - q: "map vs filter vs reduce?"
+    a: "map transforms each element, filter keeps elements that pass a test, reduce combines all elements into one value."
 ---
-<Draft />
 
-## What you'll learn
+You already write functional code every time you use `.map()` in React or a list comprehension in Python. This lesson makes the ideas explicit so you can use them deliberately — they make code easier to test than any other technique in this course.
 
-- pure functions and immutability
-- map, filter, reduce and composition
-- side effects at the edges
+<Analogy title="a recipe vs a cook">
+
+A recipe is pure: given the same ingredients, it describes the same latte every time, and reading it doesn't use up any milk. The cook is the side effect: they take milk from the fridge, use the machine, hand over the cup. You can check a recipe at your desk; you can only check the cook in a real kitchen. Good code is mostly recipes, with a thin layer of cooking at the edges.
+
+</Analogy>
+
+## Pure functions
+
+A function is **pure** when:
+
+1. the same arguments always give the same result, and
+2. it has no **side effects** — no changing arguments or globals, no I/O, no reading the clock or random numbers.
+
+```ts
+// pure
+const lineTotal = (item: Item) => item.price * item.qty;
+const orderTotal = (items: Item[]) => items.reduce((sum, i) => sum + lineTotal(i), 0);
+
+// impure: depends on the clock
+const isHappyHour = () => new Date().getHours() >= 16;
+
+// pure version: the time is an argument
+const isHappyHourAt = (date: Date) => date.getHours() >= 16;
+```
+
+The pure version tests in one line with any time you like — no fake timers needed:
+
+```ts
+expect(isHappyHourAt(new Date('2026-12-08T16:30'))).toBe(true);
+```
+
+## Immutability
+
+Mutation is when you change a value in place. It causes bugs when two parts of the program share the value:
+
+```ts
+const menu = [{ name: 'latte', price: 350 }];
+const sorted = menu.sort((a, b) => a.price - b.price);   // sort() mutates menu too!
+```
+
+Create new values instead:
+
+```ts
+const sorted = menu.toSorted((a, b) => a.price - b.price);         // or [...menu].sort(…)
+const withMocha = [...menu, { name: 'mocha', price: 400 }];
+const discounted = menu.map((d) => ({ ...d, price: Math.round(d.price * 0.9) }));
+const updated = { ...order, status: 'paid' };
+```
+
+React relies on this: it compares references to decide whether to re-render, so `setOrders([...orders, newOrder])` works and `orders.push(newOrder)` doesn't. Python has tuples and `@dataclass(frozen=True)`; TypeScript has `readonly` and `as const`.
+
+## map, filter, reduce and composition
+
+Most loops are one of three shapes:
+
+```ts
+const orders: Order[] = await loadToday();
+
+const paid = orders.filter((o) => o.status === 'paid');            // keep some
+const totals = paid.map((o) => orderTotal(o.items));               // transform each
+const revenue = totals.reduce((sum, t) => sum + t, 0);             // combine all
+```
+
+Small functions combine into pipelines:
+
+```ts
+const pipe = <T>(...fns: Array<(x: T) => T>) => (x: T) => fns.reduce((acc, f) => f(acc), x);
+
+const prepareReceipt = pipe<Item[]>(
+  removeZeroQty,
+  applyLoyaltyFreeCoffee,
+  sortByPrice,
+);
+```
+
+Each step is pure and tested alone; the pipeline reads like the business rule.
+
+```python
+paid = [o for o in orders if o.status == "paid"]
+revenue = sum(order_total(o.items) for o in paid)
+```
+
+## Side effects at the edges
+
+Programs must have effects — otherwise they do nothing. The trick is where you put them. **Functional core, imperative shell**:
+
+```ts
+// core: pure — decides what should happen, returns data
+function planClosing(orders: Order[], now: Date): ClosingPlan {
+  const unpaid = orders.filter((o) => o.status === 'open');
+  return {
+    cancel: unpaid.filter((o) => now.getTime() - o.createdAt.getTime() > 30 * 60_000).map((o) => o.id),
+    report: { revenue: orderTotal(orders.flatMap((o) => o.items)), count: orders.length },
+  };
+}
+
+// shell: does the I/O
+async function closeDay() {
+  const orders = await repo.today();                 // effect: read
+  const plan = planClosing(orders, new Date());      // pure decision
+  await repo.cancel(plan.cancel);                    // effect: write
+  await mailer.sendReport(plan.report);              // effect: email
+}
+```
+
+All the interesting logic is in `planClosing`, tested with plain data. The shell is so thin it barely needs tests.
+
+<Note>Functional and object-oriented styles mix well: classes protect state at the boundaries, pure functions compute inside them. Use whichever makes the code clearer — but whenever you can turn a function into a pure one by passing in what it reads, do it.</Note>
