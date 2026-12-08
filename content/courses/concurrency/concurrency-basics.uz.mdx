@@ -1,0 +1,97 @@
+---
+title: "Konkurentlik va parallelizm"
+summary: "Dasturlar bir vaqtda koʻp ishni qanday bajarishini tushuning: konkurentlik (ishni bir-biri bilan ustma-ust tusha oladigan vazifalar sifatida tashkil qilish) va parallelizm (ularni bir nechta yadroda bir vaqtda bajarish), sizga beriladigan uchta vosita — jarayonlar, oqimlar va hodisalar sikli — har biri nimani boʻlishadi va qancha turadi, hamda CPU yoki kiritish-chiqarishga bogʻliq ish Node.js, Python va brauzerda qaysi vositani tanlashni qanday belgilaydi."
+takeaways:
+  - "Konkurentlik — tuzilma haqida: koʻp vazifa jarayonda, boshqalari kutayotganda navbat bilan ishlaydi. Parallelizm — bajarilish haqida: bir nechta vazifa turli yadrolarda aynan bir paytda ishlaydi. Bitta yadrodagi hodisalar sikli konkurent, lekin parallel emas; ishchi jarayonlar hovuzi ikkalasi ham boʻlishi mumkin."
+  - "Jarayonlarning xotirasi alohida (xavfsiz, ogʻirroq, xabarlar orqali muloqot qiladi); oqimlar bitta jarayon xotirasini boʻlishadi (almashtirish arzon, lekin umumiy holatni himoya qilish kerak); hodisalar sikli koʻp vazifani bitta oqimda faqat await nuqtalarida almashtirib bajaradi. Node.js va brauzerdagi JavaScript — hodisalar sikli; Pythonʼda oqimlar, jarayonlar va asyncio bor."
+  - "Vositani ishga moslang. Kiritish-chiqarishga bogʻliq ish (HTTP chaqiruvlar, bazaga soʻrovlar, fayllar) vaqtining koʻp qismini kutib oʻtkazadi — async yoki oqimlar minglab kutishni arzon bajaradi. CPU ga bogʻliq ish (rasm oʻlchamini oʻzgartirish, xeshlash, ML) haqiqiy yadrolarni talab qiladi — Nodeʼda worker threads, Pythonʼda jarayonlar (GILsiz Python odatiy boʻlguncha)."
+quiz:
+  - q: "Node.js server 1000 ta sekin HTTP soʻrovni bitta oqimda bloklanmasdan bajaradi. Bu konkurentlikmi, parallelizmmi yoki ikkalasimi?"
+    options: ["Parallelizm", "Konkurentlik — vazifalar kutish paytida ustma-ust tushadi, lekin har bir paytda bittasi ishlaydi", "Ikkalasi", "Hech biri"]
+  - q: "Pythonʼda 10 000 ta mahsulot rasmining oʻlchamini oʻzgartirish sekin. Eng koʻp nima yordam beradi?"
+    options: ["asyncio", "Bir nechta CPU yadrosidan foydalanadigan jarayonlar hovuzi", "Koʻproq await", "Kattaroq HTTP taymaut"]
+  - q: "Bitta jarayondagi oqimlar alohida jarayonlar boʻlishmaydigan nimani boʻlishadi?"
+    options: ["Hech narsani", "Xotirani — bir xil oʻzgaruvchilar va obyektlarni", "CPU soatini", "Chiqish kodlarini"]
+cards:
+  - q: "Konkurentlik yoki parallelizm?"
+    a: "Konkurentlik — bir vaqtda koʻp vazifa bilan ishlash; parallelizm — koʻp vazifani aynan bir paytda bajarish."
+  - q: "Kiritish-chiqarishga yoki CPU ga bogʻliq?"
+    a: "Kiritish-chiqarishga bogʻliq ish asosan tarmoq yoki diskni kutadi; CPU ga bogʻliq ish protsessorni hisoblash bilan band qiladi."
+---
+
+Har bir haqiqiy ilova bir vaqtda bir nechta ish qiladi: koʻp foydalanuvchiga xizmat koʻrsatadi, boshqa servislarni chaqiradi, bazaga yozadi, xat yuboradi. Bu kurs buni toʻgʻri qilish haqida. U lugʻatdan — konkurentlik va parallelizm orasidagi farqdan — va tillaringiz beradigan vositalardan boshlanadi.
+
+<Analogy title="bitta barista, bir nechta barista">
+
+Bitta barista besh buyurtmani “bir vaqtda” olib borishi mumkin: espressoni boshlaydi, u quyilayotganda sutni koʻpirtiradi, sut tindirilayotganda keyingi buyurtmani qabul qiladi. Har bir paytda faqat bir juft qoʻl harakatlanadi, lekin kutishga vaqt sarflanmaydi — bu **konkurentlik**. Uchta mashina yoniga uchta barista yollang — uchta ichimlik aynan bir paytda tayyorlanadi — bu **parallelizm**. Koʻp kafelarga ikkalasi ham kerak, koʻp xatolar esa baristalar bitta sut idishiga qoʻl choʻzganda paydo boʻladi.
+
+</Analogy>
+
+## Konkurentlik va parallelizm
+
+```text
+concurrency (1 core):   A──▶ B──▶ A──▶ C──▶ B──▶ A        tasks interleave
+parallelism (3 cores):  A────────────────▶
+                        B────────────────▶                tasks run together
+                        C────────────────▶
+```
+
+- **Konkurentlik** — dastur shunday tuzilganki, bir nechta vazifa jarayonda boʻladi va boshqalari kutayotganda oldinga siljiy oladi.
+- **Parallelizm** — apparat haqiqatan bir nechta vazifani aynan bir paytda bajaradi.
+
+Parallelizmsiz konkurentlik (bitta yadrodagi Node hodisalar sikli) va koʻp konkurent dizaynsiz parallelizm (bitta katta hisob-kitobni yadrolarga boʻlish) boʻlishi mumkin.
+
+## Jarayonlar, oqimlar va hodisalar sikli
+
+| Vosita | Nima | Xotirani boʻlishadimi? | Narxi | Odatiy qoʻllanishi |
+|---|---|---|---|---|
+| Jarayon | oʻz xotirasiga ega ishlayotgan dastur | yoʻq — quvurlar, soketlar, navbatlar orqali muloqot | ogʻir (megabaytlar, sekin ishga tushadi) | izolyatsiya, Pythonʼda CPU ishi, alohida servislar |
+| Oqim | jarayon ichidagi bajarilish chizigʻi | ha | yengilroq; OT almashtiradi | Java/Go/C# da parallel ish, Pythonʼda bloklovchi kiritish-chiqarish |
+| Hodisalar sikli | `await` da almashib, koʻp vazifani bajaradigan bitta oqim | ha (bitta oqim, shuning uchun bir vaqtda kirish yoʻq) | har bir vazifa uchun juda yengil | koʻp kiritish-chiqarishli serverlar: Node.js, asyncio, brauzerlar |
+
+Hodisalar siklida vazifa biror narsani kutmaguncha ishlaydi; keyin sikl boshqa tayyor vazifani oladi:
+
+```js
+app.get('/orders/:id', async (req, res) => {
+  const order = await db.orders.find(req.params.id);   // loop serves other requests while waiting
+  const rates = await fetch(RATES_URL).then((r) => r.json());
+  res.json({ ...order, totalUsd: order.total * rates.USD });
+});
+```
+
+Tuzoq: **await qilmaydigan har qanday narsa hammani bloklaydi**. Soʻrov ishlovchisidagi 2 soniyalik CPU sikli butun serverni 2 soniyaga muzlatadi.
+
+## CPU ga yoki kiritish-chiqarishga bogʻliq
+
+| Ish | Tor joy | Yaxshi vosita |
+|---|---|---|
+| HTTP chaqiruvlar, DB soʻrovlari, fayllarni oʻqish | tarmoq yoki diskni kutish | async/await (Node, asyncio) yoki oqimlar |
+| Parollarni xeshlash, rasm oʻlchamini oʻzgartirish, ulkan JSON ni tahlil qilish, ML inferensi | CPU | worker threads (Node), jarayonlar (Python), oqimlar (Go/Java) |
+| Aralash | ikkalasi | kiritish-chiqarish uchun async, CPU ogʻir qadamlarini ishchi hovuziga yoki navbatga |
+
+Tanlashdan oldin oʻlchang: bitta yadro 100% ga yaqin band boʻlsa — CPU; CPU boʻsh turib, soʻrovlar sekin boʻlsa — kiritish-chiqarishni kutyapsiz.
+
+## Sizning tillaringizda
+
+**JavaScript (Node.js va brauzerlar)** — har bir jarayonda bitta hodisalar sikli. Kiritish-chiqarish uchun `async`/`await` dan foydalaning; CPU ishini `worker_threads` (Node) yoki Web Workers (brauzer) ga koʻchiring; yadrolar boʻylab bir nechta jarayon bilan kengaytiring (cluster, PM2 yoki bir nechta konteyner).
+
+**Python** — GIL standart CPythonʼda bir vaqtda faqat bitta oqimga Python baytkodini bajarishga ruxsat beradi, shuning uchun:
+
+```python
+# I/O-bound: asyncio or threads
+import asyncio, httpx
+async def main():
+    async with httpx.AsyncClient() as client:
+        pages = await asyncio.gather(*(client.get(u) for u in urls))
+
+# CPU-bound: processes
+from concurrent.futures import ProcessPoolExecutor
+with ProcessPoolExecutor() as pool:
+    thumbs = list(pool.map(make_thumbnail, photo_paths))
+```
+
+GILsiz Python yigʻmalari (3.13+) GIL ni tajriba sifatida olib tashlaydi; kutubxonalar hali yetib olmoqda.
+
+**Go, Java, C#** — oqimlar (yoki goroutineʼlar va virtual oqimlar) haqiqatan parallel ishlaydi, shuning uchun umumiy holatga qulflar kerak — keyingi dars mavzusi.
+
+<Note>Konkurentlik faqat baʼzan namoyon boʻladigan xatolarni qoʻshadi: yuklama ostida, tezroq mashinada, jumada. Ehtiyojingizni qondiradigan eng oddiy modeldan foydalaning — koʻpincha bu “kiritish-chiqarish uchun async, ogʻir ish uchun navbat va umumiy oʻzgaruvchan holat yoʻq”.</Note>

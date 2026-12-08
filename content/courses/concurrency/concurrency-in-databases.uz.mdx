@@ -1,0 +1,121 @@
+---
+title: "Maʼlumotlar bazalarida konkurentlik"
+summary: "Koʻp soʻrov maʼlumotni bir vaqtda oʻzgartirganda uni toʻgʻri saqlang: tranzaksiyalar nimani kafolatlaydi, izolyatsiya darajalari (read committed, repeatable read, serializable) va har biri ruxsat beradigan anomaliyalar, yoʻqolgan yangilanish muammosi, SELECT … FOR UPDATE bilan pessimistik qulflash, versiya ustunlari bilan optimistik qulflash, atomar yangilanishlar va cheklovlar hamda Postgresʼda serializatsiya xatolarini qayta urinish va oʻzaro bloklanishlardan qochish."
+takeaways:
+  - "Tranzaksiya bir nechta operatorni “hammasi yoki hech biri” qiladi, lekin konkurent tranzaksiyalar baribir bir-biriga xalaqit berishi mumkin. Postgres standart holatda READ COMMITTED dan foydalanadi, u yoʻqolgan yangilanishlar va SELECT bilan keyingi UPDATE orasidagi “tekshir-keyin-bajar” poygalariga yoʻl qoʻyadi. REPEATABLE READ va SERIALIZABLE koʻproq ziddiyatni aniqlaydi, lekin baʼzi tranzaksiyalarni yiqitadi, shuning uchun ularni qayta urinish kerak."
+  - "Yoʻqolgan yangilanishlarning oldini uch usulning biri bilan oling: atomar operator (UPDATE stock SET qty = qty - 1 WHERE qty > 0), pessimistik qulflash (SELECT … FOR UPDATE commitgacha qatorni qulflaydi) yoki optimistik qulflash (versiya ustuni UPDATE ning WHERE qismida tekshiriladi, ziddiyatda qayta urinish). Cheklovlar — unique, check, tashqi kalitlar — oxirgi himoya chizigʻi."
+  - "Tranzaksiyalarni qisqa saqlang, ularning ichida hech qachon foydalanuvchini yoki sekin HTTP chaqiruvini kutmang, oʻzaro bloklanishning oldini olish uchun qatorlarni izchil tartibda qulflang, lock_timeout belgilang va serializable ishni 40001 xatosida butun tranzaksiyani qayta bajaradigan qayta urinish sikliga oʻrang."
+quiz:
+  - q: "Optimistik qulflash nima?"
+    options: ["Oʻqilgan har bir qatorni qulflash", "Qulf ushlash oʻrniga versiya raqami bilan ziddiyatli yangilanishlarni aniqlash", "Foydalanuvchilar ziddiyatga kirmasligiga ishonish", "Hamma joyda SERIALIZABLE"]
+  - q: "Ikki menejer bir menyu elementini tahrirlaydi; ikkinchi saqlash birinchi menejerning narx oʻzgarishini jimgina ustidan yozadi. Bu nima deyiladi?"
+    options: ["Iflos oʻqish", "Yoʻqolgan yangilanish", "Fantom", "Oʻzaro bloklanish"]
+  - q: "Tranzaksiyangiz SERIALIZABLE ostida “could not serialize access” (40001) bilan yiqiladi. Kod nima qilishi kerak?"
+    options: ["Xato sahifasini koʻrsatish", "Butun tranzaksiyani cheklangan marta qayta urinish", "READ UNCOMMITTED ga oʻtish", "Eʼtiborsiz qoldirish"]
+cards:
+  - q: "Optimistik qulflash nima?"
+    a: "Qulf ushlash oʻrniga versiya raqami bilan ziddiyatli yangilanishlarni aniqlash."
+  - q: "SELECT … FOR UPDATE nima qiladi?"
+    a: "Tanlangan qatorlarni tranzaksiya tugaguncha qulflaydi, shuning uchun ularni oʻzgartirmoqchi yoki qulflamoqchi boʻlgan boshqa tranzaksiyalar kutishi kerak."
+---
+
+Ilovangiz oʻnta serverda ishlashi mumkin, lekin ularning hammasi bitta bazani boʻlishadi — shuning uchun haqiqiy konkurentlik xatolarining koʻpi aynan oʻsha yerda yashaydi. Postgres kuchli vositalar beradi; har bir vaziyat qaysi birini talab qilishini bilishingiz kerak.
+
+<Analogy title="umumiy bron kitobi">
+
+Kafedagi stol bronlari kirishdagi bitta kitobda yoziladi. Ikki xostes “4-stol soat 7 da boʻsh” deb oʻqib, ketib, ism yozish uchun qaytsa, ikki karra bron boʻladi — **yoʻqolgan yangilanish**. Variantlar: bron qilayotganda kitobni faqat bitta xostes ushlashi mumkin (**pessimistik qulf**), yoki har bir sahifaning tahrir raqami bor va siz uni oʻqiganingizdan beri oʻzgarmagan boʻlsagina yoza olasiz (**optimistik qulf**), yoki kitob bitta katakka ikki ismni jismonan qabul qilmaydi (**cheklov**).
+
+</Analogy>
+
+## Tranzaksiyalar va izolyatsiya darajalari
+
+```sql
+BEGIN;
+  UPDATE accounts SET balance = balance - 700 WHERE id = 'ana';
+  INSERT INTO orders (user_id, total) VALUES ('ana', 700);
+COMMIT;   -- both or neither
+```
+
+Izolyatsiya konkurent tranzaksiyalar bir-biridan nimani koʻrishini hal qiladi:
+
+| Daraja (Postgres) | Oldini oladi | Hali ham yoʻl qoʻyadi |
+|---|---|---|
+| READ COMMITTED (standart) | iflos oʻqishlar | takrorlanmaydigan oʻqishlar, oʻqi-keyin-yoz orqali yoʻqolgan yangilanishlar, write skew |
+| REPEATABLE READ | yuqoridagilar; bitta qatorga konkurent yangilanishlar yiqiladi | write skew (ikki qator tekshirildi, ikki boshqa qator oʻzgartirildi) |
+| SERIALIZABLE | barcha anomaliyalar — tranzaksiyalar birma-bir bajarilgandek ishlaydi | hech narsa, lekin tranzaksiyalar 40001 bilan yiqilishi va qayta urinilishi mumkin |
+
+## Yoʻqolgan yangilanish
+
+```ts
+// two requests at once, both READ COMMITTED
+const item = await db.one('select price, name from menu where id = $1', [id]);
+await db.none('update menu set price = $1, name = $2 where id = $3', [newPrice, item.name, id]);
+// whichever commits last wins; the other's change vanishes
+```
+
+## 1-tuzatish: atomar yangilanishlar va cheklovlar
+
+```sql
+UPDATE stock SET qty = qty - $2 WHERE item = $1 AND qty >= $2 RETURNING qty;   -- 0 rows = not enough stock
+UPDATE loyalty SET stamps = stamps + 1 WHERE user_id = $1;
+INSERT INTO reservations (table_id, slot) VALUES (4, '19:00');                  -- UNIQUE (table_id, slot)
+```
+
+Butun qaror bitta operatorga sigʻsa, undan foydalaning — bu eng oddiy va eng tez tuzatish.
+
+## 2-tuzatish: pessimistik qulflash
+
+```sql
+BEGIN;
+SELECT qty FROM stock WHERE item = 'croissant' FOR UPDATE;   -- others wait here
+-- application logic: check qty, compute, call nothing slow
+UPDATE stock SET qty = qty - 1 WHERE item = 'croissant';
+COMMIT;                                                      -- lock released
+```
+
+Variantlar: `FOR UPDATE NOWAIT` (kutish oʻrniga yiqilish), `FOR UPDATE SKIP LOCKED` (Postgresʼdagi vazifa navbatlari uchun ajoyib — har bir worker boshqa hech kim ushlamagan qatorlarni oladi).
+
+## 3-tuzatish: optimistik qulflash
+
+```sql
+ALTER TABLE menu ADD COLUMN version int NOT NULL DEFAULT 0;
+```
+
+```ts
+async function updatePrice(id: string, price: number, expectedVersion: number) {
+  const res = await db.query(
+    'update menu set price = $1, version = version + 1 where id = $2 and version = $3',
+    [price, id, expectedVersion],
+  );
+  if (res.rowCount === 0) throw new Conflict('Someone else changed this item — reload and try again');
+}
+```
+
+Mijoz yuklagan versiyasini yuboradi (koʻpincha `ETag` / `If-Match` sarlavhasi sifatida). Optimistik qulflash odamlar tahririga mos (ziddiyatlar kam, forma toʻldirilayotganda qulf ushlab turish notoʻgʻri boʻlardi); pessimistik qulflash qisqa, qaynoq, server tomonidagi yangilanishlarga mos.
+
+## Serializable va qayta urinishlar
+
+```ts
+async function withSerializableRetry<T>(fn: (tx: Tx) => Promise<T>, attempts = 3): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await db.tx({ isolationLevel: 'serializable' }, fn);
+    } catch (e: any) {
+      if (e.code !== '40001' || i === attempts) throw e;
+      await sleep(20 * 2 ** i + Math.random() * 20);
+    }
+  }
+}
+```
+
+Faqat yiqilgan operatorni emas, **butun** tranzaksiyani — oʻqishlar bilan birga — qayta urining.
+
+## Oʻzaro bloklanishlar va uzun tranzaksiyalar
+
+- Postgres oʻzaro bloklanishlarni aniqlaydi va bitta tranzaksiyani bekor qiladi (`40P01`) — unga serializatsiya xatosi kabi munosabatda boʻling va qayta urining.
+- Ikki tranzaksiya bir-birini kuta olmasligi uchun **qatorlarni izchil tartibda qulflang** (masalan, `FOR UPDATE` dan oldin id larni saralang).
+- **Tranzaksiyalarni qisqa saqlang**: ularning ichida HTTP chaqiruvlar, xatlar yoki foydalanuvchining oʻylash vaqti boʻlmasin.
+- Tiqilib qolgan qulf ulanishlarni yigʻib bormasdan tez yiqilishi uchun **`lock_timeout`** va **`statement_timeout`** belgilang.
+- `pg_stat_activity` da `idle in transaction` sessiyalarini kuzating — ular qulflarni ushlab turadi va vacuumʼni bloklaydi.
+
+<Note>ORM larda ham bu vositalar bor: `isolationLevel` bilan Prisma `$transaction`, TypeORM `lock: { mode: 'optimistic', version }`, Django `select_for_update()` va `F('qty') - 1`, SQLAlchemy `with_for_update()` va `version_id_col`. Avval SQL ni oʻrganing; keyin ORM dagi yozilishini toping.</Note>

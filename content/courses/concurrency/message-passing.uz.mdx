@@ -1,0 +1,127 @@
+---
+title: "Xabar almashish va workerlar"
+summary: "Maʼlumotlarni boʻlishish orqali muloqot qilmang, muloqot orqali maʼlumot boʻlishing: sekin ish uchun vazifa navbatlari va worker hovuzlari (BullMQ, Celery, SQS), har bir holat qismiga yagona ega beradigan aktorlar va kanallar, yetkazib berish kafolatlari (koʻpi bilan bir marta, kamida bir marta) va nega “aynan bir marta” asosan afsona, hamda idempotentlik kalitlari, kechikishli qayta urinishlar va dead-letter navbatlari isteʼmolchilarni qanday xavfsiz qilishi."
+takeaways:
+  - "Navbat ishni yaratuvchini uni bajaruvchidan ajratadi: API navbatga “42-buyurtma uchun chek yuborish”ni qoʻyadi va darhol javob beradi; workerlar hovuzi vazifalarni oʻz tezligida bajaradi, muvaffaqiyatsizliklarni qayta urinadi va mustaqil kengayadi. Uni sekin, qayta urinsa boʻladigan yoki toʻlqinsimon ish uchun ishlating — xatlar, rasmlarni qayta ishlash, vebhuklar, hisobotlar."
+  - "Aktorlar va kanallar holatga bitta ega berib, qulflarsiz ishlaydi: aktor pochta qutisini bittadan xabar bilan qayta ishlaydi, Go uslubidagi kanallar esa goroutineʼlar orasida qiymat uzatadi. “Xotirani boʻlishish orqali muloqot qilmang; muloqot orqali xotirani boʻlishing.”"
+  - "Haqiqiy navbatlar kamida bir marta yetkazadi, shuning uchun xabar ikki marta kelishi mumkin. Isteʼmolchilarni idempotent qiling — qayta ishlangan xabar id larini yozing, upsert va noyoblik cheklovlaridan yoki toʻlov provayderlaridagi idempotentlik kalitlaridan foydalaning — eksponensial kechikish bilan qayta urining va doim yiqiladigan xabarlarni odam koʻrib chiqishi uchun dead-letter navbatiga yuboring."
+quiz:
+  - q: "Nega navbat isteʼmolchilarini idempotent qilish kerak?"
+    options: ["Ular tezroq ishlaydi", "Xabarlar bir martadan koʻp yetkazilishi mumkin; ikki marta qayta ishlash xavfsiz boʻlishi kerak", "Navbatlar ishga tushishi uchun buni talab qiladi", "Logdan qochish uchun"]
+  - q: "Buyurtma soʻrovi uchta yuklangan rasm oʻlchamini oʻzgartirishi va chek yuborishi kerak, foydalanuvchilar 8 soniya kutadi. Odatiy yechim?"
+    options: ["Tezroq server", "Darhol javob berish va sekin vazifalarni workerlar bajaradigan navbatga yuborish", "Xatlarni olib tashlash", "HTTP taymautni oshirish"]
+  - q: "Vazifa notoʻgʻri maʼlumot sababli har safar yiqiladi. Oxir-oqibat u bilan nima boʻlishi kerak?"
+    options: ["Abadiy qayta urinish", "N urinishdan keyin dead-letter navbatiga oʻtib, kimgadir ogohlantirish yuborish", "Jimgina oʻchirish", "Butun navbatni bloklash"]
+cards:
+  - q: "Nega navbat isteʼmolchilarini idempotent qilish kerak?"
+    a: "Xabarlar bir martadan koʻp yetkazilishi mumkin; ikki marta qayta ishlash xavfsiz boʻlishi kerak."
+  - q: "Dead-letter navbati nima?"
+    a: "Takroriy muvaffaqiyatsizliklardan keyin xabarlar tushadigan alohida navbat, shunda ular ishni bloklamaydi va ularni koʻrib chiqib, qayta ishga tushirish mumkin."
+---
+
+Qulflar umumiy holatni himoya qiladi; xabar almashish esa boʻlishishning oʻzini olib tashlaydi. Koʻp vazifa bir xil maʼlumotga tegish oʻrniga, vazifalar bir-biriga xabar yuboradi va har bir holat qismining bitta egasi boʻladi. Koʻp backendlar sekin ishni shunday bajaradi va koʻp tizimlar yuklama ostida shunday toʻgʻri qoladi.
+
+<Analogy title="cheklar relsi">
+
+Kassir ichimlik tayyorlamaydi — u chek yozib, relsga ilib qoʻyadi. Baristalar cheklarni oʻz tezligida bittadan oladi. Gavjumlik oshsa, barista qoʻshasiz; kassir oʻzgarmaydi. Chekni oʻqib boʻlmasa, u relsni bloklash oʻrniga boshqaruvchi koʻrib chiqishi uchun kassa yonidagi shishga qadaladi. Bu **navbat**, **worker hovuzi** va **dead-letter navbati**.
+
+</Analogy>
+
+## Navbatlar va worker hovuzlari
+
+```ts
+// producer: the API
+import { Queue } from 'bullmq';
+const jobs = new Queue('jobs', { connection: redis });
+
+app.post('/orders', async (req, res) => {
+  const order = await orders.create(req.body);
+  await jobs.add('send-receipt', { orderId: order.id }, {
+    jobId: `receipt:${order.id}`,                 // deduplicates repeated adds
+    attempts: 5, backoff: { type: 'exponential', delay: 2000 },
+  });
+  res.status(201).json(order);                     // answer without waiting for email
+});
+```
+
+```ts
+// consumer: a separate worker process
+import { Worker } from 'bullmq';
+new Worker('jobs', async (job) => {
+  if (job.name === 'send-receipt') await sendReceipt(job.data.orderId);
+}, { connection: redis, concurrency: 10 });
+```
+
+| Ekotizim | Keng tarqalgan tanlovlar |
+|---|---|
+| Node.js | BullMQ (Redis), pg-boss (Postgres) |
+| Python | Celery, RQ, Dramatiq, arq |
+| Bulut | AWS SQS, Google Pub/Sub, Azure Service Bus |
+| Oqimlar / hodisalar | Kafka, Redis Streams, NATS, RabbitMQ |
+
+Foydalari: tez javoblar, qayta urinishlar, tezlikni nazorat qilish (`concurrency`) va workerlarni API dan alohida kengaytirish imkoniyati.
+
+## Aktorlar va kanallar
+
+**Aktor** oʻz holatiga egalik qiladi va bir vaqtda bitta xabarni qayta ishlaydi, shuning uchun unga qulf kerak emas:
+
+```ts
+// one actor per branch: all stock changes for a branch go through its mailbox
+class StockActor {
+  private stock = new Map<string, number>();
+  private mailbox = Promise.resolve();
+  send<T>(fn: (s: Map<string, number>) => T): Promise<T> {
+    const result = this.mailbox.then(() => fn(this.stock));
+    this.mailbox = result.then(() => undefined, () => undefined);
+    return result;                                   // messages run strictly one after another
+  }
+}
+```
+
+Erlang/Elixir, Akka va Orleans butun tizimlarni shunday quradi. Goʻdagi **kanallar** goroutineʼlar orasida qiymat uzatadi:
+
+```go
+orders := make(chan Order, 100)          // buffered: backpressure when full
+go func() { for o := range orders { process(o) } }()
+orders <- Order{ID: 42}
+```
+
+## Yetkazib berish kafolatlari
+
+| Kafolat | Maʼnosi | Xavf |
+|---|---|---|
+| Koʻpi bilan bir marta | yuborilgan, qayta urinishsiz | yoʻqolgan xabarlar |
+| Kamida bir marta | tasdiqlanguncha qayta urinadi | dublikatlar |
+| Aynan bir marta | har bir xabar bir marta taʼsir qiladi | isteʼmolchining hamkorligini talab qiladi |
+
+Tarmoq “qayta ishlandi” va “tasdiqlandi” orasida uzilishi mumkin, shuning uchun haqiqiy tizimlar **kamida bir marta** beradi. Kafka kabi brokerlardagi “aynan bir marta” broker ichida amal qiladi; isteʼmolchingiz xat yuborganda yoki kartadan pul yechganda idempotentlik sizning zimmangizda.
+
+## Idempotent isteʼmolchilar
+
+```ts
+async function sendReceipt(orderId: string) {
+  const inserted = await db.query(
+    `insert into processed_messages (key) values ($1) on conflict do nothing returning key`,
+    [`receipt:${orderId}`],
+  );
+  if (inserted.rowCount === 0) return;          // already done — a duplicate delivery
+  await mailer.send(await buildReceipt(orderId));
+}
+```
+
+Yanada yaxshisi — iloji boʻlsa, yon taʼsir va “qayta ishlandi” yozuvini bitta tranzaksiyaga qoʻying yoki provayderning idempotentlik kalitidan foydalaning:
+
+```ts
+await stripe.paymentIntents.create({ amount: 700, currency: 'eur' }, { idempotencyKey: `order:${orderId}` });
+```
+
+Boshqa usullar: insert oʻrniga upsert, `SET status = 'paid' WHERE status = 'pending'` (ikki marta qoʻllash qoʻshimcha taʼsir bermaydi) va tabiiy noyob kalitlar.
+
+## Qayta urinishlar va dead-letterʼlar
+
+- **Eksponensial kechikish va jitter bilan qayta urining** — 2 s, 4 s, 8 s… va tasodifiylik, shunda qayta urinishlar toʻda boʻlib kelmaydi.
+- **Xatolarni farqlang** — taymaut va `503` ni qayta urining; validatsiya xatolarini qayta urinmang.
+- N urinishdan keyin **dead-letter navbati** — ogohlantirish va tuzatilgandan keyin qayta ishga tushirish usuli bilan.
+- **Navbat chuqurligi va yoshini kuzating** — oʻsib borayotgan navbat workerlar ulgurmayotganini bildiradi.
+
+<Note>Transactional outbox patterni “buyurtmani saqlash va hodisani eʼlon qilish”ni atomar hal qiladi: hodisani buyurtma bilan bir xil baza tranzaksiyasida `outbox` jadvaliga yozing va alohida jarayon outbox qatorlarini navbatga eʼlon qilsin. Ilova ikki qadam orasida qulasa ham hech bir hodisa yoʻqolmaydi.</Note>

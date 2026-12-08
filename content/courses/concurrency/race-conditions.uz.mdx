@@ -1,0 +1,123 @@
+---
+title: "Poyga holatlari va qulflar"
+summary: "Konkurentlikning klassik xatosini toping va tuzating: umumiy holatdagi poyga holatlari, jumladan asinxron JavaScriptʼda ham uchraydigan “oʻqi-oʻzgartir-yoz” va “tekshir-keyin-bajar” shablonlari; kritik boʻlimlarni mutekslar, atomar amallar va yagona egali dizayn bilan himoyalang; va qulflar olib keladigan muammolardan — oʻzaro bloklanishlar, qulf uchun raqobat va unutilgan qulf ochishlardan — qoching."
+takeaways:
+  - "Poyga holati — natija konkurent amallar vaqtiga bogʻliq boʻlgan xato. Ikkita klassik shakl — “oʻqi-oʻzgartir-yoz” (ikki vazifa 5 ni oʻqiydi, ikkalasi 6 yozadi) va “tekshir-keyin-bajar” (ikki vazifa ham “bitta chashka qoldi”ni koʻradi va ikkalasi uni sotadi). Ular oqimlar bilan ham, oʻqish va yozish orasida await qiladigan asinxron kod bilan ham yuz beradi."
+  - "Poygalarni kritik boʻlimni boʻlinmas qilib tuzating: bir vaqtda faqat bitta vazifa kirishi uchun muteks, atomar amal (atomar hisoblagichlar, bitta UPDATE … SET n = n + 1, Redis INCR) yoki holatning yagona egasi boʻlgan dizayn. Kritik boʻlimlarni qisqa saqlang va iloji boʻlsa, qulfni ushlab turib hech qachon sekin kiritish-chiqarishni kutmang."
+  - "Qulflarning oʻz xatolari bor. Oʻzaro bloklanish (deadlock) vazifalar bir-birining qulfini aylana boʻylab kutganda yuz beradi — uni qulflarni doim bir xil global tartibda olish, taymautlar yoki bir vaqtda faqat bitta qulf ushlash bilan oldini oling. Qulflarni doim finally bloklarida boʻshating va umumiy holatni boshidanoq kamaytirish uchun oʻzgarmas maʼlumotlar va xabar almashishni afzal koʻring."
+quiz:
+  - q: "Ikki soʻrov stock = 1 ni oʻqiydi, ikkalasi stock > 0 ni tekshiradi, ikkalasi sotadi va stock = 0 qiladi. Ikki chashka sotildi, lekin bittasi bor edi. Bu qanday poyga?"
+    options: ["Oʻzaro bloklanish", "Tekshir-keyin-bajar", "Ochlik (starvation)", "Xotira oqishi"]
+  - q: "Bir oqimli Node.js kodida poyga holatlari boʻlishi mumkinmi?"
+    options: ["Yoʻq, hech qachon", "Ha — asinxron funksiya umumiy holatni oʻqish va yozish orasida await qilsa, oraliqda boshqa vazifalar ishlashi mumkin", "Faqat brauzerda", "Faqat worker threads bilan"]
+  - q: "A vazifa 1-qulfni ushlab, 2-qulfni kutadi; B vazifa 2-qulfni ushlab, 1-qulfni kutadi. Standart oldini olish usuli qaysi?"
+    options: ["Koʻproq qulf qoʻshish", "Qulflarni doim bir xil global tartibda olish", "Uzunroq taymautlardan foydalanish", "Serverni qayta ishga tushirish"]
+cards:
+  - q: "Poyga holati nima?"
+    a: "Natija konkurent amallar vaqtiga bogʻliq boʻlgan xato."
+  - q: "Oʻzaro bloklanish (deadlock) nima?"
+    a: "Ikki yoki undan ortiq vazifaning har biri boshqasi ushlab turgan qulfni kutishi, shuning uchun hech biri davom eta olmaydi."
+---
+
+Poyga holatlari — konkurent kodning imzo xatosi: testlarda hammasi ishlaydi, prodakshnda esa haftada bir marta jami notoʻgʻri chiqadi. Ularning ikkita klassik shaklini oʻrganib, ularni chiqarilishidan oldin review da koʻra olasiz.
+
+<Analogy title="oxirgi kruassan">
+
+Ikki barista vitrinaga qaraydi: bitta kruassan qolgan. Har biri oʻz mijoziga “ha, bor” deydi, har biri vitrinaga boradi — va biri qoʻli boʻsh qaytadi. Tekshirish (“bormi?”) va harakat (“olish”) bitta qadam sifatida bajarilmadi. **Qulf** — vitrina yonida bir vaqtda faqat bitta barista boʻlishi mumkin degan qoida; **atomar** amal — oxirgi kruassanni aynan bitta odamga beradigan talon mashinasi.
+
+</Analogy>
+
+## Oʻqi-oʻzgartir-yoz
+
+```js
+let visits = 0;
+async function recordVisit() {
+  const current = visits;          // read
+  await audit.log('visit');        // ← other calls run here
+  visits = current + 1;            // write: overwrites their increments
+}
+await Promise.all(Array.from({ length: 100 }, recordVisit));
+console.log(visits);               // often far below 100
+```
+
+Xuddi shu narsa oqimlar bilan (almashish istalgan ikki koʻrsatma orasida boʻlishi mumkin) va serverlar orasida (ikki ilova nusxasi bazadagi bitta qatorni yangilaydi) ham yuz beradi.
+
+## Tekshir-keyin-bajar
+
+```js
+async function sellCroissant() {
+  const stock = await db.get('croissants');     // check
+  if (stock > 0) {
+    await payments.charge(350);
+    await db.set('croissants', stock - 1);      // act — based on a stale check
+  }
+}
+```
+
+Boshqa klassik misollar: “foydalanuvchi nomi boʻsh boʻlsa, foydalanuvchi yarat”, “fayl mavjud boʻlmasa, uni yarat”, “kupon ishlatilmagan boʻlsa, uni qoʻlla”.
+
+## 1-tuzatish: amalni atomar qilish
+
+Eng yaxshi tuzatish koʻpincha tekshirish va oʻzgartirishni bitta tizimga bitta boʻlinmas qadamda bajartirishdir:
+
+```sql
+-- check-then-act in one statement: succeeds for exactly one buyer
+UPDATE stock SET qty = qty - 1 WHERE item = 'croissant' AND qty > 0 RETURNING qty;
+```
+
+```js
+await redis.incr('visits');                     // atomic increment
+```
+
+- **Noyoblik cheklovlari** “boʻsh boʻlsa yarat”ni atomar qiladi: ikkinchi insert yiqiladi.
+- Go/Java/C# da **atomar turlar** (`atomic.AddInt64`, `AtomicInteger`, `Interlocked.Increment`) hisoblagichlarni qulfsiz yangilaydi.
+
+## 2-tuzatish: kritik boʻlim atrofida muteks
+
+Bir nechta qadam birga bajarilishi kerak boʻlsa, bir vaqtda faqat bitta vazifani kiriting:
+
+```js
+import { Mutex } from 'async-mutex';
+const stockLock = new Mutex();
+
+async function sellCroissant() {
+  return stockLock.runExclusive(async () => {
+    const stock = await db.get('croissants');
+    if (stock <= 0) return { ok: false };
+    await db.set('croissants', stock - 1);
+    return { ok: true };
+  });
+}
+```
+
+```python
+import threading
+lock = threading.Lock()
+def record_visit():
+    global visits
+    with lock:                 # released automatically, even on exceptions
+        visits += 1
+```
+
+Jarayon ichidagi muteks faqat bitta jarayonni himoya qiladi. Bir nechta ilova nusxasi bilan sizga umumiy mexanizm kerak — bazadagi qator qulflari yoki atomar SQL (5-dars) yoki taqsimlangan qulf (Redis, ehtiyotkorlik bilan).
+
+## 3-tuzatish: yagona ega
+
+Boʻlishishni olib tashlang: holatga bitta vazifa egalik qiladi, boshqalar unga soʻrov yuboradi (navbat, aktor, kanal — 4-dars). Qulf kerak emas, chunki faqat bitta joy yozadi.
+
+## Oʻzaro bloklanishlar va qulflarning boshqa muammolari
+
+```text
+task A: lock(orders) ... wants lock(stock)
+task B: lock(stock)  ... wants lock(orders)     → both wait forever
+```
+
+| Muammo | Oldini olish |
+|---|---|
+| Oʻzaro bloklanish | hamma joyda qulflarni bitta qatʼiy tartibda olish; bir vaqtda bitta qulf ushlash; taymautlar (`tryLock`, `lock_timeout`) |
+| Raqobat (hamma bitta qulfni kutadi) | qisqaroq kritik boʻlimlar; mayda qulflar; atomar amallar |
+| Unutilgan qulf ochish | `try/finally`, `with`, `runExclusive` — hech qachon faqat “baxtli yoʻl”da qoʻlda ochmaslik |
+| Sekin kiritish-chiqarish davomida qulfni ushlash | sekin chaqiruvni tashqarida qilish; faqat holat oʻzgarishi uchun qulflash |
+| Ochlik | hech bir vazifa abadiy kutmasligi uchun adolatli qulflar yoki navbatlar |
+
+<Warning>Testlar poygalarni kamdan-kam ushlaydi: ularga omadsiz vaqt kerak. Ularni review da qidiring (“bulardan ikkitasi bir vaqtda ishlasa-chi?”), koʻp konkurent chaqiruvlar bilan takrorlang va ayyorona joylashtirilgan qulflardan koʻra ularni imkonsiz qiladigan dizaynlarni — atomar operatorlar, cheklovlar, yagona egalar — afzal koʻring.</Warning>

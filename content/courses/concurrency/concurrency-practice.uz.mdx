@@ -1,0 +1,147 @@
+---
+title: "Amaliyot: xavfsiz buyurtma hisoblagichi"
+summary: "Amaliyot: kafening “bugun qolgan chashkalar” endpointini quring, kichik yuklama testi bilan u konkurent yuklama ostida ortiqcha sotishini isbotlang, keyin poygani uch usulda tuzating — atomar SQL yangilanishi, SELECT … FOR UPDATE tranzaksiyasi va versiya ustuni bilan optimistik qulflash — toʻgʻrilik, oʻtkazuvchanlik va murakkablikni solishtiring va qayta urinishlar hech qachon ikki marta sotmasligi uchun idempotent buyurtma soʻrovi bilan yakunlang."
+takeaways:
+  - "Tuzatishdan oldin takrorlang: maʼlum boshlangʻich qiymatli hisoblagichga koʻp konkurent buyurtma yuboradigan yuklama testi “vaqti-vaqti bilan” boʻladigan xatoni ishonchli yiqiladigan tekshiruvga aylantiradi — sotilganlar hech qachon boshlangʻich zaxiradan oshmasligi kerak."
+  - "Uch toʻgʻri tuzatish, turli murosalar: bitta atomar UPDATE … WHERE qty > 0 eng oddiy va eng tez; SELECT … FOR UPDATE kutish evaziga oʻqish va yozish orasida koʻproq mantiqqa imkon beradi; optimistik qulflash qulf ushlamaydi, lekin raqobat ostida qayta urinishlarni talab qiladi."
+  - "Konkurentlikdagi toʻgʻrilik qayta urinishlardagi toʻgʻrilikni ham anglatadi: noyoblik cheklovi bilan saqlangan Idempotency-Key sarlavhasi takroriy POST ni yana bitta chashka sotish oʻrniga asl natijani qaytarishga majbur qiladi."
+quiz:
+  - q: "Poyga holati tuzatilganini qanday isbotlaysiz?"
+    options: ["Kodni diqqat bilan oʻqib", "Koʻp konkurent soʻrov yuborib, yakuniy holat doim toʻgʻriligini tekshirib", "Bitta soʻrov bilan sinab", "Log qoʻshib"]
+  - q: "Kuchli raqobat ostida toʻgʻri va foydali qolishi uchun qaysi tuzatishga qayta urinish sikli kerak?"
+    options: ["Atomar UPDATE … WHERE qty > 0", "Versiya ustunli optimistik qulflash", "Noyoblik cheklovi", "Hech biriga"]
+  - q: "Yomon aloqadagi telefon bir xil Idempotency-Key bilan POST /orders ni ikki marta yuboradi. Ikkinchi soʻrov nima qaytarishi kerak?"
+    options: ["Ikkinchi buyurtmani", "Qayta sotmasdan birinchi buyurtma natijasini", "500", "Hech narsa"]
+cards:
+  - q: "Poyga holati tuzatilganini qanday isbotlaysiz?"
+    a: "Koʻp konkurent soʻrov yuborib, yakuniy holat doim toʻgʻriligini tekshirib."
+  - q: "Idempotentlik kaliti nima?"
+    a: "Server qayta urinishni tanib, ishni yana bajarish oʻrniga birinchi natijani qaytarishi uchun soʻrov bilan yuboriladigan, mijoz yaratgan noyob id."
+---
+
+Kafe mavsumiy ichimlikning cheklangan partiyasini sotadi: kuniga 100 chashka. Ilova hech qachon 101-chashkani sotmasligi kerak — hatto hamma bir vaqtda buyurtma beradigan ertalab soat 8 da ham. Siz xatoni ataylab keltirib chiqarasiz, keyin uni toʻgʻri tuzatasiz.
+
+<Analogy title="raqamlangan jetonlar">
+
+Kafe har kuni ertalab 100 ta raqamlangan jeton chop etadi. Jeton olgan kishi ichimlik oladi; jetonlar tugaganda peshtaxtada “sotib boʻlindi” yonadi. Qancha odam bir vaqtda qoʻl choʻzmasin, jetonlar atigi 100 ta. Sizning vazifangiz — bazani shu jetonlar toʻdasi kabi ishlashga majbur qilish.
+
+</Analogy>
+
+## Tayyorgarlik
+
+```sql
+CREATE TABLE seasonal_stock (day date PRIMARY KEY, qty int NOT NULL CHECK (qty >= 0), version int NOT NULL DEFAULT 0);
+CREATE TABLE seasonal_orders (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), day date NOT NULL, user_id text NOT NULL, created_at timestamptz DEFAULT now());
+INSERT INTO seasonal_stock (day, qty) VALUES (current_date, 100);
+```
+
+## 1-qadam — sodda endpoint
+
+```ts
+app.post('/seasonal/orders', async (req, res) => {
+  const { rows: [s] } = await pool.query('select qty from seasonal_stock where day = current_date');
+  if (s.qty <= 0) return res.status(409).json({ error: 'Sold out' });
+  await sleep(5);                                               // simulates real work (pricing, logging)
+  await pool.query('update seasonal_stock set qty = $1 where day = current_date', [s.qty - 1]);
+  await pool.query('insert into seasonal_orders (day, user_id) values (current_date, $1)', [req.user.id]);
+  res.status(201).json({ ok: true });
+});
+```
+
+Hisoblagichning oʻzi buzilishini koʻrmoqchi boʻlsangiz, `CHECK (qty >= 0)` cheklovini vaqtincha olib tashlang; u bilan ham chashkalardan koʻp buyurtmalarni koʻrasiz.
+
+## 2-qadam — poygani takrorlash
+
+```js
+// load.mjs — 300 concurrent orders against 100 cups
+const results = await Promise.all(Array.from({ length: 300 }, (_, i) =>
+  fetch('http://localhost:3000/seasonal/orders', { method: 'POST', headers: { Authorization: `Bearer test-${i}` } })
+    .then((r) => r.status)));
+const sold = results.filter((s) => s === 201).length;
+console.log({ sold, soldOut: results.filter((s) => s === 409).length });
+```
+
+```sql
+SELECT count(*) FROM seasonal_orders WHERE day = current_date;   -- expect > 100 with the naive version
+```
+
+Buni avtomatik test sifatida ham yozing: zaxirani 100 ga tiklang, 300 soʻrov yuboring, `orders === 100` va `qty === 0` ni tekshiring. Bir necha marta ishga tushiring — u har safar yiqilishi kerak.
+
+## 3-qadam — A tuzatish: bitta atomar operator
+
+```ts
+const { rowCount } = await pool.query(
+  'update seasonal_stock set qty = qty - 1 where day = current_date and qty > 0',
+);
+if (rowCount === 0) return res.status(409).json({ error: 'Sold out' });
+await pool.query('insert into seasonal_orders (day, user_id) values (current_date, $1)', [req.user.id]);
+```
+
+Ular orasidagi qulash chashkani yoʻqotmasligi uchun yangilanish va insertni bitta tranzaksiyaga qoʻying.
+
+## 4-qadam — B tuzatish: pessimistik qulf
+
+```ts
+await withTx(async (tx) => {
+  const { rows: [s] } = await tx.query('select qty from seasonal_stock where day = current_date for update');
+  if (s.qty <= 0) throw new SoldOut();
+  await tx.query('update seasonal_stock set qty = qty - 1 where day = current_date');
+  await tx.query('insert into seasonal_orders (day, user_id) values (current_date, $1)', [userId]);
+});
+```
+
+Soʻrovlar qator qulfida navbatga turadi; tranzaksiya ochiq ekan, toʻgʻrilik kafolatlangan.
+
+## 5-qadam — C tuzatish: optimistik qulf
+
+```ts
+for (let attempt = 1; attempt <= 5; attempt++) {
+  const { rows: [s] } = await pool.query('select qty, version from seasonal_stock where day = current_date');
+  if (s.qty <= 0) return res.status(409).json({ error: 'Sold out' });
+  const { rowCount } = await pool.query(
+    'update seasonal_stock set qty = qty - 1, version = version + 1 where day = current_date and version = $1',
+    [s.version],
+  );
+  if (rowCount === 1) { /* insert order, respond 201 */ return; }
+  await sleep(Math.random() * 10 * attempt);                  // someone else won; retry
+}
+res.status(503).json({ error: 'Busy, please retry' });
+```
+
+## 6-qadam — solishtirish
+
+Yuklama testini har bir versiyaga qarshi ishga tushiring va toʻldiring:
+
+| Versiya | Buyurtmalar (100 boʻlishi kerak) | 300 soʻrov vaqti | Qayta urinishlar / kutishlar | Kod qatorlari |
+|---|---|---|---|---|
+| Sodda | ? | ? | — | ? |
+| A: atomar yangilanish | 100 | ? | yoʻq | ? |
+| B: FOR UPDATE | 100 | ? | qator qulfini kutish | ? |
+| C: optimistik | 100 | ? | ? qayta urinish, ? ta 503 | ? |
+
+Kutilgan natija: A hisoblagich uchun eng oddiy va eng tez; B oʻqib, kodda qaror qabul qilib, keyin yozish kerak boʻlganda toʻgʻri; C ziddiyatlar kam boʻlganda (menyu elementlarini tahrirlash) porlaydi va bitta qaynoq qatorda qiynaladi.
+
+## 7-qadam — idempotent buyurtmalar
+
+```sql
+CREATE TABLE idempotency_keys (key text PRIMARY KEY, response jsonb, created_at timestamptz DEFAULT now());
+```
+
+```ts
+const key = req.header('Idempotency-Key');
+if (!key) return res.status(400).json({ error: 'Idempotency-Key required' });
+const existing = await pool.query('select response from idempotency_keys where key = $1', [key]);
+if (existing.rowCount) return res.status(201).json(existing.rows[0].response);
+// … fix A inside a transaction, plus:
+// insert into idempotency_keys (key, response) values ($1, $2)  — same transaction, PK blocks duplicates
+```
+
+Sinab koʻring: bir xil kalitni ikki marta konkurent yuboring — aynan bitta chashka sotiladi va ikkala javob bir xil.
+
+## Natijani tekshiring
+
+- [ ] Yuklama testi sodda versiyada ishonchli yiqiladi va A, B, C da oʻtadi.
+- [ ] Zaxira hech qachon 0 dan pastga tushmaydi va buyurtmalar hech qachon boshlangʻich miqdordan oshmaydi.
+- [ ] Zaxira yangilanishi va buyurtma qoʻshilishi bitta tranzaksiyada boʻladi.
+- [ ] Bir xil Idempotency-Key bilan qayta urinilgan soʻrovlar hech qachon ikki marta sotmaydi.
+- [ ] Uch tuzatishning har birini qachon tanlashingizni tushuntira olasiz.

@@ -1,0 +1,137 @@
+---
+title: "Asinxron patternlar"
+summary: "JavaScript va Pythonʼda asinxron koddan toʻgʻri foydalaning: promise va async/await hamda asyncio, Promise.all va asyncio.gather bilan ishni ketma-ket yoki konkurent bajarish, allSettled bilan qisman muvaffaqiyatsizliklarni qayta ishlash, servisni bosib ketmaslik uchun konkurentlikni cheklash, oqim va navbatlarda teskari bosim hamda AbortController, asyncio taymautlari va muddatlar bilan ishni bekor qilish."
+takeaways:
+  - "Ketma-ket await ketma-ket bajariladi — umumiy vaqt yigʻindiga teng. Mustaqil vazifalarni avval boshlang va ularni birga kuting (Promise.all, asyncio.gather yoki TaskGroup) — ular konkurent bajariladi, umumiy vaqt eng sekiniga teng. Bitta muvaffaqiyatsizlik qolgan natijalarni tashlab yubormasligi kerak boʻlsa, allSettled yoki return_exceptions dan foydalaning."
+  - "Cheklanmagan konkurentlik (10 000 elementni birdaniga fetch chaqiruvlariga aylantirish) servislarni haddan tashqari yuklaydi, ulanishlarni tugatadi va soʻrov limitlariga uriladi. Uni hovuz bilan cheklang (p-limit, asyncio.Semaphore) va teskari bosim qoʻllang: isteʼmolchi ishlab chiqaruvchidan sekin boʻlsa, cheksiz buferlash oʻrniga ishlab chiqaruvchini sekinlashtiring."
+  - "Har bir masofaviy chaqiruvga taymaut kerak, endi keraksiz ishni esa bekor qilish kerak. AbortSignal ni fetch va oʻz funksiyalaringizga uzating, Pythonʼda asyncio.timeout yoki TaskGroup dan foydalaning va servislar orasida muddatni uzating, shunda yuqorida allaqachon muvaffaqiyatsiz boʻlgan soʻrov pastda ishlashni toʻxtatadi."
+quiz:
+  - q: "Uchta mustaqil API chaqiruvi 300, 200 va 500 ms oladi. Ular birma-bir await bilan va Promise.all bilan qancha vaqt oladi?"
+    options: ["500 ms va 1000 ms", "1000 ms va 500 ms", "Ikkalasi 1000 ms", "Ikkalasi 500 ms"]
+  - q: "10 000 ta menyu elementini hamkor API ga sinxronlashda nega konkurentlikni cheklash kerak?"
+    options: ["JavaScript 10 000 promise bajara olmaydi", "Cheklanmagan parallel soʻrovlar servisni haddan tashqari yuklaydi va limitlarga uriladi", "Kod qisqaroq boʻladi", "Promise.all faqat 100 element qabul qiladi"]
+  - q: "Sekin qidiruv ishlayotganda foydalanuvchi sahifadan chiqib ketadi. Frontend nima qilishi kerak?"
+    options: ["Hech narsa", "Ish va javob tashlab yuborilishi uchun soʻrovni AbortController bilan bekor qilish", "Sahifani qayta yuklash", "Qayta urinish"]
+cards:
+  - q: "Nega konkurentlikni cheklash kerak?"
+    a: "Cheklanmagan parallel soʻrovlar servislarni haddan tashqari yuklaydi va soʻrov limitlariga uriladi."
+  - q: "Teskari bosim (backpressure) nima?"
+    a: "Buferlar cheksiz oʻsmasligi uchun sekin isteʼmolchidan tez ishlab chiqaruvchiga sekinlashish haqidagi signal."
+---
+
+`async`/`await` asinxron kodni oddiy kod kabi oʻqiladigan qiladi — bu esa tasodifan sekin yoki moʻrt kod yozishni ham osonlashtiradi. Bu patternlar har hafta ishlatadiganingizni qamraydi: ishlarni birga bajarish, ularning sonini cheklash va endi kerak boʻlmagan ishni toʻxtatish.
+
+<Analogy title="baristaning buyurtma relsi">
+
+Aqlli barista espressoni boshlaydi, keyin u quyilayotganda sutni koʻpirtiradi — shotga tikilib turmaydi (**konkurent kutishlar**). Lekin u yigirmata ichimlikni birdaniga ham boshlamaydi: mashinaning ikkita guruhi bor, shuning uchun cheklar relsda kutadi (**cheklangan konkurentlik**). Rels toʻlganda kassir buyurtma olishni toʻxtatib turadi (**teskari bosim**). Mijoz ketib qolsa esa, yarim tayyor ichimlik toʻkib tashlanadi (**bekor qilish**).
+
+</Analogy>
+
+## Ketma-ket yoki konkurent
+
+```js
+// sequential: 300 + 200 + 500 = ~1000 ms
+const menu = await getMenu();
+const stock = await getStock();
+const rates = await getRates();
+
+// concurrent: max(300, 200, 500) = ~500 ms
+const [menu, stock, rates] = await Promise.all([getMenu(), getStock(), getRates()]);
+```
+
+Ketma-ketni faqat qadamga oldingi natija kerak boʻlganda ishlating.
+
+```python
+# Python 3.11+
+async with asyncio.TaskGroup() as tg:
+    menu = tg.create_task(get_menu())
+    stock = tg.create_task(get_stock())
+    rates = tg.create_task(get_rates())
+print(menu.result(), stock.result(), rates.result())
+```
+
+## Baʼzilari muvaffaqiyatsiz boʻlganda
+
+| Vosita | Xatti-harakat |
+|---|---|
+| `Promise.all` | birinchi muvaffaqiyatsizlikda rad etiladi; boshqa natijalar yoʻqoladi |
+| `Promise.allSettled` | hammasini kutadi; har biri uchun `{ status, value / reason }` beradi |
+| `Promise.any` | birinchi muvaffaqiyat yutadi (zaxira oynalar) |
+| `Promise.race` | birinchi tugagani yutadi (koʻpincha taymautlar uchun) |
+| `asyncio.gather(..., return_exceptions=True)` | istisnolarni natija sifatida yigʻadi |
+| `asyncio.TaskGroup` | biri yiqilsa, qoʻshnilarini bekor qiladi, ExceptionGroup tashlaydi |
+
+```js
+const results = await Promise.allSettled(branches.map((b) => syncBranch(b)));
+const failed = results.filter((r) => r.status === 'rejected');
+if (failed.length) log.warn(`${failed.length} branches failed to sync`);
+```
+
+## Konkurentlikni cheklash
+
+```js
+// bad: 10,000 requests at once
+await Promise.all(items.map((item) => partnerApi.update(item)));
+
+// good: at most 8 in flight
+import pLimit from 'p-limit';
+const limit = pLimit(8);
+await Promise.all(items.map((item) => limit(() => partnerApi.update(item))));
+```
+
+```python
+sem = asyncio.Semaphore(8)
+async def update(item):
+    async with sem:
+        await partner_api.update(item)
+await asyncio.gather(*(update(i) for i in items))
+```
+
+Limitni oʻz tezligingizdan emas, qarshi tomonning imkoniyati va soʻrov limitlaridan kelib chiqib tanlang. `429` va `503` javoblari uchun eksponensial kechikish va jitter bilan qayta urinishlar qoʻshing.
+
+## Teskari bosim
+
+Ishlab chiqaruvchi isteʼmolchidan tezroq boʻlsa, nimadir yon berishi kerak:
+
+- **Oqimlar** — Node oqimlari va oʻqiladigan oqim ustidagi `for await` yozuvchining buferi toʻlganda oʻqishni toʻxtatib turadi. `stream.pipeline()` buni siz uchun qiladi.
+- **Cheklangan navbatlar** — `asyncio.Queue(maxsize=100)`: `await queue.put()` navbat toʻlganda kutadi va ishlab chiqaruvchini sekinlashtiradi.
+- **HTTP** — tugata olmaydigan ishni qabul qilish oʻrniga `Retry-After` bilan `429 Too Many Requests` yoki `503` qaytaring.
+
+```python
+queue = asyncio.Queue(maxsize=100)
+async def producer():
+    async for order in read_orders():
+        await queue.put(order)          # waits when 100 are pending
+async def consumer():
+    while True:
+        order = await queue.get()
+        await process(order)
+        queue.task_done()
+```
+
+## Taymautlar va bekor qilish
+
+```js
+// a timeout on fetch
+const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
+
+// cancel stale work, e.g. search-as-you-type
+let controller;
+async function search(q) {
+  controller?.abort();
+  controller = new AbortController();
+  const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal: controller.signal });
+  return res.json();
+}
+```
+
+`signal` ni oʻz asinxron funksiyalaringizga ham uzating va uzun sikllarda `signal.aborted` ni tekshiring.
+
+```python
+async with asyncio.timeout(3):
+    data = await client.get(url)        # raises TimeoutError after 3 s and cancels the request
+```
+
+Servislar orasida har bir qadamda yangi taymaut emas, **muddatni** (“bu soʻrov 12:00:03.200 gacha tugashi kerak”) uzating, shunda foydalanuvchi allaqachon voz kechganda pastdagi ish toʻxtaydi.
+
+<Warning>Na await qilingan, na catch qilingan promise — “suzuvchi” promise: u rad etilsa, xato yoʻqoladi yoki ishlov berilmagan rad etish bilan jarayonni yiqitadi. Uni await qiling, qaytaring yoki `.catch` biriktiring — va `no-floating-promises` lint qoidasini yoqing.</Warning>
