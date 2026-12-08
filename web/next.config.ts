@@ -15,7 +15,13 @@ const config: NextConfig = {
   },
   async redirects() {
     // One URL per page: /en/... is the internal path, the public one has no prefix.
-    return [{ source: '/en', destination: '/', permanent: false }, { source: '/en/:path*', destination: '/:path*', permanent: false }];
+    return [
+      { source: '/en', destination: '/', permanent: false },
+      { source: '/en/:path*', destination: '/:path*', permanent: false },
+      // Lessons that moved to another course keep their old links working.
+      { source: '/learn/html/how-it-works', destination: '/learn/cs-fundamentals/how-it-works', permanent: true },
+      { source: '/:lang(ru|uz)/learn/html/how-it-works', destination: '/:lang/learn/cs-fundamentals/how-it-works', permanent: true },
+    ];
   },
   async headers() {
     return [{
