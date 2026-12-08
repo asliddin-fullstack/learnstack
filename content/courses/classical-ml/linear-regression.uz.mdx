@@ -1,0 +1,105 @@
+---
+title: "Chiziqli regressiya"
+summary: "Eng oddiy foydali modelni oʻrgating: oʻrtacha kvadratik xatoni minimallashtirib topilgan belgilarning vaznli yigʻindisi va ozod had. Koeffitsiyentlarni “boshqa shartlar teng boʻlganda birlikka taʼsir” deb oʻqing, qoldiqlarni tekshiring, kategorial va nochiziqli belgilar bilan ishlang hamda belgilar koʻp yoki korrelyatsiyalangan boʻlsa, Ridge va Lasso regulyarizatsiyasidan foydalaning."
+takeaways:
+  - "Chiziqli regressiya ŷ = b + w₁x₁ + w₂x₂ + … ni bashorat qiladi va oʻquv maʼlumotlarida oʻrtacha kvadratik xatoni minimallashtiradigan vaznlarni tanlaydi. U tez, kam maʼlumot talab qiladi, koeffitsiyentlari esa oʻqiladigan — shuning uchun har qanday bashorat qilinadigan son uchun birinchi sinab koʻriladigan model."
+  - "Koeffitsiyent — boshqalar qotirilgan holda belgi bir birlikka oshganda bashoratning oʻzgarishi. Koeffitsiyentlarni faqat belgilarni masshtablagandan keyin solishtiring, korrelyatsiyalangan belgilardan ehtiyot boʻling va koeffitsiyent sababni emas, maʼlumotlardagi bogʻliqlikni tasvirlashini unutmang."
+  - "Qoldiqlarni (haqiqiy minus bashorat) naqshlarga tekshiring: egrilik yetishmayotgan nochiziqli hadni, voronka esa xatolar qiymat bilan oʻsishini bildiradi. Egriliklar uchun polinomial yoki logarifmik belgilar qoʻshing, kategoriyalarni one-hot kodlang va belgilar koʻp yoki korrelyatsiyalangan boʻlsa, vaznlarni siqish uchun Ridge (L2) yoki Lasso (L1) dan foydalaning."
+quiz:
+  - q: "Chiziqli regressiya odatda qaysi yoʻqotish funksiyasini minimallashtiradi?"
+    options: ["Aniqlik", "Oʻrtacha kvadratik xato", "Kross-entropiya", "Siluet koeffitsiyenti"]
+  - q: "Model kunlik sotuvlarni harorat (°C) uchun 12 koeffitsiyent bilan bashorat qiladi. Bu nimani anglatadi?"
+    options: ["Harorat 12 ta qoʻshimcha sotuvga sabab boʻladi", "Bir daraja issiqroq boʻlsa, boshqa belgilar qotirilganda oʻrtacha 12 ta sotuv koʻp", "Sotuvlar haroratdan 12 baravar koʻp", "Sotuvlarning 12% i haroratga bogʻliq"]
+  - q: "Sizda 300 ta belgi bor, koʻpi korrelyatsiyalangan va model ortiqcha moslashmoqda. Nima yordam beradi?"
+    options: ["Ozod hadni olib tashlash", "Ridge yoki Lasso regulyarizatsiyasi", "MSE oʻrniga aniqlikdan foydalanish", "Test toʻplamida oʻrgatish"]
+cards:
+  - q: "Chiziqli regressiya odatda qaysi yoʻqotish funksiyasini minimallashtiradi?"
+    a: "Oʻrtacha kvadratik xato."
+  - q: "Ridge yoki Lasso?"
+    a: "Ridge (L2) barcha vaznlarni nolga qarab siqadi; Lasso (L1) baʼzilarini aynan nolga tenglab, belgilarni tanlashi mumkin."
+---
+
+Chiziqli regressiya — mashinaviy oʻrganishning “hello world”i va u haqiqatan foydali. Prodakshndagi koʻp prognozlar, narx modellari va A/B test tahlillari chiziqli modellar, chunki ular tez, barqaror va tushuntirish oson.
+
+<Analogy title="boshqaruvchining tajribaviy qoidasi">
+
+Tajribali boshqaruvchi ertangi latte sotuvlarini xayolida chamalaydi: “oddiy kunda 200 atrofida, shanbada yana 40, 15 dan past har bir daraja uchun 3 ta kam, aksiya boʻlsa 25 ta koʻp”. Bu chiziqli model: boshlangʻich son (ozod had) va har bir omil uchun vazn. Chiziqli regressiya eng yaxshi vaznlarni sezgidan emas, maʼlumotlardan topadi.
+
+</Analogy>
+
+## Model
+
+```text
+predicted_sales = b + w₁·temperature + w₂·is_weekend + w₃·promo + …
+```
+
+Oʻrganish `b` va `w` larni **oʻrtacha kvadratik xato**ni — (haqiqiy − bashorat)² ning oʻrtachasini — minimallashtirib tanlaydi. Kvadratga oshirish katta xatolarni kichiklaridan koʻproq jazolaydi. Chiziqli regressiya uchun eng yaxshi vaznlarning toʻgʻridan-toʻgʻri formulasi bor; gradient tushish versiyasini “ML uchun matematika” kursida koʻrgansiz.
+
+```python
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import mean_absolute_error
+
+daily = pd.read_parquet('daily_sales.parquet')
+X = daily[['temperature', 'is_weekend', 'promo', 'rain_mm']]
+y = daily['lattes']
+
+X_train, X_test, y_train, y_test = X[:-60], X[-60:], y[:-60], y[-60:]   # last 60 days as test
+model = LinearRegression().fit(X_train, y_train)
+
+model.intercept_, dict(zip(X.columns, model.coef_.round(1)))
+# (231.4, {'temperature': -2.8, 'is_weekend': 41.2, 'promo': 26.5, 'rain_mm': -1.9})
+mean_absolute_error(y_test, model.predict(X_test))     # e.g. ≈ 17 lattes off on average
+```
+
+## Koeffitsiyentlarni oʻqish
+
+- `is_weekend: 41.2` — dam olish kuni **boshqa belgilar qotirilganda** taxminan 41 ta qoʻshimcha latte bilan bogʻliq.
+- Koeffitsiyentlar birliklarga bogʻliq: °F dagi harorat boshqa son berardi. Muhimlikni solishtirish uchun avval belgilarni standartlashtiring (`StandardScaler`) — shunda har bir koeffitsiyent “bir standart chetlanish taʼsiri” boʻladi.
+- Korrelyatsiyalangan belgilar (harorat va oy) hissani oldindan aytib boʻlmaydigan tarzda boʻlishadi; alohida koeffitsiyentlar ishorasini oʻzgartirishi mumkin, bashoratlar esa yaxshi qoladi.
+- Koeffitsiyentlar **bogʻliqlik**ni koʻrsatadi. Aksiyalar baribir band boʻladigan kunlarda oʻtkazilgan boʻlishi mumkin — sababiy xulosalar uchun tajribalar kerak (maʼlumotlar tahlili kursi, 8-dars).
+
+## Qoldiqlar
+
+```python
+resid = y_test - model.predict(X_test)
+sns.scatterplot(x=model.predict(X_test), y=resid); plt.axhline(0)
+```
+
+| Qoldiqlardagi naqsh | Maʼnosi | Tuzatish |
+|---|---|---|
+| 0 atrofida tasodifiy bulut | model yaxshi mos keladi | — |
+| egrilik | bogʻliqlik toʻgʻri chiziq emas | kvadrat/log hadlar qoʻshish yoki daraxtlardan foydalanish |
+| voronka shakli | xatolar qiymat bilan oʻsadi | log(y) ni bashorat qilish yoki nisbiy xatoni modellashtirish |
+| vaqt boʻyicha seriyalar | vaqt belgilari yetishmaydi | hafta kuni, tendensiya, laglar qoʻshish |
+
+## Kategoriyalar va egriliklar
+
+```python
+from sklearn.preprocessing import OneHotEncoder, PolynomialFeatures
+import numpy as np
+
+daily['log_visitors'] = np.log1p(daily['visitors'])                    # diminishing returns
+X = pd.get_dummies(daily[['temperature', 'weekday', 'promo']], columns=['weekday'], drop_first=True)
+poly = PolynomialFeatures(degree=2, include_bias=False)                # temperature², interactions
+```
+
+“Chiziqli” **vaznlar** boʻyicha chiziqli degani — belgilarning oʻzini kvadratga oshirish, logarifmlash yoki one-hot kodlash mumkin.
+
+## Regulyarizatsiya: Ridge va Lasso
+
+Belgilar koʻp boʻlsa, oddiy chiziqli regressiya ortiqcha moslashishi mumkin: bir-birini yoʻqqa chiqaradigan ulkan vaznlar. Regulyarizatsiya katta vaznlar uchun jarima qoʻshadi:
+
+```python
+from sklearn.linear_model import Ridge, Lasso
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+ridge = make_pipeline(StandardScaler(), Ridge(alpha=1.0))     # L2: shrink all weights
+lasso = make_pipeline(StandardScaler(), Lasso(alpha=0.1))     # L1: some weights become exactly 0
+```
+
+- Kattaroq `alpha` = kuchliroq jarima = soddaroq model. Uni kross-validatsiya bilan tanlang (`RidgeCV`, `LassoCV`).
+- Regulyarizatsiyadan oldin har doim masshtablang — aks holda jarima katta birlikdagi belgilarga adolatsiz munosabatda boʻladi.
+- Lasso belgilarni ham tanlaydi: nolga teng koeffitsiyentlar — model voz kechgan belgilar.
+
+<Note>Oxirida gradient boostingdan foydalansangiz ham, avval chiziqli modelni oʻrgating. Agar murakkab model undan atigi 2% oshsa, chiziqli modelni tezligi va tushunarliligi uchun saqlab qolish arziydi.</Note>

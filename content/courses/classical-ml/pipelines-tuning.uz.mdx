@@ -1,0 +1,119 @@
+---
+title: "Pipelinelar va sozlash"
+summary: "Oldindan ishlov berish va modelni bitta obyektga joylang: aralash sonli va kategorial ustunlar uchun scikit-learn Pipeline va ColumnTransformer, butun pipelineni sizib chiqishsiz kross-validatsiya qilish, giperparametrlar uchun toʻr boʻyicha qidiruv, tasodifiy qidiruv va Optuna, ichma-ich baholash va oʻrgatilgan pipelineni prodakshn uchun joblib bilan saqlash."
+takeaways:
+  - "Pipeline transformerlar va yakuniy modelni bitta estimatorga ulaydi: fit har bir qadamni faqat oʻquv maʼlumotlarida oʻrgatadi, predict esa xuddi shu qadamlarni yangi maʼlumotlarga qoʻllaydi. ColumnTransformer turli ustunlarni turli oldindan ishlovga yuboradi — sonlarni imputatsiya qilib masshtablash, kategoriyalarni imputatsiya qilib one-hot kodlash."
+  - "Oldindan ishlov berish pipeline ichida boʻlgani uchun kross-validatsiya uni har bir foldda oʻrgatadi va bu sizib chiqishning oldini oladi. Giperparametrlarni step__param nomlari bilan kichik toʻrlar uchun GridSearchCV, kattaroq fazolar uchun RandomizedSearchCV yoki Optuna bilan sozlang. Tanlangan konfiguratsiyani testda bir marta baholang."
+  - "Prodakshn aynan bir xil oldindan ishlovni qoʻllashi uchun butun oʻrgatilgan pipelineni joblib bilan saqlang. Yoniga kutubxona versiyalari, belgilar roʻyxati va oʻquv maʼlumotlari sanalarini yozing, faqat ishonchli manbalardan yuklang va yuklagandan keyin bashoratlar bir xil ekanini tekshiring."
+quiz:
+  - q: "Nega oldindan ishlov berishni Pipeline ga joylash kerak?"
+    options: ["Bu modelni kattaroq qiladi", "U faqat oʻquv foldlarida oʻrgatiladi va bu sizib chiqishning oldini oladi", "Bu tasodifiy oʻrmon uchun majburiy", "Bu test toʻplamiga ehtiyojni yoʻqotadi"]
+  - q: "Toʻr boʻyicha qidiruvda 'model' nomli LogisticRegression qadamining C parametrini qanday nomlaysiz?"
+    options: ["'C'", "'model__C'", "'model.C'", "'LogisticRegression_C'"]
+  - q: "Nomaʼlum manbadan joblib yoki pickle faylni yuklash nega xavfli?"
+    options: ["Bu sekin", "Pickle ni ochish ixtiyoriy kodni bajarishi mumkin", "Bu juda koʻp xotira oladi", "Bu model bashoratlarini oʻzgartiradi"]
+cards:
+  - q: "Nega oldindan ishlov berishni Pipeline ga joylash kerak?"
+    a: "U faqat oʻquv foldlarida oʻrgatiladi va bu sizib chiqishning oldini oladi."
+  - q: "ColumnTransformer nima qiladi?"
+    a: "Turli ustunlarga turli oldindan ishlov beradi (masalan, sonlarni masshtablaydi, kategoriyalarni one-hot kodlaydi) va natijalarni birlashtiradi."
+---
+
+Endi modelga oʻrganishdan oldin bir nechta qadam kerak: boʻsh qiymatlarni toʻldirish, kategoriyalarni kodlash, sonlarni masshtablash, ehtimol belgilar qoʻshish. Bularni qoʻlda qilish sizib chiqish va “notebookda ishlaydi, prodakshnda buziladi” xatolarining manbai. Pipelinelar ikkalasini ham tuzatadi.
+
+<Analogy title="yozib qoʻyilgan retsept kartochkasi">
+
+Har bir ichimlikni improvizatsiya qiladigan zoʻr baristani takrorlab boʻlmaydi. Retsept kartochkasini yozish — tuyish, doza, harorat, sut, aynan shu tartibda — har qanday smenadagi har qanday barista bir xil latte tayyorlashini bildiradi. Pipeline — maʼlumotlar uchun shunday retsept kartochkasi: har bir qadam tartib bilan, oʻrganishda ham, prodakshnda ham bir xil qoʻllaniladi.
+
+</Analogy>
+
+## Pipeline va ColumnTransformer
+
+```python
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.linear_model import LogisticRegression
+
+numeric = ['visits_30d', 'avg_spend', 'days_since_last', 'age']
+categorical = ['loyalty_tier', 'favourite_drink', 'store_id']
+
+preprocess = ColumnTransformer([
+    ('num', Pipeline([('impute', SimpleImputer(strategy='median', add_indicator=True)),
+                      ('scale', StandardScaler())]), numeric),
+    ('cat', Pipeline([('impute', SimpleImputer(strategy='constant', fill_value='unknown')),
+                      ('onehot', OneHotEncoder(handle_unknown='ignore', min_frequency=20))]), categorical),
+])
+
+pipe = Pipeline([('prep', preprocess), ('model', LogisticRegression(max_iter=2000))])
+pipe.fit(X_train, y_train)            # every step learns from training data only
+pipe.predict_proba(X_test)[:, 1]      # same steps applied to test data
+```
+
+- `add_indicator=True` “boʻsh edi” belgilarini qoʻshadi (maʼlumotlar tahlili kursi, 3-dars).
+- `handle_unknown='ignore'` prodakshnda yangi doʻkon modelni yiqitmasligini bildiradi.
+- `pipe[:-1].get_feature_names_out()` yakuniy belgi ustunlarini chiqaradi.
+
+## Hammasini kross-validatsiya qilish
+
+```python
+from sklearn.model_selection import cross_validate
+res = cross_validate(pipe, X_train, y_train, cv=5, scoring=['roc_auc', 'average_precision'])
+```
+
+Imputer medianalari va skaler statistikalari har bir fold ichida qayta hisoblanadi — validatsiya foldi ularga hech qachon taʼsir qilmaydi.
+
+## Giperparametrlarni qidirish
+
+**Parametrlar**ni `fit` topadi (koeffitsiyentlar, daraxt boʻlinishlari). **Giperparametrlar**ni siz belgilaysiz (C, chuqurlik, oʻrganish tezligi). Ularni CV bilan qidiring:
+
+```python
+from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
+from scipy.stats import loguniform
+
+grid = GridSearchCV(pipe, {'model__C': [0.01, 0.1, 1, 10]}, cv=5, scoring='roc_auc', n_jobs=-1)
+grid.fit(X_train, y_train)
+grid.best_params_, grid.best_score_
+
+rand = RandomizedSearchCV(pipe, {'model__C': loguniform(1e-3, 1e2)}, n_iter=40, cv=5,
+                          scoring='roc_auc', random_state=0, n_jobs=-1)
+```
+
+| Usul | Qachon |
+|---|---|
+| toʻr boʻyicha qidiruv | 1–3 giperparametr, har biri bir nechta qiymat |
+| tasodifiy qidiruv | koʻp giperparametr; odatda yaxshi qiymatlarni toʻrdan tezroq topadi |
+| Optuna (bayescha) | boosting kabi qimmat modellar; qaysi hududlar istiqbolli ekanini oʻrganadi |
+
+```python
+import optuna
+
+def objective(trial):
+    params = {'learning_rate': trial.suggest_float('learning_rate', 0.01, 0.2, log=True),
+              'num_leaves': trial.suggest_int('num_leaves', 15, 127),
+              'min_child_samples': trial.suggest_int('min_child_samples', 10, 200)}
+    model = Pipeline([('prep', preprocess), ('model', lgb.LGBMClassifier(n_estimators=500, **params))])
+    return cross_val_score(model, X_train, y_train, cv=5, scoring='roc_auc').mean()
+
+study = optuna.create_study(direction='maximize')
+study.optimize(objective, n_trials=50)
+```
+
+Eng yaxshi CV bahosi biroz optimistik — siz koʻp shovqinli baholarning maksimumini tanladingiz. Shuning uchun yakuniy, siljishsiz sonni **test toʻplami** beradi.
+
+## Saqlash va yuklash
+
+```python
+import joblib, sklearn
+
+final = grid.best_estimator_.fit(X_train, y_train)
+joblib.dump(final, 'models/churn-2026-12-09.joblib')
+meta = {'sklearn': sklearn.__version__, 'features': list(X_train.columns),
+        'trained_on': '2026-01-01..2026-11-30', 'test_roc_auc': 0.84}
+
+model = joblib.load('models/churn-2026-12-09.joblib')
+assert (model.predict_proba(X_test) == final.predict_proba(X_test)).all()
+```
+
+<Warning>joblib va pickle fayllar yuklanganda kod bajarishi mumkin. Faqat siz yoki pipelineingiz yaratgan modellarni yuklang, ularni ishonchli joylarda saqlang va ular oʻrgatilgan kutubxona versiyalarini qotiring — scikit-learn ning bir versiyasida saqlangan model boshqasida yuklanmasligi mumkin.</Warning>

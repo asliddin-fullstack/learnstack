@@ -1,0 +1,110 @@
+---
+title: "Gradient boosting"
+summary: "Koʻp jadvalli masalalarni yutadigan modeldan foydalaning: oldingi daraxtlar xatolarini tuzatadigan kichik daraxtlar qoʻshish gʻoyasi, oʻrganish tezligi va daraxtlar soni, validatsiya toʻplamida erta toʻxtatish, asosiy kutubxonalar — XGBoost, LightGBM, CatBoost va scikit-learn dagi HistGradientBoosting — sozlashga arziydigan parametrlar va bashoratlarni SHAP bilan tushuntirish."
+takeaways:
+  - "Boosting daraxtlarni ketma-ket quradi: har bir yangi kichik daraxt hozirgacha qurilgan daraxtlarning xatolarini (qoldiqlarni yoki umuman yoʻqotish gradientini) tuzatishga oʻrgatiladi va uning bashorati kichik vazn — oʻrganish tezligi bilan qoʻshiladi. Oʻrmon dispersiyani kamaytirish uchun mustaqil daraxtlarni oʻrtachalaydi; boosting esa siljishni kamaytirish uchun bogʻliq daraxtlarni qoʻshadi."
+  - "Asosiy sozlamalar — oʻrganish tezligi, daraxtlar soni, daraxt chuqurligi yoki barglar soni va regulyarizatsiya (bargdagi minimal misollar, tanlanma). Kichik oʻrganish tezligini validatsiya toʻplamidagi erta toʻxtatish bilan ishlating, shunda daraxtlar sonini taxmin qilish oʻrniga validatsiya bahosi yaxshilanmay qolganda oʻrganish toʻxtaydi."
+  - "LightGBM, XGBoost, CatBoost va scikit-learn dagi HistGradientBoosting — gistogrammaga asoslangan tez dasturlar; CatBoost va LightGBM kategorial belgilar bilan toʻgʻridan-toʻgʻri ishlaydi va hammasi boʻsh qiymatlarni hal qiladi. Daraxtlardagi gradient boosting odatda jadvalli maʼlumotlar uchun eng yaxshi standart tanlov — uni SHAP qiymatlari bilan tushuntiring."
+quiz:
+  - q: "Jadvalli maʼlumotlar uchun eng yaxshi standart model?"
+    options: ["k ta eng yaqin qoʻshni", "Odatda daraxtlardagi gradient boosting", "Chuqur neyron tarmoq", "Bitta qaror daraxti"]
+  - q: "Boosting tasodifiy oʻrmondan qanday farq qiladi?"
+    options: ["Boosting daraxtlarni mustaqil oʻrgatib, oʻrtachalaydi", "Boosting daraxtlarni ketma-ket oʻrgatadi, har biri oldingilarning xatolarini tuzatadi", "Boosting daraxtlardan foydalanmaydi", "Farq yoʻq"]
+  - q: "Validatsiya yoʻqotishi 340 daraxtdan keyin yaxshilanmay qoldi, siz esa 2000 qoʻygansiz. Nimadan foydalanish kerak?"
+    options: ["Barcha 2000 tasini qoldirish", "Modelni taxminan 340 daraxtda qoldiradigan erta toʻxtatishdan", "Oʻrganish tezligini 1.0 ga koʻtarish", "Validatsiya toʻplamini olib tashlash"]
+cards:
+  - q: "Jadvalli maʼlumotlar uchun eng yaxshi standart model?"
+    a: "Odatda daraxtlardagi gradient boosting."
+  - q: "Boostingda oʻrganish tezligi nima qiladi?"
+    a: "Har bir yangi daraxt hissasini masshtablaydi; kichikroq qiymatlar koʻproq daraxt talab qiladi, lekin odatda yaxshiroq umumlashtiradi."
+---
+
+Jadvalli maʼlumotlar — buyurtmalar yoki mijozlar kabi qator va ustunlar — boʻyicha deyarli har qanday musobaqaning gʻolib yechimlariga qarang va u yerda gradient boostingni topasiz. U aniq, tez, tartibsiz belgilar bilan ishlaydi va koʻp modellardan kamroq oldindan ishlov berishni talab qiladi.
+
+<Analogy title="prognozni qadamma-qadam tuzatish">
+
+Boshqaruvchining birinchi yordamchisi ertangi sotuvlarni taxmin qiladi: “200”. 260 boʻldi — 60 ga xato. Ikkinchi yordamchi faqat xatolarga qaraydi va “shanbalarni kam baholaymiz” deb payqab, tuzatish qoʻshadi. Uchinchisi hali ham notoʻgʻri narsaga qarab, “yomgʻirli kunlarni ortiqcha baholaymiz” deb payqaydi. Har bir yordamchi qolgan narsaning bir qismini tuzatadi va hech kimga taxminni bir martada juda koʻp oʻzgartirishga ruxsat yoʻq. Kichik tuzatishlarning shu zanjiri — gradient boosting.
+
+</Analogy>
+
+## Boosting gʻoyasi
+
+```text
+prediction = base + η·tree₁ + η·tree₂ + η·tree₃ + … + η·treeₙ
+```
+
+1. Oddiy bashoratdan boshlash (oʻrtacha yoki musbat sinf shanslarining logarifmi).
+2. Hali nima notoʻgʻri ekanini hisoblash — kvadratik xato uchun bu **qoldiqlar**; umuman olganda yoʻqotish gradienti.
+3. Shu xatolarga kichik daraxt (chuqurligi 3–8) oʻrgatish.
+4. Uni kichik vazn η (**oʻrganish tezligi**) bilan qoʻshish.
+5. Yuzlab yoki minglab marta takrorlash.
+
+| | Tasodifiy oʻrmon | Gradient boosting |
+|---|---|---|
+| daraxtlar | mustaqil, chuqur | ketma-ket, sayoz |
+| kamaytiradi | dispersiyani | siljishni (regulyarizatsiya bilan dispersiyani ham) |
+| sozlash | deyarli kerak emas | muhimroq |
+| ortiqcha moslashish | koʻproq daraxtda kamdan-kam | ha, daraxtlar juda koʻp boʻlsa — erta toʻxtatishdan foydalaning |
+
+## Kutubxonalar
+
+```python
+from sklearn.ensemble import HistGradientBoostingClassifier
+import lightgbm as lgb
+
+hgb = HistGradientBoostingClassifier(learning_rate=0.05, max_iter=2000, early_stopping=True,
+                                     validation_fraction=0.15, n_iter_no_change=50,
+                                     categorical_features='from_dtype', random_state=0)
+
+lgbm = lgb.LGBMClassifier(n_estimators=5000, learning_rate=0.03, num_leaves=31,
+                          min_child_samples=40, subsample=0.8, subsample_freq=1,
+                          colsample_bytree=0.8, random_state=0)
+lgbm.fit(X_tr, y_tr, eval_set=[(X_val, y_val)], eval_metric='auc',
+         callbacks=[lgb.early_stopping(100)])
+lgbm.best_iteration_       # e.g. 340
+```
+
+| Kutubxona | Kuchli tomonlari |
+|---|---|
+| scikit-learn `HistGradientBoosting` | qoʻshimcha bogʻliqlik yoʻq, kategoriyalar va boʻsh qiymatlar tayyor |
+| LightGBM | juda tez, barg boʻyicha oʻsuvchi daraxtlar, katta maʼlumotlarda aʼlo |
+| XGBoost | yetuk, keng qoʻllaniladi, GPU qoʻllab-quvvatlash |
+| CatBoost | kategorial belgilarni eng yaxshi qayta ishlash, yaxshi standart sozlamalar |
+
+Ularning hammasi **boʻsh qiymatlar** bilan toʻgʻridan-toʻgʻri ishlaydi; hech biriga masshtablash kerak emas.
+
+## Erta toʻxtatish
+
+Daraxtlar sonini taxmin qilish oʻrniga modelga validatsiya toʻplami va sabr bering:
+
+- Validatsiya bahosi yaxshilanayotgan ekan, oʻrganish davom etadi.
+- U `n` raund (50–200) davomida yaxshilanmasa, oʻrganish toʻxtaydi va eng yaxshi iteratsiya saqlanadi.
+
+Test toʻplamini **emas**, alohida validatsiya boʻlagini ishlating — erta toʻxtatish ham sozlashdir.
+
+## Sozlashga arziydigan parametrlar
+
+| Sozlama | Odatiy diapazon | Taʼsiri |
+|---|---|---|
+| `learning_rate` | 0.01–0.1 | kichikroq = koʻproq daraxt, odatda yaxshiroq |
+| `num_leaves` / `max_depth` | 15–127 / 3–10 | daraxt murakkabligi, oʻzaro taʼsirlar |
+| `min_child_samples` | 20–200 | kattaroq = silliqroq, kamroq ortiqcha moslashish |
+| `subsample`, `colsample_bytree` | 0.6–1.0 | oʻrmondagi kabi tasodifiylik |
+| `reg_lambda`, `reg_alpha` | 0–10 | barg qiymatlariga L2/L1 jarima |
+
+Standart sozlamalar va erta toʻxtatishdan boshlang; tasodifiy qidiruv yoki Optuna (9-dars) bilan faqat belgilar yaxshi boʻlgandan keyin sozlang — yaxshiroq belgilar deyarli har doim koʻproq sozlashdan ustun keladi.
+
+## Bashoratlarni SHAP bilan tushuntirish
+
+```python
+import shap
+
+explainer = shap.TreeExplainer(lgbm)
+sv = explainer(X_test)
+shap.plots.beeswarm(sv)                 # global: which features push predictions up or down
+shap.plots.waterfall(sv[0])             # local: why this customer got 0.72
+```
+
+SHAP qiymatlari har bir bashoratni belgilar hissalariga ajratadi, ular yigʻindisi oʻrtacha bashoratdan farqqa teng — xatolarni tuzatish, manfaatdor tomonlar va sizib chiqishni topish uchun foydali.
+
+<Note>Gradient boosting — jadvalli maʼlumotlar uchun standart tanlov, qonun emas. Qatorlar kam boʻlsa, matn yoki rasm belgilari koʻp boʻlsa yoki silliq ekstrapolyatsiya kerak boʻlsa, chiziqli modellar yoki neyron tarmoqlar yutishi mumkin. Har doim bazaviy model va oʻrmon bilan solishtiring.</Note>

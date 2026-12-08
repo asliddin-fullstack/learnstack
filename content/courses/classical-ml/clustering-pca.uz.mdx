@@ -1,0 +1,111 @@
+---
+title: "Klasterlash va PCA"
+summary: "Belgisiz tuzilmani toping: k-means klasterlash va u qanday ishlaydi, tirsak usuli va siluet koeffitsiyenti bilan k ni tanlash, masshtablash va boshqa tayyorgarlik, gʻalati shakllar va shovqin uchun DBSCAN, klasterlarni foydali segmentlarga aylantirish uchun tavsiflash va koʻp belgilarni eng koʻp dispersiyani saqlaydigan bir nechta yoʻnalishga siqish uchun PCA."
+takeaways:
+  - "k-means k ta markaz qoʻyadi, har bir nuqtani eng yaqiniga biriktiradi, har bir markazni oʻz nuqtalarining oʻrtachasiga koʻchiradi va barqaror boʻlguncha takrorlaydi. Unga masshtablangan belgilar kerak, u taxminan dumaloq, oʻxshash oʻlchamdagi klasterlarni nazarda tutadi va haqiqiy guruhlar bor-yoʻqligidan qatʼi nazar, har doim k ta guruh qaytaradi."
+  - "k ni inertsiya tirsagi va siluet koeffitsiyenti bilan, lekin asosan foydalilik bilan tanlang: har bir klasterni nomlab, har xil harakat qila olasizmi? Klasterlarni butun toʻplamga nisbatan belgilar oʻrtachalari bilan tavsiflang. DBSCAN har qanday shakldagi klasterlarni topadi va k tanlashni talab qilmasdan chetga chiquvchilarni shovqin deb belgilaydi."
+  - "PCA tushuntirilgan dispersiya ulushi boʻyicha tartiblangan yangi oʻqlarni (bosh komponentlar) topadi va birinchi bir nechtasini qoldiradi. U korrelyatsiyalangan belgilarni siqadi, modellarni tezlashtiradi, shovqinni olib tashlaydi va koʻp oʻlchamli maʼlumotlarni 2D da chizishga imkon beradi. Komponentlar belgilar aralashmasi, shuning uchun ularni talqin qilish qiyinroq."
+quiz:
+  - q: "PCA nimani saqlaydi?"
+    options: ["Eng katta qiymatli belgilarni", "Eng koʻp dispersiyali yoʻnalishlarni", "Faqat kategorial belgilarni", "Klaster markazlarini"]
+  - q: "k-means ni [oyiga tashriflar, soʻmdagi yillik xarajat] ustida masshtablamasdan ishga tushirdingiz. Nima notoʻgʻri boʻladi?"
+    options: ["Hech narsa", "Yillik xarajat sonlari ancha katta, u masofalarda hukmron boʻladi va tashriflar deyarli hisobga olinmaydi", "k-means ishga tushmaydi", "Juda koʻp klaster chiqadi"]
+  - q: "Siluet k = 2 da eng yuqori, lekin marketingga nishonga olish mumkin boʻlgan segmentlar kerak. Nima qilish kerak?"
+    options: ["Har doim k = 2 ni olish", "Bir nechta k ni ham siluet, ham segmentlar ajralib turishi va foydaliligi boʻyicha solishtirish", "k = 100 ni olish", "k ni test toʻplami bilan tanlash"]
+cards:
+  - q: "PCA nimani saqlaydi?"
+    a: "Eng koʻp dispersiyali yoʻnalishlarni."
+  - q: "k-means qadamlari?"
+    a: "k ta markaz qoʻyish, nuqtalarni eng yaqin markazga biriktirish, markazlarni nuqtalari oʻrtachasiga koʻchirish, barqaror boʻlguncha takrorlash."
+---
+
+Hozirgacha har bir model belgilardan oʻrgandi. Koʻpincha ular yoʻq: kafe egasi shunchaki “bizda qanday mijozlar bor?” deb soʻraydi. Oʻqituvchisiz oʻrganish tuzilmani oʻzi topadi — klasterlash bilan guruhlarni, PCA bilan ixcham xulosalarni.
+
+<Analogy title="sodiqlik kartalarini saralash">
+
+Barcha sodiqlik kartalarini katta stolga yoyib, oʻxshashlarini bir-biriga suring: bitta qahva oladigan ertalabki yoʻlovchilar, soatlab oʻtiradigan talabalar, tort buyuradigan dam olish kunlaridagi oilalar. Bu guruhlarni sizga hech kim bermagan — ular maʼlumotlardan paydo boʻladi. PCA esa “kafedagi vaqt” va “pozitsiyalar soni” asosan birga oʻzgarishini payqash, shuning uchun bitta “tashrif hajmi” soni ikkalasini tasvirlaydi.
+
+</Analogy>
+
+## k-means
+
+```text
+1. place k centres randomly
+2. assign every customer to the nearest centre
+3. move each centre to the mean of its customers
+4. repeat 2–3 until assignments stop changing
+```
+
+```python
+from sklearn.cluster import KMeans
+from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import make_pipeline
+
+features = ['visits_30d', 'avg_spend', 'avg_minutes', 'share_morning', 'share_weekend']
+km = make_pipeline(StandardScaler(), KMeans(n_clusters=4, n_init=10, random_state=42))
+customers['segment'] = km.fit_predict(customers[features])
+```
+
+- **Avval masshtablang** — k-means masofalardan foydalanadi, shuning uchun katta sonli belgilar hukmron boʻladi.
+- `n_init=10` uni 10 ta tasodifiy boshlanishdan ishga tushirib, eng yaxshisini qoldiradi, chunki natija boshlanishga bogʻliq.
+- U dumaloq, oʻxshash oʻlchamdagi klasterlarni nazarda tutadi va **har bir** nuqtani, jumladan chetga chiquvchilarni ham, klasterga joylaydi.
+
+## k ni tanlash
+
+```python
+from sklearn.metrics import silhouette_score
+
+X = StandardScaler().fit_transform(customers[features])
+for k in range(2, 9):
+    m = KMeans(n_clusters=k, n_init=10, random_state=42).fit(X)
+    print(k, round(m.inertia_), round(silhouette_score(X, m.labels_), 3))
+```
+
+- **Inertsiya** (markazlargacha masofalar kvadratlari yigʻindisi) k oʻsishi bilan doim kamayadi; u tez kamayishdan toʻxtaydigan **tirsak**ni qidiring.
+- **Siluet** (−1 dan 1 gacha) har bir nuqta oʻz klasteriga keyingisiga nisbatan qanchalik yaqinligini solishtiradi; qanchalik yuqori boʻlsa, shuncha yaxshi.
+- Hal qiluvchi sinov: **har bir klasterni nomlab, unga alohida biror narsa qila olasizmi?** Harakat qilsa boʻladigan beshta klaster siluet biroz yaxshiroq uchtadan afzal.
+
+## Klasterlarni tavsiflash
+
+```python
+profile = customers.groupby('segment')[features].mean()
+(profile / customers[features].mean()).round(2)     # 1.8 = 80% above average
+customers['segment'].value_counts(normalize=True)
+```
+
+| Segment | Profil | Nomi | Harakat |
+|---|---|---|---|
+| 0 | koʻp tashrif, kam chek, ertalab | ishga ketayotganlar | tez olib ketish, qahva obunasi |
+| 1 | uzoq qolish, ish kunlari tushdan keyin | talabalar | “oʻqish soatlari” toʻplami |
+| 2 | dam olish kunlari, katta chek | oilalar | tortga oldindan buyurtma |
+| 3 | kamdan-kam, kam chek | tasodifiy mehmonlar | qaytish taklifi |
+
+## DBSCAN: shakllar va shovqin
+
+```python
+from sklearn.cluster import DBSCAN
+labels = DBSCAN(eps=0.5, min_samples=10).fit_predict(X)    # -1 = noise
+```
+
+DBSCAN yetarlicha yaqin qoʻshnilari bor nuqtalarni guruhlaydi. U har qanday shakldagi klasterlarni topadi, k talab qilmaydi va yakka nuqtalarni **shovqin** deb belgilaydi — gʻayrioddiy mijozlar yoki joylarni topish uchun foydali. `eps` (qoʻshnilik radiusi) ehtiyotkorlik va masshtablangan belgilarni talab qiladi.
+
+## PCA: kamroq oʻlchamlar
+
+```python
+from sklearn.decomposition import PCA
+
+pca = make_pipeline(StandardScaler(), PCA(n_components=0.9))   # keep 90% of variance
+Z = pca.fit_transform(customers[many_features])
+pca[-1].explained_variance_ratio_.round(2)    # e.g. [0.41, 0.22, 0.13, 0.08, 0.07]
+pca[-1].n_components_                         # 5 components instead of 30 features
+```
+
+PCA maʼlumotlarni yangi oʻqlarga buradi: birinchisi maʼlumotlar eng koʻp oʻzgaradigan tomonga, ikkinchisi qolgan dispersiyaning eng koʻpiga (toʻgʻri burchak ostida) va hokazo. Qoʻllanishlari:
+
+- **Vizualizatsiya** — klasterlar boʻyicha boʻyalgan birinchi ikki komponentni chizish.
+- k-means yoki chiziqli modeldan oldin korrelyatsiyalangan belgilarni **siqish**.
+- **Shovqinni olib tashlash** — oxirgi komponentlar koʻpincha shovqin.
+
+Komponentlar — belgilarning vaznli aralashmalari (`pca[-1].components_`), shuning uchun asl ustunlarning oson maʼnosini yoʻqotadi.
+
+<Note>Klasterlash har doim klaster qaytaradi, hatto tasodifiy shovqindan ham. Segmentlarni tekshiring: ular turli seed lar va turli oylar maʼlumotlarida barqarormi va ularga turlicha munosabat haqiqatan xatti-harakatni oʻzgartiradimi?</Note>

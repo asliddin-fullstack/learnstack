@@ -1,0 +1,95 @@
+---
+title: "Kross-validatsiya va maʼlumotlar sizib chiqishi"
+summary: "Sifatni halol baholang: nega bitta train/test boʻlinishi shovqinli, k-fold va stratifikatsiyalangan kross-validatsiya, qatorlar mustaqil boʻlmaganda guruh va vaqt boʻyicha boʻlinishlar, maʼlumotlar sizib chiqishining shakllari — barcha maʼlumotlarda oldindan ishlov berish, maqsad sizib chiqishi, toʻplamlar orasidagi dublikatlar, oʻrganishdagi kelajak — va ularni ushlaydigan nazorat roʻyxati."
+takeaways:
+  - "Bitta train/test boʻlinishi shovqinli baho beradi. k-fold kross-validatsiya k ta model oʻrgatadi, har birini oʻz foldida sinaydi va oʻrtacha va tarqoqlikni beradi. Klassifikatsiya uchun StratifiedKFold, bir mijoz koʻp qatorlarda uchrasa GroupKFold, vaqt tartibi muhim boʻlsa TimeSeriesSplit dan foydalaning."
+  - "Maʼlumotlar sizib chiqishi — bashorat paytida mavjud boʻlmaydigan har qanday maʼlumotning oʻrganishga kirishi. Klassik shakllari: butun datasetda oʻrgatilgan skaler yoki kodlovchi, natijadan keyin yoziladigan belgilar, bir xil obyektning ham train, ham test da boʻlishi, vaqt boʻyicha tartiblangan maʼlumotlarni tasodifiy boʻlish. Sizib chiqish oflayn baholarni ajoyib, prodakshnni esa yomon qiladi."
+  - "Uni tuzilma bilan oldini oling: barcha oldindan ishlov berish har bir foldda alohida oʻrganishi uchun Pipeline ichida boʻlsin; qatorlar bogʻliq boʻlsa, guruh yoki vaqt boʻyicha boʻling; har bir belgining vaqtini bashorat payti bilan solishtiring va har qanday shubhali yuqori bahoni aksi isbotlanmaguncha xato deb hisoblang."
+quiz:
+  - q: "Maʼlumotlar sizib chiqishiga misol?"
+    options: ["Kross-validatsiyadan foydalanish", "Test toʻplamini ham oʻz ichiga olgan butun dataset boʻyicha hisoblangan statistikalar bilan masshtablash", "Random seed ishlatish", "Bazaviy modelni oʻrgatish"]
+  - q: "Har bir mijozning koʻp buyurtmasi bor. Siz buyurtma boʻyicha bashorat qilasiz va qatorlarni tasodifiy boʻlasiz. Xavf nimada?"
+    options: ["Hech qanday", "Bir mijoz ham train, ham test da boʻladi, model mijozlarni yodlaydi va baho juda optimistik chiqadi", "Oʻrganish sekinlashadi", "Sinflar muvozanatsiz boʻladi"]
+  - q: "Kunlik sotuvlar prognozi uchun qaysi splitter mos?"
+    options: ["KFold(shuffle=True)", "TimeSeriesSplit", "StratifiedKFold", "Aralashtirilgan maʼlumotlarda LeaveOneOut"]
+cards:
+  - q: "Maʼlumotlar sizib chiqishiga misol?"
+    a: "Test toʻplamini ham oʻz ichiga olgan butun dataset boʻyicha hisoblangan statistikalar bilan masshtablash."
+  - q: "k-fold kross-validatsiya nimani beradi?"
+    a: "Har biri ajratilgan foldda sinalgan k ta model bahosini — odatda oʻrtacha ± standart chetlanish koʻrinishida."
+---
+
+Modelingiz oflayn 0.97 oladi. Prodakshnda — 0.71. Deyarli har doim sabab bitta: baholash haqiqatdan osonroq boʻlgan. Bu dars baholashni halol qilish haqida.
+
+<Analogy title="javoblari sizib chiqqan imtihon">
+
+Agar talabalar imtihon savollarini bir kun oldin koʻrgan boʻlsa, aʼlo baholar hech narsani isbotlamaydi. Sizib chiqish — javoblarni koʻrgan model: skalerdagi test mijozlari statistikasi, qaytarishlarni bashorat qilishda “qaytarish rasmiylashtirildi” ustuni, ham oʻrganishda, ham testda boʻlgan bir xil doimiy mijoz. Kross-validatsiya — bitta oʻrniga bir nechta turli imtihon, shunda bahoni omadli bilet hal qilmaydi.
+
+</Analogy>
+
+## k-fold kross-validatsiya
+
+```text
+fold 1: [TEST][train][train][train][train]
+fold 2: [train][TEST][train][train][train]
+fold 3: [train][train][TEST][train][train]
+...                                         → 5 scores → mean ± std
+```
+
+```python
+from sklearn.model_selection import cross_val_score, StratifiedKFold
+
+cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+scores = cross_val_score(pipe, X_train, y_train, cv=cv, scoring='roc_auc')
+scores.mean(), scores.std()          # e.g. 0.82 ± 0.02
+```
+
+- Modellar va sozlamalarni solishtirish uchun CV ni **oʻquv** maʼlumotlarida ishlating; test toʻplamini yakuniy tekshiruvga qoldiring.
+- Tarqoqlik muhim: 0.82 ± 0.01 va 0.83 ± 0.04 — haqiqiy farq emas.
+
+## Splitterni tanlash
+
+| Maʼlumotlar | Splitter | Nega |
+|---|---|---|
+| mustaqil qatorlar, klassifikatsiya | `StratifiedKFold` | foldlarda sinflar muvozanatini saqlaydi |
+| har bir mijoz/doʻkonga koʻp qator | `GroupKFold(groups=customer_id)` | hech bir obyekt ikkala tomonda boʻlmaydi |
+| vaqt boʻyicha tartiblangan | `TimeSeriesSplit` | har doim oʻtmishda oʻrganish, kelajakda sinash |
+| kichik regressiya maʼlumotlari | `KFold(shuffle=True)` yoki `RepeatedKFold` | barqarorroq baho |
+
+```python
+from sklearn.model_selection import GroupKFold, TimeSeriesSplit
+
+cross_val_score(pipe, X, y, cv=GroupKFold(5), groups=df['customer_id'])
+cross_val_score(pipe, X, y, cv=TimeSeriesSplit(n_splits=5, gap=7))   # 7-day gap between train and test
+```
+
+## Sizib chiqish qanday koʻrinadi
+
+| Turi | Misol | Tuzatish |
+|---|---|---|
+| oldindan ishlov berish orqali | boʻlishdan oldin `StandardScaler().fit(X)` | transformerlarni Pipeline ichida oʻrgatish |
+| maqsad sizib chiqishi | qaytarishlarni bashorat qilish uchun `refund_reason` | natijadan keyin yoziladigan belgilarni olib tashlash |
+| obyekt sizib chiqishi | bir mijoz train va test da | `GroupKFold`, mijoz boʻyicha boʻlish |
+| vaqt sizib chiqishi | qatorni tasodifiy boʻlish; bugunni oʻz ichiga olgan sirpanuvchi oʻrtacha | vaqt boʻyicha boʻlish; rolling dan oldin `shift(1)` |
+| dublikat sizib chiqishi | train va test da bir xil qatorlar | boʻlishdan oldin dublikatlarni olib tashlash |
+| testda sozlash | testda eng yaxshi bahoga ega modelni tanlash | CV bilan sozlash; testga bir marta |
+
+```python
+# WRONG: the scaler has seen the test rows
+X_scaled = StandardScaler().fit_transform(X)
+X_train, X_test, ... = train_test_split(X_scaled, y)
+
+# RIGHT: fitted on training folds only
+pipe = make_pipeline(StandardScaler(), LogisticRegression())
+cross_val_score(pipe, X_train, y_train, cv=5)
+```
+
+## Sizib chiqish nazorat roʻyxati
+
+- Har bir belgi uchun: u **qachon** maʼlum boʻladi? Bashorat paytidan oldinmi yoki keyinmi?
+- Pipeline dan tashqarida butun dataset boʻyicha biror narsa (oʻrtachalar, kodlashlar, imputatsiya) hisoblanyaptimi?
+- Bir mijoz, doʻkon, qurilma yoki sessiya boʻlinishning ikkala tomonida boʻlishi mumkinmi?
+- Baholash boʻlinishi model qanday ishlatilishiga mos keladimi (kelajak maʼlumotlari, yangi mijozlar)?
+- Biror belgi shubhali darajada muhimmi? Uni tekshiring — sizib chiqishlar koʻpincha muhimlik grafigining tepasida turadi.
+
+<Warning>Agar model kutganingizdan ancha yaxshi boʻlsa, sizib chiqish bor deb hisoblang va uni qidiring. Real masalalar kamdan-kam 0.99 ROC-AUC beradi; sizib chiqishli masalalar esa doim beradi.</Warning>

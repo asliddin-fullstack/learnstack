@@ -1,0 +1,121 @@
+---
+title: "Loyiha: jadvalli maʼlumotlarda bashorat"
+summary: "Amaliyot: real jadvalli datasetda boshidan oxirigacha model quring — maqsad va bashorat paytini belgilang, maʼlumotlarni halol boʻling, bazaviy model qoʻying, sizib chiqishsiz pipeline yigʻing, chiziqli model, oʻrmon va boostingni kross-validatsiya bilan solishtiring, eng yaxshisini sozlang, testda bir marta baholang, SHAP bilan tushuntiring va qisqa model kartochkasini yozing."
+takeaways:
+  - "Oʻrgatishdan oldin masalani qoʻying: maqsad, birlik, bashorat payti va model qoʻllab-quvvatlaydigan qarorni yozing. Keyin maʼlumotlarni ssenariy talab qilganidek vaqt yoki guruh boʻyicha boʻling va har bir keyingi son oʻtishi kerak boʻlgan bazaviy modelni yarating."
+  - "Bitta pipelineda ishlang (ColumnTransformer plus model), bir nechta model oilalarini bir xil kross-validatsiyada solishtiring, sozlashdan oldin belgilarni yaxshilang va test toʻplamiga oxirida aynan bir marta murojaat qiling."
+  - "Halol hisobot bering: bazaviy model yonida test metrikasi, segmentlar boʻyicha xatolar tahlili, SHAP boʻyicha asosiy omillar, maʼlum cheklovlar va prodakshnda nima notoʻgʻri ketishi mumkinligi — hammasi boshqa odam oʻqiy oladigan qisqa model kartochkasida."
+quiz:
+  - q: "Nega bazaviy modeldan boshlash kerak?"
+    options: ["Buni scikit-learn talab qiladi", "U murakkab model haqiqatan yordam beradimi, shuni koʻrsatadi", "U doim yakuniy model", "U test toʻplamini almashtiradi"]
+  - q: "Boosting modelingiz CV da logistik regressiyadan 0.004 ROC-AUC ga oshadi, std 0.01. Qanday xulosa?"
+    options: ["Boosting aniq yaxshiroq", "Farq shovqin chegarasida; boosting foydasiga boshqa sabablar boʻlmasa, soddaroq modelni afzal koʻring", "Logistik regressiya buzilgan", "Test toʻplami bilan hal qilish"]
+  - q: "Model kartochkasiga nima kiradi?"
+    options: ["Faqat accuracy", "Maqsad, maʼlumotlar, bazaviy modelga nisbatan metrikalar, segment natijalari, cheklovlar va moʻljallangan foydalanish", "Toʻliq oʻrganish kodi", "Test toʻplami belgilari"]
+cards:
+  - q: "Nega bazaviy modeldan boshlash kerak?"
+    a: "U murakkab model haqiqatan yordam beradimi, shuni koʻrsatadi."
+  - q: "Test toʻplamida qanchalik tez-tez baholash kerak?"
+    a: "Bir marta, oxirida, barcha qarorlardan keyin — aks holda u halol baho boʻlishdan toʻxtaydi."
+---
+
+Hammasini oʻzingiz qilish vaqti keldi. Siz real jadvalli datasetni xom fayldan himoya qila oladigan modelgacha shu kurs jarayoniga amal qilib olib borasiz. Model jarayondan kamroq muhim: halol boʻlinishlar, bazaviy model, toza pipeline va aniq hisobot.
+
+<Analogy title="yangi menyu pozitsiyasini ishga tushirish">
+
+Yangi ichimlik qoʻshishdan oldin kafe uni bir marta damlab, gʻalaba eʼlon qilmaydi. Muvaffaqiyat nima ekanini hal qilishadi, hozirgi eng koʻp sotiladigan bilan solishtirishadi, uni hali tatib koʻrmagan mehmonlarda sinashadi va egasi uchun nima ishladi, nima ishlamaganini yozishadi. Modellashtirish loyihasi ham shunday: muvaffaqiyatni belgilash, mavjud narsa bilan solishtirish, halol sinash, yozib qoʻyish.
+
+</Analogy>
+
+## 1. Dataset tanlang
+
+Yaxshi variantlar (ochiq):
+
+- **Mijozlar ketishi** — telekom yoki bank ketish datasetlari (klassifikatsiya).
+- **Uy yoki kvartira narxlari** — shahar eʼlonlari (regressiya).
+- **Velosiped ijarasiga talab** — ob-havo bilan soatlik ijaralar (regressiya, vaqt boʻyicha).
+- **Kredit defolti** yoki **qarz tasdiqlash** — muvozanatsiz sinflar bilan klassifikatsiya.
+- Maʼlumotlar tahlili loyihangizdagi dataset, oʻzingiz belgilagan maqsad bilan.
+
+Kamida 5 000 qator va sonli hamda kategorial belgilar aralashmasini moʻljallang.
+
+## 2. Masalani qoʻyish
+
+```markdown
+Target: churned_next_90d (1 if no transaction in the next 90 days)
+Unit: customer, scored on the 1st of each month
+Prediction moment: only data up to the end of the previous month
+Decision: retention team calls the top 300 customers by risk each month
+Metric: precision@300 and PR-AUC; baseline = rank by days_since_last
+Split: train before 2025-07, validate 2025-07..09, test 2025-10..12
+```
+
+## 3. Bazaviy model va pipeline
+
+```python
+from sklearn.dummy import DummyClassifier
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+
+baseline_scores = -X_test['days_since_last']        # simple rule baseline
+prep = ColumnTransformer([('num', num_pipe, numeric), ('cat', cat_pipe, categorical)])
+candidates = {
+    'logreg': Pipeline([('prep', prep), ('model', LogisticRegression(max_iter=2000, class_weight='balanced'))]),
+    'forest': Pipeline([('prep', prep), ('model', RandomForestClassifier(n_estimators=400, min_samples_leaf=5, n_jobs=-1))]),
+    'lgbm':   Pipeline([('prep', prep), ('model', lgb.LGBMClassifier(n_estimators=600, learning_rate=0.03))]),
+}
+```
+
+## 4. Bir xil CV da solishtirish
+
+```python
+cv = TimeSeriesSplit(n_splits=4)       # or StratifiedKFold / GroupKFold — match the use case
+results = {name: cross_val_score(p, X_train, y_train, cv=cv, scoring='average_precision')
+           for name, p in candidates.items()}
+pd.DataFrame(results).agg(['mean', 'std']).round(3)
+```
+
+Keyin shu tartibda yaxshilang: **belgilar** (laglar, nisbatlar, yaqinlik, sanoqlar), **sizib chiqish tekshiruvlari**, keyin eng yaxshi oilani **sozlash** (tasodifiy qidiruv yoki Optuna).
+
+## 5. Testda bir marta, keyin xatolar tahlili
+
+```python
+final = best_pipe.fit(X_train_full, y_train_full)
+p = final.predict_proba(X_test)[:, 1]
+average_precision_score(y_test, p), average_precision_score(y_test, baseline_scores)
+
+test = X_test.assign(y=y_test, p=p)
+test.groupby('loyalty_tier').apply(lambda g: average_precision_score(g.y, g.p))   # per segment
+```
+
+Eng yomon xatolarga qarang: ishonchli soxta signallar va oʻtkazib yuborilgan musbatlar. Ular koʻpincha maʼlumotlardagi muammolar yoki yetishmayotgan belgilarni ochib beradi.
+
+## 6. Tushuntiring va model kartochkasini yozing
+
+```python
+import shap
+explainer = shap.TreeExplainer(final[-1])
+sv = explainer(final[:-1].transform(X_test))
+shap.plots.beeswarm(sv)
+```
+
+```markdown
+# Model card: churn-90d v1
+Purpose: rank customers for monthly retention calls.
+Data: 48,000 customers, 2023-01..2025-12; features listed in features.yaml.
+Performance (test, Oct–Dec 2025): PR-AUC 0.41 (baseline 0.22); precision@300 0.38 (baseline 0.21).
+By segment: weaker for customers under 3 months old (PR-AUC 0.25).
+Main drivers: days_since_last, visits trend, support tickets, discount share.
+Limitations: no data on competitors; behaviour may shift after price changes.
+Do not use for: pricing decisions or anything affecting individual eligibility.
+Retrain: monthly; monitor score distribution and precision@300 (MLOps course).
+```
+
+## Natijani tekshiring
+
+- [ ] Maqsad, birlik, bashorat payti va qaror yozilgan.
+- [ ] Boʻlinish real foydalanishga mos (vaqt yoki guruh boʻyicha), oldindan ishlov berish orqali sizib chiqishsiz.
+- [ ] Har bir model bahosi yonida bazaviy model koʻrsatilgan.
+- [ ] Modellar bir xil CV da solishtirilgan; oʻrtacha va tarqoqlik koʻrsatilgan.
+- [ ] Test toʻplami bir marta ishlatilgan; natijalar segmentlar boʻyicha tahlil qilingan.
+- [ ] Model kartochkasi maqsad, sifat, omillar va cheklovlarni tushuntiradi.

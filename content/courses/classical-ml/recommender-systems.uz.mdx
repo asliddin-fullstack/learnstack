@@ -1,0 +1,125 @@
+---
+title: "Tavsiya tizimlari"
+summary: "Har bir mijozga mos pozitsiyalarni taklif qiling: mashhurlik va kontentga asoslangan bazaviy modellar, mahsulotlar oʻxshashligi va matritsa faktorizatsiyasi orqali kollaborativ filtrlash, xaridlar va bosishlardan yashirin fikr-mulohaza, sovuq start muammosi, ikki bosqichli tanlash va tartiblash hamda precision@k, recall@k va NDCG kabi tartiblash metrikalari — vaqt boʻyicha boʻlinishlarda baholangan."
+takeaways:
+  - "Bazaviy modellardan boshlang: eng mashhur pozitsiyalar (ehtimol kun vaqti yoki segment boʻyicha) va pozitsiya belgilaridan kontentga asoslangan tavsiyalar. Maʼlumot kam boʻlganda ulardan oʻtish qiyin va ular yangi foydalanuvchilar uchun doim mavjud."
+  - "Kollaborativ filtrlash xatti-harakatdan oʻrganadi: “buni buyurtma qiladigan mijozlar anovini ham buyurtma qiladi”. Foydalanuvchi–mahsulot matritsasi boʻyicha “mahsulot–mahsulot” oʻxshashligi oddiy va kuchli; matritsa faktorizatsiyasi (ALS, yashirin fikr-mulohaza) foydalanuvchi va mahsulot embeddinglarini oʻrganadi, ularning skalyar koʻpaytmasi qanchalik mos kelishini baholaydi. Xaridlar va bosishlar — yashirin fikr-mulohaza: aniq salbiylarsiz ijobiy signallar."
+  - "Yangi foydalanuvchilar va mahsulotlarning tarixi yoʻq — bu sovuq start muammosi — shuning uchun mashhurlik va kontent belgilarini aralashtiring. Real tizimlar bir necha yuz nomzodni arzon tanlaydi, keyin ularni boyroq model bilan tartiblaydi. Vaqt boʻyicha boʻlinishda precision@k, recall@k va NDCG@k kabi tartiblash metrikalari bilan baholang, keyin A/B test bilan tasdiqlang."
+quiz:
+  - q: "Sovuq start muammosi nima?"
+    options: ["Server ertalab sekin", "Yangi foydalanuvchilar yoki mahsulotlarning tarixi yoʻq, kollaborativ filtrlashga oʻrganadigan narsa yoʻq", "Tavsiyalar takrorlanadi", "Model juda katta"]
+  - q: "Ilova xaridlarni loglaydi, lekin baholarni emas. Bu qanday fikr-mulohaza?"
+    options: ["Aniq", "Yashirin", "Hech qanday", "Salbiy"]
+  - q: "Siz 5 ta tavsiya koʻrsatasiz; keyin 2 tasi sotib olinadi. precision@5 nimaga teng?"
+    options: ["0.2", "0.4", "2", "5"]
+cards:
+  - q: "Sovuq start muammosi nima?"
+    a: "Yangi foydalanuvchilar yoki mahsulotlarning tarixi yoʻq, kollaborativ filtrlashga oʻrganadigan narsa yoʻq."
+  - q: "Nega ikki bosqich — tanlash, keyin tartiblash?"
+    a: "Tanlash millionlab pozitsiyani arzon tarzda bir necha yuz nomzodgacha toraytiradi; tartiblash boyroq va sekinroq modelni faqat ularga qoʻllaydi."
+---
+
+“Sizga yana yoqishi mumkin…” har bir ilovada bor. Kafe uchun bu bosh ekranda taklif qilingan ichimlik, toʻlovda pishiriq yoki doimiy mijozlarga yangi menyu pozitsiyasi boʻlishi mumkin. Yaxshi tavsiya tizimi sotuvlarni oshiradi va mijozlarga ularni tanishlarini his qildiradi; yomoni tasodifiy tuyuladi.
+
+<Analogy title="eslab qoladigan barista">
+
+Zoʻr barista doimiy mijozlarga “odatdagidekmi?” deydi (shaxsiy tarix), “flat uaytingizni yoqtiradiganlarga yangi kortadoyimiz yoqadi” (kollaborativ filtrlash), yangi kelganlarga “bu tort — eng koʻp sotiladigani” (mashhurlik) va “yongʻoqli taʼmlarni yoqtirsangiz, findiqli latteni tatib koʻring” (kontentga asoslangan). Tavsiya tizimi — shu toʻrt odat, har bir mijoz uchun birdaniga.
+
+</Analogy>
+
+## Maʼlumotlar: oʻzaro taʼsir matritsasi
+
+```python
+inter = (orders.groupby(['customer_id', 'item_id']).size().rename('n').reset_index())
+# customers × items, mostly empty: each customer has tried a few of 80 items
+```
+
+- **Aniq fikr-mulohaza**: baholar, layklar. Kamyob va siljigan.
+- **Yashirin fikr-mulohaza**: xaridlar, bosishlar, koʻrishlar. Koʻp, lekin oʻzaro taʼsir yoʻqligi “yoqmaydi” degani emas — balki mijoz uni koʻrmagandir.
+
+## Bazaviy modellar
+
+```python
+popular = orders.groupby('item_id').size().nlargest(10).index                     # global
+popular_morning = orders[orders.hour < 11].groupby('item_id').size().nlargest(10).index
+```
+
+**Kontentga asoslangan**: pozitsiyalarni belgilar bilan tasvirlang (kategoriya, sut, shirinlik, narx, teglar) va mijoz sotib olgan narsaga oʻxshash pozitsiyalarni tavsiya qiling.
+
+```python
+from sklearn.metrics.pairwise import cosine_similarity
+item_vecs = pd.get_dummies(menu.set_index('item_id')[['category', 'milk', 'flavour']]).astype(float)
+sim = cosine_similarity(item_vecs)
+```
+
+## Kollaborativ filtrlash
+
+**“Mahsulot–mahsulot”**: ikki pozitsiya oʻxshash, agar ularni bir xil mijozlar sotib olsa.
+
+```python
+from scipy.sparse import csr_matrix
+import numpy as np
+
+users = inter['customer_id'].astype('category'); items = inter['item_id'].astype('category')
+R = csr_matrix((np.log1p(inter['n']), (users.cat.codes, items.cat.codes)))
+item_sim = cosine_similarity(R.T, dense_output=False)          # items × items
+
+def recommend(user_idx, k=5):
+    scores = R[user_idx] @ item_sim                             # sum of similarities to what they bought
+    scores = np.asarray(scores.todense()).ravel()
+    scores[R[user_idx].indices] = -np.inf                       # don't recommend what they already buy (or do — "the usual")
+    return items.cat.categories[np.argsort(scores)[::-1][:k]]
+```
+
+**Matritsa faktorizatsiyasi** har bir foydalanuvchi va pozitsiya uchun qisqa vektor (embedding) oʻrganadi, ularning skalyar koʻpaytmasi oʻzaro taʼsir kuchini bashorat qiladi:
+
+```python
+from implicit.als import AlternatingLeastSquares
+als = AlternatingLeastSquares(factors=32, regularization=0.05, iterations=20, random_state=0)
+als.fit(R)                                                     # user × item matrix
+ids, scores = als.recommend(user_idx, R[user_idx], N=5)
+```
+
+Embeddinglar oʻxshash mijozlarni bir-biriga va ular yoqtiradigan pozitsiyalarga yaqin joylashtiradi — soʻz embeddinglari bilan bir xil gʻoya va zamonaviy chuqur tavsiya tizimlarining asosi.
+
+## Sovuq start
+
+| Yangi… | Foydalaning |
+|---|---|
+| foydalanuvchi | mashhurlik (vaqt, doʻkon, segment boʻyicha), roʻyxatdan oʻtishdagi savollar, kontekst |
+| mahsulot | kontent belgilari, oʻxshashlari yoniga joylash, qisqa tadqiqot turtkisi |
+
+Gibrid tizimlar kollaborativ baholarni kontent va mashhurlik bilan birlashtiradi, shunda har kim maʼqul narsa oladi.
+
+## Tanlash va tartiblash
+
+```text
+all items (10,000s) → retrieval: ALS, item-to-item, popular → ~300 candidates
+                    → ranking: gradient boosting with user, item and context features → top 10
+                    → business rules: in stock, diversity, no repeats → shown
+```
+
+Tartiblovchi tanlash koʻtara olmaydigan belgilardan foydalana oladi: kun vaqti, ob-havo, narx, mijozning soʻnggi buyurtmalari.
+
+## Baholash
+
+**Vaqt boʻyicha** boʻling: sanadan oldingi oʻzaro taʼsirlarda oʻrganing, mijozlar undan keyin sotib olgan narsada sinang.
+
+```python
+def precision_at_k(recommended, bought, k=5):
+    return len(set(recommended[:k]) & set(bought)) / k
+
+def recall_at_k(recommended, bought, k=5):
+    return len(set(recommended[:k]) & set(bought)) / max(len(bought), 1)
+```
+
+| Metrika | Savol |
+|---|---|
+| precision@k | koʻrsatilgan k tadan qanchasi tegishli? |
+| recall@k | sotib olinganning qancha qismini koʻrsatdik? |
+| NDCG@k | tegishli pozitsiyalar tepada edimi? |
+| qamrov / xilma-xillik | 10 ta eng koʻp sotiladigandan boshqa narsani tavsiya qilyapmizmi? |
+
+Oflayn metrikalar haqiqatga faqat yaqinlashadi — buyurtmalar yoki foydalanuvchiga tushum boʻyicha A/B test bilan yakunlang.
+
+<Warning>Tavsiya tizimlari fikr-mulohaza halqalarini yaratadi: koʻrsatilgan pozitsiyalar sotib olinadi, shuning uchun keyingi safar ular yanada yaxshi koʻrinadi. Tadqiqot uchun joy qoldiring, xilma-xillikni oʻlchang va xaridlar tarixidan nozik xulosalar chiqarishda ehtiyot boʻling.</Warning>

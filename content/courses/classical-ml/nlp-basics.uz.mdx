@@ -1,0 +1,123 @@
+---
+title: "NLP asoslari"
+summary: "Hali ham kuchli bazaviy model boʻlib qolayotgan klassik matn ishlovi: matnni tozalash va tokenlash, soʻzlar qopi va TF-IDF, n-grammalar, logistik regressiya bilan sharh yoki murojaat klassifikatorini oʻrgatish, bashoratlarni belgilaydigan soʻzlarni oʻqish va qachon embeddinglar yoki transformerlarga oʻtishni bilish."
+takeaways:
+  - "Modellarga sonlar kerak, shuning uchun matn tokenlarga (soʻzlar yoki soʻz boʻlaklari), keyin vektorlarga aylantiriladi. Soʻzlar qopi hujjatdagi har bir tokenni sanaydi; TF-IDF bu sonlarni shunday vaznlaydiki, shu hujjatda tez-tez, lekin barcha hujjatlarda kam uchraydigan soʻzlar yuqori, “va” kabi umumiy soʻzlar esa past vazn oladi."
+  - "Soʻz va bigramma belgilari bilan TF-IDF plus logistik regressiya — sharhlar, murojaatlar yoki xatlarni klassifikatsiya qilishning tez, tushunarli va kutilmaganda kuchli usuli. Vektorlashtiruvchini pipelinega joylang, kamyob sinflar uchun sinf vaznlaridan foydalaning va har bir sinfni qaysi soʻzlar belgilashini koʻrish uchun eng katta koeffitsiyentlarni oʻqing."
+  - "Soʻzlar qopi modellari soʻz tartibi va maʼnosini eʼtiborsiz qoldiradi — “yaxshi emas” va “yaxshi” oʻxshash koʻrinadi, sinonimlar esa turli ustunlar. Maʼno, bir nechta til yoki kam belgilangan maʼlumot kerak boʻlsa, gap embeddinglari yoki qayta oʻrgatilgan transformerdan foydalaning (chuqur oʻrganish va AI muhandisligi kurslari), lekin TF-IDF ni oʻtib ketish kerak boʻlgan bazaviy model sifatida saqlang."
+quiz:
+  - q: "TF-IDF nima?"
+    options: ["Neyron tarmoq", "Soʻz vazni: shu hujjatda tez-tez, barcha hujjatlarda kam → muhim", "Xitoy tili uchun tokenizator", "Imlo tekshiruvchi"]
+  - q: "Nega bigrammalar qoʻshiladi (ngram_range=(1, 2))?"
+    options: ["Lugʻatni kichraytirish uchun", "Alohida soʻzlar oʻtkazib yuboradigan “yaxshi emas” yoki “juda sovuq” kabi qisqa iboralarni ushlash uchun", "Matnni tarjima qilish uchun", "Stop-soʻzlarni olib tashlash uchun"]
+  - q: "Sizda oʻzbek va rus tillarida koʻp jargonli 300 ta belgilangan sharh bor. Nima eng yaxshi ishlashi ehtimoli bor?"
+    options: ["Faqat TF-IDF, bazaviy modelsiz", "TF-IDF bazaviy modeli bilan solishtirilgan koʻp tilli gap embeddinglari plus logistik regressiya", "Undov belgilarini sanash", "Hammasini qoʻlda tarjima qilish"]
+cards:
+  - q: "TF-IDF nima?"
+    a: "Soʻz vazni: shu hujjatda tez-tez, barcha hujjatlarda kam → muhim."
+  - q: "Soʻzlar qopi nimani yoʻqotadi?"
+    a: "Soʻz tartibi va maʼnosini — “it odamni tishladi” va “odam itni tishladi” bir xil koʻrinadi, sinonimlar esa bogʻliq boʻlmagan ustunlar."
+---
+
+Kafe hamma joyda matn yigʻadi: ilovadagi sharhlar, qoʻllab-quvvatlashga xabarlar, buyurtmalarga izohlar. Katta til modeliga qoʻl choʻzishdan oldin klassik yondashuvni sinab koʻring — u soniyalarda oʻrganadi, hamma joyda ishlaydi va tushuntirish oson.
+
+<Analogy title="shikoyatlar qutisi">
+
+Boshqaruvchi shikoyat kartochkalari dastasini oʻqib, soʻzlarni sanay boshlaydi: “sovuq” qahva shikoyatlarida koʻp uchraydi, “kutish” va “navbat” — xizmat shikoyatlarida, “qoʻpol” — xodimlar shikoyatlarida. Har bir kartochkada bor soʻzlar — “va”, “qahva”, “men” — hech narsa aytmaydi. Har bir kartochkadagi xarakterli soʻzlarni sanash — TF-IDF; qaysi sanoqlar qaysi shikoyat turiga ishora qilishini oʻrganish — klassifikator.
+
+</Analogy>
+
+## Matndan tokenlarga
+
+```python
+import re
+
+def normalise(text: str) -> str:
+    text = text.lower()
+    text = re.sub(r'https?://\S+', ' url ', text)
+    text = re.sub(r'\d+', ' 0 ', text)
+    return re.sub(r'\s+', ' ', text).strip()
+
+normalise("Waited 25 min!! Latte was COLD")     # 'waited 0 min!! latte was cold'
+```
+
+Tokenlash matnni birliklarga boʻladi — klassik modellar uchun odatda soʻzlarga. Ixtiyoriy qadamlar: stop-soʻzlarni olib tashlash, stemming yoki lemmatizatsiya (“kutdim” → “kutmoq”). TF-IDF va yetarli maʼlumot bilan odatda yengil tozalash kifoya.
+
+## Soʻzlar qopi va TF-IDF
+
+```python
+from sklearn.feature_extraction.text import CountVectorizer, TfidfVectorizer
+
+docs = ['latte was cold', 'cold brew is great', 'long wait, cold latte']
+CountVectorizer().fit_transform(docs).toarray()
+# columns: brew cold great is latte long wait was → counts per document
+
+tfidf = TfidfVectorizer(ngram_range=(1, 2), min_df=3, max_df=0.9, sublinear_tf=True)
+X_text = tfidf.fit_transform(reviews['text'])        # sparse matrix: reviews × vocabulary
+```
+
+Hujjatdagi soʻz uchun TF-IDF:
+
+```text
+tf  = how often the word appears in this review
+idf = log(number of reviews / number of reviews containing the word)
+tf-idf = tf × idf      → high for words common here but rare overall
+```
+
+| Sozlama | Taʼsiri |
+|---|---|
+| `ngram_range=(1, 2)` | ikki soʻzli iboralarni qoʻshadi: “yaxshi emas”, “juda sekin” |
+| `min_df=3` | 3 tadan kam hujjatdagi soʻzlarni eʼtiborsiz qoldirish (xatolar, ismlar) |
+| `max_df=0.9` | hujjatlarning 90% idan koʻpida uchraydigan soʻzlarni eʼtiborsiz qoldirish |
+| `sublinear_tf=True` | takrorlangan soʻzlar hukmron boʻlmasligi uchun sonlar logarifmidan foydalanish |
+| `analyzer='char_wb', ngram_range=(3, 5)` | belgi n-grammalari: xatolar va aralash yozuvlarga chidamli |
+
+## Matn klassifikatori
+
+```python
+from sklearn.pipeline import make_pipeline
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import cross_val_score
+
+clf = make_pipeline(
+    TfidfVectorizer(ngram_range=(1, 2), min_df=3, sublinear_tf=True),
+    LogisticRegression(C=4, class_weight='balanced', max_iter=2000))
+
+cross_val_score(clf, reviews['text'], reviews['topic'], cv=5, scoring='f1_macro').mean()
+clf.fit(reviews['text'], reviews['topic'])
+clf.predict(['the queue was so long I left'])       # array(['service'])
+```
+
+- `class_weight='balanced'` baʼzi mavzular kamyob boʻlganda yordam beradi.
+- `f1_macro` F1 ni sinflar boʻyicha oʻrtachalaydi, shuning uchun kamyob sinflar tez-tez uchraydiganlar kabi hisobga olinadi.
+
+## Har bir sinfni qaysi soʻzlar belgilaydi
+
+```python
+vec, lr = clf[0], clf[-1]
+names = vec.get_feature_names_out()
+for i, topic in enumerate(lr.classes_):
+    top = lr.coef_[i].argsort()[-8:][::-1]
+    print(topic, names[top])
+# coffee   ['cold' 'bitter' 'burnt' 'too sweet' ...]
+# service  ['wait' 'queue' 'slow' 'long wait' ...]
+```
+
+Bu chiziqli matn modellarining katta afzalligi: manfaatdor tomonlarga xabar nega aynan shunday klassifikatsiya qilinganini koʻrsata olasiz — va faqat bitta sinfda uchraydigan imzo kabi sizib chiqishlarni payqay olasiz.
+
+## Qachon boshqasiga oʻtish kerak
+
+| Vaziyat | Sinab koʻring |
+|---|---|
+| minglab belgilangan misollar, aniq kalit soʻzlar | TF-IDF + logistik regressiya |
+| maʼno muhim (qayta ifodalash, inkor, kinoya) | gap embeddinglari + logistik regressiya |
+| kam belgilangan maʼlumot, koʻp tillar | koʻp tilli embeddinglar yoki few-shot promptli LLM |
+| eng yuqori aniqlik, yetarli maʼlumot va GPU | transformerni qayta oʻrgatish (chuqur oʻrganish kursi) |
+
+```python
+from sentence_transformers import SentenceTransformer
+encoder = SentenceTransformer('paraphrase-multilingual-MiniLM-L12-v2')
+X_emb = encoder.encode(reviews['text'].tolist(), batch_size=64)     # dense vectors, then any classifier
+```
+
+<Note>Har doim avval TF-IDF bazaviy modelini quring. Bu oʻn daqiqa oladi va ogʻirroq model olib keladigan narx, kechikish va murakkablikka arziydimi, shuni koʻrsatadi.</Note>

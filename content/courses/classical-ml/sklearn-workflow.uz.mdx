@@ -1,0 +1,109 @@
+---
+title: "ML jarayoni va scikit-learn"
+summary: "Har bir klassik ML loyihasining shaklini oʻrganing: masalani regressiya, klassifikatsiya yoki klasterlash sifatida qoʻyish, maʼlumotlarni oʻquv va test toʻplamlariga boʻlish, scikit-learn dagi fit / predict / score interfeysi, oddiy bazaviy modeldan boshlash va kurs davomida takrorlaydigan “belgilar, model, baholash” sikli."
+takeaways:
+  - "Avval masalani qoʻying: regressiya sonni bashorat qiladi (ertangi sotuvlar), klassifikatsiya kategoriyani (bu mijoz ketadimi?), klasterlash esa belgisiz guruhlarni topadi (mijoz segmentlari). Maqsad, bashorat birligi va bashorat qilinadigan payt qolgan hamma narsani belgilaydi."
+  - "Model oʻrganishda ham, sozlashda ham koʻrmaydigan test toʻplamini ajratib qoʻying, shunda yakuniy baho yangi maʼlumotlardagi ishlashni koʻrsatadi. Qatʼiy random_state bilan train_test_split ishlating, klassifikatsiya uchun stratifikatsiya qiling va kelajakni oʻtmishdan bashorat qilish kerak boʻlsa, vaqt boʻyicha boʻling."
+  - "Har bir scikit-learn modelining interfeysi bir xil: yaratish, fit(X_train, y_train), keyin predict(X_test) yoki score(X_test, y_test). Har doim DummyRegressor yoki DummyClassifier kabi bazaviy model bilan solishtiring — “oʻrtachani bashorat qilish”dan oʻta olmaydigan model foydali hech narsa oʻrganmagan."
+quiz:
+  - q: "Kafe ertaga qancha latte sotishini bashorat qilish — bu…"
+    options: ["Klassifikatsiya", "Regressiya", "Klasterlash", "Mustahkamlab oʻrganish"]
+  - q: "Nega test toʻplamini ajratib qoʻyish kerak?"
+    options: ["Oʻrganishni tezlashtirish uchun", "Model koʻrmagan maʼlumotlarda sifatni oʻlchash uchun", "Chunki buni scikit-learn talab qiladi", "Zaxira nusxalarni saqlash uchun"]
+  - q: "Ketish modelining aniqligi 94%. Faqat 6% mijoz ketadi. Avval nimani tekshirish kerak?"
+    options: ["Hech narsa, 94% — aʼlo", "Har doim “ketmaydi” deb bashorat qiladigan bazaviy modelni — u ham 94% oladi", "Oʻrganish tezligini", "CSV saralanganmi"]
+cards:
+  - q: "Nega test toʻplamini ajratib qoʻyish kerak?"
+    a: "Model koʻrmagan maʼlumotlarda sifatni oʻlchash uchun."
+  - q: "scikit-learn ning uchta asosiy metodi?"
+    a: "fit (oʻquv maʼlumotlaridan oʻrganish), predict (bashorat qilish), score (standart metrika bilan baholash)."
+---
+
+Maʼlumotlar tahlili kursi toza maʼlumotlar va yaxshi belgilar bilan tugadi. Endi kompyuterni ular asosida bashorat qilishga oʻrgatamiz. Klassik mashinaviy oʻrganish — chiziqli modellar, daraxtlar, boosting, klasterlash — hali ham real biznes ML ning katta qismini harakatga keltiradi va deyarli hamma buning uchun scikit-learn dan foydalanadi.
+
+<Analogy title="yangi baristani buyurtmalarni topishga oʻrgatish">
+
+Yangi barista bir oy doimiy mijozlarni kuzatadi: kim qachon keladi, nima kiyadi, nima buyuradi. Keyin boshqaruvchi uni hali xizmat koʻrsatmagan mijozlarda sinaydi — bu halol sinov, chunki oʻtgan oy buyurtmalarini eslab qolish hech narsani isbotlamaydi. Maqtashdan oldin boshqaruvchi “har doim latte deb taxmin qilish” ham xuddi shunday natija bermasmidi, shuni ham tekshiradi. ML jarayoni toʻliq shu: oʻtgan misollardan oʻrganish, yangilarida sinash va oddiy taxmindan oʻtish.
+
+</Analogy>
+
+## Masalani qoʻyish
+
+| Turi | Bashorat qiladi | Kafedagi misol | Odatiy metrika |
+|---|---|---|---|
+| regressiya | son | ertangi latte sotuvlari | MAE, RMSE |
+| klassifikatsiya | kategoriya | bu mijoz ketadimi? | precision, recall, ROC-AUC |
+| klasterlash | guruhlar, belgisiz | mijoz segmentlari | siluet, foydalilik |
+
+Kod yozishdan oldin javob bering:
+
+- **Maqsad** — aynan nima bashorat qilinadi? (“keyingi 30 kundagi buyurtmalar”, “faollik” emas)
+- **Birlik** — bitta bashorat nimaga? (mijoz, doʻkon-kun, buyurtma)
+- **Payt** — bashorat qachon qilinadi va oʻsha paytda qanday maʼlumotlar bor? (sizib chiqish haqidagi 5-dars)
+- **Harakat** — natija bilan kimdir nima qiladi? Hech kim amal qilmaydigan bashorat — shunchaki dashboard.
+
+## Belgilar va maqsad
+
+```python
+import pandas as pd
+
+df = pd.read_parquet('customers.parquet')
+X = df[['visits_30d', 'avg_spend', 'days_since_last', 'loyalty_tier', 'is_student']]
+y = df['churned_next_30d']          # 1 if they stopped ordering, else 0
+```
+
+Kelishuvga koʻra `X` — belgilar matritsasi (qatorlar — misollar, ustunlar — belgilar), `y` esa maqsad vektori.
+
+## Oʻquv va test toʻplamlari
+
+```python
+from sklearn.model_selection import train_test_split
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, random_state=42, stratify=y)
+```
+
+- `random_state` boʻlinishni takrorlanadigan qiladi.
+- `stratify=y` ikkala qismda sinflar muvozanatini bir xil saqlaydi — bitta sinf kamyob boʻlganda muhim.
+- Vaqtga bogʻliq masalalarda sana boʻyicha boʻling (yanvar–sentyabrda oʻrganish, oktyabr–dekabrda test).
+
+Test toʻplamiga **bir marta**, eng oxirida murojaat qilinadi. Modellar va sozlamalarni tanlash uchun validatsiya toʻplami yoki kross-validatsiyadan foydalaning (5-dars).
+
+## fit, predict, score
+
+```python
+from sklearn.linear_model import LogisticRegression
+
+model = LogisticRegression(max_iter=1000)
+model.fit(X_train_num, y_train)              # learn parameters
+preds = model.predict(X_test_num)            # class labels
+probs = model.predict_proba(X_test_num)[:, 1] # probability of churn
+model.score(X_test_num, y_test)              # accuracy for classifiers, R² for regressors
+```
+
+Har bir model shu kelishuvga amal qiladi, shuning uchun `LogisticRegression` ni `RandomForestClassifier` ga almashtirish — bir qatorli oʻzgarish. Transformerlar (skalerlar, kodlovchilar) ham `fit` va `transform` dan xuddi shunday foydalanadi.
+
+## Bazaviy modeldan boshlang
+
+```python
+from sklearn.dummy import DummyClassifier, DummyRegressor
+
+DummyClassifier(strategy='most_frequent').fit(X_train, y_train).score(X_test, y_test)
+DummyRegressor(strategy='mean').fit(X_train, y_train).score(X_test, y_test)   # R² ≈ 0
+```
+
+Bazaviy model “hech narsa oʻrganmaslik” qancha ball olishini koʻrsatadi. Boshqa yaxshi bazaviy modellar: prognoz uchun kechagi qiymat, tavsiyalar uchun eng mashhur mahsulot, soha mutaxassisi yozadigan oddiy qoida.
+
+## Sikl
+
+```text
+frame problem → get data → split → baseline → features → model → evaluate
+                                      ↑                                 │
+                                      └──────── improve ←──────────────┘
+                                                                        ↓
+                                                       final test score, once
+```
+
+Kursning qolgan qismi har bir blokni toʻldiradi: modellar (2, 3, 6, 7-darslar), baholash (4, 5), toza pipelinelar (9) va maxsus maʼlumot turlari — matn, vaqt qatorlari va tavsiyalar (10–12).
+
+<Note>Koʻp ML loyihalari modellashtirishda emas, masalani qoʻyishda yiqiladi: notoʻgʻri maqsad, bashorat paytida mavjud boʻlmaydigan maʼlumotlar yoki hech kim foydalanmaydigan bashorat. Yuqoridagi toʻrt savolga oʻn daqiqa sarflash haftalarni tejaydi.</Note>
