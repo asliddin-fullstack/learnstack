@@ -1,0 +1,156 @@
+---
+title: "Вызов API модели"
+summary: "Вызывайте Claude со своего сервера через официальный SDK: установка и аутентификация, запрос к Messages API с системным промптом и историей переписки, чтение блоков ответа и причины остановки, потоковая передача токенов в браузер для быстрого ощущения интерфейса, обработка ошибок, повторов и таймаутов и хранение API-ключей на сервере, где пользователи не смогут их украсть."
+takeaways:
+  - "Вызывайте модель с сервера, а не из браузера, чтобы API-ключ оставался секретным. Браузер обращается к вашему API-маршруту, который проверяет пользователя, применяет лимиты, вызывает модель и возвращает или стримит результат."
+  - "Messages API не хранит состояние: каждый запрос отправляет системный промпт и полный список сообщений (ходы user/assistant). Ответ содержит блоки контента и stop_reason — проверяйте его (end_turn, max_tokens, tool_use, refusal), прежде чем использовать текст."
+  - "Стримьте длинные ответы, чтобы пользователи сразу видели текст, задавайте разумные max_tokens и таймауты, полагайтесь на встроенные повторы SDK при лимитах и перегрузке, ловите типизированные ошибки и логируйте расход токенов каждого вызова, чтобы следить за стоимостью."
+quiz:
+  - q: "Почему модель вызывают с сервера, а не из браузера?"
+    options: ["Браузеры не умеют делать HTTP-запросы", "Чтобы API-ключ оставался секретным", "У серверов быстрее интернет", "Модель принимает только серверные IP"]
+  - q: "Ваш чат каждый раз отправляет только последнее сообщение пользователя. Что произойдёт?"
+    options: ["Всё отлично — API помнит переписку", "Модель понятия не имеет, что было сказано раньше, потому что API не хранит состояние", "API вернёт ошибку", "Модель угадает историю по ID пользователя"]
+  - q: "Ответ пришёл со stop_reason 'max_tokens'. Что это значит?"
+    options: ["Ответ полный", "Вывод обрезан на лимите токенов — увеличьте max_tokens или попросите короче", "У пользователя закончились кредиты", "Модель отказала"]
+cards:
+  - q: "Почему модель вызывают с сервера, а не из браузера?"
+    a: "Чтобы API-ключ оставался секретным."
+  - q: "Зачем стримить ответы?"
+    a: "Пользователи видят первые слова примерно через секунду, а не ждут весь ответ, — то же общее время ощущается намного быстрее."
+---
+
+Любая AI-функция начинается с одного HTTP-вызова. Если правильно выстроить этот слой — безопасность, стриминг, ошибки, логирование, — всё, что строится поверх, становится проще.
+
+<Analogy title="окно раздачи на кухню">
+
+Гости не заходят на кухню и не разговаривают с поваром напрямую. Они заказывают у стойки; сотрудники стойки проверяют заказ, передают его в окно раздачи и приносят тарелку. Ваш сервер — это стойка: он хранит ключи от кухни (API-ключ), проверяет, кто заказывает и сколько, и передаёт запросы модели.
+
+</Analogy>
+
+## Настройка
+
+```bash
+npm install @anthropic-ai/sdk
+```
+
+```bash
+# .env.local — never commit this file
+ANTHROPIC_API_KEY=sk-ant-...
+```
+
+SDK автоматически читает `ANTHROPIC_API_KEY` из окружения. На своём компьютере можно вместо создания ключа войти через `ant auth login`. В продакшене задайте ключ в переменных окружения хостинга (Vercel, Render) — никогда в клиентском коде.
+
+## Базовый запрос
+
+```ts
+import Anthropic from '@anthropic-ai/sdk';
+
+const client = new Anthropic();
+
+const response = await client.messages.create({
+  model: 'claude-opus-5-5',
+  max_tokens: 1000,
+  system: 'You are a friendly assistant for Café Nur. Keep answers short.',
+  messages: [{ role: 'user', content: 'Do you have oat milk?' }],
+});
+
+for (const block of response.content) {
+  if (block.type === 'text') console.log(block.text);
+}
+console.log(response.stop_reason, response.usage);   // e.g. end_turn { input_tokens: 31, output_tokens: 18, … }
+```
+
+| `stop_reason` | Значение |
+|---|---|
+| `end_turn` | завершено нормально |
+| `max_tokens` | обрезано — текст неполный |
+| `tool_use` | модель хочет вызвать инструмент (следующий урок) |
+| `refusal` | модель отказала по соображениям безопасности |
+
+## История переписки
+
+API ничего не помнит. Отправляйте всю переписку каждый раз:
+
+```ts
+const messages: Anthropic.MessageParam[] = [
+  { role: 'user', content: 'Do you have oat milk?' },
+  { role: 'assistant', content: 'Yes! Oat milk is 50 cents extra.' },
+  { role: 'user', content: 'Then a large oat latte, please. How much?' },
+];
+```
+
+Храните историю в базе данных для каждого разговора. В длинных чатах обрезайте или пересказывайте старые ходы, чтобы контролировать стоимость.
+
+## Серверный маршрут со стримингом
+
+```ts
+// app/api/chat/route.ts (Next.js)
+import Anthropic from '@anthropic-ai/sdk';
+const client = new Anthropic();
+
+export async function POST(req: Request) {
+  const user = await requireUser(req);                 // your auth
+  await checkRateLimit(user.id);                       // your limits
+  const { messages } = await req.json();               // validate with zod in real code
+
+  const stream = client.messages.stream({
+    model: 'claude-opus-5-5',
+    max_tokens: 2000,
+    system: SYSTEM_PROMPT,
+    messages,
+  });
+
+  const encoder = new TextEncoder();
+  const body = new ReadableStream({
+    async start(controller) {
+      for await (const event of stream) {
+        if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+          controller.enqueue(encoder.encode(event.delta.text));
+        }
+      }
+      const final = await stream.finalMessage();
+      await logUsage(user.id, final.usage);            // track cost per user
+      controller.close();
+    },
+  });
+
+  return new Response(body, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+}
+```
+
+На клиенте читайте тело ответа как поток и дописывайте текст по мере поступления.
+
+## Ошибки, повторы и таймауты
+
+```ts
+try {
+  const res = await client.messages.create({ /* … */ });
+} catch (err) {
+  if (err instanceof Anthropic.RateLimitError) {
+    // 429: the SDK already retried; tell the user to try again shortly
+  } else if (err instanceof Anthropic.BadRequestError) {
+    // 400: your request is wrong — log it, don't retry
+  } else if (err instanceof Anthropic.APIError) {
+    console.error(err.status, err.message);
+  } else {
+    throw err;
+  }
+}
+```
+
+- SDK повторяет запросы при лимитах, перегрузке и сетевых ошибках с нарастающей паузой (по умолчанию 2 повтора) — не добавляйте поверх свой цикл повторов.
+- Задайте таймаут запроса под ваш UX; всё длинное — стримьте.
+- Показывайте дружелюбное запасное сообщение; никогда не показывайте пользователям сырые ошибки.
+
+## Выбор модели
+
+| Задача | Выбор |
+|---|---|
+| по умолчанию, лучшее качество | `claude-opus-5-5` |
+| большой объём, простые задачи | модель поменьше и подешевле, например `claude-haiku-5-5` |
+
+Начните с самой сильной модели, чтобы увидеть, что возможно, постройте оценку, затем проверьте, держит ли более дешёвая модель качество на каждом маршруте.
+
+<Warning>Никогда не кладите API-ключ во фронтенд-код, мобильное приложение или публичный репозиторий — любой сможет его извлечь и тратить ваши деньги. Если ключ утёк, сразу отзовите его в консоли и создайте новый.</Warning>
+
+<Note>Логируйте каждый вызов: модель, входные и выходные токены, задержку, причину остановки и ID запроса. По этим логам вы будете разбирать странные ответы, объяснять счёт и позже строить оценки.</Note>

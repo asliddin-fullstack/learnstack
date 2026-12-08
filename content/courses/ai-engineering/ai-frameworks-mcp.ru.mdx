@@ -1,0 +1,156 @@
+---
+title: "AI-фреймворки и MCP"
+summary: "Понимайте, когда фреймворки помогают и как подключать AI-приложения к вашим сервисам: Vercel AI SDK для стриминговых чатов и вызова инструментов в Next.js, LangGraph для агентов с состоянием, контрольными точками и одобрением человеком, и Model Context Protocol (MCP) — стандартный способ дать AI-приложениям инструменты и данные из ваших сервисов, — включая создание небольшого MCP-сервера для кафе."
+takeaways:
+  - "Фреймворки экономят шаблонный код, но добавляют абстракцию. Для простых вызовов используйте SDK провайдера; Vercel AI SDK — для стриминговых чатов, инструментов и смены провайдеров в TypeScript-веб-приложениях; LangGraph — когда агенту нужны явное состояние, ветвления, контрольные точки и шаги одобрения человеком."
+  - "MCP — стандартный способ дать AI-приложениям инструменты и данные из ваших сервисов. Вы строите один MCP-сервер, который предоставляет инструменты (действия), ресурсы (данные) и промпты; любой MCP-клиент — приложения Claude, IDE, агентные фреймворки — может использовать его без отдельной интеграции."
+  - "Относитесь к MCP-серверам как к API: аутентифицируйте пользователей (OAuth для удалённых серверов), предоставляйте узкие инструменты с понятными описаниями и схемами, проверяйте входы, ограничивайте данные пользователем и устанавливайте только сторонние серверы, которым доверяете, — они видят данные и выполняют действия."
+quiz:
+  - q: "Для чего нужен MCP?"
+    options: ["Для сжатия весов модели", "Стандартный способ дать AI-приложениям инструменты и данные из ваших сервисов", "Для измерения стоимости модели", "Для обучения собственных моделей"]
+  - q: "Вы делаете в Next.js страницу чата, которая стримит ответы и вызывает два инструмента. Что подходит?"
+    options: ["LangGraph с распределённым хранилищем контрольных точек", "Vercel AI SDK (или напрямую SDK провайдера)", "Собственный HTTP/2-фреймворк", "Только MCP-сервер"]
+  - q: "Вы хотите, чтобы поиск заказов кафе работал в Claude Desktop, ассистенте в IDE и вашем собственном агенте. Какой подход лучше всего переиспользуется?"
+    options: ["Копировать интеграцию в каждое приложение", "Построить один MCP-сервер с инструментом get_order_status", "Вставлять данные заказов в каждый чат", "Дообучить модель на заказах"]
+cards:
+  - q: "Для чего нужен MCP?"
+    a: "Стандартный способ дать AI-приложениям инструменты и данные из ваших сервисов."
+  - q: "Три основных строительных блока MCP?"
+    a: "Инструменты (действия, которые может вызвать модель), ресурсы (данные, которые приложение может добавить в контекст) и промпты (переиспользуемые шаблоны промптов)."
+---
+
+Всё в этом курсе можно построить на обычном SDK. Фреймворки и протоколы становятся ценными, когда вы повторяете одну и ту же «сантехнику» — стриминговые интерфейсы, состояние агентов, интеграции — во многих функциях и приложениях.
+
+<Analogy title="стандартные стаканы и крышки">
+
+Кафе могло бы проектировать свой стакан для каждого напитка — или использовать стандартные размеры, к которым подходят все крышки, муфты и подстаканники. MCP — это стандартный размер стакана для AI-интеграций: сделайте «стакан» своего сервиса один раз, и любое совместимое приложение сможет его держать. Фреймворки — это собранная кофейная станция: быстрее запустить, но работаете вы так, как она задумана.
+
+</Analogy>
+
+## Нужен ли фреймворк?
+
+| Ситуация | Выбор |
+|---|---|
+| один-два вызова модели, скрипты, бэкенды | SDK провайдера |
+| стриминговый чат на React/Next.js, инструменты, смена провайдеров | Vercel AI SDK |
+| сложный агент с состоянием, ветвлениями, повторами, одобрением человеком, возобновляемыми запусками | LangGraph (или облачная платформа агентов) |
+| предоставление вашего сервиса многим AI-приложениям | MCP-сервер |
+
+## Vercel AI SDK
+
+```ts
+// app/api/chat/route.ts
+import { streamText, tool, convertToModelMessages } from 'ai';
+import { anthropic } from '@ai-sdk/anthropic';
+import { z } from 'zod';
+
+export async function POST(req: Request) {
+  const { messages } = await req.json();
+  const result = streamText({
+    model: anthropic('claude-opus-5-5'),
+    system: 'You help customers of Café Nur. Keep answers short.',
+    messages: convertToModelMessages(messages),
+    tools: {
+      checkStock: tool({
+        description: 'Check whether a menu item is available now',
+        inputSchema: z.object({ item: z.string() }),
+        execute: async ({ item }) => ({ available: await stock.isAvailable(item) }),
+      }),
+    },
+  });
+  return result.toUIMessageStreamResponse();
+}
+```
+
+```tsx
+// app/chat/page.tsx
+'use client';
+import { useChat } from '@ai-sdk/react';
+
+export default function Chat() {
+  const { messages, sendMessage, status } = useChat();
+  // render messages, an input that calls sendMessage({ text }), and a spinner while status === 'streaming'
+}
+```
+
+Он берёт на себя протокол стриминга, состояние сообщений и цикл инструментов; авторизация, лимиты и проверки остаются в вашем маршруте.
+
+## LangGraph для агентов с состоянием
+
+```python
+from langgraph.graph import StateGraph, END
+
+graph = StateGraph(RefundState)
+graph.add_node("investigate", investigate_order)     # model + read-only tools
+graph.add_node("propose", propose_refund)
+graph.add_node("approve", wait_for_human)            # interrupt: pauses until a person decides
+graph.add_node("execute", issue_refund)
+
+graph.set_entry_point("investigate")
+graph.add_edge("investigate", "propose")
+graph.add_conditional_edges("propose", lambda s: "approve" if s.amount > 0 else END)
+graph.add_edge("approve", "execute")
+graph.add_edge("execute", END)
+
+app = graph.compile(checkpointer=postgres_checkpointer)   # resumable, auditable runs
+```
+
+Полезно, когда у процесса явные состояния, нужно днями ждать одобрения или возобновляться после сбоя.
+
+## MCP: Model Context Protocol
+
+```
+AI app (MCP client: Claude, IDE, agent)  ⇄  MCP server (your service)  ⇄  your DB/API
+```
+
+| Строительный блок | Пример |
+|---|---|
+| инструменты | `get_order_status`, `check_stock`, `create_reservation` |
+| ресурсы | `menu://today`, `policy://refunds` |
+| промпты | шаблон «подведи итоги вчерашних продаж» |
+
+Транспорты: **stdio** для локальных серверов (приложение запускает ваш сервер как процесс) и **streamable HTTP** для удалённых.
+
+## MCP-сервер для кафе
+
+```ts
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
+
+const server = new McpServer({ name: 'cafe-nur', version: '1.0.0' });
+
+server.registerTool(
+  'check_stock',
+  {
+    title: 'Check stock',
+    description: 'Check whether a menu item is available right now at Café Nur.',
+    inputSchema: { item: z.string().describe('Menu item name, e.g. "honey cake"') },
+  },
+  async ({ item }) => {
+    const available = await stock.isAvailable(item);
+    return { content: [{ type: 'text', text: available ? `${item} is available.` : `${item} is sold out.` }] };
+  },
+);
+
+server.registerResource(
+  'menu',
+  'menu://today',
+  { title: "Today's menu", mimeType: 'text/markdown' },
+  async (uri) => ({ contents: [{ uri: uri.href, text: await renderMenuMarkdown() }] }),
+);
+
+await server.connect(new StdioServerTransport());
+```
+
+Проверьте его в MCP Inspector, затем добавьте в конфигурацию приложения с поддержкой MCP.
+
+## Безопасность
+
+- Удалённые серверы: аутентифицируйте пользователей (OAuth) и ограничивайте каждый инструмент данными этого пользователя.
+- Узкие инструменты со схемами лучше универсального `run_sql`.
+- Проверяйте входы и ограничивайте частоту, как у любого API.
+- Описания инструментов и содержимое ресурсов читает модель — держите их точными и никогда не кладите туда секреты.
+- Устанавливайте только MCP-серверы, которым доверяете; вредоносный сервер может читать переданное ему и запускать действия.
+
+<Note>Фреймворки быстро меняются, концепции — нет. Если вы понимаете сырой цикл — сообщения, инструменты, результаты, стриминг, — вы освоите любой фреймворк за вечер и сможете отладить его, когда абстракция протечёт.</Note>

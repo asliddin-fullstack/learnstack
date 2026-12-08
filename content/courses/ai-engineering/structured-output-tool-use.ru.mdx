@@ -1,0 +1,160 @@
+---
+title: "Структурированный вывод и инструменты"
+summary: "Сделайте ответ модели безопасным для кода и позвольте модели действовать: получайте JSON, соответствующий схеме, через структурированный вывод, проверяйте его с Zod, описывайте инструменты с именами, описаниями и схемами входа, запускайте цикл вызова инструментов (модель просит, ваш код выполняет, вы возвращаете результат), обрабатывайте ошибки и параллельные вызовы и решайте, какие действия требуют одобрения человека."
+takeaways:
+  - "Когда ответ будет разбирать код, не просите «JSON, пожалуйста» в надежде на удачу — используйте структурированный вывод: задайте схему (например, через Zod), и ответ будет ограничен ей. Всё равно проверяйте данные на своей границе и обрабатывайте отказы и обрезку."
+  - "Вызов инструментов: модель просит ваш код выполнить функцию и использует результат. Вы описываете каждый инструмент (имя, понятное описание, JSON-схема входа); когда ответ останавливается с tool_use, ваш код выполняет функцию и отправляет tool_result; цикл продолжается, пока модель не даст окончательный ответ."
+  - "Контроль остаётся за вашим кодом: проверяйте каждый вход инструмента, права текущего пользователя, возвращайте ошибки как результаты инструментов, а не падайте, ограничивайте число итераций цикла и требуйте подтверждения человека для действий с реальными последствиями (платежи, возвраты, отправка сообщений)."
+quiz:
+  - q: "Что такое вызов инструментов (tool use)?"
+    options: ["Модель сама запускает код на вашем сервере", "Модель просит ваш код выполнить функцию и использует результат", "Плагин для IDE", "Дообучение модели на инструментах"]
+  - q: "Нужно извлекать {name, phone, items[]} из сообщений с заказами и сохранять в базу. Какой подход надёжнее всего?"
+    options: ["Попросить JSON в промпте и сделать JSON.parse того, что придёт", "Использовать структурированный вывод со схемой и проверять разобранный результат", "Применить регулярное выражение к тексту модели", "Попросить модель быть внимательной"]
+  - q: "Модель вызывает инструмент refund_order с ID заказа, который не принадлежит текущему пользователю. Что должно произойти?"
+    options: ["Выполнить — модель так решила", "Ваш код проверяет права, отказывает и возвращает tool_result с ошибкой", "Уронить запрос", "Попросить модель перепроверить"]
+cards:
+  - q: "Что такое вызов инструментов (tool use)?"
+    a: "Модель просит ваш код выполнить функцию и использует результат."
+  - q: "Что содержит описание инструмента?"
+    a: "Имя, понятное описание того, когда и как его использовать, и схему входа (JSON Schema) для аргументов."
+---
+
+Обычный текст хорош для людей и ужасен для программ. Этот урок превращает модель в компонент, на который может опираться ваш код: она возвращает данные точной формы и может просить ваш код что-то найти или сделать.
+
+<Analogy title="бланки заказов и телефон на кухню">
+
+Вместо того чтобы официанты записывали заказы как попало, кафе использует печатный бланк: напиток, размер, молоко, количество — кухня каждый раз его прочитает (структурированный вывод). А когда гость спрашивает «чизкейк ещё есть?», официант звонит на кухню (инструмент), получает ответ и только потом отвечает. Официант решает, когда звонить; кухня решает, что правда.
+
+</Analogy>
+
+## Структурированный вывод
+
+```ts
+import Anthropic from '@anthropic-ai/sdk';
+import { z } from 'zod';
+import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
+
+const Order = z.object({
+  customerName: z.string(),
+  phone: z.string().nullable(),
+  items: z.array(z.object({ drink: z.string(), size: z.enum(['S', 'M', 'L']), qty: z.number().int() })),
+  pickupTime: z.string().nullable(),
+});
+
+const client = new Anthropic();
+
+const response = await client.messages.parse({
+  model: 'claude-opus-5-5',
+  max_tokens: 2000,
+  system: 'Extract the order from the customer message. Use null when a field is not mentioned.',
+  messages: [{ role: 'user', content: 'Hi, Aziz here, 2 large lattes and a small cappuccino at 9:30, +998901234567' }],
+  output_config: { format: zodOutputFormat(Order) },
+});
+
+const order = response.parsed_output;   // typed as z.infer<typeof Order>
+```
+
+- Ответ ограничен схемой — никакой лишней прозы, никаких пропущенных скобок.
+- Всё равно проверяйте `stop_reason` (обрезка по `max_tokens` или отказ означают, что валидных данных нет) и бизнес-правила (есть ли «латте» в меню?).
+- Используйте `null`/необязательные поля для информации, которой может не быть, чтобы модель её не выдумывала.
+
+## Описание инструментов
+
+```ts
+const tools: Anthropic.Tool[] = [
+  {
+    name: 'get_order_status',
+    description: 'Look up the current status of one of the customer\'s orders by order number. Use when the customer asks where their order is.',
+    input_schema: {
+      type: 'object',
+      properties: { orderId: { type: 'string', description: 'Order number, e.g. "A-1042"' } },
+      required: ['orderId'],
+      additionalProperties: false,
+    },
+    strict: true,
+  },
+  {
+    name: 'check_stock',
+    description: 'Check whether a menu item is available right now.',
+    input_schema: {
+      type: 'object',
+      properties: { item: { type: 'string' } },
+      required: ['item'],
+      additionalProperties: false,
+    },
+    strict: true,
+  },
+];
+```
+
+Описания важны не меньше промптов: скажите, что делает инструмент, когда его использовать и что значат аргументы. `strict: true` гарантирует, что аргументы соответствуют схеме.
+
+## Цикл вызова инструментов
+
+```ts
+const messages: Anthropic.MessageParam[] = [{ role: 'user', content: userText }];
+
+for (let step = 0; step < 5; step++) {                  // cap the loop
+  const response = await client.messages.create({
+    model: 'claude-opus-5-5',
+    max_tokens: 2000,
+    system: SYSTEM_PROMPT,
+    tools,
+    messages,
+  });
+  messages.push({ role: 'assistant', content: response.content });
+
+  if (response.stop_reason !== 'tool_use') {
+    return response.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+  }
+
+  const results: Anthropic.ToolResultBlockParam[] = [];
+  for (const block of response.content) {
+    if (block.type !== 'tool_use') continue;
+    try {
+      const output = await runTool(block.name, block.input, currentUser);   // validates + checks permissions
+      results.push({ type: 'tool_result', tool_use_id: block.id, content: JSON.stringify(output) });
+    } catch (e) {
+      results.push({ type: 'tool_result', tool_use_id: block.id, content: String(e), is_error: true });
+    }
+  }
+  messages.push({ role: 'user', content: results });    // all results in one message
+}
+throw new Error('Too many tool steps');
+```
+
+Ключевые правила:
+
+- Добавляйте весь `content` ассистента (а не только его текст), прежде чем добавлять результаты.
+- Возвращайте **все** результаты инструментов одного хода в **одном** сообщении пользователя; модель может вызвать несколько инструментов параллельно.
+- Возвращайте ошибки как `tool_result` с `is_error: true` — модель часто может восстановиться («такого номера заказа нет, проверьте, пожалуйста»).
+- В SDK также есть помощник tool runner, который ведёт этот цикл за вас; написав его один раз вручную, вы поймёте, что происходит внутри.
+
+## Главный — ваш код
+
+```ts
+async function runTool(name: string, input: unknown, user: User) {
+  switch (name) {
+    case 'get_order_status': {
+      const { orderId } = z.object({ orderId: z.string() }).parse(input);
+      const order = await db.order.findFirst({ where: { id: orderId, customerId: user.id } });   // ownership check
+      if (!order) throw new Error('No such order for this customer');
+      return { status: order.status, readyAt: order.readyAt };
+    }
+    case 'check_stock':
+      return { available: await stock.isAvailable(z.object({ item: z.string() }).parse(input).item) };
+    default:
+      throw new Error(`Unknown tool ${name}`);
+  }
+}
+```
+
+| Вид инструмента | Одобрение |
+|---|---|
+| поиск только для чтения (меню, статус заказа) | автоматически |
+| обратимые изменения (добавить в корзину) | автоматически, с логированием |
+| реальные последствия (возврат, списание, SMS всем гостям) | показать пользователю, что произойдёт, и спросить подтверждение |
+
+<Warning>Модель выбирает вызовы инструментов по прочитанному тексту — в том числе по тексту от пользователей и из документов, который может быть вредоносным. Относитесь к входам инструментов как к любому недоверенному запросу: проверяйте, авторизуйте для текущего пользователя и ограничивайте возможности каждого инструмента.</Warning>
+
+<Note>Начинайте с инструментов только для чтения. Бот поддержки, который умеет искать заказы и меню, уже очень полезен — и не может навредить, даже если кто-то уговорит его плохо себя вести.</Note>
