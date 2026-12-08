@@ -1,0 +1,118 @@
+---
+title: "Mock, stub va fake"
+summary: "Testlarda tizimning sekin, beqaror yoki xavfli qismlarini mos test dublyori bilan almashtiring: boʻsh dummyʼlar, tayyor javob qaytaradigan stubʼlar, chaqiruvlarni yozib boradigan spy va mockʼlar hamda oddiy ishlaydigan amalga oshirish boʻlgan fakeʼlar — ularni almashtirishni osonlashtiradigan bogʻliqlik inyeksiyasi va prodakshn buzilayotganda oʻtib turadigan moʻrt testlarni beradigan haddan tashqari mock qilish odatlari."
+takeaways:
+  - "Test dublyori haqiqiy bogʻliqlik oʻrnini bosadi. Stubʼlar tayyor javob qaytaradi (toʻlov provayderi “rad etildi” deydi); spy va mockʼlar qanday chaqirilganini yozib boradi; fakeʼlar ishlaydigan yengil versiyalar (xotiradagi repozitoriy). Ularni sekin, deterministik boʻlmagan, qimmat yoki yon taʼsirli narsalar uchun ishlating — toʻlovlar, pochta, vaqt, tashqi API lar."
+  - "Bogʻliqlik inyeksiyasi dublyorlarni osonlashtiradi: aniq mijozlarni import qilish oʻrniga hamkorlarni konstruktor yoki parametrlar orqali uzating. Shunda test modul mock qilish sehrisiz fakeʼni bera oladi, dizayn ham yaxshilanadi."
+  - "Haddan tashqari mock qilish testlarni amalga oshirishga bogʻlaydi va haqiqiy integratsiya buzilganda ham ularni oʻtkazib yuboradi. Oʻz kodingiz uchun fakeʼlar va haqiqiy obyektlarni afzal koʻring, faqat tizim chegaralarida mock qiling, chaqiruvlar ketma-ketligini emas, natijalarni tekshiring va haqiqiy chegarani bir nechta integratsion test bilan qoplang."
+quiz:
+  - q: "Xato yoʻlini sinash uchun doim 'declined' qaytaradigan toʻlov provayderi kerak. Bu qaysi dublyor?"
+    options: ["Dummy", "Stub", "Haqiqiy mijoz", "Snapshot"]
+  - q: "Xotiradagi fake OrderRepository ning har bir metod chaqiruvini mock qilishdan asosiy ustunligi nima?"
+    options: ["Fakeʼlarni yozish doim tezroq", "U haqiqiy repozitoriy kabi ishlaydi, shuning uchun testlar natijalarni tekshiradi va refaktoringdan omon qoladi", "Fakeʼlarga tur kerak emas", "Mockʼlar qiymat qaytara olmaydi"]
+  - q: "Testlar toʻplamida har bir servis mock qilingan, barcha testlar oʻtadi, lekin prodakshn SQL soʻrov notoʻgʻriligi sababli yiqiladi. Nima yetishmaydi?"
+    options: ["Koʻproq mockʼlar", "Haqiqiy bazadan foydalanadigan integratsion testlar", "Snapshot testlar", "Yuqoriroq qamrov chegarasi"]
+cards:
+  - q: "Stub yoki mock?"
+    a: "Stub tayyor javoblar qaytaradi; mock esa qanday chaqirilganini ham tekshiradi."
+  - q: "Fake nima?"
+    a: "Testlarda haqiqiysining oʻrniga ishlatiladigan soddalashtirilgan, lekin ishlaydigan amalga oshirish (masalan, xotiradagi repozitoriy yoki soxta soat)."
+---
+
+Haqiqiy bogʻliqliklar testlarni sekin (maʼlumotlar bazalari), beqaror (tarmoqlar), qimmat (pullik API lar) yoki xavfli (kartadan haqiqatan pul yechish) qiladi. Test dublyorlari ularning oʻrnini bosadi. Toʻgʻri turini tanlash — va suisteʼmol qilmaslik — tez, ishonchli toʻplam bilan yashil yolgʻonlarga toʻla toʻplam orasidagi farq.
+
+<Analogy title="kafe ochilishini mashq qilish">
+
+Ochilishdan oldin xodimlar oʻrinbosarlar bilan mashq qiladi. Karton quti yetkazib berishni oʻynaydi (**dummy** — shunchaki bor). Peshtaxtadagi doʻst har safar “karta bilan toʻlayman” deydi (**stub** — tayyor javob). Boshqaruvchi daftar bilan barista mijoz bilan salomlashdimi-yoʻqmi yozib boradi (**spy**). Orqadagi eski espresso mashinasi esa mashq uchun juda mos (**fake** — haqiqiy xatti-harakat, oddiyroq sozlash).
+
+</Analogy>
+
+## Dublyor turlari
+
+| Dublyor | Nima qiladi | Misol |
+|---|---|---|
+| Dummy | parametrni toʻldiradi, ishlatilmaydi | bu yoʻl tegmaydigan logger oʻrniga `null` |
+| Stub | tayyor javoblar qaytaradi | payments.charge `{ status: 'declined' }` qaytaradi |
+| Spy | chaqiruvlarni yozadi, haqiqiy yoki stub xatti-harakatni oʻtkazadi | nechta xat “yuborilgani”ni sanash |
+| Mock | stub + chaqiruvlar haqida oʻrnatilgan kutishlar | `charge(700)` bir marta chaqirilishini kutish |
+| Fake | oddiy ishlaydigan amalga oshirish | xotiradagi repozitoriy, soxta soat, lokal S3 |
+
+Vitest yoki Jestʼda nomlar aralashib ketadi — `vi.fn()` bir vaqtda stub ham, spy ham — lekin gʻoyalar API dan muhimroq.
+
+```ts
+const charge = vi.fn().mockResolvedValue({ status: 'declined' });       // stub
+await checkout(cart, { charge });
+expect(charge).toHaveBeenCalledWith(700);                                // used as a mock
+```
+
+## Bogʻliqlik inyeksiyasi dublyorlarni osonlashtiradi
+
+Sinash qiyin — bogʻliqlik qattiq ulangan:
+
+```ts
+import { stripe } from './stripe';
+export async function payOrder(order: Order) {
+  return stripe.paymentIntents.create({ amount: order.total, currency: 'eur' });
+}
+```
+
+Modulni mock qilish (`vi.mock('./stripe')`) kerak boʻladi — u global, tartibga bogʻliq va xato qilish oson. Sinash oson — bogʻliqlik parametr:
+
+```ts
+export interface Payments { charge(amountCents: number): Promise<{ status: 'ok' | 'declined'; id?: string }> }
+
+export const makePayOrder = (payments: Payments) => async (order: Order) => {
+  const result = await payments.charge(order.total);
+  if (result.status === 'declined') return { ok: false, message: 'Card declined' } as const;
+  return { ok: true, paymentId: result.id! } as const;
+};
+```
+
+```ts
+it('reports a declined card', async () => {
+  const payOrder = makePayOrder({ charge: async () => ({ status: 'declined' }) });
+  expect(await payOrder(order)).toEqual({ ok: false, message: 'Card declined' });
+});
+```
+
+Pythonʼdagi pytest xuddi shuni fixture va parametrlar bilan qiladi; NestJS test moduli provayderlarni `overrideProvider` bilan almashtiradi.
+
+## Fakeʼlar: kam baholangan dublyor
+
+```ts
+class InMemoryOrders implements OrderRepository {
+  private rows = new Map<string, Order>();
+  async create(o: NewOrder) { const order = { ...o, id: crypto.randomUUID() }; this.rows.set(order.id, order); return order; }
+  async byId(id: string) { return this.rows.get(id) ?? null; }
+  async listForUser(userId: string) { return [...this.rows.values()].filter((o) => o.userId === userId); }
+}
+
+it('lists only my orders', async () => {
+  const orders = new InMemoryOrders();
+  const service = new OrderService(orders);
+  await service.place('ana', items);
+  await service.place('bo', items);
+  expect(await service.history('ana')).toHaveLength(1);
+});
+```
+
+Test chaqiruvlar ketma-ketligini emas, natijani tekshiradi, shuning uchun `OrderService` ning har qanday refaktoringidan omon qoladi. Fakeʼni bir marta yozing va hamma joyda qayta ishlating. Soxta soatlar (`vi.useFakeTimers()`, Pythonʼda `freezegun`) ham fakeʼlar.
+
+## Haddan tashqari mock qilish va moʻrt testlar
+
+```ts
+// a test that mirrors the implementation line by line
+expect(repo.findCustomer).toHaveBeenCalledWith('c1');
+expect(pricing.base).toHaveBeenCalledWith(items);
+expect(pricing.applyStudent).toHaveBeenCalledAfter(pricing.base);
+expect(repo.save).toHaveBeenCalledWith(expect.objectContaining({ total: 630 }));
+```
+
+Muammolar: u har bir ichki oʻzgarishda buziladi, notoʻgʻri SQL soʻrovni ushlay olmaydi (repozitoriy mock qilingan) va asosan kodni qayta aytadi. Amaliy qoidalar:
+
+- **Sizga tegishli boʻlmagan chegaralarda mock qiling** — toʻlov provayderlari, pochta, tashqi API lar, soat. Oʻz kodingiz uchun haqiqiy obyektlar yoki fakeʼlardan foydalaning.
+- **Tushunmagan narsangizni mock qilmang.** Kutubxona mockʼi u haqidagi farazlaringizni kodlaydi; ular notoʻgʻri boʻlsa, test yolgʻon gapiradi.
+- **Natijalarni tekshiring** — qaytgan qiymatlar, saqlangan holat, javob — chaqiruvlarni esa faqat chaqiruvning oʻzi natija boʻlganda tekshiring (xat yuborildi, toʻlov bir marta yechildi).
+- **Har bir mock qilingan chegarani** haqiqiy tizim (yoki uning rasmiy test rejimi) bilan bir nechta integratsion test bilan mustahkamlang — bu keyingi dars.
+
+<Warning>Hamma narsa mock qilingan toʻplam prodakshnda ilova buzilgan holda ham 100% yashil boʻlishi mumkin. Bazaga soʻrovni oʻchirish birorta testni yiqitmasa, bu soʻrov sinalmagan.</Warning>

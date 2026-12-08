@@ -1,0 +1,112 @@
+---
+title: "Xususiyat, snapshot va mutatsion testlash"
+summary: "Misolga asoslangan testlardan uchta ilgʻor vosita bilan oʻting: yuzlab kirishlarni yaratadigan va nosozliklarni eng kichik holatgacha qisqartiradigan xususiyatlarga asoslangan testlash (fast-check, Hypothesis), katta natijalar uchun snapshot testlar va ularni koʻr-koʻrona qabul qilmaslik uchun kerak boʻlgan review intizomi, hamda testlaringiz sezishini oʻlchash uchun kodni ataylab buzadigan mutatsion testlash (Stryker, mutmut)."
+takeaways:
+  - "Xususiyatlarga asoslangan testlar barcha kirishlar uchun bajarilishi kerak boʻlgan qoidalarni ifodalaydi — jami hech qachon manfiy emas, chop etilganni tahlil qilish aslini qaytaradi, ikki marta saralash bir marta saralashga teng — va kutubxonaga yuzlab holatlarni yaratishga imkon beradi. Biri yiqilsa, kirishni eng kichik qarshi misolgacha qisqartiradi."
+  - "Snapshot testlar natijani (chizilgan HTML, JSON javob, CLI hisoboti) yozib qoʻyadi va u oʻzgarganda yiqiladi. Katta natijalar uchun ular arzon, lekin suisteʼmol qilish oson: snapshotlarni kichik va aniq saqlang, har bir diffʼni kod kabi koʻrib chiqing va CI yashil boʻlsin deb ularni hech qachon koʻr-koʻrona yangilamang."
+  - "Mutatsion testlash kodingizni mayda usullarda oʻzgartiradi (> ni >= ga, qatorni oʻchiradi, null qaytaradi) va testlarni qayta ishga tushiradi. Omon qolgan har bir mutant — testlaringiz ushlamaydigan xato. Zaif tekshiruvlarni topish uchun muhim modullarda mutatsion balldan foydalaning — qamrov bunga qodir emas."
+quiz:
+  - q: "encode/decode jufti uchun qaysi biri yaxshi xususiyat?"
+    options: ["encode('hi') 'aGk=' ga teng", "istalgan x uchun decode(encode(x)) x ga teng", "encode tez", "decode hech qachon xato tashlamaydi"]
+  - q: "Tugma yozuvini oʻzgartirganingizdan keyin snapshot test yiqiladi. Hamkasbingiz qaramasdan “snapshotlarni yangilash”ni ishga tushiradi. Xavf nimada?"
+    options: ["Hech qanday", "Kutilmagan oʻzgarishlar ham qabul qilinadi va snapshot hech narsani himoya qilmay qoʻyadi", "Snapshotlar sekinlashadi", "Test oʻchiriladi"]
+  - q: "Mutatsion testlash 'total > 2000' ni 'total >= 2000' ga oʻzgartiradi va barcha testlar hali ham oʻtadi. Bu nimani bildiradi?"
+    options: ["Mutatsiya vositasi buzilgan", "Hech bir test aynan 2000 dagi chegarani tekshirmaydi", "Kod mukammal", "Qamrov 0%"]
+cards:
+  - q: "Mutatsion testlash nimani oʻlchaydi?"
+    a: "Kod ataylab buzilganda testlaringiz yiqiladimi-yoʻqligini."
+  - q: "Xususiyatlarga asoslangan testlashda qisqartirish (shrinking) nima?"
+    a: "Yiqiluvchi kirishni topgach, kutubxona uni qadamma-qadam hali ham yiqiladigan eng kichik kirishgacha soddalashtiradi, shunda xatoni tushunish oson boʻladi."
+---
+
+Misolga asoslangan testlar siz oʻylagan holatlarni tekshiradi. Prodakshnga yetib boradigan xatolar odatda siz oʻylamagan holatlar. Bu uchta usul ularni siz uchun topadi — biri esa testlaringizni sinaydi.
+
+<Analogy title="qovurish sexidagi sifat nazorati">
+
+Faqat oʻzingiz tanlagan chashkalarni tatib koʻrish faqat kutganingizni tekshiradi. Qovurish sexidagi sifat nazorati har bir partiyadan **tasodifiy namunalar** oladi (**xususiyatlarga asoslangan**), har bir qop yorligʻini tasdiqlangan dizayn bilan solishtiradi (**snapshot**) va vaqti-vaqti bilan tekshiruvchilar ushlashini bilish uchun liniyaga ataylab yomon don tashlaydi (**mutatsion testlash**).
+
+</Analogy>
+
+## Xususiyatlarga asoslangan testlash
+
+Misollar oʻrniga barcha kirishlar uchun qoidani ifodalang:
+
+```ts
+import fc from 'fast-check';
+
+const item = fc.record({ price: fc.integer({ min: 0, max: 10_000 }), qty: fc.integer({ min: 0, max: 20 }) });
+
+it('total is never negative and never above the undiscounted sum', () => {
+  fc.assert(fc.property(fc.array(item), fc.boolean(), (items, isStudent) => {
+    const t = total(items, { isStudent });
+    const raw = items.reduce((s, i) => s + i.price * i.qty, 0);
+    return t >= 0 && t <= raw;
+  }));
+});
+```
+
+fast-check standart holatda 100 ta tasodifiy holatni ishga tushiradi. Biri yiqilsa, uni **qisqartiradi** — 40 elementli massiv oʻrniga `[{ price: 0, qty: 1 }]` — va takrorlash uchun seed chiqaradi.
+
+Izlash kerak boʻlgan yaxshi xususiyatlar:
+
+| Xususiyat | Misol |
+|---|---|
+| Borib-qaytish | `parse(format(x))` `x` ga teng; `decode(encode(x))` `x` ga teng |
+| Invariant | jamilar hech qachon manfiy emas; saralangan roʻyxatda oʻsha elementlar |
+| Idempotentlik | `normalise(normalise(x))` `normalise(x)` ga teng |
+| Orakul | tez amalga oshirish sekin, aniq toʻgʻri amalga oshirish bilan mos keladi |
+| Hech qachon qulamaydi | parser istalgan satr uchun natija yoki validatsiya xatosini qaytaradi |
+
+```python
+from hypothesis import given, strategies as st
+
+@given(st.lists(st.integers(min_value=0, max_value=10_000)))
+def test_sorting_twice_is_the_same(xs):
+    assert sorted(sorted(xs)) == sorted(xs)
+```
+
+## Snapshot testlash
+
+Snapshot natijani birinchi marta saqlaydi va keyingi ishga tushirishlarda u bilan solishtiradi:
+
+```ts
+it('renders the receipt', () => {
+  expect(renderReceipt(order)).toMatchSnapshot();          // __snapshots__/receipt.test.ts.snap
+});
+
+it('formats the daily report', () => {
+  expect(formatReport(day)).toMatchInlineSnapshot(`
+    "Orders: 42
+    Revenue: 147.00
+    Top drink: latte"
+  `);
+});
+```
+
+Snapshotlar katta, barqaror natijalar uchun foydali — xat shabloni, API javobi shakli, CLI natijasi, xato xabari. Ularning tuzoqlari:
+
+- **Hech kim oʻqimaydigan butun sahifalarning ulkan snapshotlari.** Faqat muhim qismini oling.
+- **Koʻr-koʻrona tasdiqlash** — diffʼni oʻqimasdan `u` ni bosish xatolarni qabul qiladi.
+- **Oʻzgaruvchan maʼlumotlar** — sanalar, id lar, tasodifiy qiymatlar har bir ishga tushirishni farqli qiladi. Ularni almashtiring (`expect.any(String)`, xususiyat matcherlari) yoki muzlating.
+
+Kichik natijalar uchun **ichki snapshotlarni** afzal koʻring, shunda reviewerlar ularni test yonida koʻradi.
+
+## Mutatsion testlash
+
+Qamrov qator bajarilganini aytadi. Mutatsion testlash soʻraydi: bu qator notoʻgʻri boʻlsa, birorta test yiqiladimi?
+
+```text
+original:  if (total > 2000) discount = 0.1;
+mutant 1:  if (total >= 2000) discount = 0.1;    ← survived: no test at exactly 2000
+mutant 2:  if (total > 2000) discount = 0;       ← killed: a test checks the discount
+mutant 3:  if (true) discount = 0.1;             ← killed
+```
+
+```bash
+npx stryker run          # JavaScript/TypeScript (StrykerJS)
+mutmut run               # Python
+```
+
+Hisobot **mutatsion ball** (oʻldirilgan / jami) beradi va omon qolganlarni sanab chiqadi. Har bir omon qolgan — aniq yetishmayotgan tekshiruv, odatda chegara yoki natijasini hech kim tekshirmaydigan tarmoq. 100% ortidan quvmasdan, test qoʻshib tuzating.
+
+<Note>Mutatsion testlash sekin — u har bir mutant uchun testlarni qayta ishga tushiradi. Uni xatolar qimmatga tushadigan modullarda (narxlar, ruxsatlar, pul) va har bir commitʼda emas, tungi vazifada ishga tushiring.</Note>

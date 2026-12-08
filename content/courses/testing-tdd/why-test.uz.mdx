@@ -1,0 +1,103 @@
+---
+title: "Nima uchun va nimani sinash kerak"
+summary: "Testlar nima uchun kerakligini va qaysilarini yozishni hal qiling: kodni qoʻrqmasdan oʻzgartirishga imkon beradigan xavfsizlik toʻri, test piramidasi va kubogi hamda har bir qatlam narxi, yaxshi test tuzilishi (arrange, act, assert; bitta xatti-harakat; gap kabi oʻqiladigan nom) va nega ommaviy interfeys orqali xatti-harakatni tekshiradigan testlar refaktoringdan omon qoladi, amalga oshirish tafsilotlarini tekshiradigan testlar esa har bir oʻzgarishda buziladi."
+takeaways:
+  - "Testlar kodni ishonch bilan oʻzgartirish uchun mavjud: ular regressiyalarni ushlaydi, xatti-harakatni hujjatlaydi va refaktoringni xavfsiz qiladi. Kod notoʻgʻri boʻlganda hech qachon yiqilmaydigan yoki kod oʻzgarganda doim yiqiladigan test umuman testsizlikdan yomonroq — u vaqt oladi va yolgʻon signal beradi."
+  - "Piramida (koʻp unit, kamroq integratsion, oz end-to-end) va kubok (eng koʻp foyda integratsion testlarda) bitta murosaga kelishadi: pastki testlar tez va aniq, yuqoridagilari sekin, lekin foydalanuvchi harakatlariga yaqinroq. Siz qoʻrqqan xatoni ushlaydigan eng arzon testni tanlang."
+  - "Yaxshi test vaziyatni tayyorlaydi, bitta amal bajaradi va kuzatiladigan natijani — qaytgan qiymatlar, HTTP javoblar, bazadagi qatorlar, ekrandagi narsa — ommaviy interfeys orqali tekshiradi. Yopiq maydonlar yoki qaysi ichki funksiya chaqirilganini tekshirmang; bunday testlar foydalanuvchilar uchun hech narsani oʻzgartirmaydigan refaktoringda buziladi."
+quiz:
+  - q: "Test calculateTotal() ichida applyDiscount() aynan bir marta chaqirilishini tekshiradi. Siz applyDiscount ni ichiga joylaysiz, jami hali ham toʻgʻri, lekin test yiqiladi. Nima notoʻgʻri?"
+    options: ["Refaktoring xato kiritdi", "Test xatti-harakat oʻrniga amalga oshirish tafsilotlarini tekshiradi", "Testlar hech qachon funksiya chaqirmasligi kerak", "Hech narsa — testlar shunday ishlashi kerak"]
+  - q: "“Bugungi buyurtmalar SQL soʻrovi notoʻgʻri sana ustunidan foydalanadi” xatosini qaysi eng arzon test ushlaydi?"
+    options: ["Baza mock qilingan unit test", "Haqiqiy (test) bazaga qarshi integratsion test", "Prodakshnda qoʻlda sinash", "UI ning snapshot testi"]
+  - q: "Testlar toʻplamining asosiy vazifasi nima?"
+    options: ["100% qamrovga erishish", "Regressiyalarni ushlab, kodni ishonch bilan oʻzgartirishga imkon berish", "Deployni sekinlashtirish", "Kod-reviewni almashtirish"]
+cards:
+  - q: "Unit test nimani tekshirishi kerak?"
+    a: "Ichki tafsilotlarni emas, ommaviy interfeys orqali kuzatiladigan xatti-harakatni."
+  - q: "Arrange, act, assert?"
+    a: "Vaziyatni tayyorlash, bitta amal bajarish, keyin kuzatiladigan natijani tekshirish — oʻqilishi oson testning standart shakli."
+---
+
+Oldingi kurslarda testlar yozgansiz — API uchun Jest, FastAPI uchun pytest, komponentlar uchun React Testing Library. Bu kurs muhandislik savollariga qaytadi: nima uchun sinash, nimani sinash va sekinlashtirish oʻrniga yordam beradigan testlarni qanday yozish.
+
+<Analogy title="kafeni ochish roʻyxati">
+
+Eshiklarni ochishdan oldin smena boshligʻi roʻyxatni tekshiradi: espresso mashinasi bosimga chiqdi, sut muddati oʻtmagan, karta terminali ulangan, kassada qaytim bor. Bu besh daqiqa oladi va ertalabni buzadigan muammolarni ushlaydi. Hech kim maydalagich ichidagi simlar rangini tekshirmaydi — faqat u maydalayaptimi-yoʻqmi. Yaxshi testlar shu roʻyxatdir: tez, mijozlar sezadigan narsaga qaratilgan va har safar ishga tushiriladi.
+
+</Analogy>
+
+## Umuman nima uchun sinash kerak?
+
+- **Regressiyalarni ushlash.** Kecha ishlagan kod boshqa joydagi oʻzgarish tufayli bugun buziladi. Testlar buni soniyalarda, foydalanuvchilar soatlarda sezadi.
+- **Oʻzgarishni xavfsiz qilish.** Testsiz refaktoring — taxmin. Ular bilan jasorat bilan qayta qurish mumkin.
+- **Xatti-harakatni hujjatlash.** `gives a free coffee on the tenth stamp` nomli test keyingi dasturchiga biznes qoidasini aytadi va yiqilmasdan eskirolmaydi.
+- **Dizayn boʻyicha fikr-mulohaza.** Sinash ogʻir boʻlgan kod odatda haddan tashqari bogʻlangan. Test — API ingizning birinchi foydalanuvchisi.
+
+Testlarning ham narxi bor: yozish vaqti, qoʻllab-quvvatlash, CI daqiqalari. Maqsad — eng koʻp test emas, sarflangan har daqiqaga eng koʻp ishonch.
+
+## Piramida va kubok
+
+```text
+        /\          end-to-end   few, slow, realistic
+       /  \
+      /----\        integration  some, medium
+     /      \
+    /--------\      unit         many, fast, precise
+```
+
+| Daraja | Nimani tekshiradi | Tezlik | Yiqilsa, nimani bilasiz… |
+|---|---|---|---|
+| Unit | bitta funksiya yoki klass, kiritish-chiqarishsiz | millisekundlar | aynan qaysi qoida buzilgani |
+| Integratsion | haqiqiy infratuzilma bilan bir nechta qism (DB, HTTP) | oʻnlab–yuzlab ms | bir qism boshqasiga mos kelmaydi |
+| End-to-end | butun ilova UI yoki ommaviy API orqali | soniyalar | qayerdadir foydalanuvchi ssenariysi buzilgan |
+
+Kent C. Doddsʼning **test kubogi** ogʻirlikni integratsion testlarga suradi, chunki odatiy veb-ilovalarda xatolarning koʻpi qismlar qanday bogʻlanishida yashaydi — soʻrov, validatsiya, marshrut. Ikkala shakl ham kelishadi: sizni tashvishlantirgan nosozlikni ushlaydigan eng arzon testdan foydalaning, end-to-end testlarni esa hech qachon buzilmasligi kerak boʻlgan bir nechta ssenariy (kirish, buyurtma rasmiylashtirish) uchun saqlang.
+
+## Yaxshi test qanday koʻrinadi
+
+```ts
+import { describe, it, expect } from 'vitest';
+import { loyalty } from './loyalty';
+
+describe('loyalty', () => {
+  it('gives a free coffee on the tenth stamp', () => {
+    // arrange
+    const card = loyalty.newCard();
+    for (let i = 0; i < 9; i++) loyalty.stamp(card);
+
+    // act
+    const reward = loyalty.stamp(card);
+
+    // assert
+    expect(reward).toEqual({ type: 'free-coffee' });
+    expect(card.stamps).toBe(0);
+  });
+});
+```
+
+- **Arrange, act, assert** — koʻrinadigan tuzilma, bitta amal.
+- **Har bir testga bitta xatti-harakat** va soha haqidagi gap kabi oʻqiladigan nom.
+- **Deterministik** — sinalayotgan narsa shu boʻlmasa, haqiqiy soat, tasodifiylik yoki tarmoq yoʻq.
+- **Mustaqil** — yolgʻiz va istalgan tartibda oʻtadi; oʻz maʼlumotlarini yaratadi.
+- **Bitta sabab bilan yiqiladi** va muammoga ishora qiluvchi xabar beradi.
+
+## Amalga oshirish emas, xatti-harakat
+
+```ts
+// brittle: tests how, not what
+it('calls applyDiscount once', () => {
+  const spy = vi.spyOn(pricing, 'applyDiscount');
+  pricing.total(items, 'student');
+  expect(spy).toHaveBeenCalledTimes(1);
+});
+
+// robust: tests what the caller sees
+it('takes 10% off for students', () => {
+  expect(pricing.total([{ price: 400, qty: 1 }], 'student')).toBe(360);
+});
+```
+
+Birinchi test `applyDiscount` ni ichiga joylasangiz yoki nomini oʻzgartirsangiz yiqiladi, garchi foydalanuvchilar uchun hech narsa oʻzgarmagan boʻlsa ham. Ikkinchisi har qanday refaktoringdan omon qoladi va faqat narx notoʻgʻri boʻlganda yiqiladi. Xuddi shu gʻoya UI da ham ishlaydi: React Testing Library elementlarni klass nomlari yoki komponent holati boʻyicha emas, rol va matn (“Pay tugmasi”) boʻyicha qidiradi.
+
+<Note>Qamrov qaysi qatorlar bajarilganini aytadi, biror narsa tekshirilganmi-yoʻqligini emas. Zaif tekshiruvlar bilan 100% qamrovga erishish oson va deyarli foydasiz. Qamrovdan sinalmagan joylarni topish uchun foydalaning; testlar haqiqatan tishlaydimi-yoʻqligini bilish uchun esa mutatsion testlashdan (kursda keyinroq).</Note>

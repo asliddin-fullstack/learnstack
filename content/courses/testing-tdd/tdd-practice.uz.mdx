@@ -1,0 +1,156 @@
+---
+title: "Amaliyot: imkoniyatni testlar orqali qurish"
+summary: "Amaliyot: kafening sodiqlik ballari kalkulyatorini toʻliq testlar orqali quring — testlar roʻyxatidan boshlang, red, green va refactor dan kichik qadamlar bilan oʻting, qoidalarni triangulyatsiya qiling (har bir yevro uchun ball, ish kunlari soat 9 gacha ikki barobar ball, oʻninchi tashrifda bonus, qaytarilgan buyurtmalarga ball yoʻq), xususiyatlarga asoslangan test qoʻshing, keyin natijani qamrov va mutatsion ishga tushirish bilan oʻlchang va topilgan boʻshliqlarni yoping."
+takeaways:
+  - "Xatti-harakatlar roʻyxatidan oddiy soʻzlar bilan boshlang, ularni oddiydan murakkabga tartiblang va bittadan oling. Holatlarni topganingiz sari roʻyxat oʻsadi — ularning ortidan darhol quvmasdan, yozib qoʻying."
+  - "Har bir sikl kichik: yiqiluvchi test, uni oʻtkazadigan eng oddiy kod, hammasi yashil holda refaktoring. Sof kirishlar (buyurtma, vaqt, tashrif raqami) har bir testni tayyorlashni bir qatorli qiladi — mockʼlar kerak emas."
+  - "Dalillar bilan yakunlang: doim bajarilishi kerak boʻlgan qoidalar uchun xususiyatlarga asoslangan test, sinalmagan kodni topish uchun qamrov hisoboti va zaif tekshiruvlarni topish uchun mutatsion ishga tushirish. Har bir omon qolgan mutant yana bitta kichik testga aylanadi."
+quiz:
+  - q: "Birinchi nimani yozasiz?"
+    options: ["pointsFor() funksiyasini", "Testlar roʻyxatini, keyin eng oddiy xatti-harakat uchun bitta yiqiluvchi testni", "Maʼlumotlar bazasi sxemasini", "Hamma narsa uchun xususiyatlarga asoslangan testni"]
+  - q: "“Ish kunlari soat 9 gacha ikki barobar ball” qoidasi joriy vaqtni qanday olishi kerak?"
+    options: ["pointsFor ichida new Date() ni chaqirib", "Buyurtma vaqtini kirishning bir qismi sifatida olib", "Global oʻzgaruvchini oʻqib", "Maʼlumotlar bazasidan soʻrab"]
+  - q: "'hour < 9' ni 'hour <= 9' ga oʻzgartiradigan mutant omon qoldi. Nima qoʻshasiz?"
+    options: ["Izoh", "Aynan soat 9:00 dagi buyurtma uchun oddiy ball kutadigan test", "Boshqa fayllarning koʻproq qamrovi", "Hech narsa — mutantlar muhim emas"]
+cards:
+  - q: "TDD da har qanday prodakshn kodidan oldin nima yoziladi?"
+    a: "Keyingi kichik xatti-harakatni tasvirlaydigan yiqiluvchi test."
+  - q: "Testlar roʻyxati nima?"
+    a: "TDD dan oldin va davomida oddiy soʻzlar bilan yoziladigan, bittadan bajariladigan xatti-harakatlar va chegaraviy holatlarning toʻldirib boriladigan roʻyxati."
+---
+
+Haqiqiy imkoniyat ustida toʻliq TDD sessiyasini oʻtkazish vaqti. Avval yiqiluvchi testsiz birorta ham prodakshn kodi yozmaysiz va oxirida testlaringiz aslida qanchalik yaxshi ekanini tekshirasiz.
+
+<Analogy title="sodiqlik dasturini qurish">
+
+Kafe egasi qahva ustida sodiqlik qoidalarini asta-sekin tushuntiradi — “har bir yevroga bir ball… ha, aytgancha, toʻqqizgacha ikki barobar… va oʻninchi tashrifda bonus”. Siz har bir qoidani kartaga yozasiz, birga misolda tekshirasiz va shundan keyingina kassaga qoʻshasiz. Oxirida har bir qoidaning ega rozi boʻlgan misoli bor.
+
+</Analogy>
+
+## Qoidalar
+
+- Sarflangan har bir toʻliq yevro uchun 1 ball (buyurtmalar sentlarda).
+- **Ish kunlari soat 9:00 gacha** berilgan buyurtmalar uchun ikki barobar ball.
+- Har bir 10-tashrifda **+20 bonus ball**.
+- **Qaytarilgan** buyurtmalar 0 ball beradi.
+- Ballar butun son va hech qachon manfiy emas.
+
+## 1-qadam — testlar roʻyxati
+
+```text
+[ ] 0 cents → 0 points
+[ ] 350 cents → 3 points (whole euros only)
+[ ] 1000 cents → 10 points
+[ ] weekday 8:59 → double
+[ ] weekday 9:00 → normal
+[ ] Saturday 8:00 → normal
+[ ] 10th visit → +20
+[ ] 20th visit → +20, 11th → no bonus
+[ ] refunded → 0, even on a bonus visit
+```
+
+Har bir testni yozish oson boʻlishi uchun sof funksiya imzosini belgilang:
+
+```ts
+export interface PointsInput { totalCents: number; placedAt: Date; visitNumber: number; refunded: boolean }
+export function pointsFor(input: PointsInput): number { throw new Error('todo'); }
+```
+
+Yordamchi funksiya testlarni qisqa saqlaydi:
+
+```ts
+const order = (over: Partial<PointsInput> = {}): PointsInput => ({
+  totalCents: 0, placedAt: new Date('2026-12-09T12:00'), visitNumber: 1, refunded: false, ...over,  // a Wednesday noon
+});
+```
+
+## 2-qadam — red, green, refactor
+
+**Red → green → refactor**, bittadan band:
+
+```ts
+it('0 cents earns 0 points', () => expect(pointsFor(order())).toBe(0));
+// green: return 0;
+
+it('earns 1 point per whole euro', () => {
+  expect(pointsFor(order({ totalCents: 350 }))).toBe(3);
+});
+// green: return Math.floor(input.totalCents / 100);
+
+it('1000 cents earns 10', () => expect(pointsFor(order({ totalCents: 1000 }))).toBe(10));
+// already green — a confirming example is fine; keep it if it documents something
+```
+
+Vaqt qoidasi — chegarani triangulyatsiya qiling:
+
+```ts
+it('doubles points before 9 on weekdays', () => {
+  expect(pointsFor(order({ totalCents: 500, placedAt: new Date('2026-12-09T08:59') }))).toBe(10);
+});
+it('9:00 exactly is normal', () => {
+  expect(pointsFor(order({ totalCents: 500, placedAt: new Date('2026-12-09T09:00') }))).toBe(5);
+});
+it('weekends are normal even early', () => {
+  expect(pointsFor(order({ totalCents: 500, placedAt: new Date('2026-12-12T08:00') }))).toBe(5);
+});
+```
+
+```ts
+const isEarlyWeekday = (d: Date) => d.getDay() >= 1 && d.getDay() <= 5 && d.getHours() < 9;
+
+export function pointsFor({ totalCents, placedAt, visitNumber, refunded }: PointsInput) {
+  if (refunded) return 0;
+  let points = Math.floor(totalCents / 100);
+  if (isEarlyWeekday(placedAt)) points *= 2;
+  if (visitNumber % 10 === 0) points += 20;
+  return points;
+}
+```
+
+Bonus va qaytarish testlarini bu qatorlarning har biri paydo boʻlishidan **oldin** yozing — yuqoridagi yakuniy shakl siz boshlaydigan emas, yetib boradigan joy. Yoʻl-yoʻlakay refaktoring qiling: nomlangan konstantalar (`BONUS_EVERY = 10`, `BONUS_POINTS = 20`), yordamchi predikatlar, aniq test nomlari.
+
+<Note>Vaqt zonalari: `getHours()` mashinaning vaqt zonasidan foydalanadi. Qoidani hal qiling (“kafening mahalliy vaqti”) va uni aniq qiling — vaqt zonasini yoki mahalliy vaqtni kirishda uzating va CI hamda noutbuklar mos kelishi uchun test skriptida `TZ` ni belgilang.</Note>
+
+## 3-qadam — xususiyatlarga asoslangan test
+
+```ts
+import fc from 'fast-check';
+
+it('points are never negative and never more than double plus bonus', () => {
+  fc.assert(fc.property(
+    fc.integer({ min: 0, max: 1_000_000 }), fc.date(), fc.integer({ min: 1, max: 500 }), fc.boolean(),
+    (totalCents, placedAt, visitNumber, refunded) => {
+      const p = pointsFor({ totalCents, placedAt, visitNumber, refunded });
+      return Number.isInteger(p) && p >= 0 && p <= 2 * Math.floor(totalCents / 100) + 20;
+    },
+  ));
+});
+```
+
+## 4-qadam — qamrov va mutatsiya
+
+```bash
+npx vitest run --coverage
+npx stryker run --mutate src/loyalty.ts
+```
+
+Hisobotlarni oʻqing:
+
+- **Qamrov** — bajarilmagan qator yoki tarmoq bormi? Odatda bu testsiz qoida.
+- **Omon qolgan mutantlar** — har biri yetishmayotgan tekshiruv. Odatiylari: `< 9` → `<= 9` (9:00 testingiz uni oʻldiradi), `% 10 === 0` → `% 10 !== 0`, `>= 1 && <= 5` → `>= 0` (yakshanba testi uni oʻldiradi).
+
+`loyalty.ts` boʻyicha ball 100% yoki unga yaqin boʻlguncha har bir omon qolgan uchun bitta kichik test qoʻshing.
+
+## Natijani tekshiring
+
+- [ ] Roʻyxatdagi har bir qoidaning kodidan oldin yozilgan kamida bitta testi bor.
+- [ ] Chegaralar sinalgan: 8:59 va 9:00, juma va shanba, 10 va 11-tashrif, 99 va 100 sent.
+- [ ] `pointsFor` sof; hech qayerda mock yoki soxta taymerlar yoʻq.
+- [ ] Xususiyatlarga asoslangan test invariantlarni himoya qiladi.
+- [ ] Mutatsion ishga tushirishda tushuntira olmaydigan omon qolganlar yoʻq.
+
+## Qoʻshimcha topshiriqlar
+
+- `lastVisit` kirishi bilan “tashrifsiz 12 oydan keyin ballar yonib ketadi” qoidasini testlar orqali qoʻshing.
+- Funksiyani API endpointiga ulang va ballar buyurtma bilan birga saqlanishini tekshiradigan bitta integratsion test yozing.
+- Juftlikda ishlang: biri yiqiluvchi test yozadi, ikkinchisi uni oʻtkazadi, keyin almashing (ping-pong juftlik).

@@ -1,0 +1,128 @@
+---
+title: "Integratsion va end-to-end testlar"
+summary: "Unit testlar yetib bormaydigan qismlarni sinang: haqiqiy maʼlumotlar bazasiga qarshi integratsion testlar (Docker yoki Testcontainers, testlarni ajratish uchun tranzaksiyalar yoki tozalash, migratsiyalar prodakshndagidek qoʻllanadi), API ning HTTP darajasidagi testlari, barqaror lokatorlar va avtomatik kutish bilan asosiy foydalanuvchi ssenariylarining Playwright end-to-end testlari — va oʻsib borayotgan toʻplamni tez va beqaror testlarsiz saqlaydigan odatlar."
+takeaways:
+  - "Integratsion testlar kodingizni haqiqiy infratuzilmada ishga tushiradi — Docker yoki Testcontainersʼdagi haqiqiy Postgres, freymvorkingiz orqali haqiqiy HTTP. Ular mockʼlar yashiradigan notoʻgʻri SQL, unutilgan migratsiyalar, buzilgan validatsiya va serializatsiya xatolarini ushlaydi. Ularni yangi sxema, har bir test uchun bekor qilinadigan tranzaksiya yoki testlar orasida tozalash bilan ajrating."
+  - "End-to-end testlar haqiqiy ilovani Playwright bilan brauzer orqali boshqaradi. Ularni bir nechta muhim ssenariy (kirish, buyurtma berish, toʻlash) uchun saqlang, rol va matnga asoslangan lokatorlardan foydalaning, pauzalar oʻrniga avtomatik kutishga tayaning va maʼlumotlarni bosish orqali emas, API orqali tayyorlang."
+  - "Beqaror testlar ishonchni yoʻq qiladi. Odatiy sabablarni olib tashlang — qatʼiy pauzalar, testlar orasidagi umumiy holat, haqiqiy soat va tasodifiy maʼlumotlar, tashqi servislar, test tartibiga bogʻliqlik — beqaror testlarni tezda karantinga oling va tuzating, toʻplamni esa parallel ishga tushirish va toʻgʻri darajadagi toʻgʻri test bilan tez saqlang."
+quiz:
+  - q: "API testingiz mock qilingan repozitoriy bilan oʻtadi, lekin prodakshn migratsiya hech qachon qoʻllanmagani uchun yiqiladi. Qaysi test buni ushlagan boʻlardi?"
+    options: ["Snapshot test", "Haqiqiy test bazasiga migratsiyalarni qoʻllaydigan integratsion test", "Kontrollerning unit testi", "Linter"]
+  - q: "Playwright testi 'Pay' ni bosishdan oldin await page.waitForTimeout(3000) qiladi. U CI da baʼzan yiqiladi. Yaxshiroq tuzatish?"
+    options: ["10 soniyaga oshirish", "getByRole('button', { name: 'Pay' }) kabi lokator ishlatib, avtomatik kutish / expect(...).toBeVisible() ga tayanish", "Yashil boʻlguncha butun toʻplamni qayta ishga tushirish", "Testni oʻchirish"]
+  - q: "Ikki integratsion test alohida oʻtadi, lekin birga ishga tushirilganda yiqiladi. Eng ehtimolli sabab?"
+    options: ["Baza juda sekin", "Umumiy holat — bir test boshqasi kutmagan maʼlumotlarni qoldiradi", "Vitest buzilgan", "Testlar juda qisqa"]
+cards:
+  - q: "Testni nima beqaror (flaky) qiladi?"
+    a: "U kod oʻzgarmasdan oʻtadi yoki yiqiladi — odatda vaqt, umumiy holat yoki tashqi servislar sababli."
+  - q: "Bazaga oid testlarni bir-biridan qanday ajratish mumkin?"
+    a: "Har bir testga toza holat bering: uni bekor qilinadigan tranzaksiyaga oʻrang, testlar orasida jadvallarni tozalang yoki har bir test fayli uchun yangi sxema/konteynerdan foydalaning."
+---
+
+Unit testlar qismlar ishlashini isbotlaydi. Integratsion va end-to-end testlar qismlar **birgalikda** ishlashini isbotlaydi — haqiqiy baza, haqiqiy HTTP qatlami va haqiqiy brauzer bilan. Ular sekinroq, shuning uchun kamroq yoziladi, lekin foydalanuvchilar haqiqatan duch keladigan xatolarni ushlaydi.
+
+<Analogy title="toʻliq bosh mashq">
+
+Har bir espresso porsiyasi va har bir sut idishini tekshirish (unit testlar) haqiqiy buyurtma kassadan baristaga va berish peshtaxtasiga oʻtishini aytmaydi. Shuning uchun ochilishdan oldin kafe haqiqiy ichimliklar buyurtma qiladigan doʻstlar bilan toʻliq mashq oʻtkazadi (**end-to-end**), har kuni ertalab esa “kassa barista oʻqiydigan chekni chop etadi” degan tezkor tekshiruv (**integratsion**). Kamroq tekshiruv, lekin ular mijozlar boshdan kechiradigan narsani sinaydi.
+
+</Analogy>
+
+## Testlarda haqiqiy maʼlumotlar bazalari
+
+Bazani mock qilib, siz SQL ning oʻzini emas, u haqidagi farazlaringizni sinaysiz. Haqiqiy Postgres ishga tushiring:
+
+```yaml
+# docker-compose.test.yml
+services:
+  db:
+    image: postgres:17
+    environment: { POSTGRES_PASSWORD: test, POSTGRES_DB: cafe_test }
+    ports: ['5433:5432']
+    tmpfs: /var/lib/postgresql/data      # in memory: fast, thrown away
+```
+
+Yoki har bir ishga tushirishda uni koddan **Testcontainers** bilan boshlang:
+
+```ts
+import { PostgreSqlContainer } from '@testcontainers/postgresql';
+
+let container: StartedPostgreSqlContainer;
+beforeAll(async () => {
+  container = await new PostgreSqlContainer('postgres:17').start();
+  process.env.DATABASE_URL = container.getConnectionUri();
+  await runMigrations();                  // the same migrations production uses
+}, 60_000);
+afterAll(() => container.stop());
+```
+
+Testlar bir-birining maʼlumotlarini koʻrmasligi uchun ularni ajrating:
+
+```ts
+beforeEach(async () => { await db.query('truncate orders, order_items, customers restart identity cascade'); });
+```
+
+Yoki har bir testni tranzaksiyaga oʻrab, uni bekor qiling — bu eng tezi, lekin faqat sinalayotgan kod oʻsha ulanishdan foydalansa ishlaydi. Prisma, Drizzle va SQLAlchemy da buning uchun tayyor usullar bor.
+
+## API darajasidagi integratsion testlar
+
+Haqiqiy ilova va haqiqiy baza bilan, lekin tarmoq portisiz HTTP orqali sinang:
+
+```ts
+import request from 'supertest';
+import { buildApp } from '../src/app';
+
+it('creates an order and returns it', async () => {
+  const app = await buildApp({ db });
+  const res = await request(app.server)
+    .post('/orders')
+    .set('Authorization', `Bearer ${await tokenFor('ana')}`)
+    .send({ items: [{ drinkId: 'latte', qty: 2 }] });
+
+  expect(res.status).toBe(201);
+  expect(res.body).toMatchObject({ total: 700, status: 'new' });
+  const row = await db.query('select total from orders where id = $1', [res.body.id]);
+  expect(row.rows[0].total).toBe(700);
+});
+
+it('rejects quantity 0 with a 400', async () => { /* … */ });
+```
+
+Bitta test marshrutlash, autentifikatsiya, validatsiya, servis, SQL va serializatsiyani qamraydi. FastAPI da `TestClient`, Nestʼda supertest bilan `Test.createTestingModule`, Djangoʼda oʻz test mijozi bor.
+
+## Playwright bilan end-to-end testlar
+
+```ts
+import { test, expect } from '@playwright/test';
+
+test('a customer orders a latte', async ({ page, request }) => {
+  await request.post('/api/test/seed', { data: { menu: ['latte'] } });   // seed via API, not clicks
+
+  await page.goto('/menu');
+  await page.getByRole('button', { name: 'Add latte' }).click();
+  await page.getByRole('link', { name: 'Cart (1)' }).click();
+  await page.getByRole('button', { name: 'Place order' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Order received' })).toBeVisible();
+  await expect(page.getByText('Total: 3.50')).toBeVisible();
+});
+```
+
+- **Rol, yorliq va matn boʻyicha lokatorlar** — foydalanuvchilar koʻradigan narsa — uslub bilan birga oʻzgaradigan CSS klasslar emas.
+- **Avtomatik kutish** — Playwright elementlar koʻrinadigan va faol boʻlishini kutadi; `expect(...).toBeVisible()` taymautgacha qayta tekshiradi. Hech qachon `waitForTimeout`.
+- **Oz, qimmatli ssenariylar** — roʻyxatdan oʻtish, kirish, buyurtma, toʻlov. Chegaraviy holatlar pastki darajadagi testlarga tegishli.
+- **Izlar** — `trace: 'on-first-retry'` CI dagi yiqilishlarning qadamma-qadam takrorini yozib oladi.
+
+## Testlarni tez va ishonchli saqlash
+
+| Beqarorlik sababi | Yechim |
+|---|---|
+| Qatʼiy pauzalar va vaqt poygalari | shartlarni kutish (avtomatik kutish, `waitFor`, taymaut bilan soʻrov) |
+| Testlar orasidagi umumiy holat | har bir test oʻz maʼlumotlarini yaratadi; testlar orasida DB ni tiklash |
+| Haqiqiy soat, vaqt zonalari, tasodifiylik | soxta taymerlar, qatʼiy seed, CI da aniq `TZ=UTC` |
+| Tashqi servislar | chegaradagi stubʼlar yoki qayta urinishli provayder test rejimlari |
+| Test tartibiga bogʻliqlik | uni aniqlash uchun tasodifiy tartibda / parallel ishga tushirish |
+| Resurs oqishlari (ochiq deskriptorlar, portlar) | `afterAll` da serverlar va hovuzlarni yopish |
+
+<Warning>Beqaror testni hech qachon u oʻtguncha qayta urinishlar qoʻshib “tuzatmang” va davom etmang. Beqaror test — yo testdagi xato, yo kodingizdagi haqiqiy poyga holati, ikkalasi ham javobga loyiq. Toʻplamga ishonch saqlanishi uchun uni karantinga oling (vazifa havolasi bilan oʻtkazib yuborish) va shu hafta tuzating.</Warning>
+
+<Note>Tezlik muhim, chunki sekin toʻplamlar ishga tushirilmay qoladi. Unit testlarni har bir saqlashda, integratsion testlarni har bir pushʼda, end-to-end testlarni har bir pull requestʼda — kerak boʻlsa parallel boʻlaklarda — ishga tushiring.</Note>
