@@ -1,17 +1,127 @@
 ---
 title: "On-call, incidents & postmortems"
-summary: "incident response roles"
-stub: true
-minutes: 8
-xp: 20
+summary: "Handle production problems calmly and learn from them: what on-call involves, severity levels, clear incident roles (incident commander, communications, investigators), the first priorities — stop the bleeding with rollbacks and flags before finding root causes — keeping a timeline, communicating with users, and writing blameless postmortems whose action items actually prevent the next incident."
+minutes: 15
+xp: 50
+takeaways:
+  - "Incidents go better with structure: declare one early, set a severity, and split roles — an incident commander who coordinates and decides, a communicator who updates stakeholders and users, and investigators who dig in. Keep a timestamped log in one channel."
+  - "Mitigate first, diagnose second: roll back the last deploy, turn off the feature flag, scale up, or fail over — restore service, then find the root cause. Communicate regularly even when there's no news; silence makes users assume the worst."
+  - "A blameless postmortem asks how the system allowed the failure, not who caused it — people make mistakes, systems should catch them. Write the timeline, impact, contributing factors and a few specific, owned, dated action items, and follow up until they're done."
+quiz:
+  - q: "What makes a postmortem blameless?"
+    options: ["Nobody is allowed to speak", "It focuses on systems and processes, not on who made the mistake", "It's written by a manager", "It has no action items"]
+    answer: 1
+  - q: "Ten minutes after a deploy, checkout errors jump to 30%. What's the first priority?"
+    options: ["Find the exact line of code that's wrong", "Mitigate — roll back the deploy or disable the flag — then investigate", "Write the postmortem", "Wait to see if it recovers"]
+    answer: 1
+  - q: "Which action item is most useful?"
+    options: ["'Be more careful with migrations'", "'Add a CI check that fails migrations which lock large tables — owner: Bo, due 2026-12-20'", "'Fix things faster'", "'Blame the intern'"]
+    answer: 1
 cards:
   - q: "What makes a postmortem blameless?"
     a: "It focuses on systems and processes, not on who made the mistake."
+  - q: "What does the incident commander do?"
+    a: "Coordinates the response: assigns roles, keeps the team focused on mitigation, makes decisions and decides when the incident is over — usually without debugging personally."
 ---
-<Draft />
 
-## What you'll learn
+Every system fails eventually: a bad deploy, a full disk, a provider outage. What distinguishes good teams isn't never having incidents — it's handling them calmly and making sure the same one doesn't happen twice.
 
-- incident response roles
-- blameless postmortems
-- turning incidents into improvements
+<Analogy title="a kitchen fire drill">
+
+When the café's oven starts smoking during the lunch rush, one person takes charge and gives instructions (**incident commander**), one tells the customers there'll be a short delay (**communications**), and one deals with the oven (**investigator**). First they turn it off and open the windows (**mitigate**); only afterwards do they figure out why it smoked. The next morning they talk about it without blaming anyone and decide to clean the oven weekly (**blameless postmortem, action item**).
+
+</Analogy>
+
+## On-call
+
+- A rotation of people responsible for responding to alerts outside office hours, usually a week at a time.
+- Alerts should be **actionable** (someone needs to do something now) and link to a **runbook**.
+- Noisy or useless alerts burn people out — fix or delete them.
+- Good teams pay or compensate on-call, keep handover notes, and review alerts after each rotation.
+
+## Severity levels
+
+| Level | Meaning | Example | Response |
+|---|---|---|---|
+| SEV1 | critical: most users affected, data or money at risk | checkout down, data leak | all hands, now, public status updates |
+| SEV2 | major feature broken or degraded for many | orders delayed 10 minutes | on-call + help, within minutes |
+| SEV3 | minor or a workaround exists | receipts emails delayed | during working hours |
+
+Declaring an incident too early is cheap; declaring it too late is expensive. When in doubt, declare and downgrade later.
+
+## Roles
+
+| Role | Does |
+|---|---|
+| Incident commander (IC) | coordinates, assigns tasks, makes decisions, keeps focus on mitigation, declares the end |
+| Communications lead | updates stakeholders and the status page on a schedule (e.g. every 30 min) |
+| Investigators / operators | diagnose and apply fixes, report findings to the IC |
+| Scribe | keeps the timestamped timeline (can be the IC on small teams) |
+
+One channel (`#inc-2026-12-08-checkout`) and one call; decisions are written down there.
+
+## Mitigate first
+
+| Situation | Fast mitigation |
+|---|---|
+| Started after a deploy | roll back to the previous release |
+| New feature misbehaving | turn off the feature flag |
+| Traffic spike | scale up, enable rate limiting or caching |
+| Provider outage | fail over, degrade gracefully ("card payments unavailable, pay at counter") |
+| Bad data being written | stop the writer (disable the job), then repair |
+
+Root-cause analysis comes after users are OK. "We rolled back at 12:14, errors back to normal at 12:16" is a successful response even before you know why.
+
+## Communicating
+
+```text
+12:05  Investigating: some customers can't complete checkout. Next update 12:35.
+12:20  Identified: caused by today's release; rolling back.
+12:40  Resolved: checkout working normally since 12:16. Orders placed 11:52–12:16 may need re-submitting.
+```
+
+Short, honest, regular, in plain language. Say what users should do, if anything.
+
+## Blameless postmortems
+
+Within a few days, for every SEV1/SEV2:
+
+```markdown
+# Postmortem: checkout errors after release 2026.12.08-1
+
+Impact: 24 minutes, ~30% of checkout attempts failed, ~140 orders affected.
+Severity: SEV1
+
+## Timeline
+11:50 release deployed · 11:52 error rate alert · 11:58 incident declared ·
+12:14 rollback · 12:16 errors normal · 12:40 resolved
+
+## What happened
+A migration added a NOT NULL column with no default; old app instances still
+running during the rollout failed to insert orders.
+
+## Contributing factors
+- Migration and code shipped together; no expand/contract step.
+- CI doesn't check migrations for breaking changes.
+- Alert fired at 11:52, but on-call was in a meeting with notifications off.
+
+## What went well
+Rollback took 2 minutes; status page updated within 10.
+
+## Action items
+- [ ] Add migration linting (squawk) to CI — Bo, 2026-12-15
+- [ ] Document expand/contract migrations in the runbook — Ana, 2026-12-12
+- [ ] Route SEV alerts to phone calls, not only chat — Dilnoza, 2026-12-10
+```
+
+Blameless means asking "what made this mistake easy to make and hard to catch?" People who fear blame hide information; people who feel safe share what really happened, which is the only way to fix the system.
+
+## Turning incidents into improvements
+
+- Few, specific, owned, dated action items beat a long wish list.
+- Track them like any other work and review open ones weekly.
+- Share postmortems widely — other teams learn from them too.
+- Look for patterns across incidents (always migrations? always one provider?).
+- Practise: game days and fire drills where you break something on purpose in staging.
+
+<Warning>"Human error" is never a root cause. If one person's mistake could take production down, the real problem is the missing guardrail — a check, a review, a safer default — that would have caught it.</Warning>

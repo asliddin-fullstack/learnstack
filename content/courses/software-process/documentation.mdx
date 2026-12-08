@@ -1,17 +1,114 @@
 ---
 title: "Documentation that helps"
-summary: "READMEs and onboarding docs"
-stub: true
-minutes: 8
-xp: 20
+summary: "Write the documentation people actually use: a README that gets a newcomer running in minutes, onboarding and how-to guides, architecture decision records that capture why a choice was made, API and code docs generated from the source, runbooks for operations, and docs-as-code habits — in the repo, reviewed in pull requests, checked in CI — that keep them from rotting."
+minutes: 15
+xp: 50
+takeaways:
+  - "Write for a reader with a task: a newcomer setting up (README, onboarding), a developer doing something specific (how-to guides), someone needing exact facts (reference: API docs, config), and someone wanting to understand why (explanations, ADRs). Mixing them makes every doc worse."
+  - "An ADR is a short record of an architecture decision: the context, the options, the decision and its consequences. ADRs stop teams from re-arguing old decisions and tell future developers why the code looks the way it does — including when it's time to revisit."
+  - "Docs as code: keep documentation in the repository next to the code, write it in Markdown, update it in the same pull request as the change, review it, and check it in CI (broken links, example code that compiles, generated API docs). Delete outdated docs — wrong documentation is worse than none."
+quiz:
+  - q: "What is an ADR?"
+    options: ["An automated deployment runner", "A short record of an architecture decision, its context and consequences", "An API design rule", "A type of README"]
+    answer: 1
+  - q: "A new developer needs two days and three people's help to run the app locally. What doc is missing or broken?"
+    options: ["The ADRs", "The README / onboarding guide with exact setup steps", "The changelog", "The postmortems"]
+    answer: 1
+  - q: "When should the docs for a changed API endpoint be updated?"
+    options: ["At the end of the quarter", "In the same pull request as the code change", "Only if someone complains", "Never — the code is the documentation"]
+    answer: 1
 cards:
   - q: "What is an ADR?"
     a: "A short record of an architecture decision, its context and consequences."
+  - q: "What is a runbook?"
+    a: "Step-by-step instructions for an operational task or alert — what to check and what to do — so anyone on call can handle it."
 ---
-<Draft />
 
-## What you'll learn
+"Read the code" works until the question is "why?", "how do I run this?" or "what do I do when this alert fires at 3 a.m.?". Good documentation is small, targeted and close to the code — and it's one of the clearest signals of a senior engineer.
 
-- READMEs and onboarding docs
-- architecture decision records
-- docs as code
+<Analogy title="the café's binder">
+
+A well-run café keeps a binder behind the counter: how to open and close (onboarding), how to make each drink (how-to), the supplier list and prices (reference), and a page explaining why they switched to oat milk by default (a decision record). A new barista can work a shift with it. When a recipe changes, the page is replaced that day — an old recipe in the binder is worse than no page.
+
+</Analogy>
+
+## Four kinds of documentation
+
+| Kind | Reader's question | Café app example |
+|---|---|---|
+| Tutorial / onboarding | "How do I get started?" | README, "your first day" guide |
+| How-to guide | "How do I do X?" | "How to add a new payment method" |
+| Reference | "What exactly is Y?" | API docs, env variables, database schema |
+| Explanation | "Why is it like this?" | architecture overview, ADRs |
+
+(This split is the Diátaxis framework.) Each kind has a different tone: tutorials hold your hand, references are terse and complete, explanations discuss trade-offs.
+
+## A README that works
+
+````markdown
+# Café Orders
+
+Ordering app for the café: customers order ahead, baristas see a live queue.
+
+## Run it locally
+```bash
+cp .env.example .env          # fill in DATABASE_URL (see below)
+docker compose up -d db
+npm ci && npm run db:migrate && npm run db:seed
+npm run dev                   # http://localhost:3000, log in as ana@example.com / test
+```
+
+## Common tasks
+- Tests: `npm test` (unit) · `npm run test:e2e` (Playwright)
+- New migration: `npm run db:migration -- add-loyalty`
+
+## Architecture
+Next.js frontend → Express API → Postgres. See docs/architecture.md and docs/adr/.
+
+## Deploy
+Merges to main deploy automatically (Vercel + Render). See docs/runbooks/deploy.md.
+````
+
+Test it: ask the next newcomer to follow it exactly and fix every place they get stuck.
+
+## Architecture decision records
+
+```markdown
+# ADR 007: Use Postgres row locks for the seasonal stock counter
+
+Date: 2026-12-08 · Status: accepted
+
+## Context
+Seasonal drinks sell out in minutes; the naive counter oversold by 12% in load tests.
+
+## Options
+1. Atomic UPDATE … WHERE qty > 0 — simplest, fastest.
+2. SELECT … FOR UPDATE — allows more logic between read and write.
+3. Redis counter — fast, but a second source of truth.
+
+## Decision
+Option 1. Business rules fit in one statement and Postgres is already our source of truth.
+
+## Consequences
++ No new infrastructure; correctness proven by load test.
+− If rules grow (per-customer limits), revisit option 2.
+```
+
+Keep ADRs numbered in `docs/adr/`, never edit accepted ones — supersede them with a new ADR. They're cheap (15 minutes) and save hours of "why did we do this?".
+
+## Code and API docs
+
+- **Comments** explain why (Clean code course); names explain what.
+- **Doc comments** on public functions and modules (`/** … */` TSDoc, Python docstrings) power editor tooltips.
+- **API reference** generated from the source: OpenAPI from Zod/FastAPI/NestJS, served with Swagger UI or Redoc.
+- **Runbooks** for every alert: what it means, how to check, how to fix, who to escalate to.
+
+## Docs as code
+
+- Docs live in the repo (`README.md`, `docs/`), in Markdown, versioned with the code.
+- The pull request that changes behaviour updates the docs — add "docs updated?" to the PR template.
+- CI checks: link checker, Markdown lint, generated API docs up to date, examples compile.
+- Prefer diagrams as text (Mermaid) so they can be reviewed and updated.
+- Put an owner and a "last reviewed" date on long-lived pages; delete what's obsolete.
+
+<Note>The best time to write documentation is right after you struggled with something. You still remember what was confusing — which is exactly what the next person needs.</Note>

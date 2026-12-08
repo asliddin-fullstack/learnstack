@@ -1,17 +1,131 @@
 ---
 title: "Branching, PRs & releases"
-summary: "trunk-based vs git flow"
-stub: true
-minutes: 8
-xp: 20
+summary: "Work together in git without stepping on each other: trunk-based development versus git flow, short-lived branches and feature flags, small pull requests with clear descriptions, how to give and receive code review, conventional commits, semantic versioning, changelogs and release notes, and keeping main always deployable."
+minutes: 15
+xp: 50
+takeaways:
+  - "Most modern teams use trunk-based development: short-lived branches (a day or two) merged into main behind CI, with feature flags hiding unfinished work. Git flow's long-lived develop and release branches fit versioned products with scheduled releases but cause painful merges for web apps that deploy continuously."
+  - "Keep pull requests small — under a few hundred lines, one purpose — with a description of what, why and how to test. Small PRs get reviewed faster and more carefully and are easy to revert. In review, focus on correctness, design and clarity; be specific and kind; and leave formatting to tools."
+  - "Version what others depend on with semantic versioning (MAJOR.MINOR.PATCH: breaking, feature, fix), write changelogs for humans, and keep main always releasable: protected branch, required checks, no direct pushes, and reverts instead of fixes-forward when something breaks."
+quiz:
+  - q: "Why keep pull requests small?"
+    options: ["Git limits PR size", "They are reviewed faster and more thoroughly, and are easier to revert", "Small PRs don't need tests", "To get more commits"]
+    answer: 1
+  - q: "A library goes from 2.4.1 to a version that removes a function. What should the new version be?"
+    options: ["2.4.2", "2.5.0", "3.0.0", "2.4.1-new"]
+    answer: 2
+  - q: "A feature will take three weeks, but the team uses trunk-based development. How do they merge daily without showing it to users?"
+    options: ["They can't; use a three-week branch", "Merge small pieces behind a feature flag that's off in production", "Comment the code out", "Deploy only on Fridays"]
+    answer: 1
 cards:
   - q: "Why keep pull requests small?"
     a: "They are reviewed faster and more thoroughly, and are easier to revert."
+  - q: "What do the three numbers in semantic versioning mean?"
+    a: "MAJOR for breaking changes, MINOR for new backwards-compatible features, PATCH for backwards-compatible bug fixes."
 ---
-<Draft />
 
-## What you'll learn
+You've used git on your own throughout the route. On a team, git becomes a coordination tool: how changes flow, how they're reviewed, how they reach users. A good workflow makes collaboration boring — in the best way.
 
-- trunk-based vs git flow
-- small pull requests
-- semantic versioning and changelogs
+<Analogy title="the shared recipe book">
+
+The café's recipe book is shared by every barista. Nobody rewrites a whole section overnight; changes are small notes, tried on one shift, shown to the head barista, then copied in neatly (**small PRs, review, merge**). New seasonal recipes are written in but marked "not yet on the menu" (**feature flags**). When the book is reprinted, the cover says what changed since the last edition (**changelog, version**).
+
+</Analogy>
+
+## Trunk-based vs git flow
+
+```text
+trunk-based:   main ──●──●──●──●──●──●──▶   (deploys continuously)
+                       \─●─/  \─●─●─/        short branches, hours to 2 days
+
+git flow:      main    ──────●────────────●──▶   (tagged releases)
+               develop ──●──●──●──●──●──●──▶
+                          \──●──●──●──/          long feature branches
+                       release/1.4 ─●─●─/
+```
+
+| | Trunk-based | Git flow |
+|---|---|---|
+| Branch life | hours to two days | days to weeks |
+| Fits | web apps and services with continuous deployment | versioned products, mobile apps, scheduled releases |
+| Unfinished work | hidden behind feature flags | stays on the branch |
+| Risk | needs good CI and flags | big, painful merges |
+
+## Feature flags
+
+```ts
+if (flags.isEnabled('reorder-button', { userId })) {
+  return <ReorderButton />;
+}
+```
+
+Flags let you merge incomplete work safely, release to staff first, roll out to 10% of users, and turn a feature off without a deploy. Remove flags once a feature is fully launched — old flags become their own technical debt.
+
+## Pull requests
+
+A good PR:
+
+- **One purpose** — a feature slice, a refactor, or a fix, not all three.
+- **Small** — ideally under ~300 changed lines; split bigger ones into a stack.
+- **A description** reviewers can act on:
+
+```markdown
+## What
+Adds "Order again" for customers with a previous order.
+
+## Why
+Regulars reorder the same drink 70% of the time (story CAFE-142).
+
+## How to test
+1. Log in as ana@example.com (seeded) → Menu → "Order again".
+2. Mark croissant sold out in admin → reorder shows the sold-out notice.
+
+## Notes
+New index on orders(user_id, created_at). Screenshots below.
+```
+
+- **Green CI** before asking for review; self-review your diff first.
+
+## Code review
+
+As a reviewer:
+
+- Look for correctness, edge cases, security, tests, design and readability — in that order.
+- Be specific and suggest: "This query runs once per item — could we load them in one `where id in (…)`?"
+- Label severity: **blocking**, **suggestion**, **nit**, **question**.
+- Review within a working day; slow reviews push people into big PRs.
+
+As an author:
+
+- Assume good intent; ask when a comment is unclear.
+- Reply to every comment (fixed, or why not); resolve threads you addressed.
+- Don't take it personally — the review is of the code, and you'll learn fastest here.
+
+## Commits, versions and changelogs
+
+```text
+feat(orders): add reorder endpoint
+fix(menu): hide sold-out drinks from search
+docs: add ADR 007 on stock counter locking
+```
+
+Conventional commits (`feat`, `fix`, `docs`, `refactor`, `test`, `chore`) make history scannable and can generate changelogs. Many teams keep the human style instead ("Add reorder endpoint") — consistency matters more than the convention.
+
+**Semantic versioning** for anything others depend on (libraries, public APIs, mobile apps):
+
+| Change | Bump | Example |
+|---|---|---|
+| breaking change | MAJOR | 2.4.1 → 3.0.0 |
+| new, backwards-compatible feature | MINOR | 2.4.1 → 2.5.0 |
+| backwards-compatible fix | PATCH | 2.4.1 → 2.4.2 |
+
+A **changelog** (`CHANGELOG.md`, "Keep a Changelog" format) lists changes per version for humans: Added, Changed, Fixed, Removed, Security.
+
+## Keeping main deployable
+
+- Branch protection: no direct pushes, required reviews and CI checks.
+- Merge strategy agreed by the team (squash merges keep one commit per PR).
+- If main breaks, **revert first**, investigate second.
+- Tag releases (`v2.5.0`) so you can see exactly what's in production.
+
+<Note>The fastest way to become a trusted reviewer: review often, praise what's good, ask questions instead of issuing orders, and always explain the "why" behind a blocking comment.</Note>
