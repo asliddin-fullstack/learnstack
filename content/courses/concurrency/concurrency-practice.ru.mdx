@@ -1,0 +1,147 @@
+---
+title: "Практика: безопасный счётчик заказов"
+summary: "Практика: постройте эндпоинт кафе «сколько чашек осталось сегодня», докажите небольшим нагрузочным тестом, что под конкурентной нагрузкой он продаёт лишнее, затем исправьте гонку тремя способами — атомарным SQL-обновлением, транзакцией с SELECT … FOR UPDATE и оптимистичной блокировкой со столбцом версии — и сравните корректность, пропускную способность и сложность, завершив идемпотентным запросом заказа, чтобы повторы никогда не продавали дважды."
+takeaways:
+  - "Сначала воспроизведите, потом исправляйте: нагрузочный тест, который отправляет множество конкурентных заказов на счётчик с известным начальным значением, превращает «случайный» баг в надёжно падающую проверку — продано никогда не должно быть больше начального запаса."
+  - "Три корректных исправления с разными компромиссами: один атомарный UPDATE … WHERE qty > 0 — самый простой и быстрый; SELECT … FOR UPDATE позволяет больше логики между чтением и записью ценой ожидания; оптимистичная блокировка не держит блокировок, но требует повторов при конкуренции."
+  - "Корректность при конкурентности — это и корректность при повторах: заголовок Idempotency-Key, сохранённый с уникальным ограничением, заставляет повторный POST вернуть исходный результат, а не продать ещё одну чашку."
+quiz:
+  - q: "Как доказать, что состояние гонки исправлено?"
+    options: ["Внимательно прочитать код", "Запустить множество конкурентных запросов и проверить, что итоговое состояние всегда верное", "Проверить одним запросом", "Добавить логирование"]
+  - q: "Какому исправлению нужен цикл повторов, чтобы оставаться корректным и полезным при сильной конкуренции?"
+    options: ["Атомарному UPDATE … WHERE qty > 0", "Оптимистичной блокировке со столбцом версии", "Уникальному ограничению", "Никакому"]
+  - q: "Телефон на плохой связи дважды отправляет POST /orders с одним и тем же Idempotency-Key. Что должен вернуть второй запрос?"
+    options: ["Второй заказ", "Результат первого заказа, не продавая снова", "500", "Ничего"]
+cards:
+  - q: "Как доказать, что состояние гонки исправлено?"
+    a: "Запустить множество конкурентных запросов и проверить, что итоговое состояние всегда верное."
+  - q: "Что такое ключ идемпотентности?"
+    a: "Уникальный id, созданный клиентом и отправленный с запросом, чтобы сервер распознал повтор и вернул первый результат вместо повторного выполнения работы."
+---
+
+Кафе продаёт ограниченную партию сезонного напитка: 100 чашек в день. Приложение никогда не должно продать 101-ю — даже в 8 утра, когда все заказывают одновременно. Вы специально вызовете баг, а затем исправите его как следует.
+
+<Analogy title="нумерованные жетоны">
+
+Каждое утро кафе печатает 100 нумерованных жетонов. Кто получил жетон — получит напиток; когда жетоны кончаются, на стойке горит «распродано». Сколько бы людей ни тянулось одновременно, жетонов всего 100. Ваша задача — заставить базу данных вести себя как эта стопка жетонов.
+
+</Analogy>
+
+## Подготовка
+
+```sql
+CREATE TABLE seasonal_stock (day date PRIMARY KEY, qty int NOT NULL CHECK (qty >= 0), version int NOT NULL DEFAULT 0);
+CREATE TABLE seasonal_orders (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), day date NOT NULL, user_id text NOT NULL, created_at timestamptz DEFAULT now());
+INSERT INTO seasonal_stock (day, qty) VALUES (current_date, 100);
+```
+
+## Шаг 1 — наивный эндпоинт
+
+```ts
+app.post('/seasonal/orders', async (req, res) => {
+  const { rows: [s] } = await pool.query('select qty from seasonal_stock where day = current_date');
+  if (s.qty <= 0) return res.status(409).json({ error: 'Sold out' });
+  await sleep(5);                                               // simulates real work (pricing, logging)
+  await pool.query('update seasonal_stock set qty = $1 where day = current_date', [s.qty - 1]);
+  await pool.query('insert into seasonal_orders (day, user_id) values (current_date, $1)', [req.user.id]);
+  res.status(201).json({ ok: true });
+});
+```
+
+Временно уберите ограничение `CHECK (qty >= 0)`, если хотите увидеть, как ломается сам счётчик; с ним вы всё равно увидите больше заказов, чем чашек.
+
+## Шаг 2 — воспроизвести гонку
+
+```js
+// load.mjs — 300 concurrent orders against 100 cups
+const results = await Promise.all(Array.from({ length: 300 }, (_, i) =>
+  fetch('http://localhost:3000/seasonal/orders', { method: 'POST', headers: { Authorization: `Bearer test-${i}` } })
+    .then((r) => r.status)));
+const sold = results.filter((s) => s === 201).length;
+console.log({ sold, soldOut: results.filter((s) => s === 409).length });
+```
+
+```sql
+SELECT count(*) FROM seasonal_orders WHERE day = current_date;   -- expect > 100 with the naive version
+```
+
+Оформите это и как автоматический тест: сбросьте запас до 100, отправьте 300 запросов, проверьте `orders === 100` и `qty === 0`. Запустите несколько раз — он должен падать каждый раз.
+
+## Шаг 3 — исправление A: один атомарный оператор
+
+```ts
+const { rowCount } = await pool.query(
+  'update seasonal_stock set qty = qty - 1 where day = current_date and qty > 0',
+);
+if (rowCount === 0) return res.status(409).json({ error: 'Sold out' });
+await pool.query('insert into seasonal_orders (day, user_id) values (current_date, $1)', [req.user.id]);
+```
+
+Поместите обновление и вставку в одну транзакцию, чтобы падение между ними не потеряло чашку.
+
+## Шаг 4 — исправление B: пессимистичная блокировка
+
+```ts
+await withTx(async (tx) => {
+  const { rows: [s] } = await tx.query('select qty from seasonal_stock where day = current_date for update');
+  if (s.qty <= 0) throw new SoldOut();
+  await tx.query('update seasonal_stock set qty = qty - 1 where day = current_date');
+  await tx.query('insert into seasonal_orders (day, user_id) values (current_date, $1)', [userId]);
+});
+```
+
+Запросы выстраиваются в очередь на блокировке строки; корректность гарантирована, пока транзакция открыта.
+
+## Шаг 5 — исправление C: оптимистичная блокировка
+
+```ts
+for (let attempt = 1; attempt <= 5; attempt++) {
+  const { rows: [s] } = await pool.query('select qty, version from seasonal_stock where day = current_date');
+  if (s.qty <= 0) return res.status(409).json({ error: 'Sold out' });
+  const { rowCount } = await pool.query(
+    'update seasonal_stock set qty = qty - 1, version = version + 1 where day = current_date and version = $1',
+    [s.version],
+  );
+  if (rowCount === 1) { /* insert order, respond 201 */ return; }
+  await sleep(Math.random() * 10 * attempt);                  // someone else won; retry
+}
+res.status(503).json({ error: 'Busy, please retry' });
+```
+
+## Шаг 6 — сравнить
+
+Запустите нагрузочный тест против каждой версии и заполните:
+
+| Версия | Заказы (должно быть 100) | Время на 300 запросов | Повторы / ожидания | Строк кода |
+|---|---|---|---|---|
+| Наивная | ? | ? | — | ? |
+| A: атомарное обновление | 100 | ? | нет | ? |
+| B: FOR UPDATE | 100 | ? | ожидания блокировки строки | ? |
+| C: оптимистичная | 100 | ? | ? повторов, ? ответов 503 | ? |
+
+Ожидаемо: A — самая простая и быстрая для счётчика; B уместна, когда нужно прочитать, принять решение в коде, а затем записать; C хороша при редких конфликтах (правка позиций меню) и с трудом справляется с одной горячей строкой.
+
+## Шаг 7 — идемпотентные заказы
+
+```sql
+CREATE TABLE idempotency_keys (key text PRIMARY KEY, response jsonb, created_at timestamptz DEFAULT now());
+```
+
+```ts
+const key = req.header('Idempotency-Key');
+if (!key) return res.status(400).json({ error: 'Idempotency-Key required' });
+const existing = await pool.query('select response from idempotency_keys where key = $1', [key]);
+if (existing.rowCount) return res.status(201).json(existing.rows[0].response);
+// … fix A inside a transaction, plus:
+// insert into idempotency_keys (key, response) values ($1, $2)  — same transaction, PK blocks duplicates
+```
+
+Проверьте: отправьте один и тот же ключ дважды конкурентно — продаётся ровно одна чашка, и оба ответа совпадают.
+
+## Проверьте результат
+
+- [ ] Нагрузочный тест надёжно падает на наивной версии и проходит на A, B и C.
+- [ ] Запас никогда не опускается ниже 0, а заказов никогда не больше начального количества.
+- [ ] Обновление запаса и вставка заказа происходят в одной транзакции.
+- [ ] Повторные запросы с тем же Idempotency-Key никогда не продают дважды.
+- [ ] Вы можете объяснить, когда выбрали бы каждое из трёх исправлений.

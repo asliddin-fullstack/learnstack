@@ -1,0 +1,137 @@
+---
+title: "Асинхронные паттерны"
+summary: "Пользуйтесь асинхронным кодом правильно в JavaScript и Python: промисы и async/await против asyncio, последовательное или конкурентное выполнение через Promise.all и asyncio.gather, частичные сбои с allSettled, ограничение конкурентности, чтобы не завалить сервис, обратное давление в потоках и очередях и отмена работы через AbortController, таймауты asyncio и дедлайны."
+takeaways:
+  - "await один за другим выполняется последовательно — общее время равно сумме. Запустите независимые задачи заранее и дождитесь их вместе (Promise.all, asyncio.gather или TaskGroup), чтобы выполнять их конкурентно — общее время равно самой медленной. Используйте allSettled или return_exceptions, когда один сбой не должен выбрасывать остальные результаты."
+  - "Неограниченная конкурентность (10 000 элементов сразу превращаются в вызовы fetch) перегружает сервисы, исчерпывает соединения и упирается в лимиты запросов. Ограничивайте её пулом (p-limit, asyncio.Semaphore) и применяйте обратное давление: когда потребитель медленнее производителя, замедляйте производителя, а не буферизуйте бесконечно."
+  - "Каждому удалённому вызову нужен таймаут, а ненужную больше работу следует отменять. Передавайте AbortSignal в fetch и в свои функции, используйте asyncio.timeout или TaskGroup в Python и передавайте дедлайн между сервисами, чтобы запрос, уже проваленный выше по цепочке, переставал работать ниже."
+quiz:
+  - q: "Три независимых вызова API занимают 300, 200 и 500 мс. Сколько они займут при await по одному и при Promise.all?"
+    options: ["500 мс и 1000 мс", "1000 мс и 500 мс", "Оба по 1000 мс", "Оба по 500 мс"]
+  - q: "Зачем ограничивать конкурентность при синхронизации 10 000 позиций меню с API партнёра?"
+    options: ["JavaScript не может выполнить 10 000 промисов", "Неограниченные параллельные запросы перегружают сервис и упираются в лимиты", "Код становится короче", "Promise.all принимает только 100 элементов"]
+  - q: "Пользователь уходит со страницы, пока идёт медленный поиск. Что должен сделать фронтенд?"
+    options: ["Ничего", "Прервать запрос через AbortController, чтобы работа и ответ были отброшены", "Перезагрузить страницу", "Повторить запрос"]
+cards:
+  - q: "Зачем ограничивать конкурентность?"
+    a: "Неограниченные параллельные запросы перегружают сервисы и упираются в лимиты запросов."
+  - q: "Что такое обратное давление (backpressure)?"
+    a: "Сигнал от медленного потребителя быстрому производителю замедлиться, чтобы буферы не росли без предела."
+---
+
+`async`/`await` позволяет асинхронному коду читаться как обычный — из-за чего легко случайно написать медленный или хрупкий код. Эти паттерны покрывают то, чем вы будете пользоваться каждую неделю: запуск задач вместе, ограничение их числа и остановка ненужной работы.
+
+<Analogy title="рейка с заказами у бариста">
+
+Толковый бариста запускает эспрессо, а потом взбивает молоко, пока оно льётся, — он не стоит и не смотрит на шот (**конкурентные ожидания**). Но и двадцать напитков сразу он не начинает: у машины две группы, поэтому чеки ждут на рейке (**ограниченная конкурентность**). Когда рейка полна, кассир приостанавливает приём заказов (**обратное давление**). А если гость ушёл, недоделанный напиток выливают (**отмена**).
+
+</Analogy>
+
+## Последовательно или конкурентно
+
+```js
+// sequential: 300 + 200 + 500 = ~1000 ms
+const menu = await getMenu();
+const stock = await getStock();
+const rates = await getRates();
+
+// concurrent: max(300, 200, 500) = ~500 ms
+const [menu, stock, rates] = await Promise.all([getMenu(), getStock(), getRates()]);
+```
+
+Последовательно — только когда шагу нужен результат предыдущего.
+
+```python
+# Python 3.11+
+async with asyncio.TaskGroup() as tg:
+    menu = tg.create_task(get_menu())
+    stock = tg.create_task(get_stock())
+    rates = tg.create_task(get_rates())
+print(menu.result(), stock.result(), rates.result())
+```
+
+## Когда часть падает
+
+| Инструмент | Поведение |
+|---|---|
+| `Promise.all` | отклоняется при первом сбое; остальные результаты теряются |
+| `Promise.allSettled` | ждёт всех; даёт `{ status, value / reason }` для каждого |
+| `Promise.any` | побеждает первый успех (запасные зеркала) |
+| `Promise.race` | побеждает первый завершившийся (часто для таймаутов) |
+| `asyncio.gather(..., return_exceptions=True)` | собирает исключения как результаты |
+| `asyncio.TaskGroup` | отменяет соседей, если одна задача упала, бросает ExceptionGroup |
+
+```js
+const results = await Promise.allSettled(branches.map((b) => syncBranch(b)));
+const failed = results.filter((r) => r.status === 'rejected');
+if (failed.length) log.warn(`${failed.length} branches failed to sync`);
+```
+
+## Ограничение конкурентности
+
+```js
+// bad: 10,000 requests at once
+await Promise.all(items.map((item) => partnerApi.update(item)));
+
+// good: at most 8 in flight
+import pLimit from 'p-limit';
+const limit = pLimit(8);
+await Promise.all(items.map((item) => limit(() => partnerApi.update(item))));
+```
+
+```python
+sem = asyncio.Semaphore(8)
+async def update(item):
+    async with sem:
+        await partner_api.update(item)
+await asyncio.gather(*(update(i) for i in items))
+```
+
+Выбирайте лимит по возможностям и лимитам другой стороны, а не по своей скорости. Добавьте повторы с экспоненциальной задержкой и джиттером для ответов `429` и `503`.
+
+## Обратное давление
+
+Когда производитель быстрее потребителя, что-то должно уступить:
+
+- **Потоки** — потоки Node и `for await` по читаемому потоку приостанавливают чтение, когда буфер записи полон. `stream.pipeline()` делает это за вас.
+- **Ограниченные очереди** — `asyncio.Queue(maxsize=100)`: `await queue.put()` ждёт, когда очередь полна, замедляя производителя.
+- **HTTP** — возвращайте `429 Too Many Requests` или `503` с `Retry-After`, а не принимайте работу, которую не сможете закончить.
+
+```python
+queue = asyncio.Queue(maxsize=100)
+async def producer():
+    async for order in read_orders():
+        await queue.put(order)          # waits when 100 are pending
+async def consumer():
+    while True:
+        order = await queue.get()
+        await process(order)
+        queue.task_done()
+```
+
+## Таймауты и отмена
+
+```js
+// a timeout on fetch
+const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
+
+// cancel stale work, e.g. search-as-you-type
+let controller;
+async function search(q) {
+  controller?.abort();
+  controller = new AbortController();
+  const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal: controller.signal });
+  return res.json();
+}
+```
+
+Передавайте `signal` и в свои асинхронные функции, а в длинных циклах проверяйте `signal.aborted`.
+
+```python
+async with asyncio.timeout(3):
+    data = await client.get(url)        # raises TimeoutError after 3 s and cancels the request
+```
+
+Между сервисами передавайте **дедлайн** («этот запрос должен завершиться к 12:00:03.200»), а не новый таймаут на каждом шаге, чтобы работа ниже по цепочке прекращалась, когда пользователь уже сдался.
+
+<Warning>Промис, который вы не ждёте через await и не обрабатываете через catch, — «плавающий»: если он отклонится, ошибка потеряется или уронит процесс необработанным отклонением. Дождитесь его, верните или прикрепите `.catch` — и включите правило линтера `no-floating-promises`.</Warning>
