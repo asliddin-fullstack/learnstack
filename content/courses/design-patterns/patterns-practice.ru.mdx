@@ -1,0 +1,174 @@
+---
+title: "Практика: рефакторинг с паттернами"
+summary: "Практика: возьмите запутанный модуль цен из оформления заказа кафе на 120 строк — вложенные if/else для каналов, скидок и лояльности, жёстко прописанный вызов базы и чтение часов внутри, — зафиксируйте его поведение характеризационными тестами, а затем шаг за шагом отрефакторьте в чистые функции, стратегии и внедрённые зависимости, держа все тесты зелёными после каждого маленького шага."
+takeaways:
+  - "Перед рефакторингом напишите характеризационные тесты, которые фиксируют, что код делает сегодня, — включая странные случаи. Рефакторинг — это изменение структуры без изменения поведения, и только тесты могут доказать, что поведение не изменилось."
+  - "Двигайтесь маленькими безопасными шагами и запускайте тесты после каждого: выделите чистые функции, передавайте снаружи то, что код читает (часы, клиента), замените цепочку if/else таблицей стратегий и внедрите репозиторий за интерфейсом."
+  - "Результат легче расширять (новая скидка — один объект), легко тестировать без базы, и он меньше. Остановитесь, когда код стал понятным, — не добавляйте паттерны, которые текущим требованиям не нужны."
+quiz:
+  - q: "Что должно существовать до начала рефакторинга модуля цен?"
+    options: ["Новый фреймворк", "Тесты, фиксирующие его текущее поведение, чтобы доказать, что ничего не изменилось", "Проектный документ", "План переписывания"]
+  - q: "Функция вызывает new Date() внутри, чтобы проверить счастливые часы. Какой первый шаг сделает её тестируемой?"
+    options: ["Глобально подменить системные часы", "Передавать время параметром", "Удалить правило счастливых часов", "Запускать тесты только в 16:00"]
+  - q: "Как после рефакторинга добавить скидку «день рождения»?"
+    options: ["Ещё одним else-if в главной функции", "Новым объектом DiscountRule в списке, со своим тестом", "Новым подклассом PricingService", "Миграцией базы данных"]
+cards:
+  - q: "Как понять, что рефакторинг ничего не изменил?"
+    a: "Одни и те же тесты проходят до и после."
+  - q: "Что такое характеризационный тест?"
+    a: "Тест, фиксирующий, что существующий код делает на самом деле (а не что он должен делать); используется как страховка перед изменениями."
+---
+
+Пора применить весь курс к реалистичному коду. Вы отрефакторите функцию расчёта цены, которая росла по одной фиче за раз, пока никто не стал решаться к ней прикасаться.
+
+<Analogy title="переставить бар посреди смены">
+
+Нельзя закрыть кафе, чтобы переставить бар. Вы переносите по одной вещи — чашки, потом сиропы, потом кофемолку — и после каждого переноса делаете пробный напиток, чтобы проверить, что всё работает. Если напиток вышел не таким, вы точно знаете, какой перенос виноват.
+
+</Analogy>
+
+## Исходная точка
+
+```ts
+// pricing.ts — the module everyone is scared of
+import { db } from './db';
+
+export async function calculatePrice(order: any, customerId: string | null, channel: string) {
+  let total = 0;
+  for (const item of order.items) {
+    let p = item.price * item.qty;
+    if (channel === 'takeaway') p += 20 * item.qty;
+    if (channel === 'delivery') p += 30 * item.qty;
+    total += p;
+  }
+  if (channel === 'delivery' && total < 1500) total += 300;
+
+  const h = new Date().getHours();
+  if (h >= 16 && h < 18 && channel !== 'delivery') total = total * 0.8;
+
+  if (customerId) {
+    const c = await db.query('select * from customers where id = $1', [customerId]);
+    if (c.rows[0]?.is_student) total = total * 0.9;
+    if (c.rows[0]?.stamps >= 9) {
+      const cheapest = Math.min(...order.items.map((i: any) => i.price));
+      total -= cheapest;
+      await db.query('update customers set stamps = 0 where id = $1', [customerId]);
+    }
+  }
+  return Math.round(total);
+}
+```
+
+Проблемы, которые стоит заметить: три задачи в одной функции, типы `any`, чтение часов внутри, чтение из базы и **запись** в функции «расчёта», скидки, которые складываются в порядке, который никто сознательно не выбирал, и ни одного теста.
+
+## Шаг 1 — зафиксировать поведение
+
+Функция асинхронная и обращается к базе и часам, поэтому начните с тестов, которые контролируют и то и другое. Используйте поддельные таймеры и тестовую базу или мок модуля `db` и зафиксируйте, что функция возвращает сегодня:
+
+```ts
+describe('calculatePrice (characterisation)', () => {
+  beforeEach(() => vi.useFakeTimers());
+
+  it('dine-in, no customer, 10:00', async () => {
+    vi.setSystemTime(new Date('2026-12-08T10:00'));
+    expect(await calculatePrice({ items: [{ price: 350, qty: 2 }] }, null, 'dine-in')).toBe(700);
+  });
+
+  it('delivery under the minimum adds a fee', async () => { /* 1 latte → 350 + 30 + 300 */ });
+  it('happy hour skips delivery', async () => { /* … */ });
+  it('student discount applies after happy hour', async () => { /* records today's order */ });
+  it('tenth coffee free resets stamps', async () => { /* checks the db write too */ });
+});
+```
+
+Стремитесь к одному тесту на ветку. Найдя странное поведение («студенческая скидка складывается со счастливыми часами»), напишите тест на то, что код **делает**, и запишите вопрос для владельца продукта — не исправляйте поведение во время рефакторинга.
+
+## Шаг 2 — отделить эффекты от расчёта
+
+Перенесите базу и часы в вызывающий код. Расчёт становится чистым и синхронным:
+
+```ts
+type Channel = 'dine-in' | 'takeaway' | 'delivery';
+interface Item { price: number; qty: number }
+interface Customer { isStudent: boolean; stamps: number }
+interface PriceInput { items: Item[]; channel: Channel; customer: Customer | null; now: Date }
+
+export function priceOrder(input: PriceInput): { total: number; usedFreeCoffee: boolean } { /* same logic, no I/O */ }
+```
+
+Эффекты остаются в оболочке:
+
+```ts
+export async function calculatePrice(order: { items: Item[] }, customerId: string | null, channel: Channel) {
+  const customer = customerId ? await customers.byId(customerId) : null;
+  const result = priceOrder({ items: order.items, channel, customer, now: new Date() });
+  if (result.usedFreeCoffee && customerId) await customers.resetStamps(customerId);
+  return result.total;
+}
+```
+
+Запустите тесты: всё ещё зелёные. Теперь напишите быстрые чистые тесты для `priceOrder` — без поддельных таймеров и без базы.
+
+## Шаг 3 — стратегии для каналов
+
+Замените цепочки if по каналам таблицей:
+
+```ts
+interface ChannelRule { perItemFee: number; minimum?: { below: number; fee: number }; happyHour: boolean }
+
+const channels: Record<Channel, ChannelRule> = {
+  'dine-in':  { perItemFee: 0,  happyHour: true },
+  takeaway:   { perItemFee: 20, happyHour: true },
+  delivery:   { perItemFee: 30, minimum: { below: 1500, fee: 300 }, happyHour: false },
+};
+```
+
+Снова зелёные. Новый канал — теперь одна запись.
+
+## Шаг 4 — скидки как список правил
+
+```ts
+interface DiscountRule {
+  name: string;
+  apply(total: number, ctx: PriceInput): { total: number; usedFreeCoffee?: boolean };
+}
+
+const discounts: DiscountRule[] = [
+  { name: 'happy-hour', apply: (t, c) => ({ total: isHappyHour(c.now) && channels[c.channel].happyHour ? t * 0.8 : t }) },
+  { name: 'student',    apply: (t, c) => ({ total: c.customer?.isStudent ? t * 0.9 : t }) },
+  { name: 'tenth-free', apply: (t, c) => c.customer && c.customer.stamps >= 9
+      ? { total: t - Math.min(...c.items.map((i) => i.price)), usedFreeCoffee: true }
+      : { total: t } },
+];
+```
+
+Порядок в списке теперь — явный порядок скидок: у вопроса, записанного на шаге 1, появился видимый ответ. Запускайте тесты после переноса каждого правила.
+
+## Шаг 5 — внедрить репозиторий
+
+`calculatePrice` всё ещё напрямую импортирует `customers`. Передайте его снаружи, за интерфейсом:
+
+```ts
+interface Customers { byId(id: string): Promise<Customer | null>; resetStamps(id: string): Promise<void> }
+
+export const makeCalculatePrice = (customers: Customers, clock: () => Date = () => new Date()) =>
+  async (order: { items: Item[] }, customerId: string | null, channel: Channel) => { /* as in step 2 */ };
+```
+
+В продакшене подключается версия для Postgres; тесты передают версию в памяти. Характеризационные тесты могут избавиться от мока модуля.
+
+## Проверьте результат
+
+- [ ] Все характеризационные тесты проходят без изменений после каждого шага.
+- [ ] `priceOrder` чистая, и у каждого правила есть быстрые модульные тесты.
+- [ ] Никаких `any`; канал — тип-объединение.
+- [ ] Добавить «день рождения: скидка 15%» — это один объект в `discounts` плюс один тест.
+- [ ] Запись в базу происходит в оболочке, а не в расчёте.
+
+## Дополнительные задания
+
+- Возвращайте разбивку (`[{ rule: 'student', amount: -70 }]`), чтобы чек мог показать каждую скидку.
+- Переведите деньги везде в целые центы и округляйте один раз, в конце.
+- Добавьте тест на свойства (fast-check): итог никогда не отрицательный и никогда не больше итога без скидок плюс сборы.
+
+<Note>Обратите внимание, чего вы **не** добавили: ни абстрактных базовых классов, ни фабрики каналов, ни системы плагинов. Рефакторинг остановился там, где код стал понятным и легко расширяемым. Эта сдержанность — тоже часть навыка.</Note>
