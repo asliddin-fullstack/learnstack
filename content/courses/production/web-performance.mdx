@@ -1,18 +1,143 @@
 ---
 title: "Web performance"
-summary: "Core Web Vitals: LCP, INP, CLS"
-stub: true
-minutes: 8
-xp: 20
+summary: "Measure and fix what users feel: Core Web Vitals (LCP, INP, CLS) and their thresholds, lab tools (Lighthouse, the Performance panel) vs field data (CrUX, real-user monitoring), and the fixes that matter — responsive modern images, font loading, smaller JavaScript bundles with code splitting, lazy loading, caching and a CDN, and keeping the main thread free."
+minutes: 15
+xp: 50
+takeaways:
+  - "Core Web Vitals measure real experience: LCP (largest content visible, good ≤ 2.5 s), INP (responsiveness to clicks and taps, good ≤ 200 ms) and CLS (unexpected layout shifts, good ≤ 0.1), judged at the 75th percentile of real visits."
+  - "Use Lighthouse and the Performance panel to diagnose in the lab, but trust field data (CrUX, Search Console, RUM with web-vitals) for what users actually get — on slower phones and networks than yours."
+  - "The big wins: serve right-sized AVIF/WebP images with width and height, prioritise the LCP image and lazy-load the rest; self-host fonts with font-display; ship less JavaScript through code splitting and removing dependencies; break up long tasks; cache hashed assets for a year behind a CDN."
+quiz:
+  - q: "Which metric measures layout jumps?"
+    options: ["LCP — Largest Contentful Paint", "CLS — Cumulative Layout Shift", "INP — Interaction to Next Paint", "TTFB — Time to First Byte"]
+    answer: 1
+  - q: "The café's hero photo is the LCP element and loads late. Which fix helps most?"
+    options: ["Add loading=\"lazy\" to it", "Serve a smaller AVIF/WebP and give it fetchpriority=\"high\" (or preload it)", "Make it a CSS background loaded by JavaScript", "Add a spinner"]
+    answer: 1
+  - q: "Clicking 'Add to order' freezes the page for 400 ms. Which metric suffers and what's a typical fix?"
+    options: ["CLS — add image sizes", "INP — split long JavaScript tasks and do less work on the main thread during the click", "LCP — use a CDN", "TTFB — buy a domain"]
+    answer: 1
 cards:
   - q: "Which metric measures layout jumps?"
     a: "CLS — Cumulative Layout Shift."
+  - q: "Why measure at the 75th percentile?"
+    a: "So most users — including those on slower devices and networks — get a good experience, not just the average or the developer's laptop."
 ---
-<Draft />
 
-## What you'll learn
+Fast pages sell more coffee. Every extra second of loading loses visitors, and a page that jumps or freezes when tapped feels broken. Performance work starts with measuring the right things.
 
-- Core Web Vitals: LCP, INP, CLS
-- Lighthouse and the Performance panel
-- images, fonts and bundle size
-- lazy loading
+<Analogy title="service speed at the café">
+
+Guests judge three things: how quickly the main dish arrives (LCP), how quickly a waiter reacts when they wave (INP), and whether plates get shuffled around the table while they eat (CLS). A fast kitchen doesn't help if the waiter is busy folding napkins when you wave — or if your cup keeps moving.
+
+</Analogy>
+
+## Core Web Vitals
+
+| Metric | Measures | Good | Poor |
+|---|---|---|---|
+| **LCP** Largest Contentful Paint | when the main content (hero image, heading) appears | ≤ 2.5 s | > 4 s |
+| **INP** Interaction to Next Paint | delay between a click/tap/key and the next frame | ≤ 200 ms | > 500 ms |
+| **CLS** Cumulative Layout Shift | how much visible content jumps unexpectedly | ≤ 0.1 | > 0.25 |
+
+Supporting metrics: **TTFB** (server response), **FCP** (first content painted), **TBT** (lab proxy for INP).
+
+## Lab vs field
+
+| Lab | Field |
+|---|---|
+| Lighthouse, PageSpeed Insights (lab part), DevTools Performance | CrUX, Search Console, your own RUM |
+| one controlled run | real users, devices, networks |
+| great for diagnosing | the truth about experience |
+
+```ts
+// real-user monitoring with the web-vitals library
+import { onLCP, onINP, onCLS } from 'web-vitals';
+
+function send(metric: { name: string; value: number; id: string }) {
+  navigator.sendBeacon('/api/vitals', JSON.stringify(metric));
+}
+onLCP(send); onINP(send); onCLS(send);
+```
+
+Next.js has `useReportWebVitals`; Vercel Speed Insights collects these for you.
+
+## Images (usually the LCP)
+
+```tsx
+import Image from 'next/image';
+
+<Image
+  src="/hero.jpg"
+  alt="Latte art on the counter"
+  width={1200}
+  height={800}
+  sizes="(max-width: 768px) 100vw, 1200px"
+  priority                     // preload + fetchpriority=high for the LCP image
+/>
+```
+
+```html
+<img src="/menu/latte-800.avif"
+     srcset="/menu/latte-400.avif 400w, /menu/latte-800.avif 800w"
+     sizes="(max-width: 600px) 100vw, 400px"
+     width="400" height="300" loading="lazy" decoding="async" alt="Latte">
+```
+
+- AVIF/WebP, right-sized with `srcset`/`sizes`.
+- Always `width` and `height` (or `aspect-ratio`) to reserve space → no CLS.
+- `loading="lazy"` for images below the fold — **never** on the LCP image.
+
+## Fonts
+
+```css
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/inter-var.woff2") format("woff2");
+  font-display: swap;
+}
+```
+
+Self-host WOFF2 (or use `next/font`), subset to the characters you need, preload the main one, and use a fallback with matching metrics to avoid layout shifts when it swaps.
+
+## JavaScript: ship less
+
+- Check the bundle (`@next/bundle-analyzer`, `vite-bundle-visualizer`, Lighthouse "unused JavaScript").
+- Replace heavy dependencies (`moment` → `Intl`/`date-fns`, full `lodash` → native).
+- Split by route and load rarely used features on demand:
+
+```tsx
+const MapView = dynamic(() => import('./MapView'), { ssr: false, loading: () => <p>Loading map…</p> });
+```
+
+- Prefer server components/server rendering for content that needn't be interactive.
+- Load third-party scripts (chat, analytics) late, or not at all.
+
+## Keeping INP low
+
+- Break long tasks (> 50 ms) into chunks; yield with `await scheduler.yield()` or `setTimeout`.
+- Give instant feedback first (button state), do heavy work after.
+- Use `startTransition` / `useDeferredValue` in React for non-urgent updates.
+- Virtualise long lists; debounce input handlers; move heavy computation to a Web Worker.
+
+## Avoiding CLS
+
+- Reserve space for images, ads, embeds and skeletons.
+- Don't insert banners above existing content after load.
+- Animate with `transform`, not `top`/`height`.
+
+## Caching and delivery
+
+- Hashed static assets: `Cache-Control: public, max-age=31536000, immutable`.
+- HTML: short cache or revalidation; CDN close to users.
+- Compression: Brotli/gzip for text.
+- `preconnect` to critical third-party origins.
+
+## A performance routine
+
+1. Check field data (Search Console / Speed Insights) for the worst pages.
+2. Reproduce in the lab with throttling.
+3. Fix the biggest item, measure again.
+4. Add a budget to CI (Lighthouse CI) so regressions fail the build.
+
+<Note>Test on a mid-range Android phone over a mobile network, not just your laptop on office Wi-Fi. That's where most of your customers are — and where performance problems become obvious.</Note>

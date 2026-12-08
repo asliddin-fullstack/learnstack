@@ -1,15 +1,157 @@
 ---
-title: Security (OWASP)
-summary: 'SQL/NoSQL injection, XSS, CSRF, CORS, rate limiting, helmet'
-stub: true
-minutes: 6
-xp: 20
+title: "Security (OWASP)"
+summary: "Defend the café app against the attacks that actually happen, guided by the OWASP Top 10: broken access control, injection (SQL, NoSQL, command), XSS and Content Security Policy, CSRF and SameSite cookies, CORS done right, authentication and session mistakes, security headers with helmet, rate limiting, SSRF, vulnerable dependencies, and safe error handling."
+minutes: 16
+xp: 50
+takeaways:
+  - "Broken access control is the most common flaw: check on the server, for every request, that this user may act on this specific record. Never trust IDs, roles or prices sent by the client."
+  - "Injection is prevented by never building queries or commands from strings — use parameterised queries/ORMs and argument arrays. XSS is prevented by escaping output (frameworks do this by default), avoiding raw HTML injection, sanitising rich text and adding a Content Security Policy."
+  - "Use HttpOnly, Secure, SameSite cookies (plus CSRF tokens where needed), an explicit CORS allow-list, security headers (helmet), rate limits on login and expensive endpoints, dependency scanning, and generic error messages that never leak stack traces or secrets."
+quiz:
+  - q: "What does CORS control?"
+    options: ["Which users can log in", "Which other origins browsers let call your API", "How passwords are hashed", "Which ports the server listens on"]
+    answer: 1
+  - q: "GET /api/orders/123 returns any order to any logged-in user who changes the number. What's the flaw?"
+    options: ["XSS", "Broken access control (IDOR) — the server must check the order belongs to the user", "CSRF", "Slow database"]
+    answer: 1
+  - q: "Which line is safe from SQL injection?"
+    options: ["db.query(\"SELECT * FROM drinks WHERE name = '\" + name + \"'\")", "db.query('SELECT * FROM drinks WHERE name = $1', [name])", "db.query(`SELECT * FROM drinks WHERE name = '${name}'`)", "All of them, if name is short"]
+    answer: 1
 cards:
-  - q: What does CORS control?
-    a: Which other origins browsers let call your API.
+  - q: "What does CORS control?"
+    a: "Which other origins browsers let call your API."
+  - q: "What does a Content Security Policy do?"
+    a: "Tells the browser which sources of scripts, styles, images and connections are allowed, so injected scripts can't run or send data elsewhere."
 ---
-<Draft />
 
-## What you'll learn
+Most breaches don't use clever exploits — they use a missing permission check, a string-built query or a leaked key. The OWASP Top 10 lists the mistakes attackers find most often; fixing them covers most of your risk.
 
-- SQL/NoSQL injection, XSS, CSRF, CORS, rate limiting, helmet
+<Analogy title="locking up the café">
+
+A lock on the front door (authentication) doesn't help if anyone inside can open the office (access control), if the suggestion box passes notes straight to the kitchen as orders (injection), or if a stranger can stick a fake sign on the menu board (XSS). Security is checking every door, not just the front one.
+
+</Analogy>
+
+## Broken access control
+
+```ts
+// ❌ any logged-in user can read any order
+app.get('/api/orders/:id', auth, async (req, res) => {
+  res.json(await db.order.findUnique({ where: { id: req.params.id } }));
+});
+
+// ✅ scope every query to the user (or check the role)
+app.get('/api/orders/:id', auth, async (req, res) => {
+  const order = await db.order.findFirst({ where: { id: req.params.id, userId: req.user.id } });
+  if (!order) return res.status(404).end();
+  res.json(order);
+});
+```
+
+- Deny by default; check permissions on the server for every action.
+- Never trust client-sent `userId`, `role`, `price` or `isAdmin`.
+- Test it: log in as user B and request user A's resources.
+
+## Injection
+
+```ts
+// ❌ string-built SQL
+db.query(`SELECT * FROM users WHERE email = '${email}'`);   // email = "' OR '1'='1"
+
+// ✅ parameterised
+db.query('SELECT * FROM users WHERE email = $1', [email]);
+```
+
+- ORMs and query builders parameterise for you — careful with their "raw" escape hatches.
+- **NoSQL**: validate types so `{ "$ne": null }` can't arrive where a string was expected.
+- **Commands**: `execFile('convert', [input, output])`, never `exec('convert ' + input)`.
+- Validate all input with a schema (zod, pydantic) at the boundary.
+
+## XSS (cross-site scripting)
+
+React, Vue, Django and Jinja escape output by default. Danger points:
+
+- `dangerouslySetInnerHTML`, `v-html`, `|safe`, `innerHTML` with user content → sanitise with DOMPurify first;
+- `href={userUrl}` → allow only `https:` URLs (block `javascript:`);
+- building HTML strings on the server.
+
+Add a **Content Security Policy** as a second line of defence:
+
+```
+Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-r4nd0m'; img-src 'self' https://images.cafe.example; connect-src 'self' https://api.cafe.example; frame-ancestors 'none'
+```
+
+## CSRF and cookies
+
+If auth uses cookies, another site could make the browser send them along with a forged request.
+
+```ts
+res.cookie('session', token, {
+  httpOnly: true,     // JavaScript can't read it (limits XSS damage)
+  secure: true,       // HTTPS only
+  sameSite: 'lax',    // not sent on cross-site POSTs
+  maxAge: 7 * 24 * 3600 * 1000,
+});
+```
+
+`SameSite=Lax` blocks most CSRF; add CSRF tokens for sensitive actions or if you need `SameSite=None`. Never change state with GET requests.
+
+## CORS done right
+
+CORS relaxes the browser's same-origin rule for chosen origins. It is not authentication.
+
+```ts
+app.use(cors({
+  origin: ['https://cafe.example', 'https://admin.cafe.example'],
+  credentials: true,
+}));
+```
+
+- Never reflect any `Origin` with `credentials: true`.
+- `*` is fine only for truly public, cookie-less APIs.
+
+## Authentication mistakes
+
+- Hash passwords with argon2id or bcrypt; never store or log them.
+- Rate-limit login and password reset; use generic messages ("email or password is wrong").
+- Short-lived tokens, rotation, logout that actually revokes sessions.
+- Offer or require MFA for admin accounts.
+
+## Security headers and rate limiting
+
+```ts
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+
+app.use(helmet());                                        // HSTS, nosniff, frame options, CSP…
+app.use('/api/auth', rateLimit({ windowMs: 15 * 60_000, limit: 20 }));
+```
+
+Rate-limit by user and IP on login, signup, password reset, search and anything that costs money (SMS, AI calls). Return `429 Too Many Requests`.
+
+## SSRF
+
+If the server fetches user-supplied URLs (image import, webhooks), an attacker can point it at internal addresses (`http://169.254.169.254/` cloud metadata, `localhost:5432`). Allow-list hosts, block private IP ranges, and don't follow redirects blindly.
+
+## Vulnerable dependencies
+
+- `npm audit`, `pip-audit`, Dependabot or Renovate for updates.
+- Commit lockfiles; review new dependencies before adding them.
+- Scan container images in CI.
+
+## Errors and logging
+
+- Production errors return generic messages (`{"error": "Internal error", "requestId": "…"}`), never stack traces or SQL.
+- Log security events (failed logins, permission denials) — without passwords, tokens or card numbers.
+
+## A quick checklist
+
+- [ ] Every endpoint checks who the user is and whether they may touch this record
+- [ ] No string-built SQL or shell commands
+- [ ] No unsanitised raw HTML; CSP set
+- [ ] Cookies HttpOnly, Secure, SameSite
+- [ ] CORS allow-list, not `*` with credentials
+- [ ] helmet, rate limits, HTTPS everywhere
+- [ ] Dependencies scanned; secrets not in code
+
+<Warning>Never test attacks against systems you don't own or have written permission to test. Practise on your own app, local copies, or deliberately vulnerable labs like OWASP Juice Shop.</Warning>

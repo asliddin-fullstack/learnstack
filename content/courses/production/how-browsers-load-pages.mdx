@@ -1,17 +1,120 @@
 ---
 title: "How browsers load pages"
-summary: "DNS, TCP/TLS, HTTP request"
-stub: true
-minutes: 8
-xp: 20
+summary: "Follow a page from typing a URL to pixels on screen: DNS lookup, TCP and TLS handshakes, HTTP requests and caching, parsing HTML into the DOM, CSS into the CSSOM, render-blocking CSS and parser-blocking scripts (async, defer, modules), the render tree, layout, paint and compositing, and how to shorten the critical rendering path."
+minutes: 14
+xp: 45
+takeaways:
+  - "Before any HTML arrives the browser resolves DNS, opens a TCP connection, negotiates TLS and sends the HTTP request; HTTP/2 and HTTP/3 reuse connections, and caching or a CDN can skip most of the trip. Each round trip costs latency, so fewer origins and redirects help."
+  - "The browser parses HTML into the DOM and CSS into the CSSOM, combines them into the render tree, then computes layout, paints and composites layers. CSS blocks rendering; classic scripts block parsing — use defer, async or type=module so HTML keeps parsing."
+  - "The critical rendering path is everything needed for the first paint. Shorten it: inline or prioritise critical CSS, defer non-essential JS, preconnect to key origins, preload the hero image and fonts, and send HTML early (streaming/SSR)."
+quiz:
+  - q: "Why do CSS files block rendering?"
+    options: ["CSS files are always large", "The browser needs styles before it can lay out and paint", "CSS runs JavaScript", "Browsers download CSS last"]
+    answer: 1
+  - q: "What does the defer attribute on a script do?"
+    options: ["Never runs the script", "Downloads it in parallel and runs it after the HTML is parsed, in order", "Runs it before anything else", "Loads it only on click"]
+    answer: 1
+  - q: "Changing which property usually avoids layout and paint, only compositing?"
+    options: ["width", "transform", "font-size", "margin"]
+    answer: 1
 cards:
   - q: "Why do CSS files block rendering?"
     a: "The browser needs styles before it can lay out and paint."
+  - q: "async vs defer?"
+    a: "Both download without blocking parsing; async runs as soon as it arrives (any order), defer runs after parsing finishes, in document order."
 ---
-<Draft />
 
-## What you'll learn
+Typing `cafe.example` and seeing the menu feels instant. Behind it are a dozen steps, and knowing them explains almost every performance trick you'll meet.
 
-- DNS, TCP/TLS, HTTP request
-- parsing HTML, CSSOM and the render tree
-- layout, paint and the critical rendering path
+<Analogy title="a guest arriving at the café">
+
+The guest looks up the address (DNS), walks over (TCP), shows ID at the door (TLS) and asks for a menu (HTTP request). The waiter brings the menu page by page (HTML streaming). The guest can't picture the dishes until the photos arrive (CSS blocks rendering), and if the waiter stops to read a long announcement mid-menu, everything pauses (a blocking script).
+
+</Analogy>
+
+## 1. Getting the bytes
+
+```
+DNS lookup        cafe.example → 76.76.21.21            (cached afterwards)
+TCP handshake     SYN → SYN-ACK → ACK                   1 round trip
+TLS handshake     certificates, keys                    1 round trip (TLS 1.3)
+HTTP request      GET / → 200 OK + HTML                 1 round trip + server time
+```
+
+- With 100 ms round trips, that's several hundred milliseconds before the first byte of HTML.
+- **HTTP/2** multiplexes many requests on one connection; **HTTP/3** (QUIC) combines transport and TLS handshakes and copes better with lost packets.
+- **Redirects** (`http → https → www`) each add round trips.
+- **Caching**: `Cache-Control: max-age=31536000, immutable` on hashed assets means repeat visits skip the network entirely. A CDN puts copies near users.
+
+```html
+<link rel="preconnect" href="https://api.cafe.example">
+<link rel="dns-prefetch" href="https://images.cafe.example">
+```
+
+## 2. Parsing HTML and CSS
+
+The browser parses HTML top to bottom into the **DOM** as bytes arrive. CSS (from `<link>` and `<style>`) becomes the **CSSOM**.
+
+- A **preload scanner** looks ahead and starts downloading images, scripts and stylesheets early.
+- **CSS is render-blocking**: the page isn't painted until the stylesheets in `<head>` arrive — otherwise you'd see unstyled content flash.
+- **Classic scripts are parser-blocking**: `<script src>` stops HTML parsing until the script downloads and runs, because it might change the DOM.
+
+## Scripts: async, defer, module
+
+```html
+<script src="analytics.js" async></script>      <!-- runs when ready, any order -->
+<script src="app.js" defer></script>            <!-- runs after parsing, in order -->
+<script type="module" src="main.js"></script>   <!-- deferred by default -->
+```
+
+| | Blocks parsing | Runs |
+|---|---|---|
+| `<script>` | yes | immediately |
+| `async` | no | as soon as downloaded |
+| `defer` | no | after HTML is parsed, in order |
+| `type="module"` | no | like defer |
+
+## 3. Render tree, layout, paint, composite
+
+```
+DOM + CSSOM → render tree (visible nodes + styles)
+            → layout (sizes and positions)
+            → paint (pixels into layers)
+            → composite (layers assembled on the GPU)
+```
+
+| Change | Triggers |
+|---|---|
+| `width`, `top`, `font-size`, adding elements | layout → paint → composite |
+| `color`, `background` | paint → composite |
+| `transform`, `opacity` | composite only |
+
+That's why animations should use `transform` and `opacity`. Reading layout (`offsetHeight`) right after writing styles forces a synchronous layout — avoid doing that in loops.
+
+## The critical rendering path
+
+Everything needed for the first meaningful paint:
+
+1. HTML document;
+2. CSS in `<head>`;
+3. any blocking scripts;
+4. fonts and the main (LCP) image for what's above the fold.
+
+Shorten it:
+
+- send HTML fast (CDN, server rendering, streaming);
+- keep critical CSS small (inline it or prioritise it), load the rest without blocking;
+- `defer` or `type="module"` for scripts;
+- `preload` the hero image and the main font;
+- avoid long redirect chains and too many origins.
+
+```html
+<link rel="preload" as="image" href="/hero.avif" fetchpriority="high">
+<link rel="preload" as="font" href="/fonts/inter.woff2" type="font/woff2" crossorigin>
+```
+
+## Seeing it yourself
+
+DevTools → **Network** (waterfall, timing per request, protocol column) and **Performance** (record a page load to see parsing, layout and paint on a timeline). Throttle to "Fast 4G" and a slower CPU to see what real phones experience.
+
+<Note>The next lesson turns this into numbers — Core Web Vitals — and concrete fixes. Most of those fixes are just ways to shorten the steps in this one.</Note>

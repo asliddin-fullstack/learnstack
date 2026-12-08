@@ -1,15 +1,172 @@
 ---
-title: CI/CD
-summary: 'GitHub Actions: lint, test, build, deploy on push'
-stub: true
-minutes: 6
-xp: 20
+title: "CI/CD"
+summary: "Automate checks and releases: continuous integration that lints, type-checks, tests and builds every push and pull request, branch protection so failing code can't merge, GitHub Actions workflows, jobs, caching, matrices and service containers, secrets in CI, continuous delivery to staging and production with approvals, preview environments, and fast, reliable pipelines."
+minutes: 15
+xp: 50
+takeaways:
+  - "Continuous integration runs the same checks on every push and pull request — lint, type-check, tests, build — so problems are caught in minutes, not in production. Branch protection makes those checks required before merging."
+  - "GitHub Actions workflows live in .github/workflows: triggers (on), jobs that run in parallel on fresh machines, and steps that run commands or reusable actions. Cache dependencies, use service containers for Postgres, and keep secrets in repository or environment secrets."
+  - "Continuous delivery deploys automatically after checks pass: previews for pull requests, staging on merge, production on main or a tag — with environment approvals where needed. Keep pipelines fast and deterministic, and make rollback as easy as deploy."
+quiz:
+  - q: "What should CI block?"
+    options: ["Every commit on Fridays", "Merging code that fails tests", "Pull requests from new contributors", "Deploys after 6 p.m."]
+    answer: 1
+  - q: "A test needs a real Postgres in GitHub Actions. What's the usual approach?"
+    options: ["Point CI at the production database", "Run Postgres as a service container in the job", "Skip the test in CI", "Mock everything with random data"]
+    answer: 1
+  - q: "Which change speeds up a slow pipeline the most without losing checks?"
+    options: ["Delete the tests", "Cache dependencies and run independent jobs in parallel", "Run CI only once a week", "Use a bigger logo"]
+    answer: 1
 cards:
-  - q: What should CI block?
-    a: Merging code that fails tests.
+  - q: "What should CI block?"
+    a: "Merging code that fails tests."
+  - q: "Continuous delivery vs continuous deployment?"
+    a: "Delivery: every passing change is ready to release (maybe with a manual approval). Deployment: every passing change goes to production automatically."
 ---
-<Draft />
 
-## What you'll learn
+Without automation, "did anyone run the tests?" is a guess, and every release is a manual ritual. CI/CD turns both into a pipeline that runs the same way every time.
 
-- GitHub Actions: lint, test, build, deploy on push
+<Analogy title="the pass in a restaurant kitchen">
+
+Every plate passes the head chef at the pass before it reaches a guest: right dish, right temperature, garnish on (CI checks). A plate that fails goes back — it never reaches the dining room (branch protection). Once approved, runners carry it out immediately (continuous delivery), and if a guest reacts badly, the kitchen knows exactly which plate it was.
+
+</Analogy>
+
+## Continuous integration
+
+On every push and pull request:
+
+1. Install dependencies (from the lockfile).
+2. Lint and format check.
+3. Type-check.
+4. Unit and integration tests.
+5. Build (catches build-only errors).
+
+If any step fails, the pull request shows a red ❌ and can't be merged.
+
+## A GitHub Actions workflow
+
+```yaml
+# .github/workflows/ci.yml
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:test@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npx tsc --noEmit
+      - run: npx prisma migrate deploy
+      - run: npm test
+      - run: npm run build
+```
+
+| Piece | Meaning |
+|---|---|
+| `on` | triggers: push, pull_request, schedule, workflow_dispatch (manual), tags |
+| `jobs` | run in parallel on fresh virtual machines unless linked with `needs` |
+| `steps` | shell commands (`run`) or reusable actions (`uses`) |
+| `services` | containers available during the job (Postgres, Redis) |
+| `concurrency` | cancel outdated runs for the same branch |
+
+## Branch protection
+
+In **Settings → Branches / Rulesets** for `main`:
+
+- require pull requests and at least one review;
+- require status checks (`ci / test`) to pass;
+- require branches to be up to date;
+- block force pushes.
+
+## Matrices and caching
+
+```yaml
+strategy:
+  matrix:
+    python: ["3.12", "3.13"]
+steps:
+  - uses: actions/setup-python@v5
+    with:
+      python-version: ${{ matrix.python }}
+  - uses: astral-sh/setup-uv@v5
+    with:
+      enable-cache: true
+  - run: uv sync --frozen
+  - run: uv run pytest -q
+```
+
+Cache dependencies by lockfile hash; split slow suites into parallel jobs.
+
+## Secrets in CI
+
+- Store them in **repository** or **environment** secrets; reference as `${{ secrets.NAME }}`.
+- Pull requests from forks don't receive secrets — by design.
+- Prefer OIDC (`id-token: write`) to log in to clouds without stored keys.
+- Pin third-party actions to a version or commit SHA, and give `GITHUB_TOKEN` minimal `permissions`.
+
+## Continuous delivery
+
+```yaml
+# .github/workflows/deploy.yml
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy-staging:
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/deploy.sh staging ${{ github.sha }}
+
+  deploy-production:
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    environment: production        # can require a reviewer's approval
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/deploy.sh production ${{ github.sha }}
+```
+
+| Stage | When |
+|---|---|
+| preview | every pull request (Vercel/Render previews) |
+| staging | merge to main |
+| production | after staging passes — automatically or with approval |
+
+Platforms like Vercel and Render deploy on push by themselves; CI then gates merges rather than running the deploy.
+
+## Healthy pipelines
+
+- **Fast**: aim for under ~10 minutes; slow CI gets skipped.
+- **Deterministic**: no flaky tests — quarantine and fix them.
+- **Same commands locally**: `npm run lint`, `npm test` work on a laptop too.
+- **Small pull requests**: easier to review, quicker to roll back.
+- **Rollback is one click**: redeploy the previous build.
+
+<Note>Run the CI checks locally before pushing (a pre-push hook or a single `npm run check` script). CI is the safety net, not your first test run.</Note>

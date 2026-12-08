@@ -1,15 +1,131 @@
 ---
-title: Logging & monitoring
-summary: 'Structured logs, metrics, alerts, error tracking'
-stub: true
-minutes: 6
-xp: 20
+title: "Logging & monitoring"
+summary: "Know what your app is doing in production: structured JSON logs with levels and request IDs, what to log and what never to log, metrics (counters, gauges, histograms) and the RED method, dashboards, alerts that wake the right person, error tracking with Sentry, uptime checks, distributed tracing with OpenTelemetry, and on-call basics with runbooks and post-mortems."
+minutes: 15
+xp: 50
+takeaways:
+  - "Write logs as structured JSON with a level, message, timestamp, request ID and useful fields (userId, orderId, durationMs). Then they can be searched and filtered. Never log passwords, tokens, card numbers or full personal data."
+  - "Metrics answer 'how much and how fast': track rate, errors and duration (RED) for every endpoint and saturation for resources. Error tracking (Sentry) groups exceptions with stack traces and releases; tracing (OpenTelemetry) follows one request across services."
+  - "Alert on symptoms users feel — high error rate, slow responses, failing uptime checks, growing queues — and send each alert to someone with a runbook. After incidents, write a blameless post-mortem and fix the cause."
+quiz:
+  - q: "Why structured (JSON) logs?"
+    options: ["They look nicer", "They can be searched and filtered", "They're smaller than text", "Browsers require them"]
+    answer: 1
+  - q: "A customer reports a failed payment at 14:03. What makes finding the right logs easy?"
+    options: ["Logging everything at debug level", "A request ID on every log line (and returned to the client), so you can filter one request's whole story", "Printing stack traces to the browser", "Restarting the server"]
+    answer: 1
+  - q: "Which should never appear in logs?"
+    options: ["Order IDs", "Response times", "Passwords and access tokens", "HTTP status codes"]
+    answer: 2
 cards:
-  - q: Why structured (JSON) logs?
-    a: They can be searched and filtered.
+  - q: "Why structured (JSON) logs?"
+    a: "They can be searched and filtered."
+  - q: "What is the RED method?"
+    a: "For each service or endpoint, track Rate (requests per second), Errors (failed requests) and Duration (latency percentiles)."
 ---
-<Draft />
 
-## What you'll learn
+Once the café app is live, you can't put a breakpoint on a customer's request. Logs, metrics, error tracking and traces are how you see what happened — and alerts are how you find out before customers tell you.
 
-- Structured logs, metrics, alerts, error tracking
+<Analogy title="the café's logbook and dashboard">
+
+The kitchen logbook records every ticket: time, table, dish, who cooked it and any problem (structured logs). The wall board shows orders per hour and average wait (metrics). A bell rings when wait time passes 20 minutes (alerts). And when something goes wrong, the team reviews the logbook to fix the process — not to blame a cook (post-mortem).
+
+</Analogy>
+
+## Structured logs
+
+```ts
+import pino from 'pino';
+export const logger = pino({ level: process.env.LOG_LEVEL ?? 'info', redact: ['req.headers.authorization', '*.password', '*.token'] });
+
+logger.info({ orderId, userId, totalCents, durationMs }, 'order placed');
+logger.error({ err, orderId }, 'payment failed');
+```
+
+```json
+{"level":"error","time":"2026-12-08T14:03:12.481Z","requestId":"req_7f3a","orderId":"o_42","msg":"payment failed","err":{"type":"CardDeclined","message":"insufficient funds"}}
+```
+
+```python
+import structlog
+log = structlog.get_logger()
+log.info("order_placed", order_id=order.id, total=str(order.total), duration_ms=elapsed)
+```
+
+| Level | Use |
+|---|---|
+| `error` | something failed and needs attention |
+| `warn` | unexpected but handled (retry succeeded, fallback used) |
+| `info` | important business events (order placed, user signed up) |
+| `debug` | details for development, off in production |
+
+## Request IDs
+
+```ts
+app.use((req, res, next) => {
+  req.id = req.headers['x-request-id']?.toString() ?? crypto.randomUUID();
+  res.setHeader('x-request-id', req.id);
+  req.log = logger.child({ requestId: req.id });
+  next();
+});
+```
+
+Show the request ID in error messages to users — support can then find the exact logs.
+
+## What not to log
+
+- passwords, tokens, API keys, session cookies;
+- full card numbers, CVV;
+- unnecessary personal data (log `userId`, not email and address);
+- huge request bodies.
+
+Log to stdout; let the platform collect and ship logs (Render, Vercel, CloudWatch, Datadog, Grafana Loki, Better Stack). Set retention.
+
+## Metrics
+
+| Type | Example |
+|---|---|
+| counter | `orders_total`, `http_requests_total{status="500"}` |
+| gauge | `queue_depth`, `db_connections_in_use` |
+| histogram | `http_request_duration_seconds` → p50/p95/p99 |
+
+RED for services: **Rate**, **Errors**, **Duration**. USE for resources: **Utilisation**, **Saturation**, **Errors**. Add business metrics too: orders per minute, payment success rate.
+
+## Error tracking
+
+```ts
+import * as Sentry from '@sentry/node';
+Sentry.init({ dsn: process.env.SENTRY_DSN, environment: process.env.NODE_ENV, release: process.env.GIT_SHA, tracesSampleRate: 0.1 });
+```
+
+Sentry (or similar) groups identical errors, shows stack traces with source maps, the release that introduced them, affected users and breadcrumbs. Track frontend errors too — many bugs only happen in browsers.
+
+## Tracing
+
+One click in the café app can touch the frontend, API, database, Redis and a payment provider. **OpenTelemetry** creates a trace with spans for each step, so you see where the 3 seconds went. Most platforms (Datadog, Honeycomb, Grafana Tempo, Sentry) accept OpenTelemetry data; auto-instrumentation covers HTTP, database and queue libraries.
+
+## Dashboards and uptime
+
+- One dashboard per service: RED metrics, error count, deploy markers, database and queue health.
+- External uptime checks every minute on `/health` and the checkout page from several regions (Better Stack, UptimeRobot, Checkly).
+- A public status page for customers if they depend on you.
+
+## Alerts
+
+| Good alert | Noisy alert |
+|---|---|
+| 5xx rate > 2% for 5 minutes | a single error |
+| p95 latency > 1.5 s for 10 minutes | CPU at 70% |
+| checkout uptime check failing | disk at 50% |
+| queue backlog growing for 15 minutes | every warning log |
+
+Every alert has an owner, a severity (page now vs ticket tomorrow) and a runbook link. If an alert fires and nobody needs to act, delete or tune it.
+
+## Incidents and post-mortems
+
+1. **Detect** — alert or user report.
+2. **Mitigate** — roll back, scale up, disable the feature flag; fix properly later.
+3. **Communicate** — status page, team channel.
+4. **Review** — a blameless post-mortem: timeline, impact, root cause, what went well, action items with owners.
+
+<Note>Before you need it, run a drill: break something in staging and see whether an alert fires, the logs explain it and the runbook gets you to a fix. Observability you've never used under pressure usually has gaps.</Note>
