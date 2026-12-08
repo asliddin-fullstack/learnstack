@@ -1,17 +1,173 @@
 ---
 title: "Arrays & strings"
-summary: "two pointers"
-stub: true
-minutes: 8
-xp: 20
+summary: "Solve the most common interview problems on arrays and strings with three reusable patterns: two pointers (pair sums, reversing, removing duplicates in place), sliding windows (longest or shortest contiguous subarray or substring) and prefix sums (fast range sums and subarray counts) — plus the basics of in-place updates, string building and character counting."
+minutes: 15
+xp: 50
+takeaways:
+  - "Two pointers walk an array from both ends (or at two speeds) to avoid nested loops: finding a pair with a target sum in a sorted array, reversing in place, or compacting unique values — O(n) instead of O(n²)."
+  - "A sliding window keeps a contiguous range [left, right], expanding right and shrinking left while maintaining a running sum or counts. It solves 'longest/shortest/at most k' subarray and substring problems in O(n)."
+  - "Prefix sums precompute running totals so any range sum is prefix[r+1] − prefix[l] in O(1); combined with a hash map of seen prefix values they count subarrays with a target sum in O(n). Build strings with join, not repeated concatenation."
+quiz:
+  - q: "When does a sliding window help?"
+    options: ["For sorting a list", "For problems about contiguous subarrays or substrings", "For tree traversal", "Only for strings shorter than 10 characters"]
+    answer: 1
+  - q: "In a sorted list of drink prices, you need two prices that sum to exactly 7. What's the efficient approach?"
+    options: ["Try every pair — O(n²)", "Two pointers from both ends, moving left up if the sum is too small and right down if too big — O(n)", "Sort it again", "Binary search for 7"]
+    answer: 1
+  - q: "You will answer thousands of 'total sales between hour l and r' queries. What should you precompute?"
+    options: ["Nothing — loop each time", "A prefix-sum array so each query is O(1)", "A linked list", "A sorted copy"]
+    answer: 1
 cards:
   - q: "When does a sliding window help?"
     a: "For problems about contiguous subarrays or substrings."
+  - q: "How do you get a range sum from prefix sums?"
+    a: "With prefix[0] = 0 and prefix[i+1] = prefix[i] + a[i], the sum of a[l..r] is prefix[r+1] − prefix[l]."
 ---
-<Draft />
 
-## What you'll learn
+Arrays and strings are where most coding problems start. A handful of patterns turn the obvious O(n²) nested loop into a single O(n) pass.
 
-- two pointers
-- sliding window
-- prefix sums
+<Analogy title="checking the counter display">
+
+Two staff starting at opposite ends of the pastry counter and walking toward each other meet in one pass (two pointers). A tray you slide along the counter, adding the next pastry on the right and dropping one on the left, always shows a contiguous stretch (sliding window). And a running tally written under each shelf lets you know the total between any two shelves with one subtraction (prefix sums).
+
+</Analogy>
+
+## Basics
+
+```python
+prices = [2.5, 3.0, 3.5, 4.0]
+prices[0], prices[-1]        # O(1) access
+prices.append(4.5)           # O(1) amortised
+prices.insert(0, 2.0)        # O(n) — shifts everything
+"latte" in drinks            # O(n) for a list
+
+name = "flat white"
+name[::-1]                   # reversed copy
+"".join(parts)               # O(total length) — build strings this way
+```
+
+Strings are immutable in Python and JavaScript; `s += x` in a loop can become O(n²). Collect parts in a list and join once.
+
+## Pattern 1: two pointers
+
+```python
+def pair_with_sum(sorted_prices, target):
+    l, r = 0, len(sorted_prices) - 1
+    while l < r:
+        s = sorted_prices[l] + sorted_prices[r]
+        if s == target:
+            return l, r
+        if s < target:
+            l += 1          # need a bigger sum
+        else:
+            r -= 1          # need a smaller sum
+    return None
+```
+
+```python
+def is_palindrome(s):
+    s = [c.lower() for c in s if c.isalnum()]
+    l, r = 0, len(s) - 1
+    while l < r:
+        if s[l] != s[r]:
+            return False
+        l, r = l + 1, r - 1
+    return True
+
+def remove_duplicates_sorted(a):     # in place, returns new length
+    w = 0
+    for x in a:
+        if w == 0 or a[w - 1] != x:
+            a[w] = x
+            w += 1
+    return w
+```
+
+Use it when the array is sorted, when you compare ends, or when a "write" pointer trails a "read" pointer.
+
+## Pattern 2: sliding window
+
+Longest stretch of orders with total ≤ budget:
+
+```python
+def longest_within_budget(amounts, budget):
+    left = total = best = 0
+    for right, x in enumerate(amounts):
+        total += x
+        while total > budget:        # shrink until valid again
+            total -= amounts[left]
+            left += 1
+        best = max(best, right - left + 1)
+    return best
+```
+
+Longest substring without repeating characters:
+
+```python
+def longest_unique(s):
+    last = {}
+    left = best = 0
+    for right, ch in enumerate(s):
+        if ch in last and last[ch] >= left:
+            left = last[ch] + 1
+        last[ch] = right
+        best = max(best, right - left + 1)
+    return best
+```
+
+Each element enters and leaves the window at most once → O(n). Template: expand `right`, update state, shrink `left` while invalid, record the answer.
+
+Note: the shrinking trick needs non-negative values (sums only grow as the window grows). With negatives, use prefix sums.
+
+## Pattern 3: prefix sums
+
+```python
+sales = [5, 3, 8, 6, 2]                      # per hour
+prefix = [0]
+for x in sales:
+    prefix.append(prefix[-1] + x)            # [0, 5, 8, 16, 22, 24]
+
+def range_sum(l, r):                          # inclusive
+    return prefix[r + 1] - prefix[l]
+
+range_sum(1, 3)                               # 3 + 8 + 6 = 17
+```
+
+Count subarrays summing to `k` (works with negatives):
+
+```python
+from collections import defaultdict
+
+def count_subarrays(nums, k):
+    seen = defaultdict(int)
+    seen[0] = 1
+    running = count = 0
+    for x in nums:
+        running += x
+        count += seen[running - k]   # earlier prefix that makes a sum of k
+        seen[running] += 1
+    return count
+```
+
+## Character counting
+
+```python
+from collections import Counter
+
+def is_anagram(a, b):
+    return Counter(a) == Counter(b)          # O(n)
+```
+
+For lowercase letters only, a fixed array of 26 counts works too.
+
+## Choosing a pattern
+
+| Problem says | Try |
+|---|---|
+| sorted array, pair/triplet sum | two pointers |
+| in place, without extra space | two pointers (read/write) |
+| longest/shortest contiguous …, at most k … | sliding window |
+| many range-sum queries, subarray sum = k | prefix sums (+ hash map) |
+| anagram, frequency | counter / hash map |
+
+<Note>Before coding, write down what the window or pointers mean ("the window always has total ≤ budget"). Keeping that invariant true at each step is what makes these solutions correct.</Note>

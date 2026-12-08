@@ -1,16 +1,125 @@
 ---
 title: "Big-O notation"
-summary: 'O(1), O(log n), O(n), O(n log n)'
-stub: true
-minutes: 6
-xp: 20
+summary: "Learn to describe how code scales: what Big-O measures, the common classes O(1), O(log n), O(n), O(n log n), O(n²) and O(2ⁿ), how to read complexity from loops and calls, dropping constants and lower terms, best vs average vs worst case, space complexity, amortised cost, and the time cost of operations on arrays, hash maps, trees and graphs."
+minutes: 14
+xp: 45
+takeaways:
+  - "Big-O describes how running time or memory grows as the input size n grows, ignoring constants and smaller terms. It tells you which code will still be fast with a million orders — not how many milliseconds it takes today."
+  - "Read it from the code's shape: a single loop over n is O(n), nested loops over n are O(n²), halving the problem each step is O(log n), sorting is O(n log n), and trying every subset is O(2ⁿ). Add costs of sequential steps; multiply nested ones."
+  - "Know the costs of your data structures: array index O(1) but search O(n); hash map get/set O(1) on average; balanced tree operations O(log n); BFS/DFS over a graph O(V + E). Choosing the right structure is usually the biggest speed-up."
+quiz:
+  - q: "Lookup cost in a hash map?"
+    options: ["O(n) always", "O(1) on average", "O(log n) always", "O(n²)"]
+    answer: 1
+  - q: "What is the complexity of this code: for each order, loop over every other order to find duplicates?"
+    options: ["O(n)", "O(n²)", "O(log n)", "O(1)"]
+    answer: 1
+  - q: "Why do we drop constants, writing O(2n) as O(n)?"
+    options: ["Constants are always zero", "Big-O describes growth rate; doubling a linear cost is still linear growth", "To make the code faster", "Because computers ignore multiplication"]
+    answer: 1
 cards:
-  - q: Lookup cost in a hash map?
-    a: O(1) on average.
+  - q: "Lookup cost in a hash map?"
+    a: "O(1) on average."
+  - q: "What does amortised O(1) mean for appending to a dynamic array?"
+    a: "Most appends are O(1); an occasional resize is O(n), but averaged over many appends each costs O(1)."
 ---
-<Draft />
 
-## What you'll learn
+Two solutions can both pass tests with ten orders, and one of them falls over with a million. Big-O is the vocabulary for spotting which one before it reaches production.
 
-- O(1), O(log n), O(n), O(n log n)
-- arrays, hash maps, trees, graphs
+<Analogy title="finding a customer's order">
+
+If tickets are pinned by table number, you walk straight to table 12 — same effort for 5 tables or 500 (O(1)). If they're in a pile, you check each one (O(n)). If they're sorted by time, you can open the stack in the middle and halve the search each time (O(log n)). And if you compare every ticket with every other to find duplicates, the work explodes as the café grows (O(n²)).
+
+</Analogy>
+
+## The common classes
+
+| Big-O | Name | n = 1,000 → roughly | Example |
+|---|---|---|---|
+| O(1) | constant | 1 step | dict lookup, array index |
+| O(log n) | logarithmic | 10 | binary search |
+| O(n) | linear | 1,000 | loop over the orders |
+| O(n log n) | linearithmic | 10,000 | sorting |
+| O(n²) | quadratic | 1,000,000 | nested loops over the same list |
+| O(2ⁿ) | exponential | astronomically many | every subset of n items |
+
+At n = 1,000,000, an O(n²) algorithm needs about 10¹² steps — minutes or hours — while O(n log n) needs about 2×10⁷.
+
+## Reading complexity from code
+
+```python
+def total(orders):                 # O(n)
+    s = 0
+    for o in orders:
+        s += o.price
+    return s
+
+def has_duplicate_slow(ids):       # O(n²)
+    for i in range(len(ids)):
+        for j in range(i + 1, len(ids)):
+            if ids[i] == ids[j]:
+                return True
+    return False
+
+def has_duplicate_fast(ids):       # O(n) time, O(n) space
+    seen = set()
+    for x in ids:
+        if x in seen:
+            return True
+        seen.add(x)
+    return False
+```
+
+Rules of thumb:
+
+- **Sequential steps add**: O(n) then O(n) → O(2n) → O(n).
+- **Nested steps multiply**: a loop inside a loop → O(n · m).
+- **Drop constants and smaller terms**: O(3n² + 5n + 20) → O(n²).
+- **Different inputs get different letters**: loop over drinks (d) inside a loop over orders (o) → O(o · d).
+- **Halving each step** → O(log n).
+
+## Hidden costs
+
+```python
+for o in orders:
+    if o.id in order_ids_list:     # list membership is O(n) → whole loop O(n²)
+        ...
+
+order_ids = set(order_ids_list)    # build once: O(n)
+for o in orders:
+    if o.id in order_ids:          # set membership is O(1) → whole loop O(n)
+        ...
+```
+
+Also watch `list.insert(0, x)` and `list.pop(0)` (O(n) — use `collections.deque`), string concatenation in a loop, and `sorted()` inside a loop.
+
+## Best, average and worst case
+
+- **Worst case** is the usual guarantee ("never slower than").
+- **Average case** matters for hash maps (O(1) average, O(n) worst with many collisions) and quicksort (O(n log n) average, O(n²) worst).
+- **Amortised**: appending to a Python list or JS array is O(1) amortised — occasional resizes are spread over many cheap appends.
+
+## Space complexity
+
+Memory counts too. `has_duplicate_fast` trades O(n) extra memory for O(n) time. Recursion uses stack space — O(depth).
+
+## Costs of common structures
+
+| Structure | Access | Search | Insert | Delete |
+|---|---|---|---|---|
+| Array / list | O(1) by index | O(n) | O(1) at end*, O(n) middle | O(n) |
+| Hash map / set | — | O(1) avg | O(1) avg | O(1) avg |
+| Balanced BST / sorted container | O(log n) | O(log n) | O(log n) | O(log n) |
+| Heap | O(1) min | O(n) | O(log n) | O(log n) pop |
+| Linked list | O(n) | O(n) | O(1) at known node | O(1) at known node |
+| Graph BFS/DFS | — | O(V + E) | — | — |
+
+\* amortised.
+
+## Using it in practice
+
+- Ask "how big can n get?" Ten items: anything works. A million rows: avoid O(n²).
+- Databases follow the same ideas: an index turns an O(n) table scan into O(log n).
+- Measure too — Big-O guides the design; profiling confirms the real bottleneck.
+
+<Note>In interviews, state the time and space complexity of every solution you propose, then ask whether it fits the expected input size. That habit alone shows you think like an engineer.</Note>

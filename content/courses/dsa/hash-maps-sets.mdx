@@ -1,17 +1,160 @@
 ---
 title: "Hash maps & sets"
-summary: "O(1) lookups"
-stub: true
-minutes: 8
-xp: 20
+summary: "Use the most useful data structures in everyday code and interviews: how hashing gives O(1) average lookups, dicts/Maps vs sets, counting with Counter, grouping with defaultdict, the two-sum pattern of 'store what you've seen', deduplication, caching, and pitfalls such as unhashable keys, worst-case collisions and ordering."
+minutes: 14
+xp: 45
+takeaways:
+  - "A hash map stores key → value pairs; hashing the key points straight to its bucket, so get, set, delete and membership checks are O(1) on average. A set is the same idea with keys only — perfect for 'have I seen this?'."
+  - "Three patterns cover most problems: counting (frequency of each drink), grouping (orders by customer, anagrams by sorted letters) and complement lookup (two-sum: for each x, check whether target − x was already seen)."
+  - "Keys must be hashable and immutable (strings, numbers, tuples — not lists). Worst case degrades to O(n) with many collisions, iteration order is insertion order in Python and JS Map, and the speed costs extra memory."
+quiz:
+  - q: "Why is a hash map lookup fast?"
+    options: ["It keeps keys sorted", "The key is hashed straight to its bucket: O(1) on average", "It uses binary search", "It stores only numbers"]
+    answer: 1
+  - q: "Find two orders whose amounts sum to 20 in one pass. What do you store as you go?"
+    options: ["Nothing", "A map from amount seen → its index, then check whether 20 − current is in it", "A sorted list of all amounts", "A stack of amounts"]
+    answer: 1
+  - q: "Which can be a dict key in Python?"
+    options: ["A list ['latte', 2]", "A tuple ('latte', 2)", "A dict", "A set"]
+    answer: 1
 cards:
   - q: "Why is a hash map lookup fast?"
     a: "The key is hashed straight to its bucket: O(1) on average."
+  - q: "How do you group words that are anagrams?"
+    a: "Use the sorted letters (or a letter-count tuple) as the key: groups[''.join(sorted(w))].append(w)."
 ---
-<Draft />
 
-## What you'll learn
+If you only learn one data structure deeply, make it the hash map. A surprising number of problems — and real backend code — become simple once you can ask "have I seen this?" in O(1).
 
-- O(1) lookups
-- counting and grouping
-- two-sum pattern
+<Analogy title="the coat check">
+
+At the café's coat check, your ticket number tells staff exactly which hook to go to — they don't search every coat (hashing to a bucket). Two tickets occasionally share a hook and staff check both (a collision). The guest list at the door is a set: it only answers "is this name on it?".
+
+</Analogy>
+
+## How hashing works
+
+```
+key "latte" → hash("latte") → 8317… → % number_of_buckets → bucket 5 → value 3.5
+```
+
+- Lookup, insert and delete are O(1) on average.
+- Collisions (two keys in one bucket) are handled by chaining or probing; the table resizes as it fills to keep buckets short.
+- Bad hash functions or adversarial keys can make operations O(n) — rare in practice.
+
+## Dicts, Maps and sets
+
+```python
+prices = {"latte": 3.5, "espresso": 2.0}
+prices["mocha"] = 4.0
+prices.get("tea", 0)            # default if missing
+"latte" in prices               # O(1)
+del prices["espresso"]
+
+seen = set()
+seen.add("o_42")
+"o_42" in seen                  # O(1)
+a & b, a | b, a - b             # intersection, union, difference
+```
+
+```ts
+const prices = new Map<string, number>([['latte', 3.5]]);
+prices.set('mocha', 4);
+prices.get('tea') ?? 0;
+const seen = new Set<string>();
+```
+
+## Pattern 1: counting
+
+```python
+from collections import Counter
+
+orders = ["latte", "mocha", "latte", "tea", "latte"]
+counts = Counter(orders)            # {'latte': 3, 'mocha': 1, 'tea': 1}
+counts.most_common(2)               # [('latte', 3), ('mocha', 1)]
+
+def first_unique(s):
+    c = Counter(s)
+    for i, ch in enumerate(s):
+        if c[ch] == 1:
+            return i
+    return -1
+```
+
+## Pattern 2: grouping
+
+```python
+from collections import defaultdict
+
+by_customer = defaultdict(list)
+for o in orders_list:
+    by_customer[o.customer_id].append(o)
+
+def group_anagrams(words):
+    groups = defaultdict(list)
+    for w in words:
+        groups["".join(sorted(w))].append(w)
+    return list(groups.values())
+```
+
+## Pattern 3: two-sum (complement lookup)
+
+```python
+def two_sum(nums, target):
+    index_of = {}                       # value → index
+    for i, x in enumerate(nums):
+        need = target - x
+        if need in index_of:
+            return index_of[need], i
+        index_of[x] = i
+    return None
+```
+
+O(n) instead of O(n²). The same idea solves "does any pair differ by k", "longest consecutive sequence" (put everything in a set, start only from numbers whose predecessor isn't present) and prefix-sum counting from the previous lesson.
+
+```python
+def longest_consecutive(nums):
+    s = set(nums)
+    best = 0
+    for x in s:
+        if x - 1 not in s:              # start of a run
+            y = x
+            while y + 1 in s:
+                y += 1
+            best = max(best, y - x + 1)
+    return best
+```
+
+## Deduplication and caching
+
+```python
+unique_emails = list(dict.fromkeys(emails))    # removes duplicates, keeps order
+
+cache = {}
+def price_with_tax(drink_id):
+    if drink_id not in cache:
+        cache[drink_id] = slow_lookup(drink_id) * 1.12
+    return cache[drink_id]
+```
+
+The same principle powers Redis caches, database indexes on equality, and `functools.lru_cache`.
+
+## Pitfalls
+
+- **Unhashable keys**: lists and dicts can't be keys; convert to a tuple or `frozenset`.
+- **Mutating keys**: never change an object after using it as a key.
+- **Order**: Python dicts and JS Maps keep insertion order; plain JS objects reorder integer-like keys. Don't rely on order in other languages' hash maps.
+- **Memory**: a set of 10 million IDs takes hundreds of MB — sometimes a sort or a database query is better.
+- **Floating-point keys**: `0.1 + 0.2` isn't `0.3`; round or use integers (cents).
+
+## When to reach for it
+
+| Clue | Use |
+|---|---|
+| "have I seen…", duplicates | set |
+| "how many times…" | Counter / map of counts |
+| "group by…", anagrams | map of lists |
+| pair/complement with target | map of value → index |
+| repeated expensive lookups | cache dict |
+
+<Note>When an interview solution has a nested loop that searches for something, ask: could a set or dict answer that inner search in O(1)? That one question turns many O(n²) answers into O(n).</Note>

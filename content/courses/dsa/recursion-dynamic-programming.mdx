@@ -1,17 +1,183 @@
 ---
 title: "Recursion & dynamic programming"
-summary: "base case and recursive case"
-stub: true
-minutes: 8
-xp: 20
+summary: "Think recursively and then make it fast: base and recursive cases, the call stack, recursion on trees and backtracking (subsets, permutations), recognising overlapping subproblems, memoization with a cache, bottom-up tables, and the classic DP problems — climbing stairs, coin change, longest common subsequence and knapsack — with a repeatable method for defining states and transitions."
+minutes: 16
+xp: 50
+takeaways:
+  - "A recursive function solves a problem by calling itself on smaller inputs; it needs a base case that stops and a recursive case that shrinks the problem. Each call uses stack space, and Python's default limit is about 1,000 frames."
+  - "Dynamic programming applies when the same subproblems repeat. Memoization caches each result (top-down, @cache); bottom-up tabulation fills a table from the smallest cases. Both turn exponential recursion into polynomial time."
+  - "Method: define the state (what dp[i] means), the transition (how it's built from smaller states), the base cases and the answer cell; then check time = states × work per state. Backtracking explores choices (subsets, permutations) and undoes them when it returns."
+quiz:
+  - q: "What does memoization do?"
+    options: ["Deletes old results", "Caches results of subproblems so each is computed once", "Sorts the input", "Makes recursion use no memory"]
+    answer: 1
+  - q: "A recursive function never stops and crashes with RecursionError. What's most likely missing?"
+    options: ["A loop", "A correct base case (or progress toward it)", "A return type", "A global variable"]
+    answer: 1
+  - q: "How many states does a DP for 'fewest coins to make amount A' have, with A as the only dimension?"
+    options: ["One", "A + 1 (amounts 0..A)", "2^A", "A²"]
+    answer: 1
 cards:
   - q: "What does memoization do?"
     a: "Caches results of subproblems so each is computed once."
+  - q: "Top-down vs bottom-up DP?"
+    a: "Top-down: recursion plus a cache, computing only needed states. Bottom-up: fill a table iteratively from base cases; no recursion depth limits and often less memory."
 ---
-<Draft />
 
-## What you'll learn
+Some problems are easiest to describe in terms of smaller versions of themselves. Recursion expresses that directly — and dynamic programming stops it from doing the same work millions of times.
 
-- base case and recursive case
-- memoization
-- bottom-up tables
+<Analogy title="nested gift boxes and a notebook">
+
+Opening nested gift boxes is recursion: open a box; if there's another box inside, do the same; stop when you find the gift (base case). Dynamic programming is a notebook on the counter: whenever you work out "how many ways to make change for 30 cents", you write it down, so next time someone asks you just read the answer.
+
+</Analogy>
+
+## Recursion basics
+
+```python
+def factorial(n):
+    if n <= 1:              # base case
+        return 1
+    return n * factorial(n - 1)   # recursive case, smaller input
+```
+
+```python
+def total_items(category):       # nested menu categories
+    return len(category.items) + sum(total_items(c) for c in category.children)
+```
+
+Every call waits on the call stack until its sub-calls return. Deep recursion can overflow it — convert to a loop with an explicit stack when depth may be large.
+
+## Backtracking
+
+Explore choices, recurse, then undo the choice.
+
+```python
+def subsets(items):
+    out, path = [], []
+    def go(i):
+        if i == len(items):
+            out.append(path[:])
+            return
+        go(i + 1)                 # skip items[i]
+        path.append(items[i])     # take items[i]
+        go(i + 1)
+        path.pop()                # undo
+    go(0)
+    return out
+
+def permutations(items):
+    out = []
+    def go(path, remaining):
+        if not remaining:
+            out.append(path)
+            return
+        for i, x in enumerate(remaining):
+            go(path + [x], remaining[:i] + remaining[i + 1:])
+    go([], items)
+    return out
+```
+
+Subsets: O(2ⁿ); permutations: O(n!). Fine for small n (combo meal options), hopeless for large n — prune branches that can't succeed.
+
+## Overlapping subproblems
+
+```python
+def ways(n):                 # climb n steps taking 1 or 2 at a time
+    if n <= 1:
+        return 1
+    return ways(n - 1) + ways(n - 2)
+```
+
+`ways(40)` calls `ways(38)` twice, `ways(37)` three times… — O(2ⁿ). The same few dozen states are recomputed billions of times.
+
+## Memoization (top-down)
+
+```python
+from functools import cache
+
+@cache
+def ways(n):
+    if n <= 1:
+        return 1
+    return ways(n - 1) + ways(n - 2)
+```
+
+Each n is computed once → O(n).
+
+## Tabulation (bottom-up)
+
+```python
+def ways(n):
+    dp = [1] * (n + 1)
+    for i in range(2, n + 1):
+        dp[i] = dp[i - 1] + dp[i - 2]
+    return dp[n]
+
+def ways_small(n):          # only the last two values are needed → O(1) space
+    a, b = 1, 1
+    for _ in range(n - 1):
+        a, b = b, a + b
+    return b
+```
+
+## The DP method
+
+1. **State**: what does `dp[i]` (or `dp[i][j]`) mean, in words?
+2. **Transition**: how is it built from smaller states?
+3. **Base cases**: the smallest states you know directly.
+4. **Answer**: which cell holds the result?
+5. **Cost**: number of states × work per state.
+
+## Coin change: fewest coins
+
+```python
+def fewest_coins(coins, amount):
+    INF = float("inf")
+    dp = [0] + [INF] * amount            # dp[a] = fewest coins to make a
+    for a in range(1, amount + 1):
+        for c in coins:
+            if c <= a and dp[a - c] + 1 < dp[a]:
+                dp[a] = dp[a - c] + 1
+    return dp[amount] if dp[amount] != INF else -1
+
+fewest_coins([1, 5, 10, 25], 63)          # 6 (25+25+10+1+1+1)
+```
+
+O(amount × coins). Greedy ("always take the largest coin") fails for coin sets like [1, 3, 4] and 6 — DP doesn't.
+
+## Longest common subsequence
+
+```python
+def lcs(a, b):
+    m, n = len(a), len(b)
+    dp = [[0] * (n + 1) for _ in range(m + 1)]   # dp[i][j]: LCS of a[:i], b[:j]
+    for i in range(1, m + 1):
+        for j in range(1, n + 1):
+            if a[i - 1] == b[j - 1]:
+                dp[i][j] = dp[i - 1][j - 1] + 1
+            else:
+                dp[i][j] = max(dp[i - 1][j], dp[i][j - 1])
+    return dp[m][n]
+```
+
+The same grid idea powers diff tools and edit distance (spell-check suggestions).
+
+## 0/1 knapsack
+
+Pick menu items for an event under a budget, maximising rating:
+
+```python
+def best_rating(costs, ratings, budget):
+    dp = [0] * (budget + 1)                     # dp[b] = best rating with budget b
+    for cost, rating in zip(costs, ratings):
+        for b in range(budget, cost - 1, -1):   # backwards: each item used once
+            dp[b] = max(dp[b], dp[b - cost] + rating)
+    return dp[budget]
+```
+
+## Spotting DP
+
+Clues: "number of ways", "minimum/maximum", "longest/shortest", "can you reach", choices at each step, and a brute force that repeats the same subproblems.
+
+<Note>Write the plain recursive solution first, add `@cache`, and check it on small inputs. Convert to a bottom-up table only if you need to avoid recursion limits or reduce memory.</Note>

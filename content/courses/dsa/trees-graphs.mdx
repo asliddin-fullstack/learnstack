@@ -1,17 +1,212 @@
 ---
 title: "Trees & graphs"
-summary: "binary trees and BSTs"
-stub: true
-minutes: 8
-xp: 20
+summary: "Model hierarchies and networks: binary trees and their traversals (pre-, in-, post-order and level order), binary search trees and why balance matters, graphs as adjacency lists, depth-first and breadth-first search, shortest paths in unweighted graphs, counting connected components and islands on a grid, cycle detection and topological sort for dependencies, and a peek at Dijkstra."
+minutes: 16
+xp: 50
+takeaways:
+  - "A tree is nodes with children and no cycles; a binary search tree keeps smaller keys left and larger right, giving O(log n) search, insert and delete when balanced (O(n) if it degenerates into a line). In-order traversal of a BST visits keys in sorted order."
+  - "Represent graphs as adjacency lists (a dict of node → neighbours). DFS (recursion or a stack) explores deep first — great for connectivity, cycles and paths; BFS (a queue) explores level by level and finds the shortest path in an unweighted graph. Both are O(V + E); track visited nodes."
+  - "Grids are graphs whose neighbours are up/down/left/right. Topological sort orders tasks so every dependency comes first (and detects cycles); Dijkstra with a heap finds shortest paths when edges have non-negative weights."
+quiz:
+  - q: "Which traversal finds the shortest path in an unweighted graph?"
+    options: ["DFS", "BFS", "In-order traversal", "Random walk"]
+    answer: 1
+  - q: "What happens if you forget to track visited nodes in a graph search with cycles?"
+    options: ["It runs faster", "It can loop forever or revisit nodes many times", "It becomes BFS", "Nothing"]
+    answer: 1
+  - q: "The café's build steps have dependencies (install → build → test → deploy). Which algorithm orders them?"
+    options: ["Binary search", "Topological sort", "Merge sort", "Two pointers"]
+    answer: 1
 cards:
   - q: "Which traversal finds the shortest path in an unweighted graph?"
     a: "BFS."
+  - q: "What does an in-order traversal of a BST produce?"
+    a: "The keys in sorted (ascending) order."
 ---
-<Draft />
 
-## What you'll learn
+Menus have categories with sub-categories (a tree). Customers recommend friends, and delivery routes connect streets (graphs). Once you can walk these structures with DFS and BFS, a huge family of problems opens up.
 
-- binary trees and BSTs
-- BFS and DFS
-- graphs as adjacency lists
+<Analogy title="menu tree and delivery map">
+
+The menu is a tree: "Drinks" branches to "Coffee" and "Tea", "Coffee" to "Latte" and "Espresso" — each item has exactly one parent. The delivery map is a graph: streets connect in loops, and you can reach the same corner by different routes. Exploring one street to its end before backing up is DFS; visiting every corner one block away, then two blocks away, is BFS.
+
+</Analogy>
+
+## Binary trees
+
+```python
+class TreeNode:
+    def __init__(self, val, left=None, right=None):
+        self.val, self.left, self.right = val, left, right
+
+def depth(node):
+    if not node:
+        return 0
+    return 1 + max(depth(node.left), depth(node.right))
+
+def inorder(node, out):          # left, node, right
+    if node:
+        inorder(node.left, out)
+        out.append(node.val)
+        inorder(node.right, out)
+```
+
+| Traversal | Order | Typical use |
+|---|---|---|
+| pre-order | node, left, right | copy/serialise a tree |
+| in-order | left, node, right | sorted output of a BST |
+| post-order | left, right, node | delete/compute sizes bottom-up |
+| level order | by depth (BFS) | print levels, nearest leaf |
+
+## Binary search trees
+
+```python
+def bst_contains(node, x):
+    while node:
+        if x == node.val:
+            return True
+        node = node.left if x < node.val else node.right
+    return False
+```
+
+Balanced (AVL, red-black, B-trees in databases): O(log n). Inserting sorted data into a naive BST makes a linked list: O(n). Database indexes are B-trees for exactly this reason.
+
+## Graphs as adjacency lists
+
+```python
+from collections import defaultdict
+
+edges = [("A", "B"), ("A", "C"), ("B", "D"), ("C", "D"), ("D", "E")]
+graph = defaultdict(list)
+for u, v in edges:
+    graph[u].append(v)
+    graph[v].append(u)          # undirected
+```
+
+Directed graphs add only `graph[u].append(v)`. Weighted graphs store `(neighbour, weight)` pairs.
+
+## DFS
+
+```python
+def dfs(graph, start):
+    visited = set()
+    stack = [start]
+    while stack:
+        node = stack.pop()
+        if node in visited:
+            continue
+        visited.add(node)
+        for nxt in graph[node]:
+            if nxt not in visited:
+                stack.append(nxt)
+    return visited
+```
+
+## BFS and shortest paths
+
+```python
+from collections import deque
+
+def shortest_steps(graph, start, goal):
+    dist = {start: 0}
+    q = deque([start])
+    while q:
+        node = q.popleft()
+        if node == goal:
+            return dist[node]
+        for nxt in graph[node]:
+            if nxt not in dist:
+                dist[nxt] = dist[node] + 1
+                q.append(nxt)
+    return -1
+```
+
+BFS reaches each node first by the fewest edges, so the first time you see the goal, its distance is minimal.
+
+## Grids: counting islands
+
+```python
+def count_islands(grid):
+    rows, cols = len(grid), len(grid[0])
+    seen = set()
+
+    def sink(r, c):
+        stack = [(r, c)]
+        while stack:
+            r, c = stack.pop()
+            if (r, c) in seen or not (0 <= r < rows and 0 <= c < cols) or grid[r][c] != "1":
+                continue
+            seen.add((r, c))
+            stack += [(r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)]
+
+    count = 0
+    for r in range(rows):
+        for c in range(cols):
+            if grid[r][c] == "1" and (r, c) not in seen:
+                sink(r, c)
+                count += 1
+    return count
+```
+
+The same idea counts connected components (friend groups, linked accounts).
+
+## Topological sort
+
+```python
+from collections import deque
+
+def topo_order(tasks, deps):              # deps: (before, after)
+    indegree = {t: 0 for t in tasks}
+    graph = defaultdict(list)
+    for a, b in deps:
+        graph[a].append(b)
+        indegree[b] += 1
+    q = deque(t for t in tasks if indegree[t] == 0)
+    order = []
+    while q:
+        t = q.popleft()
+        order.append(t)
+        for nxt in graph[t]:
+            indegree[nxt] -= 1
+            if indegree[nxt] == 0:
+                q.append(nxt)
+    if len(order) != len(tasks):
+        raise ValueError("cycle in dependencies")
+    return order
+```
+
+Used by build tools, package managers, migrations and spreadsheet recalculation.
+
+## Weighted shortest paths: Dijkstra
+
+```python
+import heapq
+
+def dijkstra(graph, start):               # graph[u] = [(v, minutes), ...]
+    dist = {start: 0}
+    pq = [(0, start)]
+    while pq:
+        d, u = heapq.heappop(pq)
+        if d > dist.get(u, float("inf")):
+            continue
+        for v, w in graph[u]:
+            nd = d + w
+            if nd < dist.get(v, float("inf")):
+                dist[v] = nd
+                heapq.heappush(pq, (nd, v))
+    return dist
+```
+
+O((V + E) log V); requires non-negative weights.
+
+## Choosing
+
+| Question | Tool |
+|---|---|
+| fewest steps, nearest, level by level | BFS |
+| can I reach it, count groups, detect cycles, all paths | DFS |
+| order with dependencies | topological sort |
+| cheapest route with weights | Dijkstra |
+| fast ordered lookups | balanced BST / B-tree |
+
+<Note>Recursive DFS is elegant but Python's default recursion limit is about 1,000 frames. For big graphs or grids, use an explicit stack as shown above.</Note>

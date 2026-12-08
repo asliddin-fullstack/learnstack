@@ -1,17 +1,140 @@
 ---
 title: "Stacks & queues"
-summary: "LIFO vs FIFO"
-stub: true
-minutes: 8
-xp: 20
+summary: "Master two simple orderings that solve many problems: stacks (last in, first out) for matching brackets, undo, parsing and depth-first work, and queues (first in, first out) for processing in order and breadth-first search — plus deques, the monotonic stack for 'next greater element' problems, and priority queues (heaps) for 'always take the smallest next'."
+minutes: 14
+xp: 45
+takeaways:
+  - "A stack is LIFO: push and pop at the top in O(1). Use it when the most recent item must be handled first — matching brackets, undo history, evaluating expressions, backtracking and iterative DFS. In Python a list works; in JS an array with push/pop."
+  - "A queue is FIFO: enqueue at the back, dequeue at the front in O(1) — use collections.deque, not list.pop(0). Queues process work in arrival order and drive breadth-first search; a heap (priority queue) instead pops the smallest key first in O(log n)."
+  - "A monotonic stack keeps elements in increasing or decreasing order, popping those that can no longer be the answer. It finds the next greater or smaller element for every position in O(n) — daily temperatures, stock spans, largest rectangle."
+quiz:
+  - q: "Which structure checks balanced brackets?"
+    options: ["A queue", "A stack", "A hash set", "A sorted array"]
+    answer: 1
+  - q: "The barista must serve orders in the order they arrived. Which structure fits?"
+    options: ["Stack", "Queue (FIFO)", "Set", "Heap ordered by price"]
+    answer: 1
+  - q: "Why use collections.deque instead of a list for a queue in Python?"
+    options: ["deque is sorted", "popleft() is O(1) on a deque but pop(0) is O(n) on a list", "Lists can't hold strings", "deque uses less code"]
+    answer: 1
 cards:
   - q: "Which structure checks balanced brackets?"
     a: "A stack."
+  - q: "What is a monotonic stack for?"
+    a: "Finding the next greater (or smaller) element for every item in one O(n) pass, by popping items that the new element beats."
 ---
-<Draft />
 
-## What you'll learn
+Stacks and queues are just lists with a rule about which end you use. That one rule is exactly what many problems need.
 
-- LIFO vs FIFO
-- matching brackets
-- monotonic stack
+<Analogy title="plates and the order line">
+
+Clean plates are stacked: the last one washed is the first one used (stack, LIFO). Customers wait in line: the first to arrive is served first (queue, FIFO). And the VIP list — where the most urgent order always jumps ahead — is a priority queue.
+
+</Analogy>
+
+## Stack (LIFO)
+
+```python
+stack = []
+stack.append("latte")      # push  O(1)
+stack.append("mocha")
+stack[-1]                  # peek → "mocha"
+stack.pop()                # pop   O(1) → "mocha"
+not stack                  # is empty?
+```
+
+### Balanced brackets
+
+```python
+def balanced(s):
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack = []
+    for ch in s:
+        if ch in "([{":
+            stack.append(ch)
+        elif ch in pairs:
+            if not stack or stack.pop() != pairs[ch]:
+                return False
+    return not stack
+```
+
+Other stack jobs: undo/redo, browser history, evaluating `3 4 + 2 *` (postfix), simplifying paths (`/a/./b/../c` → `/a/c`), iterative depth-first search, and the call stack behind recursion.
+
+## Queue (FIFO)
+
+```python
+from collections import deque
+
+q = deque()
+q.append("order-1")        # enqueue at the back  O(1)
+q.append("order-2")
+q.popleft()                # dequeue from front   O(1) → "order-1"
+```
+
+```ts
+// JS: shift() is O(n); for big queues use an index pointer or a deque library
+const q: string[] = []; let head = 0;
+q.push('order-1');
+const next = q[head++];
+```
+
+Queues process work fairly in arrival order: job queues (BullMQ, Celery), print queues, rate limiters, and breadth-first search (next lessons).
+
+## Deque
+
+A double-ended queue supports O(1) push and pop at both ends — a stack and a queue in one. Use it for sliding-window maximums and for keeping "the last N events":
+
+```python
+recent = deque(maxlen=100)   # old items drop off automatically
+recent.append(event)
+```
+
+## Monotonic stack
+
+For each day's sales, how many days until a higher day?
+
+```python
+def days_until_higher(sales):
+    answer = [0] * len(sales)
+    stack = []                       # indices, sales decreasing
+    for i, x in enumerate(sales):
+        while stack and sales[stack[-1]] < x:
+            j = stack.pop()
+            answer[j] = i - j        # i is j's next greater day
+        stack.append(i)
+    return answer
+
+days_until_higher([30, 38, 32, 31, 40])   # [1, 3, 2, 1, 0]
+```
+
+Each index is pushed and popped once → O(n), versus O(n²) for checking every later day.
+
+## Priority queue (heap)
+
+When "next" means smallest (or most urgent), not oldest:
+
+```python
+import heapq
+
+pq = []
+heapq.heappush(pq, (2, "regular order"))
+heapq.heappush(pq, (0, "staff order"))
+heapq.heappush(pq, (1, "app pre-order"))
+heapq.heappop(pq)            # (0, 'staff order')  — O(log n)
+
+heapq.nlargest(3, sales)     # top 3 in O(n log 3)
+```
+
+Heaps power task schedulers, Dijkstra's shortest path, merging sorted lists and "top k" problems.
+
+## Choosing
+
+| Need | Structure |
+|---|---|
+| most recent first, matching, undo | stack |
+| oldest first, fair processing, BFS | queue (deque) |
+| both ends, sliding window max | deque |
+| smallest/most urgent first, top k | heap |
+| next greater/smaller element | monotonic stack |
+
+<Note>When a problem mentions "nearest", "previous/next greater", nesting or matching pairs, think stack. When it mentions levels, rounds, minimum steps or processing in order, think queue.</Note>

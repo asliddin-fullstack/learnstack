@@ -1,17 +1,173 @@
 ---
 title: "Sorting & binary search"
-summary: "merge sort and quicksort"
-stub: true
-minutes: 8
-xp: 20
+summary: "Sort data and search it fast: how merge sort and quicksort work and what they cost, stability and why the built-in sort (Timsort) is usually the answer, sorting with key functions and comparators, then binary search on sorted data — finding exact matches, first and last positions, insertion points with bisect, and 'binary search on the answer' for minimum-capacity style problems."
+minutes: 15
+xp: 50
+takeaways:
+  - "Comparison sorts can't beat O(n log n). Merge sort splits, sorts halves and merges — always O(n log n) and stable but needs O(n) extra space; quicksort partitions around a pivot — O(n log n) on average, in place, but O(n²) worst case with bad pivots."
+  - "In real code use the built-in sort (Timsort in Python, stable in modern JS) with a key or comparator: sorted(orders, key=lambda o: (o.status, -o.total)). Stability lets you sort by several fields in passes. JS's default sort compares strings, so always pass a comparator for numbers."
+  - "Binary search halves a sorted range each step — O(log n). Get the boundaries right (lo ≤ hi or a half-open lo < hi), use bisect for insertion points and first/last occurrences, and apply it to monotonic yes/no questions like 'smallest capacity that ships everything in D days'."
+quiz:
+  - q: "Complexity of binary search?"
+    options: ["O(n)", "O(log n)", "O(n log n)", "O(1)"]
+    answer: 1
+  - q: "In JavaScript, [10, 9, 1].sort() returns [1, 10, 9]. Why?"
+    options: ["It's a bug in the engine", "The default sort compares values as strings; pass (a, b) => a - b for numbers", "Sorting only works on strings", "Arrays must be copied first"]
+    answer: 1
+  - q: "You need the earliest order time ≥ 14:00 in a sorted list of times. What fits best?"
+    options: ["Loop from the start", "bisect_left (lower-bound binary search)", "Sort the list again", "A stack"]
+    answer: 1
 cards:
   - q: "Complexity of binary search?"
     a: "O(log n)."
+  - q: "What does a stable sort guarantee?"
+    a: "Items with equal keys keep their original relative order — useful when sorting by several fields in turn."
 ---
-<Draft />
 
-## What you'll learn
+Sorting turns a pile into something you can search, group and compare quickly. You'll almost always call the built-in sort, but knowing how sorts work — and how to binary-search the result — is core engineering knowledge.
 
-- merge sort and quicksort
-- built-in sort and comparators
-- binary search on sorted data
+<Analogy title="filing receipts">
+
+Splitting a box of receipts in half, giving each half to a colleague to sort, then merging the two neat piles is merge sort. To find the receipt from 14:00 in the sorted pile, you open it in the middle, see 16:30, and ignore the whole top half — each look halves the work (binary search).
+
+</Analogy>
+
+## Merge sort
+
+```python
+def merge_sort(a):
+    if len(a) <= 1:
+        return a
+    mid = len(a) // 2
+    left, right = merge_sort(a[:mid]), merge_sort(a[mid:])
+    out, i, j = [], 0, 0
+    while i < len(left) and j < len(right):
+        if left[i] <= right[j]:          # <= keeps it stable
+            out.append(left[i]); i += 1
+        else:
+            out.append(right[j]); j += 1
+    return out + left[i:] + right[j:]
+```
+
+log n levels of splitting × O(n) merging per level = O(n log n), always.
+
+## Quicksort
+
+```python
+import random
+
+def quicksort(a):
+    if len(a) <= 1:
+        return a
+    pivot = random.choice(a)
+    less = [x for x in a if x < pivot]
+    equal = [x for x in a if x == pivot]
+    more = [x for x in a if x > pivot]
+    return quicksort(less) + equal + quicksort(more)
+```
+
+Average O(n log n); a random pivot makes the O(n²) worst case very unlikely. Production versions partition in place.
+
+| Algorithm | Time | Extra space | Stable |
+|---|---|---|---|
+| merge sort | O(n log n) | O(n) | yes |
+| quicksort | O(n log n) avg, O(n²) worst | O(log n) | no |
+| heapsort | O(n log n) | O(1) | no |
+| Timsort (built-in) | O(n log n), O(n) on nearly sorted | O(n) | yes |
+| counting/radix sort | O(n + k) for small integer keys | O(k) | yes |
+
+## Built-in sorting
+
+```python
+orders.sort(key=lambda o: o.created_at)                     # in place
+top = sorted(orders, key=lambda o: o.total, reverse=True)[:5]
+sorted(orders, key=lambda o: (o.status, -o.total))          # by status, then total desc
+```
+
+```ts
+prices.sort((a, b) => a - b);                               // numbers!
+orders.sort((a, b) => a.status.localeCompare(b.status) || b.total - a.total);
+const copy = orders.toSorted((a, b) => a.total - b.total);  // non-mutating
+```
+
+Need only the top k? `heapq.nlargest(k, items)` is O(n log k).
+
+## Binary search
+
+```python
+def binary_search(a, x):
+    lo, hi = 0, len(a) - 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if a[mid] == x:
+            return mid
+        if a[mid] < x:
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return -1
+```
+
+Each step halves the range: a million items need about 20 comparisons.
+
+## Boundaries with bisect
+
+```python
+from bisect import bisect_left, bisect_right, insort
+
+times = [9, 10, 10, 12, 14, 14, 16]
+bisect_left(times, 14)          # 4 → first index with value >= 14
+bisect_right(times, 14)         # 6 → first index with value > 14
+bisect_right(times, 14) - bisect_left(times, 14)   # 2 occurrences
+insort(times, 13)               # insert keeping order
+```
+
+Lower bound / upper bound questions — "first ≥", "last ≤", "how many in a range" — are where off-by-one bugs live. Use bisect or the half-open template `lo, hi = 0, len(a)` with `while lo < hi`.
+
+## Binary search on the answer
+
+If a yes/no condition flips from false to true as a number grows, binary-search the number.
+
+Smallest van capacity that delivers all orders (in sequence) within `days`:
+
+```python
+def min_capacity(weights, days):
+    def fits(cap):
+        used, load = 1, 0
+        for w in weights:
+            if load + w > cap:
+                used, load = used + 1, 0
+            load += w
+        return used <= days
+
+    lo, hi = max(weights), sum(weights)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if fits(mid):
+            hi = mid           # mid works — try smaller
+        else:
+            lo = mid + 1
+    return lo
+```
+
+O(n log(sum)). The same shape solves "minimum speed", "smallest maximum", "earliest day".
+
+## Sorting as a tool
+
+- Group or deduplicate: sort, then compare neighbours.
+- Meeting rooms / overlapping intervals: sort by start, then sweep.
+- Two pointers on pairs: sort first.
+
+```python
+def merge_intervals(iv):
+    iv.sort()
+    out = []
+    for s, e in iv:
+        if out and s <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], e)
+        else:
+            out.append([s, e])
+    return out
+```
+
+<Note>Binary search only works on data that's sorted (or a condition that's monotonic). If you'd search the same unsorted list many times, sort once — O(n log n) — and then each search is O(log n).</Note>

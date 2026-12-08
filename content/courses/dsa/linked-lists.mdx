@@ -1,17 +1,166 @@
 ---
 title: "Linked lists"
-summary: "nodes and pointers"
-stub: true
-minutes: 8
-xp: 20
+summary: "Understand nodes connected by pointers and the classic techniques interviewers love: traversing, inserting and deleting with a dummy head, reversing a list in place, merging two sorted lists, fast and slow pointers to find the middle or detect a cycle, removing the nth node from the end — and when real code uses linked structures (LRU caches, queues) instead of arrays."
+minutes: 14
+xp: 45
+takeaways:
+  - "A linked list is a chain of nodes, each holding a value and a pointer to the next node. Inserting or deleting at a known node is O(1) because nothing shifts, but reaching the i-th element is O(n) — there's no index."
+  - "Most list problems are pointer bookkeeping: keep prev/curr/next variables, use a dummy head node so the first element isn't a special case, and draw the arrows before you change them. Reversing in place is the core drill."
+  - "Fast and slow pointers solve many problems in one pass with O(1) memory: when fast (two steps) reaches the end, slow (one step) is in the middle; if they ever meet, there's a cycle; starting fast n steps ahead finds the nth node from the end."
+quiz:
+  - q: "How do you find the middle of a linked list in one pass?"
+    options: ["Count the nodes, then walk half — that's two passes", "Slow pointer moves 1, fast moves 2; when fast ends, slow is in the middle", "Use binary search", "Convert it to a set"]
+    answer: 1
+  - q: "What is the cost of accessing the 1,000th node of a singly linked list?"
+    options: ["O(1)", "O(n) — you must follow pointers from the head", "O(log n)", "It's impossible"]
+    answer: 1
+  - q: "Why use a dummy head node when deleting values from a list?"
+    options: ["It makes the list sorted", "Deleting the first real node becomes the same as deleting any other node — no special case", "It saves memory", "Python requires it"]
+    answer: 1
 cards:
   - q: "How do you find the middle of a linked list in one pass?"
     a: "Slow pointer moves 1, fast moves 2; when fast ends, slow is in the middle."
+  - q: "How do you detect a cycle in a linked list?"
+    a: "Floyd's algorithm: move slow 1 step and fast 2 steps; if they ever point to the same node, there's a cycle."
 ---
-<Draft />
 
-## What you'll learn
+You'll rarely build a linked list for a web app, but the pointer thinking behind it shows up in trees, graphs, LRU caches and interviews. It's also the best exercise for careful step-by-step reasoning.
 
-- nodes and pointers
-- reverse a list
-- fast and slow pointers
+<Analogy title="a treasure hunt of order tickets">
+
+Each ticket says what to make and where the next ticket is pinned. To find the fifth ticket you must follow four clues (no index). But slipping a new ticket into the chain is easy: change one "next" note and you're done — nobody has to move the other tickets along the wall.
+
+</Analogy>
+
+## Nodes
+
+```python
+class Node:
+    def __init__(self, val, next=None):
+        self.val = val
+        self.next = next
+
+# latte → mocha → tea → None
+head = Node("latte", Node("mocha", Node("tea")))
+
+def to_list(head):
+    out = []
+    while head:
+        out.append(head.val)
+        head = head.next
+    return out
+```
+
+| Operation | Linked list | Array |
+|---|---|---|
+| access i-th | O(n) | O(1) |
+| insert/delete at front | O(1) | O(n) |
+| insert/delete after a known node | O(1) | O(n) |
+| memory | extra pointer per node | contiguous, cache-friendly |
+
+A doubly linked list adds a `prev` pointer, allowing O(1) removal of a node you hold and traversal both ways.
+
+## Dummy head
+
+```python
+def remove_all(head, val):
+    dummy = Node(None, head)
+    prev = dummy
+    while prev.next:
+        if prev.next.val == val:
+            prev.next = prev.next.next     # unlink
+        else:
+            prev = prev.next
+    return dummy.next
+```
+
+## Reverse in place
+
+```python
+def reverse(head):
+    prev = None
+    curr = head
+    while curr:
+        nxt = curr.next     # 1. remember the rest
+        curr.next = prev    # 2. flip the arrow
+        prev = curr         # 3. step forward
+        curr = nxt
+    return prev             # new head
+```
+
+Draw three boxes and the arrows for each step — then the code writes itself.
+
+## Merge two sorted lists
+
+```python
+def merge(a, b):
+    dummy = tail = Node(None)
+    while a and b:
+        if a.val <= b.val:
+            tail.next, a = a, a.next
+        else:
+            tail.next, b = b, b.next
+        tail = tail.next
+    tail.next = a or b
+    return dummy.next
+```
+
+This is the merge step of merge sort.
+
+## Fast and slow pointers
+
+```python
+def middle(head):
+    slow = fast = head
+    while fast and fast.next:
+        slow = slow.next
+        fast = fast.next.next
+    return slow
+
+def has_cycle(head):
+    slow = fast = head
+    while fast and fast.next:
+        slow, fast = slow.next, fast.next.next
+        if slow is fast:
+            return True
+    return False
+
+def remove_nth_from_end(head, n):
+    dummy = Node(None, head)
+    fast = slow = dummy
+    for _ in range(n):
+        fast = fast.next
+    while fast.next:
+        fast, slow = fast.next, slow.next
+    slow.next = slow.next.next
+    return dummy.next
+```
+
+All three are O(n) time and O(1) extra memory.
+
+## Where linked structures appear in real code
+
+- **LRU cache**: a hash map for O(1) lookup plus a doubly linked list for O(1) "move to front" and "evict the oldest" (`collections.OrderedDict` does this).
+- **Queues and deques** are often implemented as linked blocks.
+- **Undo history, playlists, browser back/forward**.
+- **Trees and graphs** are nodes with several pointers.
+
+```python
+from collections import OrderedDict
+
+class LRU:
+    def __init__(self, cap):
+        self.cap, self.data = cap, OrderedDict()
+    def get(self, k):
+        if k not in self.data:
+            return None
+        self.data.move_to_end(k)
+        return self.data[k]
+    def put(self, k, v):
+        self.data[k] = v
+        self.data.move_to_end(k)
+        if len(self.data) > self.cap:
+            self.data.popitem(last=False)
+```
+
+<Warning>The classic bug is losing the rest of the list: if you set `curr.next = prev` before saving `curr.next`, everything after `curr` is gone. Always store the next pointer first, and test with lists of length 0, 1 and 2.</Warning>
