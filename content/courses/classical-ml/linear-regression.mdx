@@ -1,17 +1,110 @@
 ---
 title: "Linear regression"
-summary: "fitting a line"
-stub: true
-minutes: 8
-xp: 20
+summary: "Fit the simplest useful model: a weighted sum of features plus an intercept, learned by minimising mean squared error. Read coefficients as 'effect per unit, all else equal', check residuals, handle categorical and non-linear features, and use Ridge and Lasso regularisation when features are many or correlated."
+minutes: 15
+xp: 50
+takeaways:
+  - "Linear regression predicts ŷ = b + w₁x₁ + w₂x₂ + … and chooses the weights that minimise mean squared error on the training data. It is fast, needs little data, and its coefficients are readable — which makes it the first model to try for any number you need to predict."
+  - "A coefficient is the change in the prediction for one unit more of that feature, holding the others fixed. Compare coefficients only after scaling the features, be careful when features are correlated, and remember a coefficient describes association in the data, not cause."
+  - "Check residuals (actual minus predicted) for patterns: a curve means a missing non-linear term, a funnel means errors grow with the value. Add polynomial or log features for curves, one-hot encode categories, and use Ridge (L2) or Lasso (L1) to shrink weights when there are many or correlated features."
+quiz:
+  - q: "Which loss does linear regression usually minimise?"
+    options: ["Accuracy", "Mean squared error", "Cross-entropy", "Silhouette score"]
+    answer: 1
+  - q: "A model predicts daily sales with coefficient 12 on temperature (°C). What does that mean?"
+    options: ["Temperature causes 12 extra sales", "One degree warmer is associated with 12 more sales, other features fixed", "Sales are 12 times temperature", "12% of sales depend on temperature"]
+    answer: 1
+  - q: "You have 300 features, many correlated, and the model overfits. What helps?"
+    options: ["Remove the intercept", "Ridge or Lasso regularisation", "Use accuracy instead of MSE", "Train on the test set"]
+    answer: 1
 cards:
   - q: "Which loss does linear regression usually minimise?"
     a: "Mean squared error."
+  - q: "Ridge vs Lasso?"
+    a: "Ridge (L2) shrinks all weights towards zero; Lasso (L1) can set some exactly to zero, selecting features."
 ---
-<Draft />
 
-## What you'll learn
+Linear regression is the "hello world" of machine learning — and it is genuinely useful. Many forecasts, price models and A/B analyses in production are linear models, because they are fast, stable and easy to explain.
 
-- fitting a line
-- mean squared error
-- interpreting coefficients
+<Analogy title="the manager's rule of thumb">
+
+An experienced manager estimates tomorrow's latte sales in their head: "about 200 on a normal day, plus 40 on Saturdays, minus 3 for every degree below 15, plus 25 when there's a promotion." That's a linear model: a starting number (intercept) plus a weight for each factor. Linear regression finds the best weights from data instead of from gut feeling.
+
+</Analogy>
+
+## The model
+
+```text
+predicted_sales = b + w₁·temperature + w₂·is_weekend + w₃·promo + …
+```
+
+Training chooses `b` and the `w`s to minimise **mean squared error**: the average of (actual − predicted)². Squaring punishes big misses more than small ones. For linear regression there is a direct formula for the best weights; you saw the gradient-descent version in Math for ML.
+
+```python
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import mean_absolute_error
+
+daily = pd.read_parquet('daily_sales.parquet')
+X = daily[['temperature', 'is_weekend', 'promo', 'rain_mm']]
+y = daily['lattes']
+
+X_train, X_test, y_train, y_test = X[:-60], X[-60:], y[:-60], y[-60:]   # last 60 days as test
+model = LinearRegression().fit(X_train, y_train)
+
+model.intercept_, dict(zip(X.columns, model.coef_.round(1)))
+# (231.4, {'temperature': -2.8, 'is_weekend': 41.2, 'promo': 26.5, 'rain_mm': -1.9})
+mean_absolute_error(y_test, model.predict(X_test))     # e.g. ≈ 17 lattes off on average
+```
+
+## Reading coefficients
+
+- `is_weekend: 41.2` — a weekend day is associated with about 41 more lattes, **holding the other features fixed**.
+- Coefficients depend on units: temperature in °F would give a different number. To compare importance, standardise features first (`StandardScaler`) — then each coefficient is "effect of one standard deviation".
+- Correlated features (temperature and month) share credit unpredictably; individual coefficients can flip sign while predictions stay fine.
+- Coefficients show **association**. Promotions might run on days that were going to be busy anyway — causal claims need experiments (Data analysis, lesson 8).
+
+## Residuals
+
+```python
+resid = y_test - model.predict(X_test)
+sns.scatterplot(x=model.predict(X_test), y=resid); plt.axhline(0)
+```
+
+| Pattern in residuals | Meaning | Fix |
+|---|---|---|
+| random cloud around 0 | the model fits well | — |
+| a curve | relationship is not straight | add squared/log terms, or use trees |
+| funnel shape | errors grow with the value | predict log(y), or model relative error |
+| runs over time | missing time features | add weekday, trend, lags |
+
+## Categories and curves
+
+```python
+from sklearn.preprocessing import OneHotEncoder, PolynomialFeatures
+import numpy as np
+
+daily['log_visitors'] = np.log1p(daily['visitors'])                    # diminishing returns
+X = pd.get_dummies(daily[['temperature', 'weekday', 'promo']], columns=['weekday'], drop_first=True)
+poly = PolynomialFeatures(degree=2, include_bias=False)                # temperature², interactions
+```
+
+"Linear" means linear in the **weights** — the features themselves can be squared, logged or one-hot encoded.
+
+## Regularisation: Ridge and Lasso
+
+With many features, plain linear regression can overfit: huge weights that cancel each other out. Regularisation adds a penalty for big weights:
+
+```python
+from sklearn.linear_model import Ridge, Lasso
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+ridge = make_pipeline(StandardScaler(), Ridge(alpha=1.0))     # L2: shrink all weights
+lasso = make_pipeline(StandardScaler(), Lasso(alpha=0.1))     # L1: some weights become exactly 0
+```
+
+- Larger `alpha` = stronger penalty = simpler model. Choose it with cross-validation (`RidgeCV`, `LassoCV`).
+- Always scale before regularising — otherwise the penalty treats features with big units unfairly.
+- Lasso doubles as feature selection: coefficients at zero are features the model dropped.
+
+<Note>Even when you end up using gradient boosting, fit a linear model first. If the fancy model beats it by only 2%, the linear one may be worth keeping for its speed and explainability.</Note>

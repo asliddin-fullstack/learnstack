@@ -1,17 +1,114 @@
 ---
 title: "The ML workflow & scikit-learn"
-summary: "problem types: regression, classification, clustering"
-stub: true
-minutes: 8
-xp: 20
+summary: "Learn the shape of every classical ML project: framing the problem as regression, classification or clustering, splitting data into train and test sets, scikit-learn's fit / predict / score interface, starting from a dumb baseline, and the loop of features, model and evaluation you will repeat for the rest of the course."
+minutes: 15
+xp: 50
+takeaways:
+  - "Frame the problem first: regression predicts a number (tomorrow's sales), classification predicts a category (will this customer churn?), clustering finds groups with no labels (customer segments). The target, the unit of prediction and the moment the prediction is made decide everything else."
+  - "Hold out a test set the model never sees during training or tuning, so the final score estimates performance on new data. Use train_test_split with a fixed random_state, stratify for classification, and split by time when the future must be predicted from the past."
+  - "Every scikit-learn model has the same interface: create it, fit(X_train, y_train), then predict(X_test) or score(X_test, y_test). Always compare with a baseline such as DummyRegressor or DummyClassifier — a model that can't beat 'predict the average' has learned nothing useful."
+quiz:
+  - q: "Predicting how many lattes the café will sell tomorrow is…"
+    options: ["Classification", "Regression", "Clustering", "Reinforcement learning"]
+    answer: 1
+  - q: "Why hold out a test set?"
+    options: ["To make training faster", "To measure performance on data the model never saw", "Because scikit-learn requires it", "To store backups"]
+    answer: 1
+  - q: "Your churn model has 94% accuracy. Only 6% of customers churn. What should you check first?"
+    options: ["Nothing, 94% is great", "A baseline that always predicts 'no churn' — it also gets 94%", "The learning rate", "Whether the CSV is sorted"]
+    answer: 1
 cards:
   - q: "Why hold out a test set?"
     a: "To measure performance on data the model never saw."
+  - q: "What are the three core scikit-learn methods?"
+    a: "fit (learn from training data), predict (make predictions), score (evaluate with a default metric)."
 ---
-<Draft />
 
-## What you'll learn
+The Data analysis course ended with clean data and good features. Now we teach a computer to make predictions from them. Classical machine learning — linear models, trees, boosting, clustering — still powers most real business ML, and scikit-learn is the library almost everyone uses for it.
 
-- problem types: regression, classification, clustering
-- train/test split
-- fit, predict, score
+<Analogy title="training a new barista to guess orders">
+
+A new barista watches regulars for a month: who comes when, what they wear, what they order. Then the manager tests them on customers they haven't served yet — a fair test, because remembering last month's orders proves nothing. Before praising them, the manager also checks whether "always guess latte" would have done just as well. That's the whole ML workflow: learn from past examples, test on unseen ones, and beat the simple guess.
+
+</Analogy>
+
+## Frame the problem
+
+| Type | Predicts | Café example | Typical metric |
+|---|---|---|---|
+| regression | a number | tomorrow's latte sales | MAE, RMSE |
+| classification | a category | will this customer churn? | precision, recall, ROC-AUC |
+| clustering | groups, no labels | customer segments | silhouette, usefulness |
+
+Answer before you write code:
+
+- **Target** — what exactly is predicted? ("orders in the next 30 days", not "engagement")
+- **Unit** — one prediction per what? (customer, store-day, order)
+- **Moment** — when is the prediction made, and what data exists then? (lesson 5 on leakage)
+- **Action** — what will someone do with it? A prediction nobody acts on is a dashboard.
+
+## Features and target
+
+```python
+import pandas as pd
+
+df = pd.read_parquet('customers.parquet')
+X = df[['visits_30d', 'avg_spend', 'days_since_last', 'loyalty_tier', 'is_student']]
+y = df['churned_next_30d']          # 1 if they stopped ordering, else 0
+```
+
+By convention `X` is the feature matrix (rows = examples, columns = features) and `y` the target vector.
+
+## Train and test split
+
+```python
+from sklearn.model_selection import train_test_split
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, random_state=42, stratify=y)
+```
+
+- `random_state` makes the split reproducible.
+- `stratify=y` keeps the class balance the same in both parts — important when one class is rare.
+- For time-based problems, split by date instead (train on January–September, test on October–December).
+
+The test set is touched **once**, at the end. For choosing models and settings, use a validation set or cross-validation (lesson 5).
+
+## fit, predict, score
+
+```python
+from sklearn.linear_model import LogisticRegression
+
+model = LogisticRegression(max_iter=1000)
+model.fit(X_train_num, y_train)              # learn parameters
+preds = model.predict(X_test_num)            # class labels
+probs = model.predict_proba(X_test_num)[:, 1] # probability of churn
+model.score(X_test_num, y_test)              # accuracy for classifiers, R² for regressors
+```
+
+Every estimator follows this contract, so swapping `LogisticRegression` for `RandomForestClassifier` is a one-line change. Transformers (scalers, encoders) use `fit` and `transform` the same way.
+
+## Start with a baseline
+
+```python
+from sklearn.dummy import DummyClassifier, DummyRegressor
+
+DummyClassifier(strategy='most_frequent').fit(X_train, y_train).score(X_test, y_test)
+DummyRegressor(strategy='mean').fit(X_train, y_train).score(X_test, y_test)   # R² ≈ 0
+```
+
+A baseline tells you what "no learning" scores. Other good baselines: yesterday's value for forecasting, the most popular item for recommendations, a simple rule a domain expert would write.
+
+## The loop
+
+```text
+frame problem → get data → split → baseline → features → model → evaluate
+                                      ↑                                 │
+                                      └──────── improve ←──────────────┘
+                                                                        ↓
+                                                       final test score, once
+```
+
+The rest of this course fills in each box: models (lessons 2, 3, 6, 7), evaluation (4, 5), clean pipelines (9), and special data types — text, time series and recommendations (10–12).
+
+<Note>Most ML projects fail at framing, not modelling: the wrong target, data that won't exist at prediction time, or a prediction nobody uses. Ten minutes on the four questions above saves weeks.</Note>

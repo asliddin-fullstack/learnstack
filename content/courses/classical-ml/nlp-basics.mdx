@@ -1,18 +1,128 @@
 ---
 title: "NLP basics"
-summary: "Classic text processing: tokens, TF-IDF and linear models — still a strong baseline"
-stub: true
-minutes: 12
-xp: 20
+summary: "Classic text processing that is still a strong baseline: cleaning and tokenising text, bag of words and TF-IDF, n-grams, training a review or ticket classifier with logistic regression, reading which words drive predictions, and knowing when to switch to embeddings or transformers."
+minutes: 15
+xp: 50
+takeaways:
+  - "Models need numbers, so text is turned into tokens (words or word pieces) and then vectors. Bag of words counts each token per document; TF-IDF weights those counts so words frequent in this document but rare across all documents get high scores, and common words like 'the' get low ones."
+  - "TF-IDF with word and bigram features plus logistic regression is fast, explainable and surprisingly strong for classifying reviews, tickets or emails. Put the vectoriser in a pipeline, use class weights for rare classes, and read the largest coefficients to see which words drive each class."
+  - "Bag-of-words models ignore word order and meaning — 'not good' and 'good' look similar, and synonyms are different columns. When you need meaning, multiple languages or little labelled data, use sentence embeddings or a fine-tuned transformer (Deep learning and AI engineering courses), but keep TF-IDF as the baseline to beat."
+quiz:
+  - q: "What is TF-IDF?"
+    options: ["A neural network", "A word weight: frequent in this document, rare across all documents → important", "A tokeniser for Chinese", "A spelling checker"]
+    answer: 1
+  - q: "Why add bigrams (ngram_range=(1, 2))?"
+    options: ["To make the vocabulary smaller", "To capture short phrases like 'not good' or 'too cold' that single words miss", "To translate text", "To remove stop words"]
+    answer: 1
+  - q: "You have 300 labelled reviews in Uzbek and Russian with lots of slang. What is likely to work best?"
+    options: ["TF-IDF only, no baseline", "Multilingual sentence embeddings plus logistic regression, compared against a TF-IDF baseline", "Counting exclamation marks", "Translating everything by hand"]
+    answer: 1
 cards:
   - q: "What is TF-IDF?"
     a: "A word weight: frequent in this document, rare across all documents → important."
+  - q: "What does bag of words lose?"
+    a: "Word order and meaning — 'dog bites man' and 'man bites dog' look the same, and synonyms are unrelated columns."
 ---
-<Draft />
 
-## What you'll learn
+The café collects text everywhere: app reviews, support messages, comments on orders. Before reaching for a large language model, try the classic approach — it trains in seconds, runs anywhere and is easy to explain.
 
-- tokenising and cleaning text
-- bag of words and TF-IDF
-- text classification with logistic regression
-- when to switch to embeddings or transformers
+<Analogy title="the complaints box">
+
+The manager reads a stack of complaint cards and starts tallying words: "cold" appears a lot in coffee complaints, "wait" and "queue" in service complaints, "rude" in staff complaints. Words that appear on every card — "the", "coffee", "I" — tell nothing. Counting distinctive words per card is TF-IDF; learning which tallies point to which complaint type is the classifier.
+
+</Analogy>
+
+## From text to tokens
+
+```python
+import re
+
+def normalise(text: str) -> str:
+    text = text.lower()
+    text = re.sub(r'https?://\S+', ' url ', text)
+    text = re.sub(r'\d+', ' 0 ', text)
+    return re.sub(r'\s+', ' ', text).strip()
+
+normalise("Waited 25 min!! Latte was COLD")     # 'waited 0 min!! latte was cold'
+```
+
+Tokenising splits text into units — usually words for classic models. Optional steps: removing stop words, stemming or lemmatising ("waited" → "wait"). With TF-IDF and enough data, light cleaning is usually enough.
+
+## Bag of words and TF-IDF
+
+```python
+from sklearn.feature_extraction.text import CountVectorizer, TfidfVectorizer
+
+docs = ['latte was cold', 'cold brew is great', 'long wait, cold latte']
+CountVectorizer().fit_transform(docs).toarray()
+# columns: brew cold great is latte long wait was → counts per document
+
+tfidf = TfidfVectorizer(ngram_range=(1, 2), min_df=3, max_df=0.9, sublinear_tf=True)
+X_text = tfidf.fit_transform(reviews['text'])        # sparse matrix: reviews × vocabulary
+```
+
+TF-IDF for a word in a document:
+
+```text
+tf  = how often the word appears in this review
+idf = log(number of reviews / number of reviews containing the word)
+tf-idf = tf × idf      → high for words common here but rare overall
+```
+
+| Setting | Effect |
+|---|---|
+| `ngram_range=(1, 2)` | adds two-word phrases: "not good", "too slow" |
+| `min_df=3` | ignore words in fewer than 3 documents (typos, names) |
+| `max_df=0.9` | ignore words in over 90% of documents |
+| `sublinear_tf=True` | use log of counts so repeated words don't dominate |
+| `analyzer='char_wb', ngram_range=(3, 5)` | character n-grams: robust to typos and mixed scripts |
+
+## A text classifier
+
+```python
+from sklearn.pipeline import make_pipeline
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import cross_val_score
+
+clf = make_pipeline(
+    TfidfVectorizer(ngram_range=(1, 2), min_df=3, sublinear_tf=True),
+    LogisticRegression(C=4, class_weight='balanced', max_iter=2000))
+
+cross_val_score(clf, reviews['text'], reviews['topic'], cv=5, scoring='f1_macro').mean()
+clf.fit(reviews['text'], reviews['topic'])
+clf.predict(['the queue was so long I left'])       # array(['service'])
+```
+
+- `class_weight='balanced'` helps when some topics are rare.
+- `f1_macro` averages F1 over classes, so rare classes count as much as common ones.
+
+## Which words drive each class
+
+```python
+vec, lr = clf[0], clf[-1]
+names = vec.get_feature_names_out()
+for i, topic in enumerate(lr.classes_):
+    top = lr.coef_[i].argsort()[-8:][::-1]
+    print(topic, names[top])
+# coffee   ['cold' 'bitter' 'burnt' 'too sweet' ...]
+# service  ['wait' 'queue' 'slow' 'long wait' ...]
+```
+
+This is the big advantage of linear text models: you can show stakeholders exactly why a message was classified — and spot leaks like a signature that only appears in one class.
+
+## When to switch
+
+| Situation | Try |
+|---|---|
+| thousands of labelled examples, clear keywords | TF-IDF + logistic regression |
+| meaning matters (paraphrases, negation, sarcasm) | sentence embeddings + logistic regression |
+| little labelled data, many languages | multilingual embeddings, or an LLM with few-shot prompts |
+| best accuracy, enough data and a GPU | fine-tune a transformer (Deep learning course) |
+
+```python
+from sentence_transformers import SentenceTransformer
+encoder = SentenceTransformer('paraphrase-multilingual-MiniLM-L12-v2')
+X_emb = encoder.encode(reviews['text'].tolist(), batch_size=64)     # dense vectors, then any classifier
+```
+
+<Note>Always build the TF-IDF baseline first. It takes ten minutes, and it tells you whether a heavier model is worth the cost, latency and complexity it brings.</Note>

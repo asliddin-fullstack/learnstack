@@ -1,18 +1,127 @@
 ---
 title: "Time series"
-summary: "Forecast values over time without leaking the future"
-stub: true
-minutes: 12
-xp: 20
+summary: "Forecast values over time without leaking the future: trend, seasonality and noise, naive and seasonal baselines, lag and rolling features, time-based splits and backtesting, classic models like exponential smoothing and ARIMA, gradient boosting on lag features, multi-step forecasts and metrics such as MAE and MAPE."
+minutes: 15
+xp: 50
+takeaways:
+  - "A time series is usually trend plus seasonality (daily, weekly, yearly cycles) plus noise. Plot it first, then set baselines: naive (tomorrow = today) and seasonal naive (next Monday = last Monday). A forecasting model must beat these to be worth anything."
+  - "Never split time series randomly. Train on the past and test on the future, and backtest with several rolling cut-off dates to see how the model would have done. Build features — lags, rolling means, calendar, holidays, weather — only from data available at the forecast moment, shifting before rolling."
+  - "Exponential smoothing and ARIMA model a single series well; gradient boosting on lag and calendar features handles many series and extra drivers and is often the strongest practical choice. For several days ahead, forecast recursively or train one model per horizon, and report MAE or MAPE against the seasonal-naive baseline."
+quiz:
+  - q: "Why not a random train/test split for time series?"
+    options: ["It's slower", "It leaks future data into training; split by time instead", "It breaks scikit-learn", "Random splits only work for images"]
+    answer: 1
+  - q: "Daily sales have a strong weekly pattern. Which baseline should a model beat?"
+    options: ["The overall mean", "Seasonal naive: same weekday last week", "Zero", "A random number"]
+    answer: 1
+  - q: "To forecast tomorrow, you add 'average sales over the last 7 days' with rolling(7).mean() without shift. What's wrong?"
+    options: ["Nothing", "The window includes the day being predicted, leaking its value", "Rolling windows must be 30 days", "Means can't be features"]
+    answer: 1
 cards:
   - q: "Why not a random train/test split for time series?"
     a: "It leaks future data into training; split by time instead."
+  - q: "What is backtesting?"
+    a: "Re-running the forecast at several past cut-off dates, training only on data before each, to see how it would have performed."
 ---
-<Draft />
 
-## What you'll learn
+How many croissants should the café bake tomorrow? How many baristas for Saturday? How much milk to order next week? These are forecasts, and time series have rules of their own — the most important being that you can't use the future to predict the future.
 
-- trend, seasonality, lags and rolling features
-- time-based train/test splits
-- baselines, ARIMA, gradient boosting on lags
-- forecast metrics (MAE, MAPE)
+<Analogy title="the baker's notebook">
+
+The baker writes down every day's croissant sales. Over months, patterns appear: Saturdays are always busy (weekly seasonality), sales slowly rise since the new office opened nearby (trend), and some days are just random. To plan tomorrow, the baker looks at last Saturday, the last few weeks and the weather forecast — never at tomorrow's sales, because they don't exist yet.
+
+</Analogy>
+
+## Look at it first
+
+```python
+daily = orders.set_index('order_time').resample('D')['qty'].sum().rename('croissants').to_frame()
+
+from statsmodels.tsa.seasonal import STL
+parts = STL(daily['croissants'], period=7).fit()
+parts.plot()               # trend, weekly seasonality, remainder
+```
+
+Check: trend, weekly and yearly cycles, holidays, outliers (a closed day), structural breaks (new store, price change).
+
+## Baselines
+
+```python
+test = daily['2026-10-01':]
+naive = daily['croissants'].shift(1)                 # tomorrow = today
+seasonal_naive = daily['croissants'].shift(7)        # next Monday = last Monday
+mean_absolute_error(test['croissants'], seasonal_naive[test.index])
+```
+
+If your model can't beat seasonal naive, it hasn't learned anything useful.
+
+## Features without leaking the future
+
+```python
+df = daily.copy()
+for lag in [1, 7, 14]:
+    df[f'lag_{lag}'] = df['croissants'].shift(lag)
+df['roll_mean_7'] = df['croissants'].shift(1).rolling(7).mean()
+df['roll_std_28'] = df['croissants'].shift(1).rolling(28).std()
+df['weekday'] = df.index.dayofweek
+df['month'] = df.index.month
+df['is_holiday'] = df.index.isin(HOLIDAYS)
+df = df.join(weather[['temp_forecast', 'rain_forecast']])     # forecasts, not actuals
+df = df.dropna()
+```
+
+- `shift(1)` before `rolling` — today's sales must not be in today's features.
+- Use the **weather forecast** made the day before, not the actual weather, if that's what you'll have at prediction time.
+
+## Time-based splits and backtesting
+
+```text
+backtest 1: train [Jan ......... Jun] test [Jul]
+backtest 2: train [Jan ............. Jul] test [Aug]
+backtest 3: train [Jan ................. Aug] test [Sep]
+```
+
+```python
+from sklearn.model_selection import TimeSeriesSplit
+tscv = TimeSeriesSplit(n_splits=5, test_size=28, gap=0)
+cross_val_score(model, X, y, cv=tscv, scoring='neg_mean_absolute_error')
+```
+
+Backtesting shows how the model would really have performed, and whether accuracy is stable over seasons.
+
+## Models
+
+| Model | Good for | Library |
+|---|---|---|
+| exponential smoothing (Holt-Winters) | one series, clear trend and season | `statsmodels` |
+| ARIMA / SARIMA | one series, autocorrelation | `statsmodels`, `pmdarima` |
+| Prophet-style additive models | business series with holidays | `prophet` |
+| gradient boosting on lags | many series, extra drivers (weather, promos) | LightGBM |
+
+```python
+from statsmodels.tsa.holtwinters import ExponentialSmoothing
+hw = ExponentialSmoothing(train['croissants'], trend='add', seasonal='add', seasonal_periods=7).fit()
+hw.forecast(14)
+
+import lightgbm as lgb
+gbm = lgb.LGBMRegressor(n_estimators=800, learning_rate=0.03, objective='l1').fit(X_train, y_train)
+```
+
+One LightGBM model trained on all stores together (with `store_id` as a feature) often beats a separate classic model per store.
+
+## Forecasting several days ahead
+
+- **Recursive**: predict tomorrow, feed it back as `lag_1`, predict the day after… Errors accumulate.
+- **Direct**: train one model per horizon (1 day, 2 days, … 7 days ahead) using only lags available at that distance.
+- Report error **by horizon**: day-1 forecasts should be much better than day-7.
+
+## Metrics
+
+| Metric | Use |
+|---|---|
+| MAE | "off by 12 croissants on average" — easy to explain |
+| MAPE | percent error; avoid when actuals can be near 0 |
+| WAPE (sum of abs errors / sum of actuals) | percent error that's stable across series |
+| bias (mean error) | are we always over- or under-baking? |
+
+<Note>A forecast is used for a decision, so think about the cost: unsold croissants versus sold-out disappointment are not equal. Forecasting a higher quantile (objective='quantile', alpha=0.7) can be more useful than the average.</Note>

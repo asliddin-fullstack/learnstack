@@ -1,17 +1,113 @@
 ---
 title: "Measuring models"
-summary: "accuracy, precision, recall, F1"
-stub: true
-minutes: 8
-xp: 20
+summary: "Choose the right score for the question: accuracy and why it misleads on imbalanced data, the confusion matrix, precision, recall and F1, ROC-AUC and precision–recall curves for comparing models across thresholds, MAE, RMSE and MAPE for regression, and turning a metric into money so the business can decide."
+minutes: 15
+xp: 50
+takeaways:
+  - "Accuracy is the share of correct predictions, and it misleads when classes are imbalanced: with 5% fraud, 'never fraud' scores 95%. Read the confusion matrix instead — true and false positives and negatives show what kind of mistakes the model makes."
+  - "Precision is 'of those flagged, how many were right'; recall is 'of the real positives, how many did we catch'; F1 balances them. Raising the threshold usually raises precision and lowers recall. ROC-AUC and PR-AUC compare models across all thresholds — PR-AUC is more informative when positives are rare."
+  - "For regression, MAE is the average absolute error in the target's units, RMSE punishes large errors more, and MAPE gives percentages but breaks near zero. Always report the metric next to a baseline, and translate it into what the business cares about: money, hours or customers."
+quiz:
+  - q: "When is accuracy misleading?"
+    options: ["With balanced classes", "With imbalanced classes", "For regression only", "When there are many features"]
+    answer: 1
+  - q: "A fraud model flags 100 orders; 30 are real fraud. There were 50 frauds in total. Precision and recall?"
+    options: ["Precision 0.6, recall 0.3", "Precision 0.3, recall 0.6", "Both 0.3", "Both 0.6"]
+    answer: 1
+  - q: "Forecasting daily latte sales, a few days with huge errors matter most to the owner. Which metric highlights them?"
+    options: ["MAE", "RMSE", "Accuracy", "Recall"]
+    answer: 1
 cards:
   - q: "When is accuracy misleading?"
     a: "With imbalanced classes."
+  - q: "Precision vs recall in one line?"
+    a: "Precision: of the flagged, how many were right. Recall: of the real positives, how many were caught."
 ---
-<Draft />
 
-## What you'll learn
+A model is only as good as the number you use to judge it. Pick the wrong metric and you will happily ship a model that does nothing useful — or reject one that would save real money.
 
-- accuracy, precision, recall, F1
-- confusion matrix and ROC-AUC
-- MAE, RMSE for regression
+<Analogy title="the smoke alarm">
+
+A café smoke alarm that never rings is "right" 99.9% of the time, because fires are rare — and useless. One that rings every time someone makes toast catches every fire but drives everyone mad. What you actually care about is two things: when it rings, is there a fire (precision)? And when there is a fire, does it ring (recall)? Model metrics ask the same questions.
+
+</Analogy>
+
+## Confusion matrix
+
+```python
+from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay
+ConfusionMatrixDisplay.from_predictions(y_test, preds, display_labels=['stays', 'churns'])
+```
+
+```text
+                    predicted stays   predicted churns
+actual stays            TN = 850          FP = 50
+actual churns           FN = 40           TP = 60
+```
+
+- **TP** — churners we flagged. **FN** — churners we missed.
+- **FP** — loyal customers we flagged by mistake. **TN** — loyal customers left alone.
+
+Accuracy = (TP + TN) / all = 910 / 1000 = 0.91. But "everyone stays" scores 0.90 — the model is barely better.
+
+## Precision, recall, F1
+
+```text
+precision = TP / (TP + FP) = 60 / 110 ≈ 0.55   — of those flagged, how many churn
+recall    = TP / (TP + FN) = 60 / 100 = 0.60   — of the churners, how many we caught
+F1        = 2 · P · R / (P + R)        ≈ 0.57   — harmonic mean, punishes imbalance
+```
+
+```python
+from sklearn.metrics import classification_report
+print(classification_report(y_test, preds, target_names=['stays', 'churns']))
+```
+
+| When mistakes cost… | Prioritise | Café example |
+|---|---|---|
+| false positives are expensive | precision | blocking a card for "fraud" angers good customers |
+| false negatives are expensive | recall | missing an allergen in an order |
+| both matter | F1 or a cost formula | churn vouchers |
+
+## Across thresholds: ROC and PR curves
+
+Changing the threshold trades precision for recall. Curves show every threshold at once:
+
+```python
+from sklearn.metrics import roc_auc_score, average_precision_score, PrecisionRecallDisplay
+
+roc_auc_score(y_test, p_churn)             # 0.5 = random, 1.0 = perfect ranking
+average_precision_score(y_test, p_churn)   # area under precision–recall curve
+PrecisionRecallDisplay.from_predictions(y_test, p_churn)
+```
+
+- **ROC-AUC** is the probability the model ranks a random positive above a random negative. Good for comparing models; can look optimistic when positives are rare.
+- **PR-AUC** (average precision) focuses on the positive class. Its baseline is the positive rate (0.10 here), so 0.45 is a real improvement.
+
+## Regression metrics
+
+```python
+from sklearn.metrics import mean_absolute_error, root_mean_squared_error, mean_absolute_percentage_error
+
+mean_absolute_error(y_test, y_pred)            # "17 lattes off on average"
+root_mean_squared_error(y_test, y_pred)        # larger if there are a few big misses
+mean_absolute_percentage_error(y_test, y_pred) # 0.08 = 8% off; unstable when actuals are near 0
+```
+
+| Metric | Units | Sensitive to big errors | Watch out |
+|---|---|---|---|
+| MAE | target's units | no | treats all errors linearly |
+| RMSE | target's units | yes | dominated by outliers |
+| MAPE | percent | no | explodes near zero, favours under-forecasting |
+| R² | none (0–1) | — | hard to explain; not comparable across datasets |
+
+## Turn metrics into money
+
+```python
+voucher_cost, saved_value = 2, 40
+profit = tp * (saved_value * 0.3) - (tp + fp) * voucher_cost   # 30% of contacted churners stay
+```
+
+Compute this for several thresholds and pick the best. A metric the business can feel ("this saves about 1,800 a month") gets models shipped.
+
+<Warning>Choose the metric before training, report it on the untouched test set, and always next to a baseline. A model compared with nothing can't be judged.</Warning>

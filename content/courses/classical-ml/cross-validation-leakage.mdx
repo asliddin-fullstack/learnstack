@@ -1,17 +1,100 @@
 ---
 title: "Cross-validation & data leakage"
-summary: "k-fold cross-validation"
-stub: true
-minutes: 8
-xp: 20
+summary: "Estimate performance honestly: why one train/test split is noisy, k-fold and stratified cross-validation, group and time-series splits when rows aren't independent, the forms data leakage takes — preprocessing on all data, target leakage, duplicates across splits, the future in training — and a checklist that catches them."
+minutes: 15
+xp: 50
+takeaways:
+  - "A single train/test split gives a noisy score. k-fold cross-validation trains k models, each tested on a different fold, and reports the mean and spread. Use StratifiedKFold for classification, GroupKFold when the same customer appears in many rows, and TimeSeriesSplit when order in time matters."
+  - "Data leakage is any information in training that won't be available at prediction time. Classic forms: fitting a scaler or encoder on the whole dataset, features recorded after the outcome, the same entity in both train and test, and random splits of time-ordered data. Leakage makes offline scores great and production scores bad."
+  - "Prevent it structurally: put all preprocessing inside a Pipeline so it is fitted per fold, split by group or time when rows are related, check every feature's timestamp against the prediction moment, and treat any suspiciously high score as a bug until proven otherwise."
+quiz:
+  - q: "Example of data leakage?"
+    options: ["Using cross-validation", "Scaling with statistics computed on the whole dataset, test set included", "Using a random seed", "Training a baseline"]
+    answer: 1
+  - q: "Each customer has many orders. You predict per order and split rows randomly. What's the risk?"
+    options: ["None", "The same customer is in train and test, so the model memorises customers and the score is too optimistic", "Training will be slower", "Classes become unbalanced"]
+    answer: 1
+  - q: "Which splitter fits a daily sales forecast?"
+    options: ["KFold(shuffle=True)", "TimeSeriesSplit", "StratifiedKFold", "LeaveOneOut on shuffled data"]
+    answer: 1
 cards:
   - q: "Example of data leakage?"
     a: "Scaling with statistics computed on the whole dataset, test set included."
+  - q: "What does k-fold cross-validation report?"
+    a: "The score of k models, each tested on a held-out fold — usually summarised as mean ± standard deviation."
 ---
-<Draft />
 
-## What you'll learn
+Your model scores 0.97 offline. In production it scores 0.71. Almost always the reason is the same: the evaluation was easier than reality. This lesson is about making evaluation honest.
 
-- k-fold cross-validation
-- what data leakage looks like
-- time-based splits
+<Analogy title="the exam with a leaked answer sheet">
+
+If students see the exam questions the night before, top marks prove nothing. Leakage is the model seeing the answers: the test customers' statistics in the scaler, a "refund issued" column when predicting refunds, the same regular in both training and test. Cross-validation is giving several different exams instead of one, so a lucky paper doesn't decide the grade.
+
+</Analogy>
+
+## k-fold cross-validation
+
+```text
+fold 1: [TEST][train][train][train][train]
+fold 2: [train][TEST][train][train][train]
+fold 3: [train][train][TEST][train][train]
+...                                         → 5 scores → mean ± std
+```
+
+```python
+from sklearn.model_selection import cross_val_score, StratifiedKFold
+
+cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+scores = cross_val_score(pipe, X_train, y_train, cv=cv, scoring='roc_auc')
+scores.mean(), scores.std()          # e.g. 0.82 ± 0.02
+```
+
+- Use CV on the **training** data to compare models and settings; keep the test set for the final check.
+- The spread matters: 0.82 ± 0.01 vs 0.83 ± 0.04 is not a real difference.
+
+## Choosing the splitter
+
+| Data | Splitter | Why |
+|---|---|---|
+| independent rows, classification | `StratifiedKFold` | keeps class balance per fold |
+| many rows per customer/store | `GroupKFold(groups=customer_id)` | no entity in both train and test |
+| time-ordered | `TimeSeriesSplit` | always train on the past, test on the future |
+| small regression data | `KFold(shuffle=True)` or `RepeatedKFold` | more stable estimate |
+
+```python
+from sklearn.model_selection import GroupKFold, TimeSeriesSplit
+
+cross_val_score(pipe, X, y, cv=GroupKFold(5), groups=df['customer_id'])
+cross_val_score(pipe, X, y, cv=TimeSeriesSplit(n_splits=5, gap=7))   # 7-day gap between train and test
+```
+
+## What leakage looks like
+
+| Kind | Example | Fix |
+|---|---|---|
+| preprocessing leakage | `StandardScaler().fit(X)` before splitting | fit transformers inside a Pipeline |
+| target leakage | `refund_reason` used to predict refunds | drop features recorded after the outcome |
+| entity leakage | same customer in train and test | `GroupKFold`, split by customer |
+| temporal leakage | random split of time series; rolling mean including today | split by time; `shift(1)` before rolling |
+| duplicate leakage | identical rows in train and test | deduplicate before splitting |
+| tuning on test | picking the model with the best test score | tune with CV; touch test once |
+
+```python
+# WRONG: the scaler has seen the test rows
+X_scaled = StandardScaler().fit_transform(X)
+X_train, X_test, ... = train_test_split(X_scaled, y)
+
+# RIGHT: fitted on training folds only
+pipe = make_pipeline(StandardScaler(), LogisticRegression())
+cross_val_score(pipe, X_train, y_train, cv=5)
+```
+
+## A leakage checklist
+
+- For each feature: **when** is it known? Before the prediction moment, or after?
+- Is anything computed over the whole dataset (means, encodings, imputation) outside the pipeline?
+- Can the same customer, store, device or session appear on both sides of the split?
+- Does the evaluation split match how the model will be used (future data, new customers)?
+- Is one feature suspiciously important? Inspect it — leaks often top the importance chart.
+
+<Warning>If a model is far better than anything you expected, assume leakage and go looking. Real-world problems rarely give 0.99 ROC-AUC; leaked ones do all the time.</Warning>

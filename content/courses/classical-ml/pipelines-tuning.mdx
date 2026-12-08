@@ -1,17 +1,124 @@
 ---
 title: "Pipelines & tuning"
-summary: "sklearn Pipeline and ColumnTransformer"
-stub: true
-minutes: 8
-xp: 20
+summary: "Package preprocessing and model into one object: scikit-learn Pipeline and ColumnTransformer for mixed numeric and categorical columns, cross-validating the whole pipeline so nothing leaks, grid search, random search and Optuna for hyperparameters, nested evaluation, and saving the fitted pipeline with joblib for use in production."
+minutes: 15
+xp: 50
+takeaways:
+  - "A Pipeline chains transformers and a final model into one estimator: fit learns every step on the training data only, and predict applies the same steps to new data. ColumnTransformer sends different columns to different preprocessing — impute and scale numbers, impute and one-hot encode categories."
+  - "Because preprocessing lives inside the pipeline, cross-validation fits it per fold, which prevents leakage. Tune hyperparameters with GridSearchCV for small grids, RandomizedSearchCV or Optuna for bigger spaces, using step__param names. Evaluate the chosen setup once on the test set."
+  - "Save the whole fitted pipeline with joblib, so production applies exactly the same preprocessing. Record library versions, the feature list and the training data date next to it, load it only from trusted sources, and test that it gives the same predictions after loading."
+quiz:
+  - q: "Why put preprocessing in a Pipeline?"
+    options: ["It makes the model bigger", "It is fitted only on training folds, which prevents leakage", "It is required for random forests", "It removes the need for a test set"]
+    answer: 1
+  - q: "How do you name the C parameter of a LogisticRegression step called 'model' in a grid search?"
+    options: ["'C'", "'model__C'", "'model.C'", "'LogisticRegression_C'"]
+    answer: 1
+  - q: "Why is loading a joblib or pickle file from an unknown source dangerous?"
+    options: ["It's slow", "Unpickling can run arbitrary code", "It uses too much memory", "It changes the model's predictions"]
+    answer: 1
 cards:
   - q: "Why put preprocessing in a Pipeline?"
     a: "It is fitted only on training folds, which prevents leakage."
+  - q: "What does ColumnTransformer do?"
+    a: "Applies different preprocessing to different columns (e.g. scale numbers, one-hot encode categories) and joins the results."
 ---
-<Draft />
 
-## What you'll learn
+By now a model needs several steps before it can learn: fill missing values, encode categories, scale numbers, maybe add features. Doing those by hand is where leakage and "works in the notebook, breaks in production" bugs come from. Pipelines fix both.
 
-- sklearn Pipeline and ColumnTransformer
-- grid and random search
-- saving models
+<Analogy title="the written recipe card">
+
+A great barista who improvises every drink can't be copied. Writing the recipe card — grind, dose, temperature, milk, in that order — means any barista on any shift makes the same latte. A pipeline is that recipe card for data: every step, in order, applied the same way in training and in production.
+
+</Analogy>
+
+## Pipeline and ColumnTransformer
+
+```python
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.linear_model import LogisticRegression
+
+numeric = ['visits_30d', 'avg_spend', 'days_since_last', 'age']
+categorical = ['loyalty_tier', 'favourite_drink', 'store_id']
+
+preprocess = ColumnTransformer([
+    ('num', Pipeline([('impute', SimpleImputer(strategy='median', add_indicator=True)),
+                      ('scale', StandardScaler())]), numeric),
+    ('cat', Pipeline([('impute', SimpleImputer(strategy='constant', fill_value='unknown')),
+                      ('onehot', OneHotEncoder(handle_unknown='ignore', min_frequency=20))]), categorical),
+])
+
+pipe = Pipeline([('prep', preprocess), ('model', LogisticRegression(max_iter=2000))])
+pipe.fit(X_train, y_train)            # every step learns from training data only
+pipe.predict_proba(X_test)[:, 1]      # same steps applied to test data
+```
+
+- `add_indicator=True` adds "was missing" flags (Data analysis, lesson 3).
+- `handle_unknown='ignore'` means a new store in production doesn't crash the model.
+- `pipe[:-1].get_feature_names_out()` lists the final feature columns.
+
+## Cross-validating the whole thing
+
+```python
+from sklearn.model_selection import cross_validate
+res = cross_validate(pipe, X_train, y_train, cv=5, scoring=['roc_auc', 'average_precision'])
+```
+
+The imputer medians and scaler statistics are recomputed inside each fold — the validation fold never influences them.
+
+## Hyperparameter search
+
+**Parameters** are learned by `fit` (coefficients, tree splits). **Hyperparameters** are set by you (C, depth, learning rate). Search them with CV:
+
+```python
+from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
+from scipy.stats import loguniform
+
+grid = GridSearchCV(pipe, {'model__C': [0.01, 0.1, 1, 10]}, cv=5, scoring='roc_auc', n_jobs=-1)
+grid.fit(X_train, y_train)
+grid.best_params_, grid.best_score_
+
+rand = RandomizedSearchCV(pipe, {'model__C': loguniform(1e-3, 1e2)}, n_iter=40, cv=5,
+                          scoring='roc_auc', random_state=0, n_jobs=-1)
+```
+
+| Method | When |
+|---|---|
+| grid search | 1–3 hyperparameters, few values each |
+| random search | many hyperparameters; usually finds good values faster than a grid |
+| Optuna (Bayesian) | expensive models like boosting; learns which regions are promising |
+
+```python
+import optuna
+
+def objective(trial):
+    params = {'learning_rate': trial.suggest_float('learning_rate', 0.01, 0.2, log=True),
+              'num_leaves': trial.suggest_int('num_leaves', 15, 127),
+              'min_child_samples': trial.suggest_int('min_child_samples', 10, 200)}
+    model = Pipeline([('prep', preprocess), ('model', lgb.LGBMClassifier(n_estimators=500, **params))])
+    return cross_val_score(model, X_train, y_train, cv=5, scoring='roc_auc').mean()
+
+study = optuna.create_study(direction='maximize')
+study.optimize(objective, n_trials=50)
+```
+
+The best CV score is slightly optimistic — you picked the maximum of many noisy scores. That's why the **test set** gives the final, unbiased number.
+
+## Saving and loading
+
+```python
+import joblib, sklearn
+
+final = grid.best_estimator_.fit(X_train, y_train)
+joblib.dump(final, 'models/churn-2026-12-09.joblib')
+meta = {'sklearn': sklearn.__version__, 'features': list(X_train.columns),
+        'trained_on': '2026-01-01..2026-11-30', 'test_roc_auc': 0.84}
+
+model = joblib.load('models/churn-2026-12-09.joblib')
+assert (model.predict_proba(X_test) == final.predict_proba(X_test)).all()
+```
+
+<Warning>joblib and pickle files can run code when loaded. Only load models you or your pipeline produced, store them in trusted places, and pin the library versions they were trained with — a model saved with one scikit-learn version may not load in another.</Warning>

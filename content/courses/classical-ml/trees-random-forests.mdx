@@ -1,17 +1,115 @@
 ---
 title: "Decision trees & random forests"
-summary: "how trees split"
-stub: true
-minutes: 8
-xp: 20
+summary: "Learn models that split data with questions: how a decision tree chooses splits with Gini impurity or variance, why deep trees overfit and how depth and leaf size control it, bagging, and random forests that average many decorrelated trees — plus feature importance and its traps."
+minutes: 15
+xp: 50
+takeaways:
+  - "A decision tree asks a sequence of yes/no questions about features (visits_30d ≤ 3?) and predicts the majority class or average value in each leaf. Each split is chosen to make the groups purer — lower Gini impurity for classification, lower variance for regression. Trees need no scaling and handle non-linear patterns and interactions naturally."
+  - "A deep tree memorises training data and overfits. Control it with max_depth, min_samples_leaf and similar settings, chosen by cross-validation. A single tree is readable but unstable: small data changes can produce a very different tree."
+  - "A random forest trains hundreds of trees on bootstrap samples, each split considering a random subset of features, and averages them. Averaging many different trees reduces variance, so forests are accurate, robust and hard to break — a strong default. Use permutation importance rather than the built-in impurity importance when you need to explain them."
+quiz:
+  - q: "Why does a random forest beat one tree?"
+    options: ["It uses deeper trees", "Averaging many different trees reduces variance", "It scales the features", "It uses gradient descent"]
+    answer: 1
+  - q: "A tree scores 1.00 on training data and 0.70 on test. What's happening and what helps?"
+    options: ["Underfitting; make it deeper", "Overfitting; limit depth or increase min_samples_leaf", "Leakage; nothing helps", "The test set is wrong"]
+    answer: 1
+  - q: "Why is impurity-based feature importance risky?"
+    options: ["It is always zero", "It favours high-cardinality features like IDs, even when they don't help on new data", "It needs scaled data", "It only works for regression"]
+    answer: 1
 cards:
   - q: "Why does a random forest beat one tree?"
     a: "Averaging many different trees reduces variance."
+  - q: "Do trees need feature scaling?"
+    a: "No — splits compare a feature with a threshold, so the scale doesn't matter."
 ---
-<Draft />
 
-## What you'll learn
+Linear models draw straight lines. Real data has thresholds and interactions: students order differently in exam weeks, rain matters only when it's cold. Trees handle that naturally — and forests of them are among the most reliable models in ML.
 
-- how trees split
-- overfitting trees
-- bagging and random forests
+<Analogy title="the manager's question game">
+
+To guess whether a customer will order a pastry, the manager asks: "Is it before 10:00?" If yes: "Are they a regular?" If no: "Is it a weekend?" Each answer narrows things down until the guess is easy. That's a decision tree. A random forest is asking 300 managers, each of whom saw a slightly different month of receipts and pays attention to different clues, and going with the majority.
+
+</Analogy>
+
+## How a tree splits
+
+```text
+                 visits_30d ≤ 3 ?
+                /               \
+             yes                 no
+   days_since_last ≤ 14 ?     churn 4% (n=620)
+      /           \
+  churn 18%     churn 61%
+   (n=210)       (n=170)
+```
+
+At each node the tree tries every feature and threshold and picks the split that makes the child groups **purest**:
+
+- Classification: **Gini impurity** (chance two random items in the group have different labels) or entropy.
+- Regression: **variance** (mean squared error) of the target in each group.
+
+```python
+from sklearn.tree import DecisionTreeClassifier, plot_tree
+
+tree = DecisionTreeClassifier(max_depth=3, min_samples_leaf=50, random_state=0)
+tree.fit(X_train, y_train)
+plot_tree(tree, feature_names=X.columns, class_names=['stays', 'churns'], filled=True)
+```
+
+Trees need **no scaling**, handle mixed feature types, and capture interactions ("few visits **and** long gap") without you writing them.
+
+## Overfitting
+
+Left alone, a tree keeps splitting until every leaf is pure — memorising noise.
+
+| Setting | Effect |
+|---|---|
+| `max_depth` | limits the number of questions |
+| `min_samples_leaf` | each leaf needs at least this many rows |
+| `min_samples_split` | a node needs this many rows to split |
+| `ccp_alpha` | cost-complexity pruning after growing |
+
+```python
+from sklearn.model_selection import validation_curve
+depths = range(1, 15)
+train_s, val_s = validation_curve(DecisionTreeClassifier(random_state=0), X_train, y_train,
+                                  param_name='max_depth', param_range=depths, cv=5, scoring='roc_auc')
+```
+
+Training score keeps rising with depth; validation score rises, peaks, then falls. Pick the peak.
+
+## Bagging and random forests
+
+A single tree is **high variance**: change a few rows and the whole structure can change. The fix is to average many trees that make different mistakes:
+
+1. **Bootstrap**: train each tree on a random sample of rows drawn with replacement.
+2. **Feature subsampling**: at each split, consider only a random subset of features (`max_features`), so trees don't all use the same dominant feature.
+3. **Average**: majority vote or mean probability across trees.
+
+```python
+from sklearn.ensemble import RandomForestClassifier
+
+forest = RandomForestClassifier(n_estimators=400, min_samples_leaf=5, max_features='sqrt',
+                                n_jobs=-1, random_state=42, oob_score=True)
+forest.fit(X_train, y_train)
+forest.oob_score_            # "out-of-bag" accuracy: each tree tested on rows it didn't see
+```
+
+More trees never hurt accuracy — only time. Forests work well with little tuning, which makes them a great second model after a linear baseline.
+
+## Feature importance
+
+```python
+from sklearn.inspection import permutation_importance
+
+pd.Series(forest.feature_importances_, index=X.columns).sort_values()       # impurity-based: fast, biased
+r = permutation_importance(forest, X_test, y_test, n_repeats=10, random_state=0, scoring='roc_auc')
+pd.Series(r.importances_mean, index=X.columns).sort_values()                # drop in score when shuffled
+```
+
+- Impurity importance favours features with many unique values (IDs, timestamps), even useless ones.
+- **Permutation importance** measures how much the test score drops when a feature is shuffled — slower, but honest.
+- Correlated features split importance between them; neither looks important alone.
+
+<Note>Trees can't extrapolate: a forest trained on temperatures up to 35 °C predicts the same for 42 °C as for 35 °C. If the future will look different from the training range, a linear model or added trend features may do better.</Note>

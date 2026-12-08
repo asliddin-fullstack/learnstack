@@ -1,17 +1,119 @@
 ---
 title: "Logistic regression"
-summary: "predicting probabilities"
-stub: true
-minutes: 8
-xp: 20
+summary: "Predict probabilities for yes/no questions: a linear score squashed by the sigmoid into 0–1, trained with log loss, read through odds ratios, turned into decisions with a threshold chosen from the cost of mistakes, extended to many classes, and checked for calibration so a predicted 30% really means 30%."
+minutes: 15
+xp: 50
+takeaways:
+  - "Logistic regression computes a linear score z = b + w·x and passes it through the sigmoid 1 / (1 + e⁻ᶻ) to get a probability between 0 and 1. It is trained by minimising log loss, which punishes confident wrong answers heavily, and it is the standard baseline for any classification problem."
+  - "A coefficient changes the log-odds: exp(w) is the odds ratio for one unit more of the feature. predict_proba gives probabilities; predict applies a 0.5 threshold, but the right threshold depends on the cost of false positives versus false negatives, so choose it deliberately."
+  - "It handles many classes with softmax (multinomial), needs scaled features and regularisation (C is the inverse strength), and usually produces well-calibrated probabilities — check with a calibration curve, because downstream decisions often use the probability itself, not just the label."
+quiz:
+  - q: "What does the sigmoid output?"
+    options: ["Any real number", "A number between 0 and 1 (a probability)", "Only 0 or 1", "A class name"]
+    answer: 1
+  - q: "Sending a retention voucher costs little, but losing a regular costs a lot. How should you set the churn threshold?"
+    options: ["Keep 0.5", "Lower it (e.g. 0.2) to catch more churners, accepting more false alarms", "Raise it to 0.9", "Thresholds don't matter"]
+    answer: 1
+  - q: "In scikit-learn's LogisticRegression, what does a smaller C mean?"
+    options: ["Weaker regularisation", "Stronger regularisation (simpler model)", "More classes", "Higher threshold"]
+    answer: 1
 cards:
   - q: "What does the sigmoid output?"
     a: "A number between 0 and 1 (a probability)."
+  - q: "What is an odds ratio in logistic regression?"
+    a: "exp(coefficient): how the odds of the positive class multiply for one unit more of that feature."
 ---
-<Draft />
 
-## What you'll learn
+Most business ML questions are yes/no: will this customer churn, is this transaction fraud, will this order be late? Logistic regression answers them with a probability — and despite the name, it is a classification model.
 
-- predicting probabilities
-- the sigmoid
-- decision thresholds
+<Analogy title="the regular-customer score card">
+
+The manager keeps a score for each regular: +3 for each visit this month, −2 for each week since the last visit, +5 for a loyalty card. A high score means "they'll keep coming", a low one means "we might lose them". But "score 7" isn't a probability. Logistic regression adds the last step: a curve that turns any score into a chance between 0% and 100%, steep in the middle and flat at the ends.
+
+</Analogy>
+
+## Score, then sigmoid
+
+```text
+z = b + w₁·visits_30d + w₂·days_since_last + w₃·has_loyalty_card
+p(churn) = 1 / (1 + e^(−z))
+```
+
+```text
+p
+1.0 ┤                    ••••••
+    │                ••
+0.5 ┤             •
+    │          ••
+0.0 ┤ ••••••
+    └──────────┬────────────── z
+              0
+```
+
+A score of 0 gives exactly 0.5; big positive scores approach 1, big negative ones approach 0.
+
+## Training: log loss
+
+The model is trained to minimise **log loss** (cross-entropy): for each example, −log of the probability it gave to the true class. Predicting 0.9 for a customer who did churn costs 0.1; predicting 0.01 costs 4.6. Confident mistakes are punished hard, which pushes the model to honest probabilities.
+
+```python
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+clf = make_pipeline(StandardScaler(), LogisticRegression(C=1.0, max_iter=1000))
+clf.fit(X_train, y_train)
+p_churn = clf.predict_proba(X_test)[:, 1]
+```
+
+`C` is the **inverse** of regularisation strength: smaller C = stronger penalty = simpler model.
+
+## Reading coefficients
+
+```python
+import numpy as np
+coefs = pd.Series(clf[-1].coef_[0], index=X.columns)
+np.exp(coefs).round(2)
+# visits_30d 0.55, days_since_last 1.80, has_loyalty_card 0.70 (per standard deviation)
+```
+
+- Odds ratio 1.80 for `days_since_last`: one standard deviation more days since the last visit multiplies the odds of churn by 1.8.
+- Odds ratio below 1 lowers the odds; exactly 1 means no effect.
+- The same caveats as linear regression apply: scaled features, correlation, association rather than cause.
+
+## Thresholds: from probability to decision
+
+`predict` uses 0.5. That is rarely the right business choice.
+
+| Threshold | Flags as churn | Effect |
+|---|---|---|
+| 0.2 | many customers | catches most churners, many false alarms |
+| 0.5 | default | balanced by accident, not by design |
+| 0.8 | few customers | flags only sure cases, misses many churners |
+
+```python
+send_voucher = p_churn >= 0.25      # vouchers are cheap; losing a regular is expensive
+```
+
+Pick the threshold from the cost of each mistake, or to hit a capacity ("we can call 200 customers a week" → take the top 200 probabilities). Lesson 4 shows the precision–recall trade-off this creates.
+
+## More than two classes
+
+```python
+drink_clf = LogisticRegression(max_iter=1000)        # multinomial (softmax) by default for >2 classes
+drink_clf.fit(X_train, y_drink)                      # y in {'latte', 'tea', 'flat white', ...}
+drink_clf.predict_proba(X_test[:1])                  # one probability per class, summing to 1
+```
+
+## Calibration
+
+A model is **calibrated** if, among all customers given 30%, about 30% actually churn. Logistic regression is usually well calibrated; trees and boosting often are not.
+
+```python
+from sklearn.calibration import CalibrationDisplay
+CalibrationDisplay.from_predictions(y_test, p_churn, n_bins=10)
+```
+
+If the curve bends away from the diagonal, wrap the model in `CalibratedClassifierCV`.
+
+<Note>Keep the probabilities, not just the labels. "Customer has 72% churn risk" lets the business rank, budget and change thresholds later without retraining.</Note>

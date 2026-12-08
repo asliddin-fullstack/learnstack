@@ -1,17 +1,116 @@
 ---
 title: "Clustering & PCA"
-summary: "k-means"
-stub: true
-minutes: 8
-xp: 20
+summary: "Find structure without labels: k-means clustering and how it works, choosing k with the elbow and silhouette score, scaling and other preparation, DBSCAN for odd shapes and noise, describing clusters so they become useful segments, and PCA for compressing many features into a few directions that keep the most variance."
+minutes: 15
+xp: 50
+takeaways:
+  - "k-means places k centres, assigns each point to the nearest one, moves each centre to the mean of its points and repeats until stable. It needs scaled features, assumes roughly round, similar-size clusters and always returns k groups — whether real groups exist or not."
+  - "Choose k with the elbow of inertia and the silhouette score, but mostly with usefulness: can you name and act on each cluster? Describe clusters by their feature averages compared with the whole population. DBSCAN finds clusters of any shape and labels outliers as noise, without choosing k."
+  - "PCA finds new axes (principal components) ordered by how much variance they explain and keeps the first few. It compresses correlated features, speeds up models, removes noise and lets you plot high-dimensional data in 2D. Components are mixtures of features, so they are harder to interpret."
+quiz:
+  - q: "What does PCA keep?"
+    options: ["The features with the largest values", "The directions with the most variance", "Only categorical features", "The cluster centres"]
+    answer: 1
+  - q: "You run k-means on [visits per month, yearly spend in sum] without scaling. What goes wrong?"
+    options: ["Nothing", "Yearly spend has much bigger numbers, so it dominates distances and visits barely matter", "k-means fails to run", "It produces too many clusters"]
+    answer: 1
+  - q: "Silhouette is highest at k = 2, but the marketing team needs segments they can target. What should you do?"
+    options: ["Always use k = 2", "Compare a few k values on both silhouette and whether the segments are distinct and actionable", "Use k = 100", "Use the test set to choose k"]
+    answer: 1
 cards:
   - q: "What does PCA keep?"
     a: "The directions with the most variance."
+  - q: "What are the k-means steps?"
+    a: "Place k centres, assign points to the nearest centre, move centres to the mean of their points, repeat until stable."
 ---
-<Draft />
 
-## What you'll learn
+So far every model learned from labels. Often there are none: the café owner simply asks "what kinds of customers do we have?" Unsupervised learning finds structure on its own — groups with clustering, compact summaries with PCA.
 
-- k-means
-- choosing k
-- PCA for dimensionality reduction
+<Analogy title="sorting the loyalty cards">
+
+Spread all loyalty cards on a big table and slide similar ones together: early-morning commuters who buy one coffee, students who stay for hours, weekend families who order cake. Nobody gave you these groups — they appear from the data. PCA is noticing that "time spent" and "number of items" mostly move together, so one "size of visit" number describes both.
+
+</Analogy>
+
+## k-means
+
+```text
+1. place k centres randomly
+2. assign every customer to the nearest centre
+3. move each centre to the mean of its customers
+4. repeat 2–3 until assignments stop changing
+```
+
+```python
+from sklearn.cluster import KMeans
+from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import make_pipeline
+
+features = ['visits_30d', 'avg_spend', 'avg_minutes', 'share_morning', 'share_weekend']
+km = make_pipeline(StandardScaler(), KMeans(n_clusters=4, n_init=10, random_state=42))
+customers['segment'] = km.fit_predict(customers[features])
+```
+
+- **Scale first** — k-means uses distances, so features with big numbers dominate.
+- `n_init=10` runs it from 10 random starts and keeps the best, because results depend on the start.
+- It assumes round, similar-size clusters and puts **every** point in a cluster, including outliers.
+
+## Choosing k
+
+```python
+from sklearn.metrics import silhouette_score
+
+X = StandardScaler().fit_transform(customers[features])
+for k in range(2, 9):
+    m = KMeans(n_clusters=k, n_init=10, random_state=42).fit(X)
+    print(k, round(m.inertia_), round(silhouette_score(X, m.labels_), 3))
+```
+
+- **Inertia** (sum of squared distances to centres) always falls as k grows; look for the **elbow** where it stops falling fast.
+- **Silhouette** (−1 to 1) compares how close each point is to its own cluster versus the next one; higher is better.
+- The deciding test: **can you name each cluster and do something different for it?** Five clusters you can act on beat three with a slightly better silhouette.
+
+## Describing clusters
+
+```python
+profile = customers.groupby('segment')[features].mean()
+(profile / customers[features].mean()).round(2)     # 1.8 = 80% above average
+customers['segment'].value_counts(normalize=True)
+```
+
+| Segment | Profile | Name | Action |
+|---|---|---|---|
+| 0 | many visits, low spend, mornings | commuters | faster pickup, coffee subscription |
+| 1 | long stays, weekday afternoons | students | study-hour bundle |
+| 2 | weekends, high spend | families | cake pre-orders |
+| 3 | rare, low spend | occasional | win-back offer |
+
+## DBSCAN: shapes and noise
+
+```python
+from sklearn.cluster import DBSCAN
+labels = DBSCAN(eps=0.5, min_samples=10).fit_predict(X)    # -1 = noise
+```
+
+DBSCAN groups points that have enough close neighbours. It finds clusters of any shape, doesn't need k, and marks isolated points as **noise** — useful for spotting unusual customers or locations. `eps` (neighbourhood radius) needs care and scaled features.
+
+## PCA: fewer dimensions
+
+```python
+from sklearn.decomposition import PCA
+
+pca = make_pipeline(StandardScaler(), PCA(n_components=0.9))   # keep 90% of variance
+Z = pca.fit_transform(customers[many_features])
+pca[-1].explained_variance_ratio_.round(2)    # e.g. [0.41, 0.22, 0.13, 0.08, 0.07]
+pca[-1].n_components_                         # 5 components instead of 30 features
+```
+
+PCA rotates the data onto new axes: the first points where the data varies most, the second the most of what's left (at right angles), and so on. Uses:
+
+- **Visualise** — plot the first two components coloured by cluster.
+- **Compress** correlated features before k-means or a linear model.
+- **Denoise** — the last components are often noise.
+
+Components are weighted mixes of features (`pca[-1].components_`), so they lose the easy meaning of the original columns.
+
+<Note>Clustering always returns clusters, even from random noise. Validate segments: are they stable across random seeds and months of data, and does treating them differently actually change behaviour?</Note>

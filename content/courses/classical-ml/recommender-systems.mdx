@@ -1,18 +1,130 @@
 ---
 title: "Recommender systems"
-summary: "Suggest the right items: popularity, collaborative filtering and embeddings"
-stub: true
-minutes: 12
-xp: 20
+summary: "Suggest the right items to each customer: popularity and content-based baselines, collaborative filtering with item similarity and matrix factorisation, implicit feedback from purchases and clicks, the cold-start problem, two-stage retrieval and ranking, and ranking metrics like precision@k, recall@k and NDCG — evaluated with time-based splits."
+minutes: 15
+xp: 50
+takeaways:
+  - "Start with baselines: most popular items (perhaps per time of day or segment) and content-based recommendations from item features. They are hard to beat with little data and always available for new users."
+  - "Collaborative filtering learns from behaviour: 'customers who order this also order that'. Item-to-item similarity over the user–item matrix is simple and strong; matrix factorisation (ALS, implicit feedback) learns user and item embeddings whose dot product scores how well they match. Purchases and clicks are implicit feedback — positive signals with no explicit negatives."
+  - "New users and items have no history — the cold-start problem — so blend in popularity and content features. Real systems retrieve a few hundred candidates cheaply and then rank them with a richer model. Evaluate with a time-based split and ranking metrics such as precision@k, recall@k and NDCG@k, then confirm with an A/B test."
+quiz:
+  - q: "What is the cold-start problem?"
+    options: ["The server is slow in the morning", "New users or items have no history, so collaborative filtering has nothing to learn from", "Recommendations repeat", "The model is too big"]
+    answer: 1
+  - q: "The app logs purchases but no ratings. What kind of feedback is that?"
+    options: ["Explicit feedback", "Implicit feedback", "No feedback", "Negative feedback"]
+    answer: 1
+  - q: "You show 5 recommendations; 2 are later bought. What is precision@5?"
+    options: ["0.2", "0.4", "2", "5"]
+    answer: 1
 cards:
   - q: "What is the cold-start problem?"
     a: "New users or items have no history, so collaborative filtering has nothing to learn from."
+  - q: "Why use two stages, retrieval then ranking?"
+    a: "Retrieval cheaply narrows millions of items to a few hundred candidates; ranking applies a richer, slower model only to those."
 ---
-<Draft />
 
-## What you'll learn
+"You might also like…" appears on every app. For the café it might be the drink suggested on the home screen, the pastry offered at checkout, or the new menu item pushed to regulars. A good recommender raises sales and makes customers feel known; a bad one feels random.
 
-- popularity and content-based baselines
-- collaborative filtering, matrix factorisation
-- implicit feedback, cold start
-- ranking metrics (precision@k, NDCG)
+<Analogy title="the barista who remembers">
+
+A great barista says "the usual?" to regulars (personal history), "people who like your flat white love our new cortado" (collaborative filtering), "this cake is our bestseller" to newcomers (popularity), and "if you like nutty flavours, try the hazelnut latte" (content-based). A recommender system is all four habits, for every customer at once.
+
+</Analogy>
+
+## Data: the interaction matrix
+
+```python
+inter = (orders.groupby(['customer_id', 'item_id']).size().rename('n').reset_index())
+# customers × items, mostly empty: each customer has tried a few of 80 items
+```
+
+- **Explicit feedback**: ratings, likes. Rare and biased.
+- **Implicit feedback**: purchases, clicks, views. Plentiful, but a missing interaction doesn't mean "dislike" — maybe they never saw it.
+
+## Baselines
+
+```python
+popular = orders.groupby('item_id').size().nlargest(10).index                     # global
+popular_morning = orders[orders.hour < 11].groupby('item_id').size().nlargest(10).index
+```
+
+**Content-based**: describe items by features (category, milk, sweetness, price, tags) and recommend items similar to what the customer bought.
+
+```python
+from sklearn.metrics.pairwise import cosine_similarity
+item_vecs = pd.get_dummies(menu.set_index('item_id')[['category', 'milk', 'flavour']]).astype(float)
+sim = cosine_similarity(item_vecs)
+```
+
+## Collaborative filtering
+
+**Item-to-item**: two items are similar if the same customers buy them.
+
+```python
+from scipy.sparse import csr_matrix
+import numpy as np
+
+users = inter['customer_id'].astype('category'); items = inter['item_id'].astype('category')
+R = csr_matrix((np.log1p(inter['n']), (users.cat.codes, items.cat.codes)))
+item_sim = cosine_similarity(R.T, dense_output=False)          # items × items
+
+def recommend(user_idx, k=5):
+    scores = R[user_idx] @ item_sim                             # sum of similarities to what they bought
+    scores = np.asarray(scores.todense()).ravel()
+    scores[R[user_idx].indices] = -np.inf                       # don't recommend what they already buy (or do — "the usual")
+    return items.cat.categories[np.argsort(scores)[::-1][:k]]
+```
+
+**Matrix factorisation** learns a short vector (embedding) for each user and item so that their dot product predicts interaction strength:
+
+```python
+from implicit.als import AlternatingLeastSquares
+als = AlternatingLeastSquares(factors=32, regularization=0.05, iterations=20, random_state=0)
+als.fit(R)                                                     # user × item matrix
+ids, scores = als.recommend(user_idx, R[user_idx], N=5)
+```
+
+Embeddings place similar customers near each other and near the items they like — the same idea as word embeddings, and the basis of modern deep recommenders.
+
+## Cold start
+
+| New… | Use |
+|---|---|
+| user | popularity (by time, store, segment), onboarding questions, context |
+| item | content features, place it near similar items, a short exploration boost |
+
+Hybrid systems combine collaborative scores with content and popularity, so everyone gets something sensible.
+
+## Retrieval and ranking
+
+```text
+all items (10,000s) → retrieval: ALS, item-to-item, popular → ~300 candidates
+                    → ranking: gradient boosting with user, item and context features → top 10
+                    → business rules: in stock, diversity, no repeats → shown
+```
+
+The ranker can use features retrieval can't afford: time of day, weather, price, the customer's recent orders.
+
+## Evaluating
+
+Split **by time**: train on interactions before a date, test on what customers bought after it.
+
+```python
+def precision_at_k(recommended, bought, k=5):
+    return len(set(recommended[:k]) & set(bought)) / k
+
+def recall_at_k(recommended, bought, k=5):
+    return len(set(recommended[:k]) & set(bought)) / max(len(bought), 1)
+```
+
+| Metric | Question |
+|---|---|
+| precision@k | of the k shown, how many were relevant? |
+| recall@k | of what they bought, how much did we show? |
+| NDCG@k | were the relevant items near the top? |
+| coverage / diversity | do we recommend more than the 10 bestsellers? |
+
+Offline metrics only approximate reality — finish with an A/B test on orders or revenue per user.
+
+<Warning>Recommenders create feedback loops: items that are shown get bought, so they look even better next time. Keep some exploration, measure diversity, and be careful with sensitive inferences from purchase history.</Warning>

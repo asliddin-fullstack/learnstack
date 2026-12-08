@@ -1,17 +1,115 @@
 ---
 title: "Gradient boosting"
-summary: "boosting idea"
-stub: true
-minutes: 8
-xp: 20
+summary: "Use the model that wins most tabular problems: the boosting idea of adding small trees that fix the previous trees' errors, learning rate and number of trees, early stopping on a validation set, the main libraries — XGBoost, LightGBM, CatBoost and scikit-learn's HistGradientBoosting — the settings worth tuning, and explaining predictions with SHAP."
+minutes: 15
+xp: 50
+takeaways:
+  - "Boosting builds trees one after another: each new small tree is trained to correct the errors (residuals, or more generally the loss gradient) of the trees so far, and its prediction is added with a small weight, the learning rate. A forest averages independent trees to cut variance; boosting adds dependent trees to cut bias."
+  - "The key settings are learning rate, number of trees, tree depth or leaves, and regularisation (min samples per leaf, subsampling). Use a small learning rate with early stopping on a validation set, so training stops when the validation score stops improving instead of guessing the tree count."
+  - "LightGBM, XGBoost, CatBoost and scikit-learn's HistGradientBoosting are all fast histogram-based implementations; CatBoost and LightGBM handle categorical features natively, and all handle missing values. Gradient-boosted trees are usually the best default for tabular data — explain them with SHAP values."
+quiz:
+  - q: "Best default model for tabular data?"
+    options: ["k-nearest neighbours", "Usually gradient-boosted trees", "A deep neural network", "A single decision tree"]
+    answer: 1
+  - q: "How does boosting differ from a random forest?"
+    options: ["Boosting trains trees independently and averages them", "Boosting trains trees in sequence, each fixing the errors of the previous ones", "Boosting uses no trees", "There is no difference"]
+    answer: 1
+  - q: "Validation loss stops improving after 340 trees, but you set 2000. What should you use?"
+    options: ["Keep all 2000", "Early stopping, which keeps the model at about 340 trees", "Raise the learning rate to 1.0", "Remove the validation set"]
+    answer: 1
 cards:
   - q: "Best default model for tabular data?"
     a: "Usually gradient-boosted trees."
+  - q: "What does the learning rate do in boosting?"
+    a: "It scales each new tree's contribution; smaller values need more trees but usually generalise better."
 ---
-<Draft />
 
-## What you'll learn
+Look at the winning solutions of almost any competition on tabular data — rows and columns, like orders or customers — and you will find gradient boosting. It is accurate, fast, handles messy features, and needs less preprocessing than most models.
 
-- boosting idea
-- XGBoost, LightGBM, CatBoost
-- early stopping
+<Analogy title="correcting the forecast step by step">
+
+The first assistant manager guesses tomorrow's sales: "200". It was 260 — off by 60. A second assistant looks only at the mistakes and notices "we under-guess Saturdays", adding a correction. A third looks at what is still wrong and notices "we over-guess rainy days". Each helper fixes a bit of what's left, and nobody is allowed to change the guess too much at once. That chain of small corrections is gradient boosting.
+
+</Analogy>
+
+## The boosting idea
+
+```text
+prediction = base + η·tree₁ + η·tree₂ + η·tree₃ + … + η·treeₙ
+```
+
+1. Start with a simple prediction (the mean, or the log-odds of the positive class).
+2. Compute what's still wrong — for squared error, the **residuals**; in general, the gradient of the loss.
+3. Fit a small tree (depth 3–8) to those errors.
+4. Add it with a small weight η (the **learning rate**).
+5. Repeat hundreds or thousands of times.
+
+| | Random forest | Gradient boosting |
+|---|---|---|
+| trees | independent, deep | sequential, shallow |
+| reduces | variance | bias (and variance with regularisation) |
+| tuning | little needed | matters more |
+| overfitting | rare with more trees | yes, if too many trees — use early stopping |
+
+## The libraries
+
+```python
+from sklearn.ensemble import HistGradientBoostingClassifier
+import lightgbm as lgb
+
+hgb = HistGradientBoostingClassifier(learning_rate=0.05, max_iter=2000, early_stopping=True,
+                                     validation_fraction=0.15, n_iter_no_change=50,
+                                     categorical_features='from_dtype', random_state=0)
+
+lgbm = lgb.LGBMClassifier(n_estimators=5000, learning_rate=0.03, num_leaves=31,
+                          min_child_samples=40, subsample=0.8, subsample_freq=1,
+                          colsample_bytree=0.8, random_state=0)
+lgbm.fit(X_tr, y_tr, eval_set=[(X_val, y_val)], eval_metric='auc',
+         callbacks=[lgb.early_stopping(100)])
+lgbm.best_iteration_       # e.g. 340
+```
+
+| Library | Strengths |
+|---|---|
+| scikit-learn `HistGradientBoosting` | no extra dependency, native categories and missing values |
+| LightGBM | very fast, leaf-wise trees, great on large data |
+| XGBoost | mature, widely deployed, GPU support |
+| CatBoost | best native handling of categorical features, good defaults |
+
+All of them handle **missing values** natively; none needs scaling.
+
+## Early stopping
+
+Rather than guessing how many trees, give the model a validation set and a patience:
+
+- Training continues while the validation score improves.
+- When it hasn't improved for `n` rounds (50–200), training stops and the best iteration is kept.
+
+Use a separate validation split, **not** the test set — early stopping is tuning.
+
+## Settings worth tuning
+
+| Setting | Typical range | Effect |
+|---|---|---|
+| `learning_rate` | 0.01–0.1 | smaller = more trees, usually better |
+| `num_leaves` / `max_depth` | 15–127 / 3–10 | tree complexity, interactions |
+| `min_child_samples` | 20–200 | larger = smoother, less overfitting |
+| `subsample`, `colsample_bytree` | 0.6–1.0 | randomness, like a forest |
+| `reg_lambda`, `reg_alpha` | 0–10 | L2/L1 penalty on leaf values |
+
+Start from defaults with early stopping; tune with random search or Optuna (lesson 9) only after features are good — better features almost always beat more tuning.
+
+## Explaining predictions with SHAP
+
+```python
+import shap
+
+explainer = shap.TreeExplainer(lgbm)
+sv = explainer(X_test)
+shap.plots.beeswarm(sv)                 # global: which features push predictions up or down
+shap.plots.waterfall(sv[0])             # local: why this customer got 0.72
+```
+
+SHAP values split each prediction into contributions from each feature, adding up to the difference from the average prediction — useful for debugging, for stakeholders and for spotting leakage.
+
+<Note>Gradient boosting is the default for tabular data, not a law. With few rows, many text or image features, or a need for smooth extrapolation, linear models or neural networks may win. Always compare with your baseline and a forest.</Note>
