@@ -1,0 +1,130 @@
+---
+title: "Oʻqiladigan kod"
+summary: "Keyingi odam bir oʻqishda tushunadigan kod yozing: nima ekanini va nega mavjudligini aytadigan nomlar, bitta tafsilot darajasida bitta ish qiladigan funksiyalar, himoya shartlari va erta qaytishlar bilan tekis boshqaruv oqimi, ayyor hiylalar oʻrniga halol tuzilma hamda “nega”ni tushuntiradigan izohlar — kodning oʻzi ifodalay olmaydigan qarorlar, cheklovlar va ogohlantirishlar."
+takeaways:
+  - "Kod yozilganidan koʻra koʻproq oʻqiladi, shuning uchun oʻquvchi uchun optimallashtiring. Yaxshi nomlar maʼnoning koʻp qismini tashiydi: qiymatlar uchun aniq otlar (data emas, unpaidOrders), funksiyalar uchun feʼllar (cancelExpiredOrders), savol kabi oʻqiladigan mantiqiy qiymatlar (isPaid, hasStamp) va muhim boʻlsa nomdagi oʻlchov birligi (timeoutMs)."
+  - "Funksiyalarni kichik va bitta abstraksiya darajasida saqlang: yuqori darajadagi funksiya qadamlar roʻyxati kabi oʻqiladi, har biri yaxshi nomlangan chaqiruv. Ichma-ichlikni himoya shartlari va erta qaytishlar bilan tekislang, sehrli sonlarni nomlangan konstantalar bilan almashtiring."
+  - "Izohlar nega ekanini tushuntirishi kerak — biznes qoidasi, kutubxonadagi xatoni aylanib oʻtish, unumdorlik murosasi, ogohlantirish — kod aytganini takrorlamasligi kerak. “Nima qiladi” izohi kerakdek tuyulsa, avval nomini oʻzgartirib yoki funksiya ajratib koʻring."
+quiz:
+  - q: "Hali toʻlanmagan buyurtmalar roʻyxati uchun qaysi nom eng yaxshi?"
+    options: ["data", "list2", "unpaidOrders", "temp"]
+  - q: "Funksiyada toʻrt darajali ichma-ich if bor. Birinchi qaysi yaxshilanishni sinab koʻrasiz?"
+    options: ["Har bir darajaga izoh qoʻshish", "Notoʻgʻri holatlar uchun erta qaytishli himoya shartlari", "Funksiya nomini oʻzgartirish", "Uni ikki faylga boʻlish"]
+  - q: "Qaysi izohni saqlab qolish kerak?"
+    options: ["// increment i", "// loop over orders", "// Stripe vebhuklarni 3 kun qayta yuboradi, shuning uchun bu ishlovchi idempotent boʻlishi kerak", "// return the total"]
+cards:
+  - q: "Izoh nimani tushuntirishi kerak?"
+    a: "Kod nima qilishini emas, nega shunday qilishini."
+  - q: "Himoya sharti (guard clause) nima?"
+    a: "Notoʻgʻri yoki maxsus holatlar uchun funksiya boshidagi erta return yoki throw, shunda asosiy mantiq if bloklari ichiga kirib ketmaydi."
+---
+
+Kodni yozishdan koʻra ancha koʻp oʻqiysiz — uch oy oldingi oʻzingiznikini ham. Oʻqiladigan kodni oʻzgartirish, review qilish va xatolarini tuzatish eng arzon. Buning uchun yangi vositalar kerak emas — eʼtibor kerak.
+
+<Analogy title="menyu taxtasi">
+
+Kafening yaxshi menyusi navbatdan turib oʻqiladi: aniq nomlar (“7-pozitsiya” emas, “Suli sutli flat white”), turlar boʻyicha guruhlangan, narxlar tekislangan, muhim joyda kichik eslatma (“yongʻoq bor”). Baristaga hech narsani tushuntirish kerak boʻlmaydi. Kod shu menyu kabi oʻqilishi kerak — narsalar nima ekanini aytadigan nomlar, mantiqiy tartibdagi boʻlimlar va eslatmalar faqat oʻquvchi aks holda adashadigan joyda.
+
+</Analogy>
+
+## Yaxshi nomlash
+
+Nomlar eng koʻp tushuntiradi. Solishtiring:
+
+```ts
+function proc(d: any[], f: boolean) {
+  const r = [];
+  for (const x of d) if (x.s === 'o' && (!f || x.t > 2000)) r.push(x);
+  return r;
+}
+```
+
+```ts
+function openOrders(orders: Order[], { largeOnly }: { largeOnly: boolean }) {
+  return orders.filter((order) => order.status === 'open' && (!largeOnly || order.totalCents > 2000));
+}
+```
+
+Tavsiyalar:
+
+| Tur | Yaxshi | Qochish kerak |
+|---|---|---|
+| Qiymatlar | `unpaidOrders`, `menuByBranch` | `data`, `list`, `obj`, `tmp` |
+| Funksiyalar | `cancelExpiredOrders()`, `formatPrice()` | `handle()`, `doStuff()`, `process()` |
+| Mantiqiy | `isPaid`, `hasLoyaltyCard`, `canRefund` | `flag`, `status2`, `check` |
+| Birliklar | `timeoutMs`, `priceCents`, `distanceKm` | birliklar muhim boʻlganda `timeout`, `price` |
+| Koʻrinish sohasi | kichkina sohalarda qisqa nomlar (bir qatorli lambdada `i`, `o`) | 200 qator yashaydigan qisqa nomlar |
+
+Biznes ishlatadigan soʻzlardan foydalaning. Kafeda uni “chek” deyishsa, uni `RequestEntity` deb atamang. Izchillik ham muhim: bitta maʼno uchun `fetch`, `load` yoki `get` ni tanlang va unga amal qiling.
+
+## Kichik funksiyalar, bitta tafsilot darajasi
+
+Funksiya bitta ish qilishi, tanasi esa bitta abstraksiya darajasida qolishi kerak:
+
+```ts
+async function closeDay(branchId: string, now: Date) {
+  const orders = await orderRepo.today(branchId, now);
+  await cancelUnpaid(orders, now);
+  const report = buildDailyReport(orders);
+  await mailer.sendToManager(branchId, report);
+}
+```
+
+Butun oqimni besh soniyada oʻqiysiz; har bir qadamning tafsilotlari oʻz funksiyasida yashaydi. Funksiya “xat yuborish”ni “sana satrini qoʻlda tahlil qilish” bilan aralashtirsa, past darajali qismini ajrating.
+
+## Aniq oqim: himoya shartlari va erta qaytishlar
+
+```ts
+// nested
+function refund(order: Order, user: User) {
+  if (order) {
+    if (order.status === 'paid') {
+      if (user.isManager || order.userId === user.id) {
+        // … the actual work, four levels deep
+      } else throw new Forbidden();
+    } else throw new Conflict('Only paid orders can be refunded');
+  } else throw new NotFound();
+}
+
+// flat
+function refund(order: Order | null, user: User) {
+  if (!order) throw new NotFound();
+  if (order.status !== 'paid') throw new Conflict('Only paid orders can be refunded');
+  if (!user.isManager && order.userId !== user.id) throw new Forbidden();
+
+  // … the actual work, at the top level
+}
+```
+
+Shuningdek:
+
+- **Sehrli sonlarni** nomlar bilan almashtiring: `if (stamps >= STAMPS_FOR_FREE_COFFEE)`.
+- Ikki karra inkor (`if (!isNotClosed)`) oʻrniga **ijobiy shartlarni** (`if (isOpen)`) afzal koʻring.
+- Shifrini ochish kerak boʻlgan **ayyor bir qatorlilardan** qoching; bir nechta aniq qator bitta jumboqdan yaxshiroq.
+- **Bogʻliq kodni birga** saqlang va faylni yuqoridan pastga tartiblang: avval ommaviy funksiya, pastda yordamchilar.
+
+## “Nega”ni tushuntiradigan izohlar
+
+Yomon izohlar kodni takrorlaydi va eskiradi:
+
+```ts
+// add one to stamps
+card.stamps += 1;
+```
+
+Yaxshi izohlar kod ayta olmaydigan narsani aytadi:
+
+```ts
+// Stripe retries webhooks for up to 3 days, so this handler must be idempotent:
+// we look up the event id before applying it.
+if (await events.seen(event.id)) return;
+
+// Rounding to whole cents happens once, at the end, to match the till's receipts.
+return Math.round(total);
+
+// HACK: the POS vendor's API returns 500 for empty carts; treat as empty. Ticket #412.
+```
+
+<Note>Blok nima qilishini tushuntiradigan izoh yozgingiz kelsa, uni nomi buni aytadigan funksiyaga ajratib koʻring: `// check if happy hour` `if (isHappyHour(now))` ga aylanadi. Izohlarni niyat, cheklovlar, vazifa havolalari va ogohlantirishlar uchun saqlang.</Note>
+
+<Warning>Oʻqiluvchanlik qisqalik emas. Maqsad — hamkasbingiz eng tez tushunadigan kod; baʼzan u uzunroq, nomi oraliq qadamni tushuntiradigan qoʻshimcha oʻzgaruvchi bilan.</Warning>

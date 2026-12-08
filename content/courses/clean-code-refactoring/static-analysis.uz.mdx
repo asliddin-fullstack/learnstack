@@ -1,0 +1,143 @@
+---
+title: "Linterlar, formatterlar va statik tahlil"
+summary: "Odamlar review vaqtini sarflamasligi kerak boʻlgan narsalarni vositalarga ushlating: uslub bahslarini tugatadigan formatterlar (Prettier, Ruff format, Black), xatolar va xavfli shablonlarni belgilaydigan linterlar (ESLint, Ruff), xavfsizlik toʻri sifatida tur tekshiruvchilari (TypeScript strict rejimi, mypy/pyright), murakkablik va takrorlanish hisobotlari — va har bir oʻzgarish bir xil tekshirilishi uchun bularning barchasini muharrir, pre-commit huklari va CI ga ulash."
+takeaways:
+  - "Formatter kodni avtomatik ravishda bitta izchil uslubga qayta yozadi — review da uslub izohlari ham, shovqinli diffʼlar ham yoʻq. Linter kodni ehtimoliy xatolar va yomon shablonlarga tahlil qiladi (ishlatilmagan oʻzgaruvchilar, tushib qolgan await, === oʻrniga ==, xavfli any). Ikkalasidan foydalaning: koʻrinish uchun formatlash, toʻgʻrilik uchun lint."
+  - "Tur tekshiruvi — sizdagi eng kuchli statik tahlil: strict rejimdagi TypeScript yoki strict rejimdagi mypy/pyright null xatolarini, notoʻgʻri argumentlarni va xato yozuvlarni kod ishga tushishidan oldin ushlaydi. any va type: ignore dan qoching; majbur boʻlsangiz, sababini izohda qoldiring."
+  - "Uch darajada avtomatlashtiring: muharrirda (saqlashda formatlash, qatorda lint xatolari), oʻzgargan fayllar uchun pre-commit hukida (lint-staged, pre-commit) va birlashtirishni bloklaydigan darvoza sifatida CI da. Yangi loyihalarda qatʼiy boshlang; eskilarida avval eng yomon qoidalarni tuzating va asta-sekin kuchaytiring."
+quiz:
+  - q: "Formatlashni nega avtomatlashtirish kerak?"
+    options: ["Kod tezroq ishlaydi", "Bu kod review dagi uslub bahslarini tugatadi va diffʼlarni haqiqiy oʻzgarishlarga qaratadi", "Linterlar buni talab qiladi", "U xatolarni topadi"]
+  - q: "@typescript-eslint/no-floating-promises kabi linter qoidasi qaysi muammoni ushlash uchun moʻljallangan?"
+    options: ["Uzun qatorlar", "Na await qilingan, na qayta ishlangan, shuning uchun xatolari yoʻqolib ketadigan promise", "Notoʻgʻri chekinish", "Tushib qolgan nuqtali vergullar"]
+  - q: "Tekshiruvlar hamma uchun majburiy boʻlishi uchun qayerda ishlashi kerak?"
+    options: ["Faqat har bir dasturchining muharririda", "CI da, birlashtirishdan oldingi majburiy tekshiruv sifatida", "Faqat jumada", "Prodakshnda"]
+cards:
+  - q: "Formatlashni nega avtomatlashtirish kerak?"
+    a: "Bu kod review dagi uslub bahslarini tugatadi va diffʼlarni haqiqiy oʻzgarishlarga qaratadi."
+  - q: "Linter yoki formatter?"
+    a: "Formatter kod koʻrinishini oʻzgartiradi (boʻshliqlar, qoʻshtirnoqlar, qator uzilishlari); linter ehtimol notoʻgʻri yoki xavfli kod haqida xabar beradi."
+---
+
+Kod review — qimmat inson eʼtibori. Uni chekinish yoki unutilgan `await` ga sarflash isrof — mashinalar ularni bir zumda ushlaydi va hech qachon charchamaydi. Bu dars review dizayn va xatti-harakatga qaratilishi uchun zerikarli tekshiruvni bajaradigan vositalarni sozlaydi.
+
+<Analogy title="kafening termometrlari va taymerlari">
+
+Yaxshi barista sut haroratini qoʻl bilan sezishi mumkin, lekin kafe baribir har bir kuvshinga termometr va har bir shotga taymer qoʻyadi. Vositalar mahoratni almashtirmaydi; ular gavjum dushanba kuni ertalab soat 8 da yuz beradigan xatolarni har safar, hech kim eslab turmasdan ushlaydi. Linterlar va tur tekshiruvchilari — kafening termometrlari.
+
+</Analogy>
+
+## Formatterlar: bitta uslub, bahslarsiz
+
+**Formatter** kodingizni tahlil qiladi va uni qatʼiy uslubda qaytadan chop etadi.
+
+| Til | Formatter |
+|---|---|
+| JS / TS / CSS / JSON / Markdown | Prettier (yoki Biome) |
+| Python | Ruff format (Black bilan mos) |
+| Go | gofmt |
+| Rust | rustfmt |
+
+```json
+// .prettierrc
+{ "singleQuote": true, "printWidth": 100 }
+```
+
+Konfiguratsiyani bir marta tanlang, uni butun repozitoriyda bitta commitda ishga tushiring va tab yoki boʻshliq haqida boshqa hech qachon bahslashmang. `git blame` uni oʻtkazib yuborishi uchun katta formatlash commitini `.git-blame-ignore-revs` ga qoʻshing.
+
+## Linterlar: ehtimoliy xatolar va xavfli shablonlar
+
+**Linter** ehtimol notoʻgʻri boʻlgan kod haqida xabar beradi:
+
+```js
+// eslint.config.js
+import js from '@eslint/js';
+import tseslint from 'typescript-eslint';
+
+export default tseslint.config(
+  js.configs.recommended,
+  ...tseslint.configs.recommendedTypeChecked,
+  {
+    languageOptions: { parserOptions: { projectService: true } },
+    rules: {
+      '@typescript-eslint/no-floating-promises': 'error',   // forgotten await
+      '@typescript-eslint/no-explicit-any': 'warn',
+      'eqeqeq': 'error',
+      'complexity': ['warn', 10],                           // flag very branchy functions
+    },
+  },
+);
+```
+
+```toml
+# pyproject.toml
+[tool.ruff]
+line-length = 100
+[tool.ruff.lint]
+select = ["E", "F", "B", "I", "UP", "S"]   # pycodestyle, pyflakes, bugbear, isort, pyupgrade, bandit
+```
+
+Linterlar ushlaydigan, reviewerlar esa oʻtkazib yuboradigan narsalar: ishlatilmagan oʻzgaruvchi va importlar, yetib boʻlmaydigan kod, hech qachon await qilinmagan promise, `==` dagi tur oʻzgartirish, Pythonʼdagi oʻzgaruvchan standart argumentlar, React roʻyxatlaridagi tushib qolgan `key`, huk bogʻliqliklari xatolari (`react-hooks/exhaustive-deps`), `eval` kabi xavfli chaqiruvlar.
+
+Qoida bitta qator uchun notoʻgʻri boʻlsa, uni sababi bilan **oʻsha qator uchun** oʻchiring:
+
+```ts
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- third-party typings are missing, see #212
+```
+
+## Xavfsizlik toʻri sifatida tur tekshiruvi
+
+```json
+// tsconfig.json
+{ "compilerOptions": { "strict": true, "noUncheckedIndexedAccess": true, "noImplicitOverride": true } }
+```
+
+Strict rejim `undefined is not a function` ni yuz berishidan oldin, notoʻgʻri argument shakllarini, birlashma boʻyicha `switch` dagi tushib qolgan holatlarni (`never` bilan toʻliq tekshiruv) va tugatishni unutgan nom oʻzgartirishlaringizni ushlaydi. Pythonʼda tur izohli kod uchun `mypy --strict` yoki `pyright` xuddi shunday qiladi.
+
+```ts
+function label(status: OrderStatus): string {
+  switch (status) {
+    case 'new': return 'New';
+    case 'paid': return 'Paid';
+    case 'cancelled': return 'Cancelled';
+    default: { const unreachable: never = status; return unreachable; }   // a new status fails to compile
+  }
+}
+```
+
+## Bilishga arziydigan boshqa statik tahlil
+
+- **Murakkablik** — har bir funksiyaning siklomatik murakkabligi (ESLint `complexity`, Ruff `C901`). Oʻsib borayotgan son refaktoring kerak boʻlgan kodni belgilaydi.
+- **Takrorlanish** — jscpd yoki SonarQube nusxa koʻchirilgan bloklarni topadi.
+- **Oʻlik kod** — knip (JS/TS) yoki vulture (Python) ishlatilmagan eksportlar, fayllar va bogʻliqliklarni topadi.
+- **Xavfsizlik** — Semgrep, CodeQL, Bandit va bogʻliqliklar auditi (Xavfsizlik kursida).
+
+## Avtomatlashtirish
+
+```json
+// package.json
+{
+  "scripts": {
+    "lint": "eslint . && prettier --check .",
+    "typecheck": "tsc --noEmit",
+    "format": "prettier --write ."
+  },
+  "lint-staged": { "*.{ts,tsx}": ["eslint --fix", "prettier --write"] }
+}
+```
+
+```yaml
+# .github/workflows/ci.yml (excerpt)
+- run: npm ci
+- run: npm run lint
+- run: npm run typecheck
+- run: npm test
+```
+
+Uch qatlam:
+
+1. **Muharrir** — saqlashda formatlash, yozayotganda lint xatolari tagiga chiziladi.
+2. **Pre-commit** — faqat oʻzgargan fayllarda husky + lint-staged (yoki Pythonʼda `pre-commit` freymvorki), shuning uchun tez.
+3. **CI** — birlashtirishdan oldin majburiy, hal qiluvchi darvoza. Huklarni oʻtkazib yuborish mumkin, CI ni — yoʻq.
+
+<Note>Eski kod bazasiga qatʼiy qoidalar qoʻshish minglab xato beradi. Hammasini oʻchirmang va hammasini birdan tuzatmang: qoidalarni ogohlantirish sifatida yoqing, ularni modulma-modul tuzating, keyin xatoga oʻtkazing — yoki faqat yangi kod mos kelishi kerak boʻlishi uchun bazaviy fayldan foydalaning (ratcheting — asta-sekin kuchaytirish).</Note>

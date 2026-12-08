@@ -1,0 +1,163 @@
+---
+title: "Amaliyot: legacy modulni qutqarish"
+summary: "Amaliyot: kafening legacy kunlik hisobot skriptini meros qilib oling — global oʻzgaruvchilar, qattiq bogʻlangan baza va soat, takrorlangan formatlash va testlarsiz 200 qatorli Node.js fayli — uni oʻlchang, xatti-harakatini haqiqiy maʼlumotlarda golden master testi bilan qayd qiling, choklar yarating, hidlarni bittadan refaktoring bilan olib tashlang, sprout usuli bilan yangi imkoniyat qoʻshing va murakkablik, hajm hamda test qamrovini oldin va keyin solishtiring."
+takeaways:
+  - "Avval oʻlchang: qatorlar, siklomatik murakkablik, takrorlanish va fayl qanchalik tez-tez oʻzgarishi. Sonlar boshlangʻich nuqtani aniq, yaxshilanishni esa koʻrinadigan qiladi."
+  - "Kodni oʻzgartirishdan oldin testga oling: golden master testi unga qatʼiy kunlik buyurtmalar va qatʼiy sanani beradi, hisobot matnini saqlaydi va refaktoring davomida u hech qachon oʻzgarmasligini tekshiradi. Shu chokni yaratish — birinchi, eng kichik tahrir."
+  - "Hidlarni kichik, commit qilingan qadamlar bilan olib tashlang — nom oʻzgartirish, ajratish, bosqichlarga boʻlish, shartni jadval bilan almashtirish, Money turini kiritish — har biridan keyin golden masterʼni ishga tushiring. Yangi imkoniyatni sprout bilan, testdan boshlab qoʻshing, keyin yana oʻlchang va nima oʻzgarganini yozing."
+quiz:
+  - q: "Golden master testi nima?"
+    options: ["Eng tajribali dasturchi yozgan test", "Mavjud kodning qatʼiy kirishlar uchun toʻliq natijasini saqlaydigan va u oʻzgarsa yiqiladigan test", "Unumdorlik benchmarki", "Faqat main tarmogʻining testi"]
+  - q: "Skript eng boshida new Date() ni chaqiradi va bazaga soʻrov yuboradi. Birinchi tahrir qanday?"
+    options: ["Uni Pythonʼda qayta yozish", "Choklar yaratish: sana va buyurtmalarni tashqaridan uzatishga ruxsat berib, eski xatti-harakatni standart sifatida saqlash", "Baza chaqiruvini oʻchirish", "Izohlar qoʻshish"]
+  - q: "Yangi “eng mashhur uchta ichimlik” boʻlimini qanday qoʻshish kerak?"
+    options: ["Mavjud 200 qatorli sikl ichida", "Bitta qatordan chaqiriladigan, alohida sinalgan sprout funksiya sifatida", "Skriptning alohida nusxasida", "Faqat SQL view sifatida"]
+cards:
+  - q: "Testsiz kodni refaktoring qilishdan oldin nima qilasiz?"
+    a: "Uning joriy xatti-harakatini qayd qiladigan testlar qoʻshaman."
+  - q: "Nega har bir refaktoring qadamidan keyin commit qilish kerak?"
+    a: "Har qanday xato bitta revert narida boʻlishi va tarix har bir tuzilmaviy oʻzgarishni alohida koʻrsatishi uchun."
+---
+
+Bu amaliyot butun kursni haqiqiy meros kodga oʻxshash kodda birlashtiradi. Siz uni chiqaradigan natijasini oʻzgartirmasdan oʻqiladigan, sinaladigan va kengaytirish oson qilasiz.
+
+<Analogy title="tartibsiz kafeni qabul qilish">
+
+Siz oldingi egasi hamma narsani boshida saqlagan kafening yangi boshqaruvchisisiz. Biror narsani oʻzgartirishdan oldin butun bir kunni kuzatasiz va nima boʻlayotganini aniq yozib olasiz (golden master). Keyin har kuni kechqurun kunlik tushum xuddi shunday chiqishini tekshirib, bittadan javonni qayta tartiblaysiz. Faqat hammasi tartibga tushgandan keyingina yangi sodiqlik dasturini qoʻshasiz.
+
+</Analogy>
+
+## Boshlangʻich nuqta
+
+```js
+// report.js — run nightly by cron: node report.js
+const { Client } = require('pg');
+const fs = require('fs');
+let tot = 0, cnt = 0, refunds = 0, d = {};
+
+async function main() {
+  const c = new Client(process.env.DB); await c.connect();
+  const today = new Date().toISOString().slice(0, 10);
+  const r = await c.query("select * from orders where created_at::date = '" + today + "'");
+  for (const o of r.rows) {
+    if (o.status == 'refunded') { refunds = refunds + o.total; continue; }
+    if (o.status == 'cancelled') continue;
+    tot = tot + o.total; cnt++;
+    for (const i of JSON.parse(o.items)) {
+      if (!d[i.drink]) d[i.drink] = 0;
+      d[i.drink] = d[i.drink] + i.qty;
+    }
+  }
+  let txt = 'DAILY REPORT ' + today + '\n';
+  txt += 'Orders: ' + cnt + '\n';
+  txt += 'Revenue: ' + (tot / 100).toFixed(2) + ' EUR\n';
+  txt += 'Refunds: ' + (refunds / 100).toFixed(2) + ' EUR\n';
+  txt += 'Average: ' + (cnt ? (tot / cnt / 100).toFixed(2) : '0.00') + ' EUR\n';
+  for (const k in d) txt += k + ': ' + d[k] + '\n';
+  fs.writeFileSync('/var/reports/' + today + '.txt', txt);
+  await c.end();
+}
+main();
+```
+
+Haqiqiysi 200 qator, lekin barcha hidlar shu yerda koʻrinadi: global oʻzgaruvchilar, bir harfli nomlar, qattiq bogʻlangan soat va baza, satrlardan yigʻilgan SQL (inyeksiya xavfi), takrorlangan pul formatlash, `==`, aralash masalalar, testlar yoʻq.
+
+## 1-qadam — oʻlchash
+
+```bash
+npx eslint --rule '{"complexity":["error",1]}' report.js   # reports each function's complexity
+npx jscpd report.js                                        # duplication
+git log --oneline -- report.js | wc -l                     # how often it changes
+wc -l report.js
+```
+
+Sonlarni yozib qoʻying: qatorlar, `main` murakkabligi, takrorlangan bloklar, oxirgi yildagi commitlar.
+
+## 2-qadam — eng kichik chok
+
+Mantiq bazasiz, soatsiz va fayl tizimisiz ishlashi uchun iloji boricha kam oʻzgartiring:
+
+```js
+async function main({ orders, today, write } = {}) {
+  today ??= new Date().toISOString().slice(0, 10);
+  if (!orders) { /* the old query, unchanged */ }
+  // … the old loop and text building, unchanged …
+  (write ?? ((t) => fs.writeFileSync('/var/reports/' + today + '.txt', t)))(txt);
+  return txt;
+}
+module.exports = { main };
+if (require.main === module) main();
+```
+
+Shuningdek `main` boshida global oʻzgaruvchilarni tiklang — aks holda testlardagi ikkinchi chaqiruv qiymatlarni yigʻib boradi. Cron hali ham `node report.js` ni xuddi shu natija bilan ishga tushiradi.
+
+## 3-qadam — golden master
+
+Haqiqiy bir kunlik buyurtmalarni (anonimlashtirilgan) fixtureʼga eksport qiling va natijani saqlang:
+
+```js
+const { main } = require('./report');
+const orders = require('./fixtures/orders-2026-12-01.json');
+
+test('report output is unchanged (golden master)', async () => {
+  const txt = await main({ orders, today: '2026-12-01', write: () => {} });
+  expect(txt).toMatchSnapshot();
+});
+```
+
+Yana bir nechta fixture qoʻshing: buyurtmasiz kun, faqat qaytarishlar boʻlgan kun, nomaʼlum ichimlikli buyurtma. Commit qiling. Bundan buyon uni har bir qadamdan keyin ishga tushiring.
+
+## 4-qadam — kichik qadamlar bilan refaktoring
+
+Har bir band — bitta commit, har biridan keyin golden master yashil:
+
+- `tot`, `cnt`, `d`, `c`, `r`, `o`, `i` larni `revenueCents`, `orderCount`, `cupsByDrink`, `client`, `result`, `order`, `item` ga **qayta nomlang**.
+- **Global oʻzgaruvchilarni olib tashlang** — ularni funksiya ichiga `let` sifatida, keyin natija obyektiga koʻchiring.
+- **Bosqichlarga boʻling** — `loadOrders(client, day)` (kiritish-chiqarish), `summarise(orders)` (sof), `formatReport(day, summary)` (sof), `saveReport(day, text)` (kiritish-chiqarish).
+- **SQL ni** parametrdan foydalanadigan qilib **tuzating** (`where created_at::date = $1`, `[day]`) — xatti-harakatni saqlaydigan xavfsizlik tuzatishi; golden master uni qamramaydi, chunki fixture yoʻli soʻrovni chetlab oʻtadi… shuning uchun `loadOrders` uchun test bazasiga qarshi bitta integratsion test qoʻshing.
+- Takrorlangan `(x / 100).toFixed(2) + ' EUR'` ni olib tashlash uchun **`formatEuros(cents)` yordamchisini kiriting**.
+- **Holat tekshiruvlarini** kichik jadval bilan **almashtiring**: `const COUNTS = { paid: 'revenue', refunded: 'refunds', cancelled: 'ignore' }`.
+- **Hamma joyda `===`** va `Summary` turi (JSDoc yoki TypeScriptʼga oʻtish).
+
+Natija:
+
+```js
+async function runDailyReport({ client, day, write }) {
+  const orders = await loadOrders(client, day);
+  const text = formatReport(day, summarise(orders));
+  await write(day, text);
+  return text;
+}
+```
+
+## 5-qadam — yangi imkoniyatni undirish
+
+Ega hisobot boshida eng koʻp sotilgan uchta ichimlikni koʻrishni xohlaydi. Testdan boshlab, yangi sof funksiya sifatida:
+
+```js
+test('topDrinks returns the three most sold, ties by name', () => {
+  expect(topDrinks({ latte: 5, mocha: 7, tea: 5, flatWhite: 1 })).toEqual(['mocha', 'latte', 'tea']);
+});
+```
+
+Keyin uni `formatReport` da **bitta** qatordan chaqiring va golden masterʼni ongli ravishda yangilang — butun mashqdagi yagona snapshot oʻzgarishi, qatorma-qator koʻrib chiqilgan.
+
+## 6-qadam — yana oʻlchash
+
+| Koʻrsatkich | Oldin | Keyin |
+|---|---|---|
+| Qatorlar (barcha fayllar) | 200 | ? |
+| Maksimal funksiya murakkabligi | ? | ? |
+| Takrorlangan bloklar | ? | 0 |
+| Testlar | 0 | ? |
+| SQL inyeksiya xavfi | ha | yoʻq |
+
+Eng katta farqni nima berdi va yana nimani yaxshilagan boʻlardingiz — ikki-uch gap yozing.
+
+## Natijani tekshiring
+
+- [ ] Golden master ongli imkoniyat oʻzgarishidan tashqari har bir commitdan keyin oʻtdi.
+- [ ] `summarise` va `formatReport` sof va unit testlar bilan qoplangan.
+- [ ] Global oʻzgaruvchilar, satrlardan yigʻilgan SQL va takrorlangan pul formatlash yoʻq.
+- [ ] Cron kirish nuqtasi oʻzgarishsiz ishlaydi.
+- [ ] Git tarixi kichik, nomlangan refaktoringlar roʻyxati kabi oʻqiladi.

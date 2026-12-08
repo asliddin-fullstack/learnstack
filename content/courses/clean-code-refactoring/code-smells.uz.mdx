@@ -1,0 +1,114 @@
+---
+title: "Kod hidlari"
+summary: "Kod hidlarini — dizayn xalaqit berayotganining tashqi belgilarini — tanib olishni oʻrganing: uzun funksiyalar va katta klasslar, takrorlangan mantiq, uzun parametrlar roʻyxati, primitivlarga berilish (haqiqiy tushunchalar oʻrnida satr va sonlar), feature envy, maʼlumotlar toʻdalari, tur boʻyicha switch, shotgun surgery va divergent change — va ularning har birini yoʻqotadigan odatiy refaktoring."
+takeaways:
+  - "Hid xato emas; bu kodni oʻzgartirish kerakligidan qiyinroq boʻlishiga ishora. Hajm hidlari (uzun funksiyalar, katta klasslar, uzun parametrlar roʻyxati) va takrorlanish eng keng tarqalgan; har birining standart davosi bor — funksiya yoki klass ajratish, parametr obyektini kiritish, umumiy mantiqni bir joyga yigʻish."
+  - "Primitivlarga berilish soha tushunchalari uchun xom satr va sonlardan foydalanadi (pul float sifatida, email istalgan satr sifatida, holat erkin matn sifatida). Ularni bir marta tekshiriladigan va xatti-harakat tashiydigan kichik turlar yoki qiymat obyektlari bilan almashtiring — Money, Email, holatlar birlashmasi."
+  - "Oʻzgarish hidlari kodni tahrirlaganda paydo boʻladi: shotgun surgery (bitta oʻzgarish koʻp faylga tegadi) bitta tushuncha tarqalib ketganini bildiradi — uni yigʻing; divergent change (bitta fayl koʻp bogʻliq boʻlmagan sabablarga koʻra oʻzgaradi) bir nechta masʼuliyatni bildiradi — boʻling. Feature envy (metod asosan boshqa obyekt maʼlumotlarini ishlatadi) metod notoʻgʻri joyda yashashini aytadi."
+quiz:
+  - q: "Yangi buyurtma holatini qoʻshish API, uchta React komponenti, hisobotlar moduli va SQL view ni tahrirlashni talab qiladi. Bu qaysi hid?"
+    options: ["Uzun parametrlar roʻyxati", "Shotgun surgery — bitta tushuncha koʻp joyga sochilgan", "Feature envy", "Oʻlik kod"]
+  - q: "createOrder(userId, street, city, zip, country, phone, note, isGift) — odatiy davo qanday?"
+    options: ["Yana parametr qoʻshish", "Parametr obyektlarini kiritish, masalan Address va opsiyalar obyekti", "Global oʻzgaruvchilardan foydalanish", "Barcha parametrlarni ixtiyoriy satrga aylantirish"]
+  - q: "Narxlar float sifatida uzatiladi va oʻnlab joyda toFixed(2) bilan formatlanadi. Qaysi hid?"
+    options: ["Primitivlarga berilish — oʻz formatlashi bor Money turini (butun sentlar) kiritish", "Katta klass", "Spekulyativ umumiylik", "Izohlar"]
+cards:
+  - q: "Kod hidi nima?"
+    a: "Dizaynda chuqurroq muammo boʻlishi mumkinligining tashqi belgisi."
+  - q: "Feature envy nima?"
+    a: "Oʻz maʼlumotlaridan koʻra boshqa obyektning maʼlumotlarini koʻproq ishlatadigan funksiya — uni oʻsha obyektga koʻchirish kerakligi belgisi."
+---
+
+Martin Fowler va Kent Beck *Refactoring* kitobida kod hidlarini nomlashgan: tez koʻzga tashlanadigan va odatda ostidagi dizayn muammosiga ishora qiladigan shablonlar. Ularning nomlarini bilish sizga kod review uchun lugʻat beradi — “bu shotgun surgeryʼga oʻxshaydi” deyish bir paragrafdan tezroq.
+
+<Analogy title="oshxonadagi hid">
+
+Kafe oshxonasidagi gʻalati hid muammoning oʻzi emas — bu belgi. Bu muddati oʻtgan sut, iflos oqova yoki umuman jiddiy boʻlmagan narsa boʻlishi mumkin. Lekin borib qaraysiz. Kod hidlari ham shunday ishlaydi: ular biror narsa notoʻgʻriligini isbotlamaydi, qayerga qarash kerakligini aytadi.
+
+</Analogy>
+
+## Hajm hidlari
+
+**Uzun funksiya.** Bir ekrandan koʻp, bir necha darajali ichma-ichlik, “boʻlimlar”ni ajratuvchi izohlar. Davo: har bir boʻlim nomi bilan atalgan funksiyalarni ajratish.
+
+**Katta klass.** Oʻnlab metod va maydonlar, `OrderManager` yoki `Utils` kabi nom. Davo: masʼuliyatlar boʻyicha klasslar ajratish (narxlash, saqlash, bildirishnomalar).
+
+**Uzun parametrlar roʻyxati.**
+
+```ts
+createOrder(userId, street, city, zip, country, phone, note, isGift, wrapColour);
+```
+
+Argumentlarni notoʻgʻri tartibda uzatish oson, chaqiruv joyida oʻqish qiyin. Davo: **parametr obyektlarini kiritish**:
+
+```ts
+createOrder({ userId, delivery: address, contact: { phone }, gift: { wrapColour } , note });
+```
+
+**Maʼlumotlar toʻdalari.** Doim birga yuradigan bir xil qiymatlar guruhi (`street, city, zip, country`). Davo: ularni tur qiling — `Address` — va koʻpincha unga tegishli xatti-harakat topiladi (`format()`, `isInDeliveryZone()`).
+
+## Takrorlanish
+
+Bir nechta joydagi bir xil mantiq vaqt oʻtib farqlanadi: bir nusxa xato tuzatishini oladi, boshqasi olmaydi.
+
+```ts
+// in the API
+const total = items.reduce((s, i) => s + i.price * i.qty, 0) * (isStudent ? 0.9 : 1);
+// in the receipt printer
+const total = items.reduce((s, i) => s + i.qty * i.price, 0) * (student ? 0.9 : 1);
+```
+
+Davo: **funksiya ajratish** va uni ikkala joydan chaqirish. Lekin teskari xatodan ehtiyot boʻling: bir-biriga oʻxshash, lekin turli qoidalarni ifodalaydigan ikki kod (bugun ikkalasi ham 10% boʻlgan talaba chegirmasi va xodim chegirmasi) alohida qolishi kerak. Belgilarning emas, **bilimning** takrorlanishini olib tashlang.
+
+## Primitivlarga berilish
+
+Qoidalari bor tushunchalar uchun satr va sonlardan foydalanish:
+
+```ts
+function charge(amount: number, currency: string, email: string) { … }
+charge(3.5, 'eru', 'not-an-email');   // every caller can get it wrong
+```
+
+Davo: bir marta tekshiriladigan kichik turlar:
+
+```ts
+type Money = { cents: number; currency: 'EUR' | 'UZS' };
+const money = (cents: number, currency: Money['currency']): Money => {
+  if (!Number.isInteger(cents) || cents < 0) throw new Error('Invalid amount');
+  return { cents, currency };
+};
+
+type Email = string & { readonly __brand: 'Email' };
+const email = (s: string): Email => { if (!/^[^@\s]+@[^@\s]+$/.test(s)) throw new Error('Invalid email'); return s as Email; };
+```
+
+Holat satrlari tur birlashmalariga aylanadi (`'new' | 'paid' | 'cancelled'`) va kompilyator xato yozuvlarni ushlaydi.
+
+## Kod qayerda yashashi haqidagi hidlar
+
+**Feature envy** — funksiya asosan boshqa obyektning maʼlumotlarini ishlatadi:
+
+```ts
+function loyaltyMessage(card: LoyaltyCard) {
+  const left = card.target - card.stamps;
+  return left === 0 ? 'Free coffee!' : `${left} more to a free coffee`;
+}
+```
+
+Uning joyi kartada (`card.message()`), u havas qiladigan maʼlumotlar yonida.
+
+Bir nechta joyda takrorlanadigan **tur boʻyicha switch** — yetishmayotgan polimorfizm (Dizayn patternlari kursiga qarang).
+
+**Xabarlar zanjiri** — `order.customer.account.settings.locale` chaqiruvchini toʻrt obyekt tuzilmasiga bogʻlaydi. Davo: eng yaqin obyektdan soʻrang (`order.customerLocale()`).
+
+## Kodni oʻzgartirganda sezadigan hidlar
+
+| Hid | Belgi | Odatiy davo |
+|---|---|---|
+| Shotgun surgery | bitta oʻzgarish koʻp faylga tegadi | sochilgan tushunchani bitta modulga yigʻish |
+| Divergent change | bitta fayl koʻp bogʻliq boʻlmagan sabablarga koʻra oʻzgaradi | masʼuliyat boʻyicha boʻlish |
+| Spekulyativ umumiylik | hech kim ishlatmaydigan “keyin uchun” huklar, opsiyalar va abstrakt klasslar | oʻchirish; kerak boʻlganda qoʻshish |
+| Oʻlik kod | hech kim chaqirmaydigan funksiyalar va bayroqlar | oʻchirish (git eslab qoladi) |
+| Vaqtinchalik maydon | faqat baʼzi holatlarda toʻldiriladigan maydon | oʻsha holat uchun alohida obyekt ajratish |
+
+<Note>Hidlar — qoida emas, ishora. Retsept kabi yuqoridan pastga oʻqiladigan 40 qatorli funksiya yaxshi boʻlishi mumkin; uch masalani aralashtirgan 10 qatorlisi — yoʻq. “Bu keyingi oʻzgarishni qiyinlashtiradimi?” deb soʻrang — ha boʻlsa, refaktoring qiling; yoʻq boʻlsa, qoldiring.</Note>

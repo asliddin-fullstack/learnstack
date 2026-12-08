@@ -1,0 +1,136 @@
+---
+title: "Refaktoring usullari"
+summary: "Asosiy refaktoring harakatlarini oʻzlashtiring: funksiya va oʻzgaruvchini ajratish va ichiga joylash, nomini oʻzgartirish, funksiyani koʻchirish, bosqichlarga va sikllarga boʻlish, shartni polimorfizm yoki jadval bilan almashtirish, parametr obyektini kiritish — va har birini xavfsiz, xatti-harakatni saqlaydigan kichik qadamlar bilan, testlar ishlab turganda va IDE ning avtomatik refaktoringlari mexanik ishni bajarganda qanday qilish."
+takeaways:
+  - "Refaktoring kod tuzilmasini uning xatti-harakatini oʻzgartirmasdan oʻzgartiradi. Uni har biri kodni ishlaydigan va testlarni yashil qoldiradigan juda kichik qadamlar bilan qiling va tez-tez commit qiling — shunda har qanday xato bitta bekor qilish narida."
+  - "Bir nechta harakat ishning koʻp qismini qoplaydi: funksiya/oʻzgaruvchi ajratish (mantiq qismiga nom berish), ichiga joylash (endi yordam bermaydigan bilvositalikni olib tashlash), nomini oʻzgartirish, funksiyani koʻchirish (xatti-harakatni uning maʼlumotlari yoniga qoʻyish), bosqichlarga boʻlish (tahlilni hisob-kitobdan ajratish) va shartni jadval yoki polimorfizm bilan almashtirish."
+  - "Mexanikani vositalarga topshiring: IDE ning nomlash, ajratish va koʻchirish amallari har bir havolani biladi va qidirib-almashtirishdan ancha xavfsiz. Refaktoring va xatti-harakat oʻzgarishini alohida commitlarda saqlang, shunda reviewerlar har birini toʻgʻri koʻz bilan tekshiradi."
+quiz:
+  - q: "Refaktoringni nima belgilaydi?"
+    options: ["Unumdorlikni oshiradigan har qanday kod oʻzgarishi", "Xatti-harakatni saqlagan holda tuzilmani oʻzgartirish", "Modulni noldan qayta yozish", "Yangi imkoniyatlarni toza qoʻshish"]
+  - q: "Funksiya CSV qatorini tahlil qiladi va buyurtma jamini bitta siklda hisoblaydi. Qaysi harakat ularni ajratadi?"
+    options: ["Funksiyani ichiga joylash", "Bosqichlarga boʻlish — avval obyektlarga tahlil qilish, keyin ulardan hisoblash", "Oʻzgaruvchi nomini oʻzgartirish", "Global oʻzgaruvchi kiritish"]
+  - q: "Nega refaktoring va xatti-harakat oʻzgarishini alohida commitlarga qoʻyish kerak?"
+    options: ["Git buni talab qiladi", "Reviewerlar refaktoringni “hech narsa oʻzgarmadi”ga, imkoniyatni esa “toʻgʻri narsa oʻzgardi”ga tekshirishi uchun", "Tarix qisqaroq boʻladi", "Testlardan qochish uchun"]
+cards:
+  - q: "Refaktoring nima?"
+    a: "Kod tuzilmasini uning xatti-harakatini oʻzgartirmasdan oʻzgartirish."
+  - q: "Ajratish yoki ichiga joylash?"
+    a: "Ajratish kod qismiga nom beradi (funksiya yoki oʻzgaruvchi); ichiga joylash nomi endi aniqlik qoʻshmaydigan bilvositalikni olib tashlaydi."
+---
+
+Refaktoring rejalashtiriladigan bosqich emas; bu har kuni daqiqalar davomida mashq qilinadigan odat. Har bir harakat ataylab kichik va zerikarli. Birga qoʻshilganda ular chigal kodni hech qachon buzmasdan toza kodga aylantiradi.
+
+<Analogy title="kafeni yopmasdan qayta joylashtirish">
+
+Kafe joylashuvi qulayroq boʻlishini xohlaysiz, lekin mijozlar kelishda davom etadi. Shuning uchun bitta stolni surasiz, odamlar hali ham oʻta olishini tekshirasiz, keyingisini surasiz. Smena oʻrtasida hech qachon devorni buzmaysiz. Refaktoring ham shunday: koʻplab kichik, xavfsiz harakatlar, har biridan keyin kafe ochiq qoladi.
+
+</Analogy>
+
+## Ritm
+
+1. Oʻzgartirmoqchi boʻlgan kodingiz testlar bilan qoplanganiga ishonch hosil qiling (aks holda qoʻshing — legacy kod darsiga qarang).
+2. **Bitta** kichik tuzilmaviy oʻzgarish qiling.
+3. Testlarni ishga tushiring. Yashilmi? Commit. Qizilmi? Bekor qiling — refaktoringni debug qilmang.
+4. Takrorlang.
+
+“Oʻzgarishni oson qiling, keyin oson oʻzgarishni qiling” (Kent Beck): yangi imkoniyat tabiiy joylashishi uchun avval refaktoring qiling, keyin imkoniyatni alohida qadam sifatida qoʻshing.
+
+## Ajratish va ichiga joylash
+
+**Oʻzgaruvchi ajratish** — ifodaga nom berish:
+
+```ts
+// before
+if (order.totalCents > 2000 && new Date().getHours() < 9 && !order.isRefund) { … }
+
+// after
+const isLargeOrder = order.totalCents > 2000;
+const isEarly = new Date().getHours() < 9;
+if (isLargeOrder && isEarly && !order.isRefund) { … }
+```
+
+**Funksiya ajratish** — blokka nom berish:
+
+```ts
+function printReceipt(order: Order) {
+  printHeader(order);
+  for (const line of order.lines) printLine(line);
+  printTotals(order);
+}
+```
+
+**Ichiga joylash** — teskarisi: funksiya tanasi nomi kabi aniq boʻlsa yoki oʻzgaruvchi bir marta ishlatilib, yangi hech narsa aytmasa, bilvositalikni olib tashlang.
+
+```ts
+const result = isOpen(branch); return result;   →   return isOpen(branch);
+```
+
+## Nomini oʻzgartirish, koʻchirish va boʻlish
+
+Yaxshiroq nomni bilib olganingizda **nomini oʻzgartiring** — bu eng katta taʼsirli eng arzon refaktoring. Barcha havolalar birga oʻzgarishi uchun IDE ning nomlash amalidan foydalaning (VS Code da F2).
+
+**Funksiyani** maʼlumotlari yashaydigan joyga **koʻchiring** (feature envy davosi):
+
+```ts
+// before: in ReportService
+function stampsLeft(card: LoyaltyCard) { return card.target - card.stamps; }
+
+// after: on the card
+class LoyaltyCard { stampsLeft() { return this.target - this.stamps; } }
+```
+
+**Siklni boʻlish** — ikki ish qiladigan bitta sikl ikkita siklga aylanadi, har birini ajratish oson:
+
+```ts
+let revenue = 0; let lattes = 0;
+for (const o of orders) { revenue += o.totalCents; if (o.drink === 'latte') lattes++; }
+
+// after
+const revenue = orders.reduce((s, o) => s + o.totalCents, 0);
+const lattes = orders.filter((o) => o.drink === 'latte').length;
+```
+
+**Bosqichlarga boʻlish** — aralashib ketgan bosqichlarni ajratish:
+
+```ts
+// before: parsing and pricing tangled together
+function importOrders(csv: string) { /* split lines, parse, validate, price, save — all mixed */ }
+
+// after
+const rows = parseCsv(csv);              // phase 1: text → typed rows
+const orders = rows.map(priceOrder);     // phase 2: rows → priced orders
+await repo.saveAll(orders);              // phase 3: effects
+```
+
+## Shartlarni soddalashtirish
+
+**Shartni boʻlaklash** — shartni va har bir tarmoqni nomlangan funksiyalarga ajrating.
+
+**Shartni jadval bilan almashtirish**:
+
+```ts
+// before
+function cupFee(channel: string) {
+  if (channel === 'takeaway') return 20;
+  else if (channel === 'delivery') return 30;
+  else return 0;
+}
+
+// after
+const CUP_FEE: Record<Channel, number> = { 'dine-in': 0, takeaway: 20, delivery: 30 };
+const cupFee = (channel: Channel) => CUP_FEE[channel];
+```
+
+Har bir tarmoq koʻp xatti-harakat tashiganda **shartni polimorfizm bilan almashtirish** (Dizayn patternlari: strategiya).
+
+Uzun, takrorlanadigan argumentlar guruhlari uchun **parametr obyektini kiritish**.
+
+## Buni xavfsiz qilish
+
+- **Avtomatik refaktoringlardan foydalaning.** VS Code / WebStorm / PyCharm butun kod bazasi boʻylab nomini oʻzgartira, ajrata, ichiga joylay, fayllarni koʻchira va signaturalarni oʻzgartira oladi. Keyin TypeScript kompilyatori har bir chaqiruv joyini tekshiradi.
+- **Commitlarni kichik saqlang** va ularni tuzilmaviy oʻzgarish boʻyicha nomlang: “Extract priceOrder from importOrders”.
+- **Refaktoringni imkoniyatlardan ajrating** — commitlarda va ideal holda pull requestlarda.
+- **Bir vaqtda refaktoring va debug qilmang.** Testlar qizarsa, oldinga intilish oʻrniga oxirgi qadamni bekor qiling.
+
+<Warning>Xatti-harakatni oʻzgartiradigan “refaktoring” — hatto koʻzingizga tushgan xatoni tuzatish kabi “aniq yaxshiroq” xatti-harakat boʻlsa ham — refaktoring emas. Xatoni yozib qoʻying, tuzilmaviy qadamni tugating, keyin uni oʻz testi bilan alohida commitda tuzating.</Warning>

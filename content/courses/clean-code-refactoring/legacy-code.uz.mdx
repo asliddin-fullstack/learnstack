@@ -1,0 +1,129 @@
+---
+title: "Legacy kod bilan ishlash"
+summary: "Testlari yoʻq va hech kim toʻliq tushunmaydigan kodni buzmasdan oʻzgartiring: joriy xatti-harakatni qayd qiladigan xarakterlovchi testlar, test va almashtirishlarni kiritish mumkin boʻlgan choklarni topish, imkoniyatlarni xavfsiz qoʻshish uchun sprout va wrap usullari, tizimni qismma-qism almashtirish uchun strangler fig patterni va oʻzgarishni qilishdan oldin uni oson qilish odati."
+takeaways:
+  - "Michael Feathers legacy kodni testsiz kod deb taʼriflaydi. Uni oʻzgartirishdan oldin bugun nima qilishini qayd qiladigan xarakterlovchi testlar yozing — ishga tushiring, natijani saqlang, uni tekshiring — gʻalati xatti-harakatni ham. Gʻalatiliklarni keyinroq, ongli ravishda, alohida oʻzgarishda tuzating."
+  - "Chok (seam) — kodni oʻsha joyda tahrirlamasdan xatti-harakatni oʻzgartirish mumkin boʻlgan joy: parametr, kiritilgan bogʻliqlik, modul chegarasi, HTTP chaqiruv. Kodni testga olish uchun choklarni kichik, ehtiyotkor tahrirlar bilan yarating (funksiya ajratish, bogʻliqlikni tashqaridan uzatish)."
+  - "Yangi xatti-harakatni chigallikka tegmasdan qoʻshing: yangi, sinalgan funksiyani “undirib” (sprout), uni bitta qatordan chaqiring; eski funksiyani xatti-harakat qoʻshadigan yangisi bilan oʻrang (wrap); katta almashtirishlar uchun esa strangler fig — eski amalga oshirishni oʻchirib tashlash mumkin boʻlguncha trafikni qismma-qism yangisiga yoʻnaltiring."
+quiz:
+  - q: "Testlari yoʻq 600 qatorli funksiyani oʻzgartirishingiz kerak. Birinchi nima qilasiz?"
+    options: ["Uni noldan qayta yozaman", "Uning joriy natijalarini qayd qiladigan xarakterlovchi testlar yozaman", "Izohlar qoʻshaman", "Ehtiyotkorlik bilan oʻzgartirib, qoʻlda tekshiraman"]
+  - q: "Legacy hisobot funksiyasi ichida bevosita bazaga murojaat qiladi. Test uchun chokni nima yaratadi?"
+    options: ["Funksiyadan nusxa olish", "Maʼlumot yuklashni parametr yoki kiritilgan bogʻliqlikka ajratish", "try/catch qoʻshish", "Funksiya nomini oʻzgartirish"]
+  - q: "Strangler fig patterni eski tizimni qanday almashtiradi?"
+    options: ["Bir dam olish kunida birdaniga qayta yozish", "Eskisiga ish qolmaguncha imkoniyatlarni asta-sekin yangi amalga oshirishga yoʻnaltirish", "Avval eski kodni oʻchirish", "Ikkalasini abadiy ishlatish"]
+cards:
+  - q: "Xarakterlovchi test nima?"
+    a: "Legacy kod hozir nima qilishini qayd qiladigan test, shunda uni xavfsiz oʻzgartirish mumkin."
+  - q: "Chok (seam) nima?"
+    a: "Dastur xatti-harakatini oʻsha nuqtadagi kodni tahrirlamasdan oʻzgartirish mumkin boʻlgan joy — masalan, kiritilgan bogʻliqlik yoki funksiya parametri."
+---
+
+Har bir dasturchi oʻzi yozmagan kodni meros oladi: testlar yoʻq, gʻalati nomlar, 2019-yildagi “tegmang” degan izoh. Qayta yozish jozibali va odatda tuzoq. Bu dars xavfsizroq yoʻl haqida: avval testga oling, keyin oz-ozdan oʻzgartiring.
+
+<Analogy title="hech qachon yopilmaydigan kafeni taʼmirlash">
+
+Kafe eski, simlar sir, va u har kuni ochiq boʻlishi kerak. Uni buzib tashlamaysiz. Avval bor narsaning xaritasini tuzasiz — qaysi kalit qaysi chiroqni yoqadi (**xarakterlovchi testlar**). Yangi narsani xavfsiz ulash mumkin boʻlgan joylarni topasiz (**choklar**). Yangi imkoniyatlar bitta eshik bilan ulangan yangi, yaxshi qurilgan xonalar sifatida qoʻshiladi (**sprout**). Oylar davomida esa eski kafe atrofida yangisini qurib, bittadan peshtaxtani koʻchirasiz, toki eski binoni jimgina olib tashlash mumkin boʻlguncha (**strangler fig**).
+
+</Analogy>
+
+## Xarakterlovchi testlar
+
+Kod nima qilishi *kerakligini* hech kim bilmasa, buning uchun test yozib boʻlmaydi. Shuning uchun nima *qilayotganini* qayd qiling:
+
+```ts
+import { dailyReport } from '../legacy/report';
+import fixtures from './fixtures/orders-2026-12-01.json';
+
+it('produces the same report as today (characterisation)', () => {
+  expect(dailyReport(fixtures)).toMatchInlineSnapshot();   // first run fills in the current output
+});
+```
+
+- Realistik kirishlar bering — anonimlashtirilgan prodakshn maʼlumotlari ideal.
+- Natijalarni snapshot yoki aniq tekshiruvlar sifatida saqlang.
+- Topa oladigan har bir tarmoq uchun holatlar qoʻshing (bu yerda qamrov yordam beradi).
+- Natija notoʻgʻri koʻrinsa (“qaytarishlar ikki marta hisoblanadi”), **testni shundayligicha qoldiring** va savolni yozib qoʻying. Xatti-harakatni oʻzgartirish keyinroq, alohida, ongli oʻzgarish sifatida keladi.
+
+Koddan sinab boʻlmaydigan tizimlarni chegarada xarakterlang: HTTP javoblarini yoki yaratilgan fayllarni yozib oling va solishtiring (golden master testlash).
+
+## Choklar
+
+**Chok** kodni oʻsha joyda tahrirlamasdan xatti-harakatni oʻzgartirishga imkon beradi. Legacy kodda koʻpincha ular yoʻq:
+
+```js
+function dailyReport() {
+  const orders = db.query('select * from orders where date = current_date');   // hard-wired
+  const now = new Date();                                                       // hard-wired
+  // 300 lines of calculation…
+  fs.writeFileSync('/var/reports/today.txt', text);                            // hard-wired
+}
+```
+
+Choklarni eng kichik, eng xavfsiz tahrirlar bilan yarating — koʻpincha IDE ning avtomatik refaktoringlari bilan:
+
+```js
+function dailyReport({ orders, now = new Date() } = {}) {
+  orders ??= db.query('select * from orders where date = current_date');
+  const text = buildReportText(orders, now);       // extracted: now pure and testable
+  return text;
+}
+// the caller writes the file
+```
+
+Mavjud chaqiruvchilar ishlashda davom etadi (standart qiymatlar), testlar esa buyurtmalar va qatʼiy vaqtni uzata oladi.
+
+## Sprout va wrap
+
+Chigal funksiyaga imkoniyat qoʻshishingiz kerak boʻlsa, uni chigallikning **ichiga** qoʻshmang.
+
+**Sprout funksiya** — yangi mantiqni yangi, sinalgan funksiya sifatida yozing va uni bitta qatordan chaqiring:
+
+```js
+function dailyReport(opts) {
+  // … 300 legacy lines …
+  text += formatLoyaltySummary(orders);   // ← one new line; formatLoyaltySummary is new and fully tested
+  return text;
+}
+```
+
+**Wrap funksiya** — eski funksiya nomini oʻzgartiring va uni oldin yoki keyin xatti-harakat qoʻshadigan yangisi bilan oʻrang:
+
+```js
+const legacyDailyReport = dailyReport;
+function dailyReport(opts) {
+  const text = legacyDailyReport(opts);
+  audit.log('report generated', { length: text.length });
+  return text;
+}
+```
+
+## Strangler fig
+
+Butun modul yoki servisni almashtirish uchun yangisini eskisi atrofida oʻstiring:
+
+```text
+           ┌──────────── router / facade ────────────┐
+request ──▶│ /reports/daily   → new implementation    │
+           │ /reports/weekly  → old implementation    │
+           │ everything else  → old implementation    │
+           └──────────────────────────────────────────┘
+```
+
+1. Oldinga fasad yoki marshrutizator qoʻying (API shlyuz marshruti, chaqiruvni uzatadigan funksiya).
+2. Imkoniyatlarni bittadan yangi amalga oshirishga koʻchiring; almashtirishdan oldin natijalarni parallel solishtiring (“soya rejimi”).
+3. Eski kodga hech narsa yoʻnaltirilmay qolganda, uni oʻchiring.
+
+Har bir qadam chiqariladi va orqaga qaytarilishi mumkin — birdaniga qayta yozish yoʻq, imkoniyatlar ishi muzlatilmaydi.
+
+## Oʻzgarishni oson qiling, keyin oson oʻzgarishni qiling
+
+Legacy kod bilan ishchi sikl:
+
+1. Kerakli oʻzgarishni aniqlang.
+2. U tegadigan kodni toping va atrofiga xarakterlovchi testlar qoʻying.
+3. Oʻzgarish oddiy boʻlguncha choklar yarating va refaktoring qiling.
+4. Oʻzgarishni testdan boshlab qiling.
+5. Kodni topganingizdan biroz yaxshiroq qoldiring — keyin toʻxtang.
+
+<Warning>Toʻliq qayta yozish — legacy koddagi eng keng tarqalgan xato. Eski kod hech kim yozib qoʻymagan yillar davomidagi xato tuzatishlar va chegaraviy holatlarni saqlaydi; qayta yozish ularni yoʻqotadi va imkoniyatlarni oylab muzlatadi. Eski tizim juda kichkina boʻlmasa, bosqichma-bosqich “boʻgʻish”ni afzal koʻring.</Warning>
