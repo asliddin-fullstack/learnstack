@@ -1,17 +1,129 @@
 ---
 title: "Derivatives & gradients"
-summary: "slope and rate of change"
-stub: true
-minutes: 8
-xp: 20
+summary: "Understand how models know which way to improve: the derivative as slope and rate of change, a few rules that cover most cases, partial derivatives for functions of many inputs, the gradient vector that points uphill, and the chain rule that lets backpropagation push errors through every layer of a network — with numerical checks in Python."
+minutes: 15
+xp: 50
+takeaways:
+  - "A derivative measures how fast a function's output changes when you nudge its input — the slope of the curve at a point. Positive slope means increasing the input increases the output; zero slope marks a flat spot, often a minimum or maximum. You can always estimate it numerically with (f(x+h) − f(x−h)) / 2h."
+  - "With many inputs, a partial derivative measures the effect of nudging one input while holding the others fixed. Collected into a vector, they form the gradient, which points in the direction of steepest increase; its negative points downhill — the direction that reduces a model's loss fastest."
+  - "The chain rule says the derivative of a composition is the product of the derivatives along the chain: if y depends on u and u on x, dy/dx = dy/du × du/dx. Backpropagation is the chain rule applied layer by layer, and frameworks like PyTorch compute it automatically."
+quiz:
+  - q: "What does the gradient point to?"
+    options: ["The minimum of the function", "The direction of steepest increase", "The origin", "The average slope"]
+    answer: 1
+  - q: "The café's profit is p(x) for a latte price x, and at x = 3.5 the derivative is −20. What does a small price increase do?"
+    options: ["Raises profit by about 20 per unit increase", "Lowers profit — about 20 per unit of price, so about 2 for a 0.10 rise", "Nothing", "Doubles profit"]
+    answer: 1
+  - q: "y = (3x + 1)². Using the chain rule, what is dy/dx?"
+    options: ["2(3x + 1)", "6(3x + 1)", "3(3x + 1)²", "6x"]
+    answer: 1
 cards:
   - q: "What does the gradient point to?"
     a: "The direction of steepest increase."
+  - q: "What is the chain rule?"
+    a: "For a composition y = f(g(x)), dy/dx = f′(g(x)) × g′(x): multiply the derivatives along the chain."
 ---
-<Draft />
 
-## What you'll learn
+Training a model means adjusting its numbers so the error goes down. To do that, you need to know, for each number, "if I nudge this up a little, does the error go up or down, and by how much?" That question is exactly what a derivative answers.
 
-- slope and rate of change
-- partial derivatives
-- the gradient vector and the chain rule
+<Analogy title="pricing a latte">
+
+The café owner tries the latte at 3.40, 3.50 and 3.60 and watches daily profit. Going from 3.40 to 3.50, profit rises; from 3.50 to 3.60, it falls. The slope of "profit versus price" tells them which way to move, and when the slope is flat, they've found the sweet spot. A derivative is that slope, measured at a single point.
+
+</Analogy>
+
+## Slope and rate of change
+
+For a straight line `y = 2x + 1`, the slope is 2 everywhere: increase x by 1, y goes up by 2. For a curve, the slope changes from point to point; the **derivative** `f′(x)` is the slope of the tangent line at x.
+
+```text
+ f(x) = x²
+   │        ╱ slope at x=2 is 4
+ 4 ┤      ●
+   │    ╱ ·
+   │  ╱ ·
+ 1 ┤ ·●     slope at x=1 is 2
+   │·
+ 0 ┼●──────── x       slope at x=0 is 0 (the minimum)
+   0  1  2
+```
+
+You can estimate any derivative numerically by nudging the input a tiny bit:
+
+```python
+def f(x):
+    return x ** 2
+
+def numerical_derivative(f, x, h=1e-5):
+    return (f(x + h) - f(x - h)) / (2 * h)    # central difference
+
+numerical_derivative(f, 2.0)    # ≈ 4.0
+numerical_derivative(f, 0.0)    # ≈ 0.0
+```
+
+## A few rules
+
+You won't need to differentiate by hand often — frameworks do it — but these cover most ML formulas:
+
+| Function | Derivative |
+|---|---|
+| constant `c` | 0 |
+| `x^n` | `n · x^(n−1)` |
+| `c · f(x)` | `c · f′(x)` |
+| `f(x) + g(x)` | `f′(x) + g′(x)` |
+| `e^x` | `e^x` |
+| `ln x` | `1 / x` |
+| sigmoid `σ(x) = 1 / (1 + e^(−x))` | `σ(x) · (1 − σ(x))` |
+
+Example: the squared error of one prediction, `L(w) = (w·x − y)²`, has derivative `2(w·x − y)·x` with respect to w. When the prediction is too high, the derivative is positive, so decreasing w reduces the error.
+
+## Partial derivatives
+
+Real models have many parameters. A **partial derivative** `∂f/∂a` measures how f changes when you nudge only `a`, holding everything else fixed.
+
+```python
+# predicted daily sales = a * temperature + b * is_weekend
+def loss(a, b):
+    # squared error against one observed day: 30°C, weekend, 120 sales
+    return (a * 30 + b * 1 - 120) ** 2
+
+h = 1e-5
+d_da = (loss(2 + h, 50) - loss(2 - h, 50)) / (2 * h)    # ≈ -600: increasing a lowers the loss
+d_db = (loss(2, 50 + h) - loss(2, 50 - h)) / (2 * h)    # ≈ -20
+```
+
+## The gradient
+
+Put all partial derivatives in a vector and you have the **gradient**:
+
+```text
+∇L = [ ∂L/∂a , ∂L/∂b ] = [ −600, −20 ]
+```
+
+The gradient points in the direction of **steepest increase** of the function, and its length says how steep it is. So `−∇L` points steepest **downhill** — which is exactly the direction that lowers the loss fastest. The next lesson turns this into an algorithm.
+
+## The chain rule
+
+Models are functions inside functions: input → layer 1 → layer 2 → loss. The **chain rule** says the derivative of a composition is the product of the derivatives along the chain:
+
+```text
+y = f(u),  u = g(x)     ⇒     dy/dx = dy/du · du/dx
+
+Example: y = (3x + 1)²
+  u = 3x + 1      du/dx = 3
+  y = u²          dy/du = 2u
+  dy/dx = 2u · 3 = 6(3x + 1)
+```
+
+**Backpropagation** (Deep learning course) is the chain rule applied backwards through every layer: start with the derivative of the loss, multiply by each layer's local derivative, and you get the gradient for every weight in one pass.
+
+```python
+import torch
+
+x = torch.tensor(2.0, requires_grad=True)
+y = (3 * x + 1) ** 2
+y.backward()           # chain rule, automatically
+x.grad                 # tensor(42.) — 6 * (3*2 + 1)
+```
+
+<Note>Whenever you implement a gradient by hand, compare it with the numerical estimate `(f(x+h) − f(x−h)) / 2h` on a few points. If they disagree beyond rounding, your formula is wrong — this "gradient check" catches most mistakes in seconds.</Note>

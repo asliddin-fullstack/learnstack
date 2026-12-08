@@ -1,17 +1,123 @@
 ---
 title: "Probability"
-summary: "events and conditional probability"
-stub: true
-minutes: 8
-xp: 20
+summary: "Reason about uncertainty the way models do: events and probabilities between 0 and 1, combining events with 'and' and 'or', conditional probability, independence and why it is so often assumed, and Bayes' rule for updating a belief with new evidence — including why a fraud alarm that's '90% accurate' is usually wrong."
+minutes: 15
+xp: 50
+takeaways:
+  - "A probability is a number from 0 (impossible) to 1 (certain), often estimated as a frequency: if 400 of 1,000 orders include a latte, P(latte) ≈ 0.4. Complements add to 1, P(A or B) = P(A) + P(B) − P(A and B), and classifiers output probabilities rather than hard answers."
+  - "Conditional probability P(A | B) is the probability of A among only the cases where B happened: P(A | B) = P(A and B) / P(B). Two events are independent when knowing one doesn't change the other, so P(A and B) = P(A) × P(B) — a convenient assumption (naive Bayes, i.i.d. data) that real data often breaks."
+  - "Bayes' rule turns P(evidence | hypothesis) into P(hypothesis | evidence): posterior ∝ likelihood × prior. When the prior is small — rare fraud, rare disease — even an accurate test produces mostly false alarms, so always ask for the base rate."
+quiz:
+  - q: "What does Bayes' rule update?"
+    options: ["A model's learning rate", "A prior belief into a posterior using new evidence", "The mean of a dataset", "A p-value into a confidence interval"]
+    answer: 1
+  - q: "40% of orders include a latte, and half of latte orders also include a croissant. What fraction of all orders include both?"
+    options: ["0.9", "0.2", "0.5", "0.4"]
+    answer: 1
+  - q: "1% of card payments are fraudulent. A check flags 90% of frauds and 5% of normal payments. Roughly what share of flagged payments are actually fraud?"
+    options: ["90%", "About 15%", "95%", "1%"]
+    answer: 1
 cards:
   - q: "What does Bayes' rule update?"
     a: "A prior belief into a posterior using new evidence."
+  - q: "When are two events independent?"
+    a: "When knowing one happened doesn't change the probability of the other: P(A | B) = P(A), equivalently P(A and B) = P(A) × P(B)."
 ---
-<Draft />
 
-## What you'll learn
+Models rarely know anything for sure. A spam filter says "97% spam", a churn model says "this customer has a 30% chance of leaving". Probability is the language for those statements — and for not being fooled by them.
 
-- events and conditional probability
-- Bayes' rule
-- independence
+<Analogy title="the morning orders">
+
+The barista notices patterns: about four in ten orders are lattes, and when someone orders a latte, half the time they add a croissant. On rainy days hot drinks are more likely. They're estimating probabilities from counts, conditioning on what they already know (it's raining, they ordered a latte) and updating their guess about the next order. That's all of this lesson, done by instinct.
+
+</Analogy>
+
+## Events and probabilities
+
+An **event** is something that may or may not happen: "the next order includes a latte". Its **probability** is a number from 0 to 1. With data, the simplest estimate is a frequency:
+
+```python
+import pandas as pd
+
+orders = pd.read_csv('orders.csv')          # one row per order, boolean columns per item
+p_latte = orders['latte'].mean()            # share of True values, e.g. 0.4
+```
+
+Basic rules:
+
+| Rule | Formula | Café example |
+|---|---|---|
+| complement | `P(not A) = 1 − P(A)` | P(no latte) = 0.6 |
+| or (any events) | `P(A or B) = P(A) + P(B) − P(A and B)` | latte or croissant, without counting "both" twice |
+| or (mutually exclusive) | `P(A or B) = P(A) + P(B)` | small or large cup |
+| and | `P(A and B) = P(A) · P(B given A)` | latte and croissant |
+
+## Conditional probability
+
+`P(A | B)` — "A given B" — is the probability of A when you only look at cases where B happened:
+
+```text
+P(A | B) = P(A and B) / P(B)
+```
+
+```python
+lattes = orders[orders['latte']]
+p_croissant_given_latte = lattes['croissant'].mean()     # e.g. 0.5
+
+p_both = (orders['latte'] & orders['croissant']).mean()  # e.g. 0.2 = 0.4 × 0.5
+```
+
+Watch the direction: `P(croissant | latte)` and `P(latte | croissant)` are different numbers. Confusing them is one of the most common reasoning errors — in medicine, in courts and in dashboards.
+
+## Independence
+
+A and B are **independent** if knowing one tells you nothing about the other:
+
+```text
+P(A | B) = P(A)     ⇔     P(A and B) = P(A) · P(B)
+```
+
+Coin flips are independent. "Latte" and "croissant" probably aren't. ML often *assumes* independence to keep things tractable:
+
+- **i.i.d. data** — examples are independent and identically distributed; it's why random train/test splits work, and why they fail for time series or several rows per customer.
+- **Naive Bayes** — assumes features are independent given the class; wrong in detail, yet a fast, strong baseline for text.
+
+## Bayes' rule
+
+Bayes' rule flips a conditional probability around:
+
+```text
+                P(E | H) · P(H)
+P(H | E)  =  ─────────────────────        posterior = likelihood × prior / evidence
+                    P(E)
+```
+
+**The fraud alarm.** 1% of card payments are fraud. The check flags 90% of frauds, but also 5% of normal payments. A payment is flagged — how likely is it to be fraud?
+
+```text
+Out of 10,000 payments:
+  fraud:     100  → flagged 90
+  normal:  9,900  → flagged 495
+  flagged total: 585
+
+P(fraud | flagged) = 90 / 585 ≈ 0.15
+```
+
+Only about 15%. The test is "90% accurate", but fraud is so rare (the **prior** is small) that false alarms swamp true ones. This is the **base rate fallacy**, and it's why a model's precision depends on how common the positive class is.
+
+```python
+def bayes(prior, p_e_given_h, p_e_given_not_h):
+    evidence = p_e_given_h * prior + p_e_given_not_h * (1 - prior)
+    return p_e_given_h * prior / evidence
+
+bayes(0.01, 0.90, 0.05)    # 0.1538…
+```
+
+## Probabilities in ML
+
+- **Classifiers** output probabilities (`model.predict_proba(X)`); turning them into yes/no needs a threshold you choose based on the cost of each kind of mistake.
+- **Calibration** asks whether "70%" predictions are right about 70% of the time.
+- **Language models** generate text by predicting a probability for every possible next token.
+- **Log-probabilities** are used instead of raw probabilities because multiplying many small numbers underflows; adding logs doesn't.
+
+<Warning>Never judge a test, alarm or classifier without the base rate. "99% accurate" means nothing until you know how common the thing it detects is — and what share of its alarms are real.</Warning>

@@ -1,17 +1,123 @@
 ---
 title: "Distributions"
-summary: "normal, binomial, uniform"
-stub: true
-minutes: 8
-xp: 20
+summary: "Describe random quantities with distributions: the uniform, binomial, Poisson and normal shapes you'll meet most, mean, variance and standard deviation as their summaries, the 68–95–99.7 rule, skewed data and outliers, and sampling — why averages of samples behave predictably (the central limit theorem) — all simulated with NumPy."
+minutes: 15
+xp: 50
+takeaways:
+  - "A distribution says which values a random quantity can take and how likely each is. Uniform: everything equally likely. Binomial: number of successes in n yes/no trials (how many of 20 customers buy a pastry). Poisson: counts of events in a time window (arrivals per 10 minutes). Normal: the bell curve of sums of many small effects."
+  - "The mean is the centre, the variance is the average squared distance from the mean, and the standard deviation (its square root) is a typical distance in the original units. For a normal distribution, about 68% of values lie within 1 standard deviation, 95% within 2 and 99.7% within 3. Skewed data (spend, waiting times) is better summarised by the median and percentiles."
+  - "A sample is a subset you actually observe. Sample means vary less than individual values — their spread is σ/√n — and by the central limit theorem they're roughly normal whatever the original shape. This is what makes confidence intervals and A/B tests possible."
+quiz:
+  - q: "What share of a normal distribution lies within 2 standard deviations?"
+    options: ["About 68%", "About 95%", "About 99.7%", "50%"]
+    answer: 1
+  - q: "Each of 20 customers independently buys a pastry with probability 0.3. Which distribution describes the number of pastries sold?"
+    options: ["Normal", "Binomial with n = 20, p = 0.3", "Uniform", "Poisson with mean 0.3"]
+    answer: 1
+  - q: "Average spend per order has a long right tail (a few huge catering orders). Which summary best describes a typical order?"
+    options: ["The mean", "The median", "The maximum", "The variance"]
+    answer: 1
 cards:
   - q: "What share of a normal distribution lies within 2 standard deviations?"
     a: "About 95%."
+  - q: "How does the spread of a sample mean change with sample size n?"
+    a: "Its standard deviation (the standard error) is σ / √n — four times the data halves the spread."
 ---
-<Draft />
 
-## What you'll learn
+Probabilities describe single events. A **distribution** describes a whole random quantity: how many customers arrive in the next ten minutes, how much the next order costs, how long the queue will be. Knowing the typical shapes helps you pick models, spot outliers and avoid misleading averages.
 
-- normal, binomial, uniform
-- mean, variance, standard deviation
-- sampling
+<Analogy title="the morning rush, every day">
+
+The café never gets exactly the same number of customers between 8:00 and 8:10. Some days 2, some days 7, usually around 4. Write down that number every morning for a year and draw a bar chart: that chart is the **distribution** of morning arrivals. Its centre tells you how many baristas to schedule; its spread tells you how often you'll be caught short.
+
+</Analogy>
+
+## Common distributions
+
+```python
+import numpy as np
+rng = np.random.default_rng(42)
+```
+
+| Distribution | Describes | Parameters | NumPy |
+|---|---|---|---|
+| Uniform | every value in a range equally likely | low, high | `rng.uniform(0, 1, size=n)` |
+| Bernoulli | one yes/no trial | p | `rng.random(n) < p` |
+| Binomial | successes in n yes/no trials | n, p | `rng.binomial(20, 0.3, size=n)` |
+| Poisson | count of events in a fixed window | mean λ | `rng.poisson(4, size=n)` |
+| Normal | sums of many small independent effects | mean μ, std σ | `rng.normal(6.0, 1.5, size=n)` |
+| Log-normal | positive, right-skewed values (spend, prices, durations) | μ, σ of the log | `rng.lognormal(1.7, 0.5, size=n)` |
+
+```python
+arrivals = rng.poisson(4, size=365)          # customers 8:00–8:10, one year
+(arrivals == 0).mean()                        # ≈ 0.018 — a quiet morning about once in 55 days
+(arrivals >= 8).mean()                        # ≈ 0.05  — a rush worth staffing for
+```
+
+## Mean, variance, standard deviation
+
+```text
+mean      μ  = average of the values
+variance  σ² = average of (value − μ)²
+std       σ  = √variance — a typical distance from the mean, in the original units
+```
+
+```python
+spend = rng.normal(6.0, 1.5, size=10_000)
+spend.mean(), spend.var(), spend.std()       # ≈ 6.0, 2.25, 1.5
+```
+
+For a binomial with n trials and probability p: mean `n·p`, variance `n·p·(1 − p)`. Twenty customers with a 30% pastry rate: mean 6 pastries, standard deviation about 2.
+
+## The normal distribution
+
+```text
+              ▁▃▆█▆▃▁
+           ▁▃▆███████▆▃▁
+        ▁▃▆█████████████▆▃▁
+   ─────┼─────┼─────┼─────┼─────┼─────
+       μ−2σ  μ−σ    μ    μ+σ  μ+2σ
+             └── 68% ──┘
+       └────────── 95% ──────────┘
+```
+
+**The 68–95–99.7 rule:** about 68% of values fall within 1σ of the mean, 95% within 2σ and 99.7% within 3σ. So a value more than 3σ away is rare — a quick outlier check is the **z-score** `(x − μ) / σ`.
+
+```python
+z = (spend - spend.mean()) / spend.std()
+outliers = spend[np.abs(z) > 3]                # ≈ 0.3% of a truly normal sample
+```
+
+## Skewed data
+
+Many real quantities aren't symmetric: order values, delivery times, income, page views. A few huge values pull the **mean** far above a typical value; the **median** (the middle value) and **percentiles** describe them better.
+
+```python
+orders = rng.lognormal(1.7, 0.6, size=10_000)
+orders.mean(), np.median(orders)               # mean ≈ 6.6, median ≈ 5.5
+np.percentile(orders, [50, 90, 99])            # p50, p90, p99 — like latency in the SRE course
+np.log(orders)                                  # log-transform: roughly normal again
+```
+
+Log-transforming skewed features or targets is a standard trick before fitting linear models.
+
+## Sampling and the central limit theorem
+
+You almost never see the whole **population** — only a **sample**. Sample statistics vary from sample to sample, but predictably:
+
+```python
+population = rng.lognormal(1.7, 0.6, size=1_000_000)       # skewed!
+sample_means = [rng.choice(population, 100).mean() for _ in range(5_000)]
+
+np.std(population)          # σ ≈ 4.3
+np.std(sample_means)        # ≈ 0.43 = σ / √100
+```
+
+Two facts carry most of statistics:
+
+1. **The standard error** — the spread of a sample mean — is `σ / √n`. Four times the data halves the uncertainty.
+2. **The central limit theorem** — means of reasonably large samples are approximately normal, *whatever* the shape of the original data. Plot `sample_means` and you'll see a bell curve, even though `population` is skewed.
+
+That's why the next lesson can build confidence intervals and tests from the normal distribution.
+
+<Note>Before modelling a column, plot its histogram (`df['col'].hist(bins=50)`). The shape — symmetric, skewed, two bumps, a spike at zero — tells you which summary to report, whether to log-transform, and which outliers are errors rather than rare truths.</Note>

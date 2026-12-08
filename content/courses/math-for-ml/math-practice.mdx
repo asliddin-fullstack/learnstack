@@ -1,17 +1,153 @@
 ---
 title: "Math practice in Python"
-summary: "implement dot product and gradient descent in NumPy"
-stub: true
-minutes: 8
-xp: 20
+summary: "Practice: make the math of this course concrete in a notebook — implement the dot product, matrix multiplication and a numerical gradient from scratch and check them against NumPy, fit the café's sales model with your own gradient descent and compare it with the exact solution, simulate distributions and the central limit theorem, verify Bayes' rule by simulation, and analyse an A/B test with a permutation test."
+minutes: 40
+xp: 100
+takeaways:
+  - "Implement it once by hand, then use the library: writing a dot product, matrix multiplication and gradient descent with loops shows exactly what NumPy and PyTorch do — and comparing against np.dot, @ and np.linalg.lstsq with np.allclose proves your version is right."
+  - "Check every derivative numerically with the central difference (f(x+h) − f(x−h)) / 2h, and every probability claim by simulation: if the formula and a million random draws disagree, one of them is wrong."
+  - "Simulation is a statistician's superpower: the central limit theorem, Bayes' rule and permutation tests can all be seen directly by generating random data, which builds intuition faster than formulas and works when formulas don't."
+quiz:
+  - q: "How do you check a derivative numerically?"
+    options: ["Plot the function and look", "Compare it with (f(x+h) − f(x−h)) / 2h for a small h", "Set the derivative to zero", "Use a bigger learning rate"]
+    answer: 1
+  - q: "Your hand-written matmul and NumPy's @ differ by about 1e-15 per cell. What does that mean?"
+    options: ["Your implementation is wrong", "It's floating-point rounding; np.allclose will report them equal", "NumPy is wrong", "The shapes don't match"]
+    answer: 1
+  - q: "In a permutation test for an A/B result, what do you shuffle?"
+    options: ["The metric values within each group", "The group labels (A/B) across all users, to simulate 'no difference'", "The order of the days", "Nothing — you add noise"]
+    answer: 1
 cards:
   - q: "How do you check a derivative numerically?"
     a: "Compare it with (f(x+h) − f(x−h)) / 2h for a small h."
+  - q: "How does a permutation test work?"
+    a: "Shuffle the group labels many times, recompute the difference each time, and see how often a shuffled difference is as large as the real one — that share is the p-value."
 ---
-<Draft />
 
-## What you'll learn
+You've seen the ideas; now you'll make them run. Work in a Jupyter notebook (or a `.py` file with `# %%` cells) with NumPy, Matplotlib and SciPy installed. Each exercise ends with a check — an assertion or a plot — so you know it's right without anyone grading it.
 
-- implement dot product and gradient descent in NumPy
-- simulate distributions
-- check your answers numerically
+<Analogy title="checking the till twice">
+
+At closing, the manager counts the cash by hand and then compares it with the till's printed total. If they match, both are trustworthy; if not, someone made a mistake, and now you know where to look. In this practice you'll do every calculation twice — once by hand in plain Python, once with the library — and make them agree.
+
+</Analogy>
+
+## Setup
+
+```bash
+uv init math-practice && cd math-practice
+uv add numpy matplotlib scipy jupyter
+uv run jupyter lab
+```
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+rng = np.random.default_rng(42)
+```
+
+## 1. Vectors and matrices by hand
+
+```python
+def dot(a, b):
+    assert len(a) == len(b), "vectors must have the same length"
+    return sum(x * y for x, y in zip(a, b))
+
+def matmul(A, B):
+    n, m, p = len(A), len(B), len(B[0])
+    assert len(A[0]) == m, "inner sizes must match"
+    return [[dot(A[i], [B[k][j] for k in range(m)]) for j in range(p)] for i in range(n)]
+
+A = rng.normal(size=(4, 3))
+B = rng.normal(size=(3, 2))
+assert np.isclose(dot(A[0], B[:, 0]), A[0] @ B[:, 0])
+assert np.allclose(matmul(A.tolist(), B.tolist()), A @ B)
+```
+
+Then: write `cosine(a, b)` and find which of five toy drink embeddings is closest to "latte".
+
+## 2. Numerical gradients
+
+```python
+def numerical_grad(f, w, h=1e-5):
+    g = np.zeros_like(w)
+    for i in range(len(w)):
+        e = np.zeros_like(w); e[i] = h
+        g[i] = (f(w + e) - f(w - e)) / (2 * h)
+    return g
+
+X = rng.normal(size=(100, 2))
+y = X @ np.array([3.0, -2.0]) + 1 + rng.normal(0, 0.1, size=100)
+
+def mse(w):                                  # w = [w1, w2, b]
+    return ((X @ w[:2] + w[2] - y) ** 2).mean()
+
+def mse_grad(w):                             # your hand-derived gradient
+    err = X @ w[:2] + w[2] - y
+    return np.array([2 * (err * X[:, 0]).mean(), 2 * (err * X[:, 1]).mean(), 2 * err.mean()])
+
+w0 = rng.normal(size=3)
+assert np.allclose(mse_grad(w0), numerical_grad(mse, w0), atol=1e-4)
+```
+
+## 3. Gradient descent vs the exact answer
+
+- Fit `w` with your own gradient descent loop (start at zeros, try learning rates 0.001, 0.01, 0.1, 1.5) and plot the loss curve for each on one chart.
+- Compare with the exact least-squares solution:
+
+```python
+Xb = np.column_stack([X, np.ones(len(X))])
+w_exact, *_ = np.linalg.lstsq(Xb, y, rcond=None)     # ≈ [3, -2, 1]
+```
+
+- Assert your gradient-descent result is within 1e-3 of `w_exact`, and write one sentence on which learning rate diverged and why.
+- Bonus: switch to mini-batches of 16 and compare the loss curves.
+
+## 4. Distributions and the central limit theorem
+
+- Simulate a year of morning arrivals with `rng.poisson(4, 365)`; plot the histogram and estimate P(0 arrivals) and P(8 or more). Compare with `scipy.stats.poisson(4).pmf(0)` and `.sf(7)`.
+- Draw 10,000 normal values and check the 68–95–99.7 rule empirically.
+- Take a skewed population (`rng.lognormal(1.7, 0.6, 1_000_000)`), draw 5,000 samples of size 5, 30 and 200, and plot the histograms of their means. Check that their standard deviation is close to `σ / √n`.
+
+## 5. Bayes by simulation
+
+```python
+n = 1_000_000
+fraud = rng.random(n) < 0.01
+flagged = np.where(fraud, rng.random(n) < 0.90, rng.random(n) < 0.05)
+p_sim = fraud[flagged].mean()
+p_formula = 0.9 * 0.01 / (0.9 * 0.01 + 0.05 * 0.99)
+assert abs(p_sim - p_formula) < 0.01                 # both ≈ 0.15
+```
+
+Then: how good must the check's false-positive rate be for half of the flags to be real fraud? Find it by trying values.
+
+## 6. An A/B test, three ways
+
+Simulate a test where B truly converts 5.6% and A 5.0%, 10,000 users each:
+
+```python
+a = rng.random(10_000) < 0.050
+b = rng.random(10_000) < 0.056
+observed = b.mean() - a.mean()
+
+both = np.concatenate([a, b])
+diffs = []
+for _ in range(5_000):
+    rng.shuffle(both)                                # break any link between group and outcome
+    diffs.append(both[10_000:].mean() - both[:10_000].mean())
+p_perm = (np.abs(diffs) >= abs(observed)).mean()
+```
+
+- Compare `p_perm` with `statsmodels`' `proportions_ztest` and with a bootstrap confidence interval for the difference.
+- Repeat the whole experiment 500 times: in what share of runs is p below 0.05? That's the test's **power** — then find the sample size that pushes it to about 80%.
+- Simulate peeking: with **no** real difference, check p after every 1,000 users and stop at the first p below 0.05. How often do you "win"?
+
+## Check your work
+
+- [ ] Your `dot`, `matmul` and gradient functions pass the `np.allclose` assertions.
+- [ ] One chart shows loss curves for four learning rates, with a sentence on each.
+- [ ] Your gradient descent matches `np.linalg.lstsq` to 1e-3.
+- [ ] Histograms show sample means becoming normal and narrower as n grows.
+- [ ] Simulated and formula Bayes results agree.
+- [ ] You can state the power of the A/B setup and how much peeking inflated false positives.
