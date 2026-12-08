@@ -1,17 +1,112 @@
 ---
 title: "Compilers, interpreters & runtimes"
-summary: "source to machine code"
-stub: true
-minutes: 8
-xp: 20
+summary: "Follow source code all the way to the CPU: tokens, a syntax tree and code generation, ahead-of-time compilers vs interpreters vs bytecode virtual machines, how JIT compilers like V8 make JavaScript fast (and what makes them slow down), how garbage collection finds and frees unreachable objects, and how Node.js and Python actually run your program, event loop and GIL included."
+minutes: 15
+xp: 50
+takeaways:
+  - "Every language goes through the same pipeline: source → tokens → syntax tree (AST) → checks → output. A compiler (C, Go, Rust) emits machine code ahead of time; an interpreter runs the tree or bytecode directly; most modern runtimes mix both."
+  - "V8 starts by interpreting bytecode, watches which functions are hot, then JIT-compiles them to optimised machine code based on the types it has seen. Keeping object shapes and argument types consistent keeps code on the fast path; mixing them causes deoptimisation."
+  - "A garbage collector frees heap objects that nothing reachable points to, usually by marking from roots and sweeping the rest, with a young generation for short-lived objects. Leaks in GC languages are references you forgot to drop — caches, listeners, closures."
+quiz:
+  - q: "What does a parser produce from source code?"
+    options: ["Machine code directly", "An abstract syntax tree (AST)", "A Docker image", "A list of bugs"]
+    answer: 1
+  - q: "A JavaScript function is fast until you start passing it both numbers and strings. Why does it slow down?"
+    options: ["Strings are always slow", "The JIT optimised it for numbers and has to deoptimise when types change", "The garbage collector stops it", "Node switches to Python"]
+    answer: 1
+  - q: "A Node.js server's memory keeps growing for days. What is the most likely cause?"
+    options: ["The garbage collector is turned off", "Objects stay reachable — e.g. a Map used as a cache that never evicts", "Too many CPU cores", "Using const instead of let"]
+    answer: 1
 cards:
   - q: "What does a garbage collector do?"
     a: "Frees memory that no part of the program can reach any more."
+  - q: "What is JIT compilation?"
+    a: "Compiling hot code to machine code while the program runs, using the types seen so far, so dynamic languages can run close to compiled speed."
 ---
-<Draft />
 
-## What you'll learn
+The overview said a compiler or interpreter translates your code for the CPU. This lesson shows how that translation works, because it explains error messages, performance cliffs and memory leaks in the languages you already use.
 
-- source to machine code
-- JIT, bytecode and garbage collection
-- how JavaScript and Python actually run
+<Analogy title="translating the recipe book">
+
+The café hires staff who only speak another language. You can **translate the whole recipe book in advance** and hand it over (a **compiler**) — slow to prepare, fast to use. Or you can stand next to them and **translate each line as they cook** (an **interpreter**) — ready at once, slower every time. A clever translator does both: interprets at first, notices which recipes are cooked a hundred times a day and writes those out properly (a **JIT**).
+
+</Analogy>
+
+## From source to something runnable
+
+```text
+const total = price * 2;
+
+tokens:  const · total · = · price · * · 2 · ;
+AST:     VariableDeclaration(total)
+           └─ BinaryExpression(*)
+                ├─ Identifier(price)
+                └─ NumericLiteral(2)
+```
+
+1. **Lexing** splits text into tokens.
+2. **Parsing** builds an **abstract syntax tree** (AST) and reports syntax errors ("Unexpected token").
+3. **Checking** resolves names and, in typed languages, checks types — TypeScript's errors come from here.
+4. **Code generation** emits machine code, bytecode, or another language (TypeScript → JavaScript, JSX → function calls).
+
+You use ASTs daily without noticing: Prettier, ESLint, Babel, the TypeScript compiler and bundlers all parse your code into one and walk it.
+
+## Compilers, interpreters and VMs
+
+| Approach | How it runs | Examples | Trade-off |
+|---|---|---|---|
+| Ahead-of-time compiler | emits a native binary for one CPU and OS | C, C++, Go, Rust | fast start and run; build per platform |
+| Bytecode + VM | compiles to portable bytecode, a virtual machine runs it | Java (JVM), C# (.NET), Python | portable; VM needed |
+| Interpreter + JIT | interprets, then compiles hot code at runtime | JavaScript (V8), Java, PyPy | fast after warm-up; more memory |
+
+```bash
+python -m dis -c "total = price * 2"   # show CPython bytecode
+node --print-bytecode script.js        # V8's bytecode (very verbose)
+```
+
+## How V8 runs JavaScript
+
+1. Parse to an AST, then compile to **bytecode** for the **Ignition** interpreter — fast to start.
+2. While running, collect **type feedback**: this function always gets two numbers; this object always has the shape `{ id, name, price }`.
+3. Hot functions are compiled by **TurboFan** into optimised machine code that assumes those types.
+4. If an assumption breaks (a string arrives, a property is added), V8 **deoptimises** back to bytecode.
+
+```js
+function lineTotal(item) { return item.price * item.qty; }
+
+lineTotal({ price: 3.5, qty: 2 });          // same shape every time — stays fast
+lineTotal({ qty: 2, price: 3.5 });          // different property order = different shape
+lineTotal({ price: '3.5', qty: 2 });        // a string — deopt
+```
+
+You don't need to micro-tune this, but it's why consistent object shapes, consistent types and classes (or plain factories) tend to be faster than objects mutated into many forms.
+
+## Garbage collection
+
+Languages like JavaScript, Python, Java and Go free heap memory automatically. A **tracing GC** works like this:
+
+1. Start from **roots** — globals, the current stack, active closures.
+2. **Mark** everything reachable from them.
+3. **Sweep** (free) or compact everything unmarked.
+
+Most objects die young (temporary arrays, strings in a request), so collectors are **generational**: a small young space is collected often and cheaply; survivors move to an old space collected rarely. Python adds **reference counting**, freeing most objects the moment their count reaches zero.
+
+GC can't free what is still reachable, so leaks look like this:
+
+```js
+const cache = new Map();                 // lives forever
+app.get('/menu/:id', async (req, res) => {
+  cache.set(req.url, await loadMenu(req.params.id));   // grows with every unique URL
+  res.json(cache.get(req.url));
+});
+```
+
+The fix is a bounded cache (LRU with a max size or TTL), removing event listeners you add, and not holding request objects in long-lived closures. Heap snapshots in Chrome DevTools (`node --inspect`) show what is keeping memory alive.
+
+## How your runtimes actually run
+
+- **Node.js** = V8 + **libuv**. Your JavaScript runs on one thread; libuv's **event loop** waits for I/O and timers and queues callbacks. Blocking that thread with CPU work (big JSON, sync crypto) blocks every request.
+- **CPython** compiles `.py` files to bytecode (`__pycache__/*.pyc`) and interprets it. The **GIL** has let only one thread run Python bytecode at a time, so CPU-heavy work uses processes or native libraries (NumPy) — free-threaded builds are changing this, but most code still assumes it.
+- **Go** compiles to one native binary with its own scheduler and GC — easy to ship in a tiny container.
+
+<Note>"Compiled vs interpreted" is a property of an implementation, not of a language. Python has CPython and PyPy (JIT); JavaScript is interpreted and JIT-compiled in the same run. Ask how a runtime executes code, not which bucket a language is in.</Note>

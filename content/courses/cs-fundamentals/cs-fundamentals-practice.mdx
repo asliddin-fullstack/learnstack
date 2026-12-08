@@ -1,17 +1,129 @@
 ---
 title: "Practice: trace a web request"
-summary: "follow a URL from keyboard to pixels"
-stub: true
-minutes: 8
-xp: 20
+summary: "Practice: follow one click on the café's website from the keyboard to pixels on the screen — DNS, TCP, TLS, HTTP, the server process, the database and the disk, then parsing and rendering in the browser — measuring each step with real tools (dig, curl timings, the Network tab, server logs, top and EXPLAIN) and writing a one-page report that explains where the time goes and what you would fix first."
+minutes: 40
+xp: 100
+takeaways:
+  - "A single page load touches every layer of this course: DNS and TCP/TLS (networking), a server process scheduled by the OS, a database reading pages from cache or disk, bytes encoded as UTF-8 and JSON, and a browser JIT-compiling JavaScript before painting."
+  - "Measure each step separately instead of guessing: dig for DNS, curl -w for connect/TLS/TTFB, server timing logs for handler and database time, the browser's Network and Performance panels for download, parsing and rendering."
+  - "Put the numbers in a waterfall and fix the biggest bar first. Typical wins are fewer round trips (connection reuse, CDN, fewer sequential requests), caching repeated work, and indexes or batching on the database — not micro-optimising code that takes 2 ms."
+quiz:
+  - q: "curl shows connect 0.02 s, TLS 0.05 s, time to first byte 1.8 s, total 1.85 s. Where should you look first?"
+    options: ["DNS", "The server: handler and database time before the first byte", "The download size", "The user's Wi-Fi"]
+    answer: 1
+  - q: "The first visit is slow but the second is fast. What explains most of the difference?"
+    options: ["The CPU warmed up", "Caches: DNS, TLS session, HTTP cache, server and database page caches", "The internet got faster", "Garbage collection stopped"]
+    answer: 1
+  - q: "Which tool shows the plan Postgres uses for a slow query?"
+    options: ["dig", "EXPLAIN ANALYZE", "ping", "top"]
+    answer: 1
 cards:
   - q: "What happens first when you type a URL and press Enter?"
     a: "The browser resolves the domain name to an IP address with DNS (often from a cache)."
+  - q: "What is TTFB?"
+    a: "Time to first byte: from sending the request to receiving the first byte of the response — network round trip plus server processing time."
 ---
-<Draft />
 
-## What you'll learn
+Time to put the course together. You'll take one request — opening the café's menu page — and follow it through every layer, measuring as you go. Use any site you run (your capstone from an earlier course is ideal) or a public site.
 
-- follow a URL from keyboard to pixels
-- measure each step with tools
-- explain where the time goes
+<Analogy title="following one order">
+
+To find out why orders are slow, the manager doesn't guess. They follow one ticket with a stopwatch: how long at the till, waiting for the barista, at the grinder, at the steamer, on the counter. Then they fix the longest wait first. You're doing the same for one web request.
+
+</Analogy>
+
+## The journey
+
+```text
+keyboard → browser → DNS → TCP → TLS → HTTP request
+       → load balancer → server process → database → disk/cache
+       → HTTP response → parse HTML → fetch CSS/JS → run JS → layout → paint
+```
+
+## Step 1 — DNS
+
+```bash
+dig +stats cafe.example          # answer, TTL and query time
+dig +trace cafe.example          # walk from the root servers down
+```
+
+Note the query time with a warm cache and a cold one (a different resolver, or a name you've never looked up). Note the TTL: how long resolvers will reuse the answer.
+
+## Step 2 — connection and TLS
+
+```bash
+curl -o /dev/null -s -w "dns %{time_namelookup}\nconnect %{time_connect}\ntls %{time_appconnect}\nttfb %{time_starttransfer}\ntotal %{time_total}\nsize %{size_download}\n" https://cafe.example/menu
+```
+
+Each number is cumulative from the start. Subtract to get each phase. Compare the connect time with `ping` to the same host: TCP connect should be about one round trip.
+
+```bash
+curl -vI https://cafe.example/menu 2>&1 | grep -E "Connected|SSL connection|HTTP/"
+```
+
+That shows the IP, the TLS version and the HTTP version actually used.
+
+## Step 3 — on the server
+
+Add timing to the handler so you can split TTFB into network and server time:
+
+```js
+app.get('/menu', async (req, res) => {
+  const t0 = performance.now();
+  const drinks = await db.query('select id, name, price from drinks where active');
+  const t1 = performance.now();
+  res.set('Server-Timing', `db;dur=${(t1 - t0).toFixed(1)}, total;dur=${(performance.now() - t0).toFixed(1)}`);
+  res.json(drinks.rows);
+});
+```
+
+The `Server-Timing` header shows up in the browser's Network tab. While you load the page, watch the machine:
+
+```bash
+top -p $(pgrep -f "node server")   # CPU and memory of the server process
+```
+
+## Step 4 — the database
+
+```sql
+explain (analyze, buffers) select id, name, price from drinks where active;
+```
+
+Look at the plan (sequential scan or index scan), the actual time, and `shared hit` vs `read` in the buffers line: **hit** pages came from Postgres's memory cache, **read** pages came from the OS page cache or the disk. Run it twice and see the reads turn into hits.
+
+## Step 5 — in the browser
+
+Open DevTools → Network, tick **Disable cache**, reload, and click the HTML request. The **Timing** tab shows queueing, DNS, connection, TLS, waiting (TTFB) and download. Then:
+
+- Check the **protocol** column (h2 or h3) and how many requests run in parallel.
+- Check **Content-Type** includes `charset=utf-8` and the response size before and after compression.
+- Record a **Performance** profile: find the time spent parsing and compiling JavaScript, running it, and in layout and paint.
+
+Reload with the cache enabled and compare.
+
+## Step 6 — the report
+
+Write one page with:
+
+1. A **waterfall table**: phase, cold time, warm time, which layer it belongs to.
+2. The **three biggest costs** and the course concept behind each (round trips, cache misses, a sequential scan, a blocked main thread…).
+3. **One fix for each**, with the expected saving — then apply the cheapest one and measure again.
+
+| Phase | Cold | Warm | Layer |
+|---|---|---|---|
+| DNS | 48 ms | 0 ms | network |
+| TCP connect | 31 ms | 0 ms (reused) | network |
+| TLS | 35 ms | 0 ms (resumed) | network/security |
+| Server (db 210 ms) | 260 ms | 240 ms | process + database |
+| Download | 12 ms | 3 ms | network |
+| JS parse + run | 180 ms | 90 ms | runtime |
+
+In that example the database dominates (add an index or cache the menu), then JavaScript (ship less of it), and the network costs mostly disappear on repeat visits.
+
+## Stretch goals
+
+- Repeat the measurements from a server on another continent (or a free online test location) and explain the difference with round-trip times.
+- Capture the traffic with Wireshark or `tcpdump -i any port 443` and find the TCP handshake and the TLS ClientHello.
+- Run `strace -c -p <pid>` on the server during a load test and see which system calls dominate.
+
+<Note>The skill you're practising is the order of work: **measure, find the biggest bar, explain it with a concept, fix, measure again**. It works the same for a menu page, a slow API or a batch job.</Note>

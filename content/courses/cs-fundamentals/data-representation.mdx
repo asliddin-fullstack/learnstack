@@ -1,17 +1,116 @@
 ---
 title: "Bits, bytes & data"
-summary: "binary and hexadecimal"
-stub: true
-minutes: 8
-xp: 20
+summary: "See how a computer stores everything as bits: binary and hexadecimal, how integers are stored and where they overflow, why floating-point numbers drift (0.1 + 0.2) and how to handle money safely, and how text becomes bytes through ASCII, Unicode and UTF-8 — the source of most mojibake and string-length bugs."
+minutes: 15
+xp: 50
+takeaways:
+  - "Everything in memory is bits grouped into bytes (8 bits, 0–255). Binary is how the machine stores numbers; hexadecimal is a short way for humans to write bytes — two hex digits per byte, as in colours (#ff8800), memory addresses and hashes."
+  - "Integers have a fixed width: a 32-bit signed int stops at about 2.1 billion and then overflows. Floats store binary fractions, so 0.1 + 0.2 is 0.30000000000000004 — never compare floats with ==, and keep money as integer cents or a decimal type."
+  - "Text is numbers too: Unicode gives every character a code point, and UTF-8 stores it in 1–4 bytes (ASCII stays 1 byte). Decode bytes with the encoding they were written in, and remember that string length in bytes, code points and visible characters can all differ."
+quiz:
+  - q: "What is 0xFF in decimal?"
+    options: ["16", "255", "256", "100"]
+    answer: 1
+  - q: "The till total is computed as 0.1 + 0.2 in JavaScript floats. What is the safe way to store prices?"
+    options: ["Round to 2 places after every operation and hope", "As integer cents (or a decimal type), converting only for display", "As strings concatenated together", "Floats are exact, nothing to fix"]
+    answer: 1
+  - q: "A customer's name 'Zoë' shows up as 'ZoÃ«'. What most likely happened?"
+    options: ["The database lost a byte", "UTF-8 bytes were decoded as Latin-1 (wrong encoding)", "The font is missing", "The name is too long"]
+    answer: 1
 cards:
   - q: "Why is 0.1 + 0.2 not exactly 0.3?"
     a: "Floats store binary fractions, and 0.1 has no exact binary form, so tiny rounding errors appear."
+  - q: "How many bytes does UTF-8 use per character?"
+    a: "1 for ASCII, 2–3 for most other alphabets and symbols, 4 for emoji and rare characters."
 ---
-<Draft />
 
-## What you'll learn
+You have spent the whole route working with strings, numbers and JSON. Underneath, the machine only has one thing: bits. Knowing how values turn into bits explains a whole family of bugs — rounding errors in totals, overflowing counters and broken letters in names.
 
-- binary and hexadecimal
-- integers, floats and their limits
-- text encoding: ASCII and UTF-8
+<Analogy title="the café's light switches">
+
+Imagine the café has a row of eight light switches by the door. Each switch is on or off — that's a **bit**. Eight of them together are a **byte**, and they can show 256 different patterns. The staff agree on what each pattern means: pattern 5 is "five lattes", pattern 65 is the letter "A". The switches don't know anything; the meaning is the **agreement** — the encoding.
+
+</Analogy>
+
+## Binary and hexadecimal
+
+Decimal uses ten digits and powers of 10. Binary uses two digits (0 and 1) and powers of 2:
+
+```text
+binary   1   0   1   1
+weight   8   4   2   1   →  8 + 2 + 1 = 11
+```
+
+A byte holds 8 bits, so 0 to 255. Long binary is hard to read, so we write bytes in **hexadecimal** (base 16: 0–9 then a–f). One hex digit is exactly four bits, so a byte is always two hex digits:
+
+| Decimal | Binary | Hex |
+|---|---|---|
+| 10 | 0000 1010 | 0a |
+| 15 | 0000 1111 | 0f |
+| 128 | 1000 0000 | 80 |
+| 255 | 1111 1111 | ff |
+
+You have already used hex: `#ff8800` is three bytes (red 255, green 136, blue 0). Hashes, UUIDs and memory addresses are printed in hex too.
+
+```js
+(255).toString(2);    // '11111111'
+(255).toString(16);   // 'ff'
+parseInt('ff', 16);   // 255
+0b1011;               // 11 — binary literal
+0xff;                 // 255 — hex literal
+```
+
+## Integers and their limits
+
+An integer type has a fixed number of bits, so it has a fixed range:
+
+| Type | Bits | Range |
+|---|---|---|
+| unsigned byte | 8 | 0 to 255 |
+| signed 32-bit | 32 | about −2.1 billion to 2.1 billion |
+| signed 64-bit | 64 | about ±9.2 × 10¹⁸ |
+
+Negative numbers are stored in **two's complement**: the top bit counts as negative. When a value goes past the top, it wraps around — **overflow**:
+
+```c
+int32_t orders = 2147483647;   // the largest 32-bit int
+orders + 1;                    // -2147483648 — wrapped round
+```
+
+In JavaScript every `number` is a 64-bit float, which holds integers exactly only up to 2⁵³ − 1 (`Number.MAX_SAFE_INTEGER`). Beyond that, use `BigInt` — this is why database IDs from a `bigint` column are often sent to the browser as strings.
+
+## Floating point
+
+A float stores a number like scientific notation in binary: a sign, an exponent and a fraction. That gives a huge range, but only fractions made of halves, quarters, eighths… are exact. 0.1 is a repeating fraction in binary, like 1/3 in decimal, so it is stored as the closest value:
+
+```js
+0.1 + 0.2;              // 0.30000000000000004
+0.1 + 0.2 === 0.3;      // false
+Math.abs(0.1 + 0.2 - 0.3) < Number.EPSILON;   // true — compare with a tolerance
+```
+
+<Warning>Never store money in floats. A thousand orders of 0.10 will not add up to exactly 100. Store **integer cents** (350 for 3.50) or use a decimal type (`numeric` in Postgres, `Decimal` in Python), and format only for display.</Warning>
+
+## Text: ASCII, Unicode and UTF-8
+
+Text is numbers with an agreed table:
+
+- **ASCII** (1960s) maps 128 characters — English letters, digits, punctuation — to 0–127. `A` is 65.
+- **Unicode** gives every character in every script a **code point**: `A` is U+0041, `ё` is U+0451, `☕` is U+2615, `😀` is U+1F600.
+- **UTF-8** is how code points are stored as bytes. ASCII characters take 1 byte, Cyrillic takes 2, most symbols 3, emoji 4.
+
+```js
+new TextEncoder().encode('A');    // [65]                 — 1 byte
+new TextEncoder().encode('ё');    // [209, 145]           — 2 bytes
+new TextEncoder().encode('☕');   // [226, 152, 149]      — 3 bytes
+'😀'.length;                      // 2 — JS counts UTF-16 units, not characters
+[...'😀'].length;                 // 1 — code points
+```
+
+When bytes are decoded with the wrong table you get **mojibake**: `Zoë` written as UTF-8 and read as Latin-1 becomes `ZoÃ«`. The fix is always the same — know the encoding at every boundary (files, HTTP `Content-Type: text/html; charset=utf-8`, database connections) and use UTF-8 everywhere.
+
+## Everything is bytes
+
+Images, sound and files are bytes with an agreed layout too. A PNG starts with the bytes `89 50 4e 47` ("‰PNG"); a JSON file is UTF-8 text. When you look at raw bytes in a hex viewer (`xxd file.png | head`), you are seeing exactly what the disk stores.
+
+<Note>"Length" has three meanings for text: bytes (storage and network limits), code points, and what a person sees as one character. A flag emoji is one visible character, two code points and eight bytes. Decide which one a limit means before you enforce it.</Note>

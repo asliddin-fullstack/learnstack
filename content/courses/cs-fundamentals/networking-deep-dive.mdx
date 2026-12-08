@@ -1,17 +1,103 @@
 ---
 title: "Networking in depth"
-summary: "IP, TCP and UDP"
-stub: true
-minutes: 8
-xp: 20
+summary: "Go below fetch() and see how bytes cross the internet: the layers (IP, TCP/UDP, TLS, HTTP), IP addresses and ports, how TCP's handshake, acknowledgements and congestion control make an unreliable network reliable, what DNS and TLS add before the first byte, how HTTP/1.1, HTTP/2 and HTTP/3 differ, and why latency, not bandwidth, usually decides how fast a page feels."
+minutes: 15
+xp: 50
+takeaways:
+  - "Networking is layered: IP moves packets between machines (best effort), TCP or UDP connects programs via ports, TLS encrypts, and HTTP is the conversation on top. Each layer only trusts the one below to do its job."
+  - "TCP gives an ordered, reliable byte stream using a three-way handshake, sequence numbers, acknowledgements and retransmission, and it starts slowly to avoid congestion. UDP just sends packets — faster and simpler, used by DNS, games, video calls and QUIC (HTTP/3)."
+  - "Before the first byte of a page arrives you pay for DNS, the TCP handshake and the TLS handshake — several round trips. Latency (round-trip time) is limited by distance and the speed of light; bandwidth is how much fits per second. Fewer round trips (connection reuse, HTTP/2, CDNs near users) beat a fatter pipe."
+quiz:
+  - q: "Which protocol fits a live voice call best, where a late packet is useless?"
+    options: ["TCP, because it retransmits everything", "UDP, because it doesn't wait to retransmit lost packets", "SMTP", "FTP"]
+    answer: 1
+  - q: "Users in Sydney find the site slow; your server is in Frankfurt and has plenty of bandwidth. What helps most?"
+    options: ["A bigger network plan", "Serving from closer to them (CDN/edge) and cutting round trips", "Gzipping images twice", "Switching to UDP"]
+    answer: 1
+  - q: "What does a port number identify?"
+    options: ["The machine on the internet", "Which program (socket) on the machine gets the data", "The Wi-Fi network", "The DNS server"]
+    answer: 1
 cards:
   - q: "TCP vs UDP?"
     a: "TCP guarantees ordered, reliable delivery; UDP is faster but can lose or reorder packets."
+  - q: "Latency vs bandwidth?"
+    a: "Latency is how long one round trip takes (distance, hops); bandwidth is how much data fits through per second. Many small requests are limited by latency."
 ---
-<Draft />
 
-## What you'll learn
+In the backend courses you built HTTP APIs and called them with fetch. This lesson goes below that and shows what happens to the bytes on the way.
 
-- IP, TCP and UDP
-- DNS, TLS and HTTP/2/3
-- latency vs bandwidth
+<Analogy title="sending orders across town">
+
+The café opens a second branch. Orders go by courier (**IP**): each courier carries one envelope and may take any route, and now and then one gets lost. To be sure the branch gets every order in sequence, you number the envelopes and the branch sends back receipts; anything without a receipt is sent again (**TCP**). For the daily "we're open!" shout across the street you don't bother with receipts (**UDP**). Sealing envelopes so nobody can read or change them is **TLS**, and what you write inside is **HTTP**.
+
+</Analogy>
+
+## The layers
+
+| Layer | Job | Examples |
+|---|---|---|
+| Application | the conversation | HTTP, DNS, SMTP, WebSocket |
+| Security | encryption and identity | TLS |
+| Transport | program to program, via ports | TCP, UDP (QUIC on top of UDP) |
+| Network | machine to machine, across routers | IP (v4 and v6) |
+| Link | one hop on one physical network | Ethernet, Wi-Fi |
+
+Each layer wraps the one above: an HTTP request goes inside a TLS record, inside a TCP segment, inside an IP packet, inside a Wi-Fi frame.
+
+## IP addresses and ports
+
+An **IP address** identifies a machine's network interface: `203.0.113.7` (IPv4) or `2001:db8::7` (IPv6). Routers forward packets hop by hop towards the destination, with no guarantee of delivery or order.
+
+A **port** (0–65535) identifies the program on that machine. A connection is defined by four values: client IP, client port, server IP, server port.
+
+```bash
+ss -tlnp                 # Linux: which programs listen on which ports
+curl -v https://example.com   # shows the IP, port and TLS details
+```
+
+Common ports: 80 (HTTP), 443 (HTTPS), 22 (SSH), 5432 (Postgres), 53 (DNS). `localhost` / `127.0.0.1` never leaves the machine — that's why a server listening only on 127.0.0.1 inside a container can't be reached from outside; it has to listen on `0.0.0.0`.
+
+## TCP: reliability on an unreliable network
+
+```text
+client                     server
+  │ ── SYN ─────────────────▶ │
+  │ ◀──────────────── SYN-ACK │   1 round trip to connect
+  │ ── ACK + data ──────────▶ │
+```
+
+- **Handshake.** SYN, SYN-ACK, ACK sets up a connection — one round trip before any data.
+- **Sequence numbers and ACKs.** Every byte is numbered; the receiver acknowledges what it got. Missing data is retransmitted and delivered in order.
+- **Flow and congestion control.** TCP starts slowly and speeds up while nothing is lost, and backs off when packets drop. New connections are slow at first, which is why reusing connections (keep-alive, pools) matters.
+
+**UDP** skips all of that: no connection, no ordering, no retransmission. It's used where speed matters more than perfection, or where the application handles reliability itself.
+
+## DNS and TLS before the first byte
+
+Opening `https://cafe.example` for the first time costs:
+
+1. **DNS lookup** — ask a resolver for the IP (often cached; otherwise one or more round trips).
+2. **TCP handshake** — one round trip.
+3. **TLS handshake** — one more round trip in TLS 1.3: agree on keys, and the server proves its identity with a certificate signed by a trusted authority.
+4. **HTTP request and response** — another round trip, plus transfer time.
+
+With a 100 ms round trip that is 300–400 ms before the first byte of HTML. Connection reuse, TLS session resumption and CDNs exist to cut those round trips.
+
+## HTTP/1.1, HTTP/2 and HTTP/3
+
+| Version | Transport | Key idea |
+|---|---|---|
+| HTTP/1.1 | TCP | one request at a time per connection; browsers open ~6 connections per host |
+| HTTP/2 | TCP + TLS | many requests multiplexed on one connection, compressed headers |
+| HTTP/3 | QUIC over UDP | like HTTP/2, but a lost packet only stalls its own stream, and connection + TLS setup take one round trip |
+
+You rarely choose this in code — your CDN or load balancer negotiates it — but it explains why bundling dozens of files mattered for HTTP/1.1 and matters much less now.
+
+## Latency vs bandwidth
+
+- **Bandwidth** — how many bits per second fit through (a wider road).
+- **Latency** — how long one round trip takes (the length of the road). Light in fibre covers about 200 km per millisecond, so Frankfurt to Sydney is ~250 ms round trip no matter what you pay.
+
+A page that needs ten sequential requests over a 250 ms link takes 2.5 seconds even on gigabit bandwidth. That's why the fixes are about **fewer round trips** and **shorter distance**: parallel requests, caching, CDNs and edge servers near users.
+
+<Note>Measure before you guess: the browser's Network tab shows DNS, connect, TLS, waiting (TTFB) and download for every request; `curl -w "%{time_connect} %{time_appconnect} %{time_starttransfer}\n"` gives the same numbers from a terminal.</Note>

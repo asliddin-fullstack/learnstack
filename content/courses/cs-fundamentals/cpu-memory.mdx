@@ -1,17 +1,108 @@
 ---
 title: "CPU, memory & caches"
-summary: "what a CPU executes"
-stub: true
-minutes: 8
-xp: 20
+summary: "Look inside the machine that runs your code: what a CPU actually executes (fetch, decode, execute on registers), how a program's memory is split into code, stack and heap, why RAM is slow compared with the CPU, and how caches and locality make the same algorithm run many times faster or slower depending on how it touches memory."
+minutes: 15
+xp: 50
+takeaways:
+  - "A CPU core repeats one loop billions of times a second: fetch an instruction, decode it, execute it on a few registers. Everything else — functions, objects, loops — is compiled down to simple instructions like load, add, compare and jump."
+  - "A running program's memory has a stack (function calls and local variables, freed automatically when a function returns) and a heap (objects that live as long as something points to them). Deep recursion overflows the stack; forgotten references leak the heap."
+  - "RAM is about 100 times slower than the CPU, so small fast caches (L1, L2, L3) keep recently used 64-byte lines nearby. Code that reads memory in order (arrays, rows) hits the cache; code that jumps around (linked lists, random lookups) misses it — same big-O, very different speed."
+quiz:
+  - q: "Where do a function's local variables usually live?"
+    options: ["On the heap, forever", "On the stack, freed when the function returns", "In the CPU cache only", "On disk"]
+    answer: 1
+  - q: "Summing a 2D grid row by row is much faster than column by column in C. Why?"
+    options: ["Rows have fewer numbers", "Rows are stored next to each other in memory, so each cache line is fully used", "The compiler skips columns", "Columns need more registers"]
+    answer: 1
+  - q: "Roughly how does reading from RAM compare with reading from the L1 cache?"
+    options: ["About the same", "About 100 times slower", "About 2 times slower", "RAM is faster"]
+    answer: 1
 cards:
   - q: "Why is reading an array in order faster than jumping around?"
     a: "Sequential access reuses CPU cache lines; random access keeps missing the cache."
+  - q: "Stack vs heap?"
+    a: "The stack holds call frames and locals and is freed automatically on return; the heap holds objects that live until nothing references them (or until you free them)."
 ---
-<Draft />
 
-## What you'll learn
+In the overview you met the CPU and RAM as boxes. This lesson opens them up, because two programs with the same big-O can differ ten times in speed just by how they use memory.
 
-- what a CPU executes
-- stack, heap and RAM
-- caches and why locality matters
+<Analogy title="the barista's counter">
+
+The barista (the **CPU**) works fast but only with what's on the counter right in front of them — a few cups and jugs (the **registers**). A shelf just behind them holds recently used things (the **cache**). The storeroom down the corridor (the **RAM**) has everything, but each trip takes ages. A good barista brings a whole tray from the storeroom at once and arranges the counter so the next thing they need is already in reach.
+
+</Analogy>
+
+## What a CPU executes
+
+A CPU core runs a simple loop: **fetch** the next instruction from memory, **decode** it, **execute** it, repeat. Instructions are tiny:
+
+```text
+load  r1, [price]      ; copy a value from memory into register r1
+load  r2, [qty]
+mul   r3, r1, r2       ; r3 = r1 * r2
+store [total], r3      ; write the result back to memory
+cmp   r3, 1000
+jg    discount         ; jump if greater
+```
+
+A **register** is a slot inside the CPU that holds one value — there are only a few dozen. Your `if`, `for` and function calls all become compares and jumps. A 3 GHz core does about 3 billion cycles a second, and modern cores run several instructions per cycle by working on them in a pipeline.
+
+Machines have several **cores**, each running its own instruction stream. That's why one busy Node.js process uses one core while a database can use all of them.
+
+## Stack and heap
+
+When your program runs, the OS gives it a block of virtual memory, split into regions:
+
+| Region | Holds | Freed |
+|---|---|---|
+| Code | the compiled instructions | when the program exits |
+| Stack | one frame per function call: arguments, local variables, return address | automatically when the function returns |
+| Heap | objects, arrays, strings created at runtime | when nothing references them (GC) or when you free them |
+
+```js
+function orderTotal(items) {        // a new stack frame: items, sum
+  let sum = 0;                      // a number on the stack
+  const receipt = { items, sum };   // the object lives on the heap; the stack holds a pointer
+  for (const i of items) sum += i.price * i.qty;
+  return sum;                       // the frame is popped; receipt is now garbage
+}
+```
+
+The stack is small (often 1–8 MB). Recursion that goes too deep fills it — that's the "Maximum call stack size exceeded" or **stack overflow** error. The heap is large, but objects that stay referenced (a cache that never evicts, listeners never removed) are a **memory leak**.
+
+## The memory hierarchy
+
+The CPU is much faster than memory, so there are layers between them:
+
+| Level | Typical size | Time to read |
+|---|---|---|
+| Register | a few hundred bytes | under 1 ns |
+| L1 cache | 32–64 KB per core | ~1 ns |
+| L2 cache | 1–2 MB per core | ~4 ns |
+| L3 cache | tens of MB, shared | ~15 ns |
+| RAM | GBs | ~100 ns |
+| SSD | TBs | ~100,000 ns |
+
+When the CPU reads one byte, the hardware fetches the whole surrounding **cache line** (usually 64 bytes) and keeps it in cache. A **cache hit** is fast; a **cache miss** stalls the core while the line comes from RAM.
+
+## Locality
+
+Caches reward two patterns:
+
+- **Spatial locality** — after reading one address, you read the ones next to it.
+- **Temporal locality** — you read the same data again soon.
+
+```c
+// grid stored row by row: grid[0][0], grid[0][1], … then grid[1][0] …
+for (int r = 0; r < N; r++)
+  for (int c = 0; c < N; c++)
+    sum += grid[r][c];      // walks memory in order — cache friendly
+
+for (int c = 0; c < N; c++)
+  for (int r = 0; r < N; r++)
+    sum += grid[r][c];      // jumps a whole row each step — cache misses
+```
+
+For a large grid the second loop can be several times slower, even though both are O(N²). The same idea explains why arrays usually beat linked lists for iteration, why databases store pages of rows together, and why columnar formats (Parquet) are fast for analytics.
+
+<Note>You rarely tune caches by hand in web code, but the instinct helps everywhere: keep data that is used together close together, process it in batches, and avoid chasing pointers through scattered objects in hot loops.</Note>

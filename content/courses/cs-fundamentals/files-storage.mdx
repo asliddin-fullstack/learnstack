@@ -1,17 +1,117 @@
 ---
 title: "Files & storage"
-summary: "file systems and paths"
-stub: true
-minutes: 8
-xp: 20
+summary: "Understand where data actually lives: file systems, directories and paths (absolute vs relative, the working directory), the speed gap between RAM, SSD, HDD and network storage, sequential vs random access, and how buffering, page caches and fsync decide whether a write survives a crash — plus atomic writes, the pattern databases and careful apps use to never leave a half-written file."
+minutes: 15
+xp: 50
+takeaways:
+  - "A file system turns a disk's raw blocks into named files in a tree of directories. Paths are absolute (from the root: /var/data/menu.json) or relative to the process's current working directory — the classic cause of 'works on my machine, file not found on the server'."
+  - "Storage speeds differ by orders of magnitude: RAM ~100 ns, NVMe SSD ~100 µs, HDD ~10 ms per random read, network storage more. Sequential reads are far faster than random ones, especially on spinning disks, so batch your I/O."
+  - "A successful write() usually lands in a memory buffer, not on disk. Only fsync (or a database commit that calls it) makes it durable. To update a file safely, write a temp file, fsync it, then rename it over the old one — rename is atomic."
+quiz:
+  - q: "A script opens 'data/orders.csv' and works locally but fails under cron. Most likely cause?"
+    options: ["cron can't read CSV", "The relative path is resolved against a different working directory under cron", "The disk is full", "CSV needs fsync"]
+    answer: 1
+  - q: "Your app writes the day's sales, write() returns success, then the power fails. Is the data safe?"
+    options: ["Yes, write() means it's on disk", "Not necessarily — it may still be in the OS buffer until fsync", "Only on Windows", "Only if the file is small"]
+    answer: 1
+  - q: "What is the safe way to replace config.json so readers never see a half-written file?"
+    options: ["Open it with 'w' and write quickly", "Write config.json.tmp, fsync it, then rename it over config.json", "Delete it first, then write", "Append to it"]
+    answer: 1
 cards:
   - q: "Why can written data be lost on a crash?"
     a: "It may still sit in a memory buffer; only fsync forces it to disk."
+  - q: "Absolute vs relative path?"
+    a: "An absolute path starts at the root (/ or C:\\); a relative path is resolved against the process's current working directory."
 ---
-<Draft />
 
-## What you'll learn
+Databases, logs, uploads and config all end up as files on some disk. This lesson covers how that works and the two mistakes that lose data: wrong paths and trusting a write that never reached the disk.
 
-- file systems and paths
-- SSD vs HDD vs RAM speeds
-- buffering and fsync
+<Analogy title="the order notebook">
+
+The barista jots orders on a sticky note first (the **buffer**) because it's quick. Every so often they copy the notes into the bound order book (the **disk**). If the café floods before the copy, the sticky notes are gone. **fsync** is saying "copy everything into the book right now, and don't come back until it's written."
+
+</Analogy>
+
+## File systems and paths
+
+A disk is just numbered blocks. A **file system** (ext4, APFS, NTFS) organises them into named files and directories, and keeps **metadata**: size, owner, permissions, timestamps.
+
+```text
+/                      ← root
+├── etc/               ← system config
+├── home/cafe/         ← a user's home (~)
+└── var/
+    ├── log/           ← logs
+    └── lib/postgresql ← database files
+```
+
+- **Absolute path:** starts at the root — `/var/log/app.log` (on Windows, `C:\logs\app.log`).
+- **Relative path:** resolved against the **current working directory** (cwd) of the process — `logs/app.log`.
+
+The cwd is wherever the process was started from, not where the script lives. Under cron, systemd or Docker it is often `/`. Build paths from something stable:
+
+```js
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const here = path.dirname(fileURLToPath(import.meta.url));
+const menu = path.join(here, 'data', 'menu.json');   // works from any cwd
+```
+
+```python
+from pathlib import Path
+menu = Path(__file__).parent / "data" / "menu.json"
+```
+
+## How fast is storage?
+
+| Medium | Random read | Sequential throughput | Survives power off |
+|---|---|---|---|
+| RAM | ~100 ns | tens of GB/s | no |
+| NVMe SSD | ~100 µs | several GB/s | yes |
+| SATA SSD | ~150 µs | ~500 MB/s | yes |
+| HDD (spinning) | ~10 ms | ~150 MB/s | yes |
+| Network disk / object storage | 1–100 ms | varies | yes |
+
+An HDD has to physically move a head, so random reads are a hundred times slower than sequential ones. SSDs shrink that gap but don't remove it. That's why databases write a sequential **log** first and organise data in pages, and why reading a file in big chunks beats many tiny reads.
+
+## Buffering and the page cache
+
+Disks are slow, so every layer buffers:
+
+1. Your language's I/O library buffers small writes in memory.
+2. `write()` hands bytes to the kernel, which keeps them in the **page cache** (RAM) and writes them to disk later.
+3. The disk itself may have a small cache.
+
+So `write()` returning success means "the kernel has it", not "it's on disk". The page cache also makes repeated reads fast — the second read of a file usually never touches the disk at all. That's why "free" memory on a Linux server is mostly cache, and that's good.
+
+To force data to disk, call **fsync**:
+
+```python
+with open("sales.log", "a") as f:
+    f.write("latte,2,7.00\n")
+    f.flush()              # library buffer → kernel
+    os.fsync(f.fileno())   # kernel → disk
+```
+
+Databases do this for you on every commit — that's the **D** in ACID — and it's why commits cost a few milliseconds.
+
+## Atomic writes
+
+Opening a file for writing truncates it first. If the program crashes halfway, readers find a half-written file. The safe pattern is write-then-rename:
+
+```js
+import { writeFile, rename, open } from 'node:fs/promises';
+
+async function saveAtomic(file, data) {
+  const tmp = `${file}.tmp`;
+  await writeFile(tmp, data);
+  const fh = await open(tmp, 'r');
+  await fh.sync();               // fsync the temp file
+  await fh.close();
+  await rename(tmp, file);       // atomic on the same file system
+}
+```
+
+A rename within one file system is atomic: readers see either the whole old file or the whole new one, never a mix.
+
+<Note>In containers and serverless platforms the local disk is usually temporary — it disappears on redeploy. Anything that must survive goes to a database, a mounted volume or object storage (S3), not to `./uploads`.</Note>

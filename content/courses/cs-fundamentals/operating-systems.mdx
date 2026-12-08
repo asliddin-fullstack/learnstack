@@ -1,17 +1,94 @@
 ---
 title: "Operating systems & processes"
-summary: "processes, threads and scheduling"
-stub: true
-minutes: 8
-xp: 20
+summary: "Learn what the operating system does for every program you run: processes and threads, how the scheduler shares CPU cores, system calls as the only door to hardware, users and permissions, and virtual memory — the trick that gives every process its own private address space, lets it use more memory than exists, and keeps a crash in one app from taking down the rest."
+minutes: 15
+xp: 50
+takeaways:
+  - "A process is a running program with its own memory, open files and at least one thread; threads are separate instruction streams that share one process's memory. The scheduler switches cores between runnable threads many times a second, so everything appears to run at once."
+  - "Programs cannot touch hardware directly. They ask the kernel through system calls (open, read, write, fork, mmap…), and the kernel checks permissions first — which user owns the process, which files and ports it may use. Running as root skips those checks, so don't."
+  - "Virtual memory gives each process its own address space mapped page by page onto physical RAM. That isolates processes, lets the OS move unused pages to disk (swap) and lazily load files — and a 'segmentation fault' is the OS stopping a process that touched a page it doesn't own."
+quiz:
+  - q: "Two threads in the same process both update a counter. What do they share?"
+    options: ["Nothing — each has its own memory", "The process's memory, so both see the same counter", "Only the CPU cache", "Only the file descriptors"]
+    answer: 1
+  - q: "How does a Node.js app write to a file on disk?"
+    options: ["It writes to the disk controller directly", "Through a system call (write) that the kernel performs after checking permissions", "Through the browser", "It can't"]
+    answer: 1
+  - q: "A buggy program reads memory at an address it was never given. What happens?"
+    options: ["It reads another program's data", "The OS raises a fault (segfault) and stops that process only", "The whole computer crashes", "It reads zeros forever"]
+    answer: 1
 cards:
   - q: "Process vs thread?"
     a: "A process has its own memory; threads share the memory of one process."
+  - q: "What is a system call?"
+    a: "A request from a program to the kernel to do something privileged — open a file, send data, start a process, get memory."
 ---
-<Draft />
 
-## What you'll learn
+You know the OS shares the machine between programs. This lesson shows how: processes, threads, the scheduler, system calls and virtual memory. Every server you deploy runs on these ideas.
 
-- processes, threads and scheduling
-- system calls and permissions
-- virtual memory
+<Analogy title="the café manager">
+
+The manager (the **kernel**) decides who works when. Each order is handled by a team at its own table (a **process**) with its own notes; team members (**threads**) share that table and those notes. There aren't enough espresso machines for everyone, so the manager rotates teams through them every few seconds (**scheduling**). Nobody walks into the storeroom themselves — they hand the manager a request slip (a **system call**), and the manager checks they're allowed before fetching anything.
+
+</Analogy>
+
+## Processes and threads
+
+A **process** is a running program: its code, its own memory, its open files and network sockets, and an ID (PID).
+
+```bash
+ps aux | grep node        # list processes
+top                       # live CPU and memory per process
+kill -TERM 4242           # ask process 4242 to stop
+```
+
+A **thread** is one stream of instructions inside a process. A process starts with one thread and may create more; they all share the process's memory. That makes sharing data easy and also dangerous — the Concurrency course is about exactly that.
+
+| | Process | Thread |
+|---|---|---|
+| Memory | its own, isolated | shared with other threads of the process |
+| Cost to create | higher | lower |
+| A crash | kills that process only | usually kills the whole process |
+| Talking to others | pipes, sockets, files | shared variables (with locks) |
+
+Node.js runs your JavaScript on one main thread and uses a pool of helper threads for file and DNS work. A web server scales across cores by running several processes (cluster, PM2, several containers) or several threads (Go, Java).
+
+## Scheduling
+
+There are usually more runnable threads than cores. The **scheduler** gives each a short time slice (a few milliseconds), then performs a **context switch**: saves the thread's registers and loads another's. Threads waiting on disk or network aren't runnable, so they cost no CPU while they wait.
+
+That's why a server can hold thousands of idle connections but slows down when many requests need CPU at the same time — they queue for cores.
+
+## System calls and permissions
+
+A program runs in **user mode** and cannot touch hardware. To read a file, it makes a **system call**, and the CPU switches into **kernel mode** where the OS does the work:
+
+```js
+import { readFileSync } from 'node:fs';
+readFileSync('menu.json');   // → open(), read(), close() system calls under the hood
+```
+
+```bash
+strace -c node app.js        # Linux: count the system calls a program makes
+```
+
+Before doing the work, the kernel checks **permissions**. Every process runs as a user; every file has an owner and read/write/execute bits:
+
+```bash
+ls -l menu.json
+# -rw-r----- 1 cafe staff 2048 Dec  8 09:00 menu.json
+#  owner can read+write, group can read, others nothing
+```
+
+<Warning>Run services as a dedicated, unprivileged user — never as root. If an attacker breaks into a process running as root, the kernel's permission checks no longer protect anything on the machine. Containers should use a non-root `USER` too.</Warning>
+
+## Virtual memory
+
+Every process sees its own clean address space starting near zero, as if it had the machine to itself. The OS and the CPU's memory unit map this **virtual memory** onto real RAM in **pages** (usually 4 KB):
+
+- **Isolation.** Process A's address 0x1000 and process B's 0x1000 point to different physical pages. One process can't read another's memory.
+- **Faults.** Touching an unmapped address triggers a **page fault**. If the address is valid (a page not loaded yet), the OS loads it and continues. If not, it kills the process with a **segmentation fault**.
+- **Swap.** When RAM runs out, the OS can move rarely used pages to disk. It keeps things alive but makes them very slow — heavy swapping is why an overloaded server suddenly crawls.
+- **Out of memory.** If even swap runs out, Linux's OOM killer stops a process to save the system. In containers, exceeding the memory limit gets the container killed ("OOMKilled").
+
+<Note>When a server misbehaves, the OS view is the first stop: `top`/`htop` for CPU and memory per process, `free -h` for RAM and swap, `df -h` for disk, `dmesg` for OOM kills. Most "the app is slow" mysteries are one of those four.</Note>
