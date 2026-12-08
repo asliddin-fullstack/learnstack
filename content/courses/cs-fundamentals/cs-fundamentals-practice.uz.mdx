@@ -1,0 +1,124 @@
+---
+title: "Amaliyot: veb-soʻrovni kuzatish"
+summary: "Amaliyot: kafe saytidagi bitta bosishni klaviaturadan ekrandagi piksellargacha kuzating — DNS, TCP, TLS, HTTP, server jarayoni, maʼlumotlar bazasi va disk, keyin brauzerda tahlil va chizish — har bir qadamni haqiqiy vositalar bilan oʻlchab (dig, curl vaqtlari, Network yorligʻi, server loglari, top va EXPLAIN) va vaqt qayerga ketishi hamda birinchi navbatda nimani tuzatishingizni tushuntiruvchi bir sahifalik hisobot yozing."
+takeaways:
+  - "Bitta sahifa yuklanishi bu kursning har bir qatlamiga tegadi: DNS va TCP/TLS (tarmoq), OT rejalashtiradigan server jarayoni, sahifalarni keshdan yoki diskdan oʻqiydigan maʼlumotlar bazasi, UTF-8 va JSON dagi baytlar hamda chizishdan oldin JavaScriptʼni JIT-kompilyatsiya qiladigan brauzer."
+  - "Taxmin qilmasdan har bir qadamni alohida oʻlchang: DNS uchun dig, ulanish/TLS/TTFB uchun curl -w, ishlovchi va baza vaqti uchun server loglaridagi vaqtlar, yuklash, tahlil va chizish uchun brauzerning Network va Performance panellari."
+  - "Raqamlarni sharshara jadvaliga joylang va eng uzun ustunni birinchi tuzating. Odatiy yutuqlar — kamroq borib-kelish (ulanishlarni qayta ishlatish, CDN, kamroq ketma-ket soʻrovlar), takroriy ishni keshlash va bazada indekslar yoki toʻplab ishlash, 2 ms oladigan kodni mayda optimallashtirish emas."
+quiz:
+  - q: "curl koʻrsatadi: connect 0.02 s, TLS 0.05 s, birinchi baytgacha 1.8 s, jami 1.85 s. Avval qayerga qarash kerak?"
+    options: ["DNS ga", "Serverga: birinchi baytgacha boʻlgan ishlovchi va baza vaqtiga", "Yuklash hajmiga", "Foydalanuvchining Wi-Fi siga"]
+  - q: "Birinchi tashrif sekin, ikkinchisi tez. Farqning koʻp qismini nima tushuntiradi?"
+    options: ["CPU qizib oldi", "Keshlar: DNS, TLS sessiyasi, HTTP kesh, server va bazaning sahifa keshlari", "Internet tezlashdi", "Axlat yigʻish toʻxtadi"]
+  - q: "Qaysi vosita Postgres sekin soʻrov uchun ishlatadigan rejani koʻrsatadi?"
+    options: ["dig", "EXPLAIN ANALYZE", "ping", "top"]
+cards:
+  - q: "URL ni yozib Enter bosganingizda birinchi nima boʻladi?"
+    a: "Brauzer domen nomini DNS orqali IP manzilga aylantiradi (koʻpincha keshdan)."
+  - q: "TTFB nima?"
+    a: "Time to first byte — soʻrov yuborilgandan javobning birinchi bayti kelguncha boʻlgan vaqt: tarmoq borib-kelishi va serverda ishlash vaqti."
+---
+
+Kursni bir joyga yigʻish vaqti keldi. Bitta soʻrovni — kafe menyusi sahifasini ochishni — olib, har bir qatlam orqali kuzatasiz va yoʻl-yoʻlakay oʻlchaysiz. Oʻzingiz yuritadigan istalgan saytdan (oldingi kurslardagi yakuniy loyihangiz juda mos) yoki ochiq saytdan foydalaning.
+
+<Analogy title="bitta buyurtmani kuzatish">
+
+Buyurtmalar nega sekin ekanini bilish uchun boshqaruvchi taxmin qilmaydi. U bitta chekni sekundomer bilan kuzatadi: kassada qancha, baristani kutishda qancha, qahva maydalagichda, bugʻ bilan sut isitishda, berish peshtaxtasida. Keyin eng uzun kutishni birinchi tuzatadi. Siz ham bitta veb-soʻrov uchun xuddi shunday qilasiz.
+
+</Analogy>
+
+## Yoʻl
+
+```text
+keyboard → browser → DNS → TCP → TLS → HTTP request
+       → load balancer → server process → database → disk/cache
+       → HTTP response → parse HTML → fetch CSS/JS → run JS → layout → paint
+```
+
+## 1-qadam — DNS
+
+```bash
+dig +stats cafe.example          # answer, TTL and query time
+dig +trace cafe.example          # walk from the root servers down
+```
+
+Soʻrov vaqtini iliq kesh va sovuq kesh bilan yozib oling (boshqa rezolver yoki hali soʻralmagan nom). TTL ni yozib oling — rezolverlar javobni qancha vaqt qayta ishlatadi.
+
+## 2-qadam — ulanish va TLS
+
+```bash
+curl -o /dev/null -s -w "dns %{time_namelookup}\nconnect %{time_connect}\ntls %{time_appconnect}\nttfb %{time_starttransfer}\ntotal %{time_total}\nsize %{size_download}\n" https://cafe.example/menu
+```
+
+Har bir raqam boshidan hisoblanadi. Har bir bosqichni olish uchun ayiring. Ulanish vaqtini oʻsha xostga `ping` bilan solishtiring: TCP connect taxminan bitta borib-kelish boʻlishi kerak.
+
+```bash
+curl -vI https://cafe.example/menu 2>&1 | grep -E "Connected|SSL connection|HTTP/"
+```
+
+Bu haqiqatda ishlatilgan IP, TLS versiyasi va HTTP versiyasini koʻrsatadi.
+
+## 3-qadam — serverda
+
+TTFB ni tarmoq va server vaqtiga ajratish uchun ishlovchiga vaqt oʻlchashni qoʻshing:
+
+```js
+app.get('/menu', async (req, res) => {
+  const t0 = performance.now();
+  const drinks = await db.query('select id, name, price from drinks where active');
+  const t1 = performance.now();
+  res.set('Server-Timing', `db;dur=${(t1 - t0).toFixed(1)}, total;dur=${(performance.now() - t0).toFixed(1)}`);
+  res.json(drinks.rows);
+});
+```
+
+`Server-Timing` sarlavhasi brauzerning Network yorligʻida koʻrinadi. Sahifani yuklayotganda mashinani kuzating:
+
+```bash
+top -p $(pgrep -f "node server")   # CPU and memory of the server process
+```
+
+## 4-qadam — maʼlumotlar bazasi
+
+```sql
+explain (analyze, buffers) select id, name, price from drinks where active;
+```
+
+Rejaga (ketma-ket skanerlash yoki indeks boʻyicha), haqiqiy vaqtga va buffers qatoridagi `shared hit` va `read` ga qarang: **hit** sahifalar Postgres xotira keshidan, **read** sahifalar OT sahifa keshidan yoki diskdan kelgan. Soʻrovni ikki marta bajaring va read lar hit ga aylanishini koʻring.
+
+## 5-qadam — brauzerda
+
+DevTools → Network ni oching, **Disable cache** ga belgi qoʻying, sahifani qayta yuklang va HTML soʻroviga bosing. **Timing** yorligʻi navbat, DNS, ulanish, TLS, kutish (TTFB) va yuklashni koʻrsatadi. Keyin:
+
+- **protocol** ustunini (h2 yoki h3) va nechta soʻrov parallel ketayotganini tekshiring.
+- **Content-Type** da `charset=utf-8` borligini va siqishdan oldingi va keyingi javob hajmini tekshiring.
+- **Performance** profilini yozing: JavaScriptʼni tahlil qilish va kompilyatsiya qilish, uni bajarish, layout va paint ga ketgan vaqtni toping.
+
+Kesh yoqilgan holda qayta yuklang va solishtiring.
+
+## 6-qadam — hisobot
+
+Bir sahifa yozing:
+
+1. **Sharshara jadvali**: bosqich, sovuq vaqt, iliq vaqt, qaysi qatlamga tegishli.
+2. **Eng katta uchta xarajat** va har birining ortidagi kurs tushunchasi (borib-kelishlar, kesh xatolari, ketma-ket skanerlash, bloklangan asosiy oqim…).
+3. **Har biri uchun bitta tuzatish** va kutilgan tejash — keyin eng arzonini qoʻllang va qayta oʻlchang.
+
+| Bosqich | Sovuq | Iliq | Qatlam |
+|---|---|---|---|
+| DNS | 48 ms | 0 ms | tarmoq |
+| TCP connect | 31 ms | 0 ms (qayta ishlatilgan) | tarmoq |
+| TLS | 35 ms | 0 ms (tiklangan) | tarmoq/xavfsizlik |
+| Server (baza 210 ms) | 260 ms | 240 ms | jarayon + baza |
+| Yuklash | 12 ms | 3 ms | tarmoq |
+| JS tahlili va bajarilishi | 180 ms | 90 ms | ishga tushirish muhiti |
+
+Bu misolda maʼlumotlar bazasi ustun (indeks qoʻshing yoki menyuni keshlang), keyin JavaScript (kamroq yuboring), tarmoq xarajatlari esa takroriy tashriflarda deyarli yoʻqoladi.
+
+## Qoʻshimcha topshiriqlar
+
+- Oʻlchovlarni boshqa qitʼadagi serverdan (yoki bepul onlayn sinov nuqtasidan) takrorlang va farqni borib-kelish vaqtlari bilan tushuntiring.
+- Trafikni Wireshark yoki `tcpdump -i any port 443` bilan yozib oling va TCP qoʻl siqishi hamda TLS ClientHello ni toping.
+- Yuklama sinovi paytida serverda `strace -c -p <pid>` ni ishga tushiring va qaysi tizim chaqiruvlari ustunligini koʻring.
+
+<Note>Siz mashq qilayotgan koʻnikma — ish tartibi: **oʻlchash, eng uzun ustunni topish, uni tushuncha bilan tushuntirish, tuzatish, qayta oʻlchash**. U menyu sahifasi, sekin API yoki paketli vazifa uchun bir xil ishlaydi.</Note>

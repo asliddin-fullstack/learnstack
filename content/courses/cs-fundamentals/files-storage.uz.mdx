@@ -1,0 +1,112 @@
+---
+title: "Fayllar va saqlash"
+summary: "Maʼlumotlar aslida qayerda yashashini tushuning: fayl tizimlari, kataloglar va yoʻllar (absolyut va nisbiy, ishchi katalog), RAM, SSD, HDD va tarmoq xotirasi orasidagi tezlik farqi, ketma-ket va tasodifiy murojaat, hamda buferlash, sahifa keshi va fsync yozuv nosozlikdan omon qolishini qanday hal qilishi — shuningdek atomar yozish, maʼlumotlar bazalari va ehtiyotkor ilovalar hech qachon yarim yozilgan fayl qoldirmaslik uchun foydalanadigan usul."
+takeaways:
+  - "Fayl tizimi diskning xom bloklarini kataloglar daraxtidagi nomlangan fayllarga aylantiradi. Yoʻllar absolyut (ildizdan: /var/data/menu.json) yoki jarayonning joriy ishchi katalogiga nisbatan nisbiy boʻladi — “menda ishlaydi, serverda fayl topilmadi” muammosining klassik sababi."
+  - "Saqlash tezliklari tartiblar bilan farq qiladi: RAM ~100 ns, NVMe SSD ~100 mks, HDD tasodifiy oʻqishga ~10 ms, tarmoq xotirasi undan ham koʻp. Ketma-ket oʻqish tasodifiydan ancha tez, ayniqsa aylanuvchi disklarda, shuning uchun kiritish-chiqarishni toʻplab bajaring."
+  - "Muvaffaqiyatli write() odatda diskka emas, xotiradagi buferga tushadi. Faqat fsync (yoki uni chaqiradigan baza commitʼi) maʼlumotni ishonchli qiladi. Faylni xavfsiz yangilash uchun vaqtinchalik fayl yozing, unga fsync qiling, keyin uni eskisining ustiga qayta nomlang — rename atomar."
+quiz:
+  - q: "Skript 'data/orders.csv' ni ochadi va lokal ishlaydi, lekin cron ostida yiqiladi. Eng ehtimolli sabab?"
+    options: ["cron CSV oʻqiy olmaydi", "cron ostida nisbiy yoʻl boshqa ishchi katalogdan hisoblanadi", "Disk toʻla", "CSV ga fsync kerak"]
+  - q: "Ilovangiz kunlik savdoni yozadi, write() muvaffaqiyat qaytaradi, keyin tok oʻchadi. Maʼlumot xavfsizmi?"
+    options: ["Ha, write() diskda degani", "Shart emas — fsync gacha u hali OT buferida boʻlishi mumkin", "Faqat Windowsʼda", "Faqat fayl kichik boʻlsa"]
+  - q: "Oʻquvchilar hech qachon yarim yozilgan faylni koʻrmasligi uchun config.json ni qanday xavfsiz almashtirish mumkin?"
+    options: ["Uni 'w' bilan ochib, tez yozish", "config.json.tmp ni yozish, fsync qilish, keyin uni config.json ustiga qayta nomlash", "Avval oʻchirib, keyin yozish", "Oxiriga qoʻshib yozish"]
+cards:
+  - q: "Nega yozilgan maʼlumot nosozlikda yoʻqolishi mumkin?"
+    a: "U hali xotiradagi buferda boʻlishi mumkin; faqat fsync uni diskka majburan yozadi."
+  - q: "Absolyut yoki nisbiy yoʻl?"
+    a: "Absolyut yoʻl ildizdan boshlanadi (/ yoki C:\\); nisbiy yoʻl jarayonning joriy ishchi katalogidan hisoblanadi."
+---
+
+Maʼlumotlar bazalari, loglar, yuklangan fayllar va sozlamalar — hammasi oxir-oqibat qaysidir diskdagi fayllarga aylanadi. Bu dars bu qanday ishlashi va maʼlumot yoʻqotadigan ikki xato haqida: notoʻgʻri yoʻllar va diskka hech qachon yetib bormagan yozuvga ishonish.
+
+<Analogy title="buyurtmalar daftari">
+
+Barista buyurtmalarni avval stikerga yozadi (**bufer**), chunki bu tezroq. Vaqti-vaqti bilan ularni tikilgan buyurtmalar kitobiga koʻchiradi (**disk**). Koʻchirishdan oldin kafeni suv bossa, stikerlar yoʻq boʻladi. **fsync** — “hammasini hozir kitobga koʻchir va yozib boʻlmaguningcha qaytma” deyishdir.
+
+</Analogy>
+
+## Fayl tizimlari va yoʻllar
+
+Disk — shunchaki raqamlangan bloklar. **Fayl tizimi** (ext4, APFS, NTFS) ularni nomlangan fayl va kataloglarga tartiblaydi va **metamaʼlumotlarni** saqlaydi: hajm, ega, ruxsatlar, vaqt belgilari.
+
+```text
+/                      ← root
+├── etc/               ← system config
+├── home/cafe/         ← a user's home (~)
+└── var/
+    ├── log/           ← logs
+    └── lib/postgresql ← database files
+```
+
+- **Absolyut yoʻl:** ildizdan boshlanadi — `/var/log/app.log` (Windowsʼda `C:\logs\app.log`).
+- **Nisbiy yoʻl:** jarayonning **joriy ishchi katalogidan** (cwd) hisoblanadi — `logs/app.log`.
+
+cwd — skript turgan joy emas, jarayon qayerdan ishga tushirilgan boʻlsa, oʻsha joy. cron, systemd yoki Docker ostida bu koʻpincha `/`. Yoʻllarni barqaror narsadan quring:
+
+```js
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const here = path.dirname(fileURLToPath(import.meta.url));
+const menu = path.join(here, 'data', 'menu.json');   // works from any cwd
+```
+
+```python
+from pathlib import Path
+menu = Path(__file__).parent / "data" / "menu.json"
+```
+
+## Saqlash qanchalik tez?
+
+| Tashuvchi | Tasodifiy oʻqish | Ketma-ket tezlik | Tok oʻchganda saqlanadi |
+|---|---|---|---|
+| RAM | ~100 ns | soniyasiga oʻnlab GB | yoʻq |
+| NVMe SSD | ~100 mks | soniyasiga bir necha GB | ha |
+| SATA SSD | ~150 mks | ~500 MB/s | ha |
+| HDD (aylanuvchi) | ~10 ms | ~150 MB/s | ha |
+| Tarmoq diski / obyekt xotirasi | 1–100 ms | har xil | ha |
+
+HDD kallakni jismonan siljitishi kerak, shuning uchun tasodifiy oʻqish ketma-ketdan yuz barobar sekin. SSDlar bu farqni qisqartiradi, lekin yoʻqotmaydi. Shuning uchun maʼlumotlar bazalari avval ketma-ket **jurnal** yozadi va maʼlumotlarni sahifalarga tartiblaydi, shuning uchun faylni katta boʻlaklarda oʻqish koʻp mayda oʻqishlardan yaxshiroq.
+
+## Buferlash va sahifa keshi
+
+Disklar sekin, shuning uchun har bir qatlam buferlaydi:
+
+1. Tilingizning kiritish-chiqarish kutubxonasi mayda yozuvlarni xotirada buferlaydi.
+2. `write()` baytlarni yadroga beradi, yadro ularni **sahifa keshida** (RAM) saqlaydi va diskka keyinroq yozadi.
+3. Diskning oʻzida ham kichik kesh boʻlishi mumkin.
+
+Demak, muvaffaqiyatli `write()` “diskda” emas, “yadro oldi” degani. Sahifa keshi takroriy oʻqishni ham tezlashtiradi — faylni ikkinchi marta oʻqish odatda diskka umuman tegmaydi. Shuning uchun Linux serverdagi “boʻsh” xotiraning koʻpi kesh, va bu yaxshi.
+
+Maʼlumotni diskka majburan yozish uchun **fsync** chaqiring:
+
+```python
+with open("sales.log", "a") as f:
+    f.write("latte,2,7.00\n")
+    f.flush()              # library buffer → kernel
+    os.fsync(f.fileno())   # kernel → disk
+```
+
+Maʼlumotlar bazalari buni har bir commitʼda siz uchun qiladi — bu ACID dagi **D** harfi — va shuning uchun commit bir necha millisekund turadi.
+
+## Atomar yozish
+
+Faylni yozish uchun ochish avval uni boʻshatadi. Dastur yarmida qulasa, oʻquvchilar yarim yozilgan faylni topadi. Xavfsiz usul — yozish, keyin qayta nomlash:
+
+```js
+import { writeFile, rename, open } from 'node:fs/promises';
+
+async function saveAtomic(file, data) {
+  const tmp = `${file}.tmp`;
+  await writeFile(tmp, data);
+  const fh = await open(tmp, 'r');
+  await fh.sync();               // fsync the temp file
+  await fh.close();
+  await rename(tmp, file);       // atomic on the same file system
+}
+```
+
+Bitta fayl tizimi ichida qayta nomlash atomar: oʻquvchilar yoki butun eski faylni, yoki butun yangisini koʻradi, hech qachon aralashmasini emas.
+
+<Note>Konteynerlar va serverless platformalarda lokal disk odatda vaqtinchalik — yangi deployʼda yoʻqoladi. Saqlanishi kerak boʻlgan hamma narsa `./uploads` ga emas, maʼlumotlar bazasiga, ulangan tomga yoki obyekt xotirasiga (S3) yoziladi.</Note>

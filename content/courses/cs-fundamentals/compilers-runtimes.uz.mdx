@@ -1,0 +1,107 @@
+---
+title: "Kompilyatorlar, interpretatorlar va ishga tushirish muhitlari"
+summary: "Manba kodini protsessorgacha kuzating: tokenlar, sintaksis daraxti va kod generatsiyasi, oldindan kompilyatorlar, interpretatorlar va bayt-kodli virtual mashinalar, V8 kabi JIT kompilyatorlar JavaScriptʼni qanday tez qilishi (va nimalar ularni sekinlashtirishi), axlat yigʻuvchi yetib boʻlmaydigan obyektlarni qanday topib boʻshatishi va Node.js hamda Python dasturingizni aslida qanday bajarishi — hodisalar sikli va GIL bilan birga."
+takeaways:
+  - "Har bir til bir xil konveyerdan oʻtadi: manba → tokenlar → sintaksis daraxti (AST) → tekshiruvlar → natija. Kompilyator (C, Go, Rust) oldindan mashina kodini chiqaradi; interpretator daraxt yoki bayt-kodni bevosita bajaradi; koʻpchilik zamonaviy muhitlar ikkalasini aralashtiradi."
+  - "V8 bayt-kodni interpretatsiya qilishdan boshlaydi, qaysi funksiyalar issiq ekanini kuzatadi, keyin ularni koʻrgan turlari asosida optimallashtirilgan mashina kodiga JIT-kompilyatsiya qiladi. Obyekt shakllari va argument turlarini barqaror saqlash kodni tez yoʻlda ushlab turadi; turlarni aralashtirish deoptimallashtirishga olib keladi."
+  - "Axlat yigʻuvchi hech qanday yetib boriladigan narsa ishora qilmaydigan uyum obyektlarini boʻshatadi, odatda ildizlardan belgilab, qolganini supurib, qisqa umrli obyektlar uchun yosh avlod bilan. GC li tillardagi oqishlar — olib tashlashni unutgan havolalaringiz: keshlar, tinglovchilar, yopilishlar."
+quiz:
+  - q: "Parser manba koddan nima quradi?"
+    options: ["Toʻgʻridan-toʻgʻri mashina kodi", "Abstrakt sintaksis daraxti (AST)", "Docker obrazi", "Xatolar roʻyxati"]
+  - q: "JavaScript funksiyasi unga ham sonlar, ham satrlar bera boshlaguningizcha tez ishlaydi. Nega sekinlashadi?"
+    options: ["Satrlar doim sekin", "JIT uni sonlar uchun optimallashtirgan va turlar oʻzgarganda deoptimallashtirishi kerak", "Axlat yigʻuvchi uni toʻxtatadi", "Node Pythonʼga oʻtadi"]
+  - q: "Node.js serverining xotirasi bir necha kun davomida oʻsib bormoqda. Eng ehtimolli sabab?"
+    options: ["Axlat yigʻuvchi oʻchirilgan", "Obyektlar yetib boriladigan boʻlib qolmoqda — masalan, hech qachon tozalanmaydigan kesh sifatidagi Map", "CPU yadrolari juda koʻp", "let oʻrniga const"]
+cards:
+  - q: "Axlat yigʻuvchi nima qiladi?"
+    a: "Dasturning hech bir qismi endi yetib bora olmaydigan xotirani boʻshatadi."
+  - q: "JIT kompilyatsiya nima?"
+    a: "Dinamik tillar kompilyatsiya qilinadiganlarga yaqin tezlikda ishlashi uchun issiq kodni dastur ishlayotgan paytda, koʻrilgan turlar asosida mashina kodiga kompilyatsiya qilish."
+---
+
+Umumiy koʻrinishda kompilyator yoki interpretator kodingizni CPU uchun tarjima qilishi aytilgan edi. Bu dars bu tarjima qanday ishlashini koʻrsatadi, chunki u siz allaqachon foydalanayotgan tillardagi xato xabarlarini, unumdorlik pasayishlarini va xotira oqishlarini tushuntiradi.
+
+<Analogy title="retseptlar kitobini tarjima qilish">
+
+Kafe faqat boshqa tilda gapiradigan xodimlarni yollaydi. **Butun retseptlar kitobini oldindan tarjima qilib**, topshirish mumkin (**kompilyator**) — tayyorlash uzoq, foydalanish tez. Yoki yonida turib, **ular pishirayotganda har bir qatorni tarjima qilish** mumkin (**interpretator**) — darhol boshlash mumkin, lekin har safar sekinroq. Aqlli tarjimon ikkalasini qiladi: avval ogʻzaki tarjima qiladi, qaysi retseptlar kuniga yuz marta pishirilishini payqaydi va ularni toʻliq yozib qoʻyadi (**JIT**).
+
+</Analogy>
+
+## Manbadan ishga tushadigan narsagacha
+
+```text
+const total = price * 2;
+
+tokens:  const · total · = · price · * · 2 · ;
+AST:     VariableDeclaration(total)
+           └─ BinaryExpression(*)
+                ├─ Identifier(price)
+                └─ NumericLiteral(2)
+```
+
+1. **Leksik tahlil** matnni tokenlarga ajratadi.
+2. **Sintaktik tahlil** **abstrakt sintaksis daraxtini** (AST) quradi va sintaksis xatolarini xabar qiladi (“Unexpected token”).
+3. **Tekshirish** nomlarni bogʻlaydi va tiplangan tillarda turlarni tekshiradi — TypeScript xatolari shu yerdan keladi.
+4. **Kod generatsiyasi** mashina kodi, bayt-kod yoki boshqa til chiqaradi (TypeScript → JavaScript, JSX → funksiya chaqiruvlari).
+
+Siz AST lardan har kuni sezmasdan foydalanasiz: Prettier, ESLint, Babel, TypeScript kompilyatori va bandlerlar kodingizni daraxtga ajratib, uni aylanib chiqadi.
+
+## Kompilyatorlar, interpretatorlar va VM lar
+
+| Yondashuv | Qanday bajariladi | Misollar | Murosa |
+|---|---|---|---|
+| Oldindan kompilyator (AOT) | bitta CPU va OT uchun nativ binar chiqaradi | C, C++, Go, Rust | tez ishga tushish va ishlash; har bir platforma uchun yigʻish |
+| Bayt-kod + VM | koʻchma bayt-kodga kompilyatsiya qiladi, uni virtual mashina bajaradi | Java (JVM), C# (.NET), Python | koʻchma; VM kerak |
+| Interpretator + JIT | interpretatsiya qiladi, keyin issiq kodni ish vaqtida kompilyatsiya qiladi | JavaScript (V8), Java, PyPy | qizigandan keyin tez; koʻproq xotira |
+
+```bash
+python -m dis -c "total = price * 2"   # show CPython bytecode
+node --print-bytecode script.js        # V8's bytecode (very verbose)
+```
+
+## V8 JavaScriptʼni qanday bajaradi
+
+1. Kodni AST ga ajratadi, keyin **Ignition** interpretatori uchun **bayt-kodga** kompilyatsiya qiladi — tez boshlanish.
+2. Ishlash davomida **turlar haqida maʼlumot** yigʻadi: bu funksiya doim ikkita son oladi; bu obyekt doim `{ id, name, price }` shaklida.
+3. Issiq funksiyalarni **TurboFan** shu turlarni faraz qiladigan optimallashtirilgan mashina kodiga kompilyatsiya qiladi.
+4. Faraz buzilsa (satr keladi, xususiyat qoʻshiladi), V8 kodni bayt-kodga qaytarib **deoptimallashtiradi**.
+
+```js
+function lineTotal(item) { return item.price * item.qty; }
+
+lineTotal({ price: 3.5, qty: 2 });          // same shape every time — stays fast
+lineTotal({ qty: 2, price: 3.5 });          // different property order = different shape
+lineTotal({ price: '3.5', qty: 2 });        // a string — deopt
+```
+
+Buni mayda sozlash shart emas, lekin aynan shuning uchun barqaror obyekt shakllari, barqaror turlar va klasslar (yoki oddiy fabrikalar) koʻp shakllarga oʻzgartiriladigan obyektlardan odatda tezroq.
+
+## Axlat yigʻish
+
+JavaScript, Python, Java va Go kabi tillar uyum xotirasini avtomatik boʻshatadi. **Kuzatuvchi GC** shunday ishlaydi:
+
+1. **Ildizlardan** boshlaydi — global oʻzgaruvchilar, joriy stek, faol yopilishlar.
+2. Ulardan yetib boriladigan hamma narsani **belgilaydi**.
+3. Belgilanmaganlarning hammasini **supuradi** (boʻshatadi) yoki zichlaydi.
+
+Koʻpchilik obyektlar yoshligida oʻladi (vaqtinchalik massivlar, soʻrovdagi satrlar), shuning uchun yigʻuvchilar **avlodli**: kichik yosh maydon tez-tez va arzon yigʻiladi; omon qolganlar kamdan-kam yigʻiladigan eski maydonga koʻchadi. Python **havolalarni sanash**ni qoʻshadi va koʻpchilik obyektlarni hisoblagich nolga yetgan zahoti boʻshatadi.
+
+GC hali yetib boriladigan narsani boʻshata olmaydi, shuning uchun oqishlar shunday koʻrinadi:
+
+```js
+const cache = new Map();                 // lives forever
+app.get('/menu/:id', async (req, res) => {
+  cache.set(req.url, await loadMenu(req.params.id));   // grows with every unique URL
+  res.json(cache.get(req.url));
+});
+```
+
+Yechim — cheklangan kesh (maksimal hajmli yoki TTL li LRU), qoʻshgan hodisa tinglovchilarini olib tashlash va soʻrov obyektlarini uzoq yashaydigan yopilishlarda saqlamaslik. Chrome DevTools dagi uyum suratlari (`node --inspect`) xotirani nima ushlab turganini koʻrsatadi.
+
+## Muhitlaringiz aslida qanday ishlaydi
+
+- **Node.js** = V8 + **libuv**. JavaScriptʼingiz bitta oqimda bajariladi; libuv ning **hodisalar sikli** kiritish-chiqarish va taymerlarni kutadi va kolbeklarni navbatga qoʻyadi. Bu oqimni CPU ishi bilan band qilish (katta JSON, sinxron kriptografiya) har bir soʻrovni bloklaydi.
+- **CPython** `.py` fayllarni bayt-kodga (`__pycache__/*.pyc`) kompilyatsiya qiladi va uni interpretatsiya qiladi. **GIL** bir vaqtda faqat bitta oqimga Python bayt-kodini bajarishga ruxsat bergan, shuning uchun CPU ga ogʻir ish jarayonlar yoki nativ kutubxonalar (NumPy) orqali bajariladi — GIL siz yigʻmalar buni oʻzgartirmoqda, lekin koʻp kod hali ham unga tayanadi.
+- **Go** oʻz rejalashtiruvchisi va GC si bor bitta nativ binarga kompilyatsiya qilinadi — uni kichkina konteynerda yetkazish oson.
+
+<Note>“Kompilyatsiya qilinadigan yoki interpretatsiya qilinadigan” — tilning emas, amalga oshirishning xususiyati. Pythonʼda CPython va PyPy (JIT) bor; JavaScript bitta ishga tushishda ham interpretatsiya, ham JIT-kompilyatsiya qilinadi. Til qaysi savatga tushishini emas, muhit kodni qanday bajarishini soʻrang.</Note>

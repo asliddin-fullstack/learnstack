@@ -1,0 +1,103 @@
+---
+title: "Protsessor, xotira va keshlar"
+summary: "Kodingizni bajaradigan mashina ichiga qarang: CPU aslida nimani bajaradi (registrlarda olish, dekodlash, bajarish), dastur xotirasi kod, stek va uyumga qanday boʻlinadi, nega RAM CPU ga nisbatan sekin va keshlar hamda lokallik bir xil algoritmni xotiraga qanday murojaat qilishiga qarab bir necha barobar tez yoki sekin qiladi."
+takeaways:
+  - "CPU yadrosi soniyasiga milliardlab marta bitta siklni takrorlaydi: koʻrsatmani olish, dekodlash, uni bir nechta registrda bajarish. Qolgan hamma narsa — funksiyalar, obyektlar, sikllar — load, add, compare va jump kabi oddiy koʻrsatmalarga kompilyatsiya qilinadi."
+  - "Ishlayotgan dastur xotirasida stek (funksiya chaqiruvlari va lokal oʻzgaruvchilar, funksiya qaytganda avtomatik boʻshatiladi) va uyum (heap — biror narsa ularga ishora qilar ekan, yashaydigan obyektlar) bor. Chuqur rekursiya stekni toʻldiradi; unutilgan havolalar uyumda oqish beradi."
+  - "RAM CPU dan taxminan 100 marta sekin, shuning uchun kichik tez keshlar (L1, L2, L3) yaqinda ishlatilgan 64 baytli qatorlarni yaqin tutadi. Xotirani tartib bilan oʻqiydigan kod (massivlar, jadval qatorlari) keshga tushadi; sakrab yuradigan kod (bogʻlangan roʻyxatlar, tasodifiy murojaatlar) keshdan oʻtib ketadi — bir xil katta-O, juda boshqa tezlik."
+quiz:
+  - q: "Funksiyaning lokal oʻzgaruvchilari odatda qayerda yashaydi?"
+    options: ["Uyumda, abadiy", "Stekda, funksiya qaytganda boʻshatiladi", "Faqat CPU keshida", "Diskda"]
+  - q: "C da ikki oʻlchamli toʻrni qatorlar boʻyicha yigʻish ustunlar boʻyicha yigʻishdan ancha tez. Nega?"
+    options: ["Qatorlarda sonlar kamroq", "Qator elementlari xotirada yonma-yon turadi, shuning uchun har bir kesh qatori toʻliq ishlatiladi", "Kompilyator ustunlarni tashlab ketadi", "Ustunlarga koʻproq registr kerak"]
+  - q: "RAM dan oʻqish L1 keshdan oʻqishga nisbatan taxminan qanday?"
+    options: ["Taxminan bir xil", "Taxminan 100 marta sekinroq", "Taxminan 2 marta sekinroq", "RAM tezroq"]
+cards:
+  - q: "Nega massivni tartib bilan oʻqish sakrab oʻqishdan tezroq?"
+    a: "Ketma-ket murojaat CPU kesh qatorlaridan qayta foydalanadi; tasodifiy murojaat keshdan doim oʻtib ketadi."
+  - q: "Stek yoki uyum?"
+    a: "Stek chaqiruv kadrlari va lokal oʻzgaruvchilarni saqlaydi va qaytishda avtomatik boʻshatiladi; uyum hech kim ularga ishora qilmaguncha (yoki siz boʻshatguningizcha) yashaydigan obyektlarni saqlaydi."
+---
+
+Umumiy koʻrinishda CPU va RAM bilan qutilar sifatida tanishdingiz. Bu dars ularni ochadi, chunki bir xil katta-O ga ega ikki dastur faqat xotiradan qanday foydalanishiga qarab tezlikda oʻn barobar farq qilishi mumkin.
+
+<Analogy title="barista peshtaxtasi">
+
+Barista (**CPU**) tez ishlaydi, lekin faqat roʻparasidagi peshtaxtada turgan narsalar bilan — bir nechta chashka va idishlar (**registrlar**). Orqasidagi javon yaqinda ishlatilgan narsalarni saqlaydi (**kesh**). Yoʻlak oxiridagi omborxonada (**RAM**) hamma narsa bor, lekin u yerga har bir borish juda koʻp vaqt oladi. Yaxshi barista omborxonadan bir yoʻla butun patnisni olib keladi va keyingi kerakli narsa qoʻl ostida boʻladigan qilib peshtaxtani tartiblaydi.
+
+</Analogy>
+
+## CPU nimani bajaradi
+
+CPU yadrosi oddiy siklni aylantiradi: keyingi koʻrsatmani xotiradan **olish**, uni **dekodlash**, **bajarish**, takrorlash. Koʻrsatmalar juda kichik:
+
+```text
+load  r1, [price]      ; copy a value from memory into register r1
+load  r2, [qty]
+mul   r3, r1, r2       ; r3 = r1 * r2
+store [total], r3      ; write the result back to memory
+cmp   r3, 1000
+jg    discount         ; jump if greater
+```
+
+**Registr** — CPU ichidagi bitta qiymatni saqlaydigan katakcha; ular bor-yoʻgʻi bir necha oʻnta. Sizning `if`, `for` va funksiya chaqiruvlaringiz solishtirish va oʻtishlarga aylanadi. 3 GGs li yadro soniyasiga taxminan 3 milliard takt bajaradi, zamonaviy yadrolar esa koʻrsatmalarni konveyerda ishlab, bir taktda bir nechtasini bajaradi.
+
+Mashinada bir nechta **yadro** bor va har biri oʻz koʻrsatmalar oqimini bajaradi. Shuning uchun band bitta Node.js jarayoni bitta yadrodan foydalanadi, maʼlumotlar bazasi esa hammasidan foydalanishi mumkin.
+
+## Stek va uyum
+
+Dastur ishga tushganda OT unga sohalarga boʻlingan virtual xotira blokini beradi:
+
+| Soha | Saqlaydi | Boʻshatiladi |
+|---|---|---|
+| Kod | kompilyatsiya qilingan koʻrsatmalar | dastur tugaganda |
+| Stek | har bir funksiya chaqiruviga bitta kadr: argumentlar, lokal oʻzgaruvchilar, qaytish manzili | funksiya qaytganda avtomatik |
+| Uyum | ish vaqtida yaratilgan obyektlar, massivlar, satrlar | hech kim ularga ishora qilmaganda (GC) yoki siz boʻshatganda |
+
+```js
+function orderTotal(items) {        // a new stack frame: items, sum
+  let sum = 0;                      // a number on the stack
+  const receipt = { items, sum };   // the object lives on the heap; the stack holds a pointer
+  for (const i of items) sum += i.price * i.qty;
+  return sum;                       // the frame is popped; receipt is now garbage
+}
+```
+
+Stek kichik (odatda 1–8 MB). Juda chuqur rekursiya uni toʻldiradi — bu “Maximum call stack size exceeded” yoki **stek toʻlishi** xatosi. Uyum katta, lekin hali ham havola qilinayotgan obyektlar (hech qachon tozalanmaydigan kesh, olib tashlanmagan tinglovchilar) — bu **xotira oqishi**.
+
+## Xotira ierarxiyasi
+
+CPU xotiradan ancha tez, shuning uchun ular orasida qatlamlar bor:
+
+| Daraja | Odatiy hajm | Oʻqish vaqti |
+|---|---|---|
+| Registr | bir necha yuz bayt | 1 ns dan kam |
+| L1 kesh | yadroga 32–64 KB | ~1 ns |
+| L2 kesh | yadroga 1–2 MB | ~4 ns |
+| L3 kesh | oʻnlab MB, umumiy | ~15 ns |
+| RAM | gigabaytlar | ~100 ns |
+| SSD | terabaytlar | ~100 000 ns |
+
+CPU bitta baytni oʻqiganda, apparat uni oʻrab turgan butun **kesh qatorini** (odatda 64 bayt) olib keladi va keshda saqlaydi. **Keshga tushish** tez; **keshdan oʻtib ketish** qator RAM dan kelguncha yadroni toʻxtatib turadi.
+
+## Lokallik
+
+Keshlar ikki shablonni mukofotlaydi:
+
+- **Fazoviy lokallik** — bitta manzilni oʻqigach, yonidagilarni oʻqiysiz.
+- **Vaqtli lokallik** — tez orada oʻsha maʼlumotni yana oʻqiysiz.
+
+```c
+// grid stored row by row: grid[0][0], grid[0][1], … then grid[1][0] …
+for (int r = 0; r < N; r++)
+  for (int c = 0; c < N; c++)
+    sum += grid[r][c];      // walks memory in order — cache friendly
+
+for (int c = 0; c < N; c++)
+  for (int r = 0; r < N; r++)
+    sum += grid[r][c];      // jumps a whole row each step — cache misses
+```
+
+Katta toʻr uchun ikkinchi sikl bir necha barobar sekinroq boʻlishi mumkin, garchi ikkalasi ham O(N²) boʻlsa ham. Xuddi shu gʻoya nega massivlar aylanib chiqishda odatda bogʻlangan roʻyxatlardan tezroq ekanini, nega maʼlumotlar bazalari qatorlarni sahifalab saqlashini va nega ustunli formatlar (Parquet) tahlil uchun tez ekanini tushuntiradi.
+
+<Note>Veb-kodda keshlarni qoʻlda kamdan-kam sozlaysiz, lekin bu instinkt hamma joyda foydali: birga ishlatiladigan maʼlumotlarni birga saqlang, ularni toʻplab qayta ishlang va issiq sikllarda tarqoq obyektlar boʻylab koʻrsatkichlar ortidan quvmang.</Note>

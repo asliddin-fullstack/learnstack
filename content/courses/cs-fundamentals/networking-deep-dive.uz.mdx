@@ -1,0 +1,98 @@
+---
+title: "Tarmoqlar chuqurroq"
+summary: "fetch() dan pastga tushing va baytlar internetni qanday kesib oʻtishini koʻring: qatlamlar (IP, TCP/UDP, TLS, HTTP), IP manzillar va portlar, TCP ning qoʻl siqishi, tasdiqlari va tirbandlikni boshqarishi ishonchsiz tarmoqni qanday ishonchli qilishi, birinchi baytgacha DNS va TLS nima qoʻshishi, HTTP/1.1, HTTP/2 va HTTP/3 qanday farq qilishi va nega sahifa tezligini odatda oʻtkazuvchanlik emas, kechikish hal qilishi."
+takeaways:
+  - "Tarmoq qatlamli: IP paketlarni mashinalar orasida tashiydi (imkon qadar), TCP yoki UDP dasturlarni portlar orqali ulaydi, TLS shifrlaydi, HTTP esa ularning ustidagi suhbat. Har bir qatlam faqat pastdagisi oʻz ishini qilishiga ishonadi."
+  - "TCP uch tomonlama qoʻl siqish, ketma-ketlik raqamlari, tasdiqlar va qayta yuborish orqali tartibli, ishonchli bayt oqimini beradi va tirbandlikdan qochish uchun sekin boshlaydi. UDP shunchaki paket yuboradi — tezroq va soddaroq; uni DNS, oʻyinlar, video qoʻngʻiroqlar va QUIC (HTTP/3) ishlatadi."
+  - "Sahifaning birinchi bayti kelishidan oldin DNS, TCP qoʻl siqishi va TLS qoʻl siqishi uchun toʻlaysiz — bir necha borib-kelish. Kechikish (round-trip time) masofa va yorugʻlik tezligi bilan cheklangan; oʻtkazuvchanlik — soniyasiga qancha sigʻishi. Kamroq borib-kelish (ulanishlarni qayta ishlatish, HTTP/2, foydalanuvchilarga yaqin CDN) qalinroq kanaldan yaxshiroq."
+quiz:
+  - q: "Kechikkan paket befoyda boʻladigan ovozli qoʻngʻiroq uchun qaysi protokol mos?"
+    options: ["TCP, chunki u hammasini qayta yuboradi", "UDP, chunki u yoʻqolgan paketlarni qayta yuborishni kutmaydi", "SMTP", "FTP"]
+  - q: "Sidneydagi foydalanuvchilarga sayt sekin tuyuladi; serveringiz Frankfurtda va oʻtkazuvchanlik yetarli. Eng koʻp nima yordam beradi?"
+    options: ["Kengroq tarmoq tarifi", "Ularga yaqinroqdan xizmat koʻrsatish (CDN/edge) va borib-kelishlarni qisqartirish", "Rasmlarni ikki marta gzip qilish", "UDP ga oʻtish"]
+  - q: "Port raqami nimani aniqlaydi?"
+    options: ["Internetdagi mashinani", "Mashinadagi qaysi dastur (soket) maʼlumotni olishini", "Wi-Fi tarmogʻini", "DNS serverni"]
+cards:
+  - q: "TCP yoki UDP?"
+    a: "TCP tartibli, ishonchli yetkazishni kafolatlaydi; UDP tezroq, lekin paketlarni yoʻqotishi yoki tartibini buzishi mumkin."
+  - q: "Kechikish yoki oʻtkazuvchanlik?"
+    a: "Kechikish — bitta borib-kelish qancha davom etishi (masofa, oraliq tugunlar); oʻtkazuvchanlik — soniyasiga qancha maʼlumot oʻtishi. Koʻp mayda soʻrovlar kechikishga tiraladi."
+---
+
+Backend kurslarida HTTP API qurdingiz va ularni fetch bilan chaqirdingiz. Bu dars undan pastga tushib, yoʻlda baytlarga nima boʻlishini koʻrsatadi.
+
+<Analogy title="buyurtmalarni shahar boʻylab yuborish">
+
+Kafe ikkinchi filial ochadi. Buyurtmalarni kuryerlar olib boradi (**IP**): har biri bitta konvert olib, istalgan yoʻldan borishi mumkin va baʼzan bittasi yoʻqoladi. Filial barcha buyurtmalarni tartib bilan olishi uchun konvertlarni raqamlaysiz, filial esa tilxat yuboradi; tilxati kelmaganini qayta yuborasiz (**TCP**). Koʻchaning narigi tomoniga kundalik “ochiqmiz!” deb baqirish uchun tilxat kerak emas (**UDP**). Konvertlarni hech kim oʻqiy yoki oʻzgartira olmaydigan qilib muhrlash — **TLS**, ichiga yozadiganingiz esa — **HTTP**.
+
+</Analogy>
+
+## Qatlamlar
+
+| Qatlam | Vazifasi | Misollar |
+|---|---|---|
+| Ilova | suhbatning oʻzi | HTTP, DNS, SMTP, WebSocket |
+| Xavfsizlik | shifrlash va haqiqiylik | TLS |
+| Transport | dasturdan dasturga, portlar orqali | TCP, UDP (UDP ustida QUIC) |
+| Tarmoq | mashinadan mashinaga, routerlar orqali | IP (v4 va v6) |
+| Kanal | bitta fizik tarmoqdagi bitta qadam | Ethernet, Wi-Fi |
+
+Har bir qatlam yuqoridagisini oʻraydi: HTTP soʻrovi TLS yozuvi ichida, u TCP segmenti ichida, u IP paket ichida, u esa Wi-Fi kadri ichida.
+
+## IP manzillar va portlar
+
+**IP manzil** mashinaning tarmoq interfeysini aniqlaydi: `203.0.113.7` (IPv4) yoki `2001:db8::7` (IPv6). Routerlar paketlarni manzil tomon tugundan tugunga uzatadi, yetkazish yoki tartib kafolatisiz.
+
+**Port** (0–65535) shu mashinadagi dasturni aniqlaydi. Ulanish toʻrt qiymat bilan belgilanadi: mijoz IP si, mijoz porti, server IP si, server porti.
+
+```bash
+ss -tlnp                 # Linux: which programs listen on which ports
+curl -v https://example.com   # shows the IP, port and TLS details
+```
+
+Keng tarqalgan portlar: 80 (HTTP), 443 (HTTPS), 22 (SSH), 5432 (Postgres), 53 (DNS). `localhost` / `127.0.0.1` hech qachon mashinadan chiqmaydi — shuning uchun konteyner ichida faqat 127.0.0.1 ni tinglaydigan serverga tashqaridan ulanib boʻlmaydi; u `0.0.0.0` ni tinglashi kerak.
+
+## TCP: ishonchsiz tarmoqda ishonchlilik
+
+```text
+client                     server
+  │ ── SYN ─────────────────▶ │
+  │ ◀──────────────── SYN-ACK │   1 round trip to connect
+  │ ── ACK + data ──────────▶ │
+```
+
+- **Qoʻl siqish.** SYN, SYN-ACK, ACK ulanishni oʻrnatadi — har qanday maʼlumotdan oldin bitta borib-kelish.
+- **Ketma-ketlik raqamlari va ACK.** Har bir bayt raqamlangan; qabul qiluvchi olganini tasdiqlaydi. Yoʻqolgan maʼlumot qayta yuboriladi va tartib bilan yetkaziladi.
+- **Oqim va tirbandlikni boshqarish.** TCP sekin boshlaydi va hech narsa yoʻqolmaguncha tezlashadi, paketlar yoʻqolganda sekinlashadi. Yangi ulanishlar boshida sekin, shuning uchun ulanishlarni qayta ishlatish (keep-alive, hovuzlar) muhim.
+
+**UDP** bularning hammasini tashlab ketadi: ulanish ham, tartib ham, qayta yuborish ham yoʻq. U tezlik mukammallikdan muhimroq boʻlgan yoki ishonchlilikni ilovaning oʻzi taʼminlaydigan joylarda ishlatiladi.
+
+## Birinchi baytgacha DNS va TLS
+
+`https://cafe.example` ni birinchi marta ochish quyidagilarga tushadi:
+
+1. **DNS soʻrovi** — rezolverdan IP ni soʻrash (koʻpincha keshdan; aks holda bir yoki bir necha borib-kelish).
+2. **TCP qoʻl siqishi** — bitta borib-kelish.
+3. **TLS qoʻl siqishi** — TLS 1.3 da yana bitta borib-kelish: kalitlarni kelishish, server esa ishonchli markaz imzolagan sertifikat bilan haqiqiyligini isbotlaydi.
+4. **HTTP soʻrov va javob** — yana bitta borib-kelish va uzatish vaqti.
+
+100 ms borib-kelishda bu HTML ning birinchi baytigacha 300–400 ms degani. Ulanishlarni qayta ishlatish, TLS sessiyasini tiklash va CDNlar shu borib-kelishlarni qisqartirish uchun mavjud.
+
+## HTTP/1.1, HTTP/2 va HTTP/3
+
+| Versiya | Transport | Asosiy gʻoya |
+|---|---|---|
+| HTTP/1.1 | TCP | bitta ulanishda bir vaqtda bitta soʻrov; brauzerlar har bir xostga ~6 ta ulanish ochadi |
+| HTTP/2 | TCP + TLS | bitta ulanishda multiplekslangan koʻp soʻrovlar, siqilgan sarlavhalar |
+| HTTP/3 | UDP ustida QUIC | HTTP/2 ga oʻxshash, lekin yoʻqolgan paket faqat oʻz oqimini toʻxtatadi, ulanish va TLS esa bitta borib-kelishda oʻrnatiladi |
+
+Kodda buni kamdan-kam tanlaysiz — versiyani CDN yoki yuk balanslovchi kelishadi — lekin bu nega oʻnlab fayllarni birlashtirish HTTP/1.1 uchun muhim boʻlgani va hozir ancha kam muhimligini tushuntiradi.
+
+## Kechikish va oʻtkazuvchanlik
+
+- **Oʻtkazuvchanlik** — soniyasiga qancha bit oʻtadi (yoʻlning kengligi).
+- **Kechikish** — bitta borib-kelish qancha davom etadi (yoʻlning uzunligi). Optik toladagi yorugʻlik millisekundda taxminan 200 km bosadi, shuning uchun Frankfurt — Sidney borib-kelishi qancha toʻlamang ~250 ms.
+
+250 ms borib-kelishli kanalda oʻnta ketma-ket soʻrov kerak boʻlgan sahifa gigabitli kanalda ham 2,5 soniya yuklanadi. Shuning uchun yechimlar **kamroq borib-kelish** va **qisqaroq masofa** haqida: parallel soʻrovlar, keshlash, foydalanuvchilarga yaqin CDN va edge serverlar.
+
+<Note>Taxmin qilishdan oldin oʻlchang: brauzerdagi Network yorligʻi har bir soʻrov uchun DNS, ulanish, TLS, kutish (TTFB) va yuklashni koʻrsatadi; `curl -w "%{time_connect} %{time_appconnect} %{time_starttransfer}\n"` terminaldan xuddi shu raqamlarni beradi.</Note>

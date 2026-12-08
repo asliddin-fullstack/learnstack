@@ -1,0 +1,89 @@
+---
+title: "Operatsion tizimlar va jarayonlar"
+summary: "Operatsion tizim har bir ishga tushirilgan dastur uchun nima qilishini bilib oling: jarayonlar va oqimlar, rejalashtiruvchi CPU yadrolarini qanday taqsimlashi, tizim chaqiruvlari apparatga yagona eshik sifatida, foydalanuvchilar va ruxsatlar, hamda virtual xotira — har bir jarayonga oʻz manzil maydonini beradigan, mavjud xotiradan koʻprogʻini ishlatishga imkon beradigan va bitta ilovaning qulashi qolganlarini yiqitmasligini taʼminlaydigan usul."
+takeaways:
+  - "Jarayon — oʻz xotirasi, ochiq fayllari va kamida bitta oqimi bor ishlayotgan dastur; oqimlar esa bitta jarayon xotirasini boʻlishadigan alohida koʻrsatmalar oqimlari. Rejalashtiruvchi yadrolarni tayyor oqimlar orasida soniyasiga koʻp marta almashtiradi, shuning uchun hamma narsa bir vaqtda ishlayotgandek tuyuladi."
+  - "Dasturlar apparatga bevosita murojaat qila olmaydi. Ular yadrodan tizim chaqiruvlari (open, read, write, fork, mmap…) orqali soʻraydi va yadro avval ruxsatlarni tekshiradi — jarayon qaysi foydalanuvchi nomidan ishlayapti, qaysi fayl va portlardan foydalana oladi. root sifatida ishga tushirish bu tekshiruvlarni chetlab oʻtadi, shuning uchun bunday qilmang."
+  - "Virtual xotira har bir jarayonga fizik RAM ga sahifama-sahifa bogʻlangan oʻz manzil maydonini beradi. Bu jarayonlarni ajratadi, OT ga ishlatilmayotgan sahifalarni diskka chiqarish (swap) va fayllarni dangasa yuklash imkonini beradi, “segmentation fault” esa — OT oʻziga tegishli boʻlmagan sahifaga tekkan jarayonni toʻxtatishidir."
+quiz:
+  - q: "Bitta jarayondagi ikki oqim hisoblagichni yangilaydi. Ular nimani boʻlishadi?"
+    options: ["Hech narsani — har birining oʻz xotirasi bor", "Jarayon xotirasini, shuning uchun ikkalasi bitta hisoblagichni koʻradi", "Faqat CPU keshini", "Faqat fayl deskriptorlarini"]
+  - q: "Node.js ilovasi diskdagi faylga qanday yozadi?"
+    options: ["Bevosita disk kontrolleriga yozadi", "Yadro ruxsatlarni tekshirgandan keyin bajaradigan tizim chaqiruvi (write) orqali", "Brauzer orqali", "Yoza olmaydi"]
+  - q: "Xatoli dastur oʻziga hech qachon berilmagan manzildagi xotirani oʻqiydi. Nima boʻladi?"
+    options: ["U boshqa dastur maʼlumotlarini oʻqiydi", "OT xato (segfault) chiqaradi va faqat shu jarayonni toʻxtatadi", "Butun kompyuter qulaydi", "U abadiy nollarni oʻqiydi"]
+cards:
+  - q: "Jarayon yoki oqim?"
+    a: "Jarayonning oʻz xotirasi bor; oqimlar bitta jarayon xotirasini boʻlishadi."
+  - q: "Tizim chaqiruvi nima?"
+    a: "Dasturning yadrodan imtiyozli ish bajarishni soʻrashi — fayl ochish, maʼlumot yuborish, jarayon ishga tushirish, xotira olish."
+---
+
+OT mashinani dasturlar orasida taqsimlashini bilasiz. Bu dars buni qanday qilishini koʻrsatadi: jarayonlar, oqimlar, rejalashtiruvchi, tizim chaqiruvlari va virtual xotira. Siz deploy qiladigan har bir server shu gʻoyalar ustida ishlaydi.
+
+<Analogy title="kafe boshqaruvchisi">
+
+Boshqaruvchi (**yadro**) kim qachon ishlashini hal qiladi. Har bir buyurtmani oʻz stolida oʻz yozuvlari bilan bir jamoa (**jarayon**) bajaradi; jamoa aʼzolari (**oqimlar**) shu stol va yozuvlarni boʻlishadi. Kofe mashinalari hammaga yetmaydi, shuning uchun boshqaruvchi har bir necha soniyada jamoalarni navbat bilan almashtiradi (**rejalashtirish**). Hech kim omborxonaga oʻzi kirmaydi — boshqaruvchiga soʻrov qogʻozini beradi (**tizim chaqiruvi**), u esa biror narsa olib kelishdan oldin ruxsat borligini tekshiradi.
+
+</Analogy>
+
+## Jarayonlar va oqimlar
+
+**Jarayon** — ishlayotgan dastur: uning kodi, oʻz xotirasi, ochiq fayllari va tarmoq soketlari hamda identifikatori (PID).
+
+```bash
+ps aux | grep node        # list processes
+top                       # live CPU and memory per process
+kill -TERM 4242           # ask process 4242 to stop
+```
+
+**Oqim** (thread) — jarayon ichidagi bitta koʻrsatmalar oqimi. Jarayon bitta oqim bilan boshlanadi va yana yaratishi mumkin; ularning hammasi jarayon xotirasini boʻlishadi. Bu maʼlumot almashishni oson va xavfli qiladi — Parallellik kursi aynan shu haqida.
+
+| | Jarayon | Oqim |
+|---|---|---|
+| Xotira | oʻziniki, ajratilgan | jarayonning boshqa oqimlari bilan umumiy |
+| Yaratish narxi | yuqoriroq | pastroq |
+| Qulash | faqat shu jarayonni oʻldiradi | odatda butun jarayonni oʻldiradi |
+| Boshqalar bilan aloqa | quvurlar, soketlar, fayllar | umumiy oʻzgaruvchilar (qulflar bilan) |
+
+Node.js JavaScriptʼingizni bitta asosiy oqimda bajaradi va fayl hamda DNS ishlari uchun yordamchi oqimlar hovuzidan foydalanadi. Veb-server yadrolar boʻylab bir nechta jarayon (cluster, PM2, bir nechta konteyner) yoki bir nechta oqim (Go, Java) ishga tushirib kengayadi.
+
+## Rejalashtirish
+
+Odatda ishga tayyor oqimlar yadrolardan koʻp boʻladi. **Rejalashtiruvchi** har biriga qisqa vaqt boʻlagi (bir necha millisekund) beradi, keyin **kontekst almashtirish** qiladi: oqim registrlarini saqlab, boshqasinikini yuklaydi. Disk yoki tarmoqni kutayotgan oqimlar ishga tayyor emas, shuning uchun kutayotganda CPU sarflamaydi.
+
+Shuning uchun server minglab boʻsh turgan ulanishlarni ushlab tura oladi, lekin bir vaqtda koʻp soʻrovlarga CPU kerak boʻlganda sekinlashadi — ular yadrolar uchun navbatga turadi.
+
+## Tizim chaqiruvlari va ruxsatlar
+
+Dastur **foydalanuvchi rejimida** ishlaydi va apparatga tega olmaydi. Faylni oʻqish uchun u **tizim chaqiruvi** qiladi va CPU **yadro rejimiga** oʻtadi, u yerda ishni OT bajaradi:
+
+```js
+import { readFileSync } from 'node:fs';
+readFileSync('menu.json');   // → open(), read(), close() system calls under the hood
+```
+
+```bash
+strace -c node app.js        # Linux: count the system calls a program makes
+```
+
+Ishni bajarishdan oldin yadro **ruxsatlarni** tekshiradi. Har bir jarayon biror foydalanuvchi nomidan ishlaydi; har bir faylning egasi va oʻqish/yozish/bajarish bitlari bor:
+
+```bash
+ls -l menu.json
+# -rw-r----- 1 cafe staff 2048 Dec  8 09:00 menu.json
+#  owner can read+write, group can read, others nothing
+```
+
+<Warning>Servislarni alohida, imtiyozsiz foydalanuvchi nomidan ishga tushiring — hech qachon root sifatida emas. Agar hujumchi root sifatida ishlayotgan jarayonni buzsa, yadroning ruxsat tekshiruvlari mashinadagi hech narsani himoya qilmaydi. Konteynerlarda ham root boʻlmagan `USER` koʻrsating.</Warning>
+
+## Virtual xotira
+
+Har bir jarayon noldan boshlanadigan oʻz toza manzil maydonini koʻradi, goʻyo mashina faqat unga tegishlidek. OT va CPU ning xotira bloki bu **virtual xotirani** haqiqiy RAM ga **sahifalar** (odatda 4 KB) boʻyicha bogʻlaydi:
+
+- **Ajratish.** A jarayonning 0x1000 manzili va B jarayonning 0x1000 manzili turli fizik sahifalarga ishora qiladi. Bir jarayon boshqasining xotirasini oʻqiy olmaydi.
+- **Sahifa xatolari.** Bogʻlanmagan manzilga murojaat **page fault** chaqiradi. Manzil toʻgʻri boʻlsa (sahifa hali yuklanmagan), OT uni yuklaydi va davom etadi. Aks holda jarayonni **segmentation fault** bilan oʻldiradi.
+- **Swap.** RAM tugaganda OT kam ishlatiladigan sahifalarni diskka koʻchirishi mumkin. Bu jarayonlarni tirik saqlaydi, lekin juda sekinlashtiradi — haddan tashqari yuklangan server toʻsatdan sudralib qolishining sababi koʻpincha faol swap.
+- **Xotira tugashi.** Swap ham tugasa, Linuxʼning OOM killer tizimni qutqarish uchun biror jarayonni toʻxtatadi. Konteynerlarda xotira limitidan oshish konteynerni oʻldiradi (“OOMKilled”).
+
+<Note>Server gʻalati ishlasa, birinchi qarash kerak boʻlgan joy — OT darajasi: `top`/`htop` — jarayonlar boʻyicha CPU va xotira, `free -h` — RAM va swap, `df -h` — disk, `dmesg` — OOM oʻldirishlari. “Ilova sekin” sirlarining koʻpi shu toʻrttasidan biri.</Note>
