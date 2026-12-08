@@ -1,17 +1,142 @@
 ---
 title: "Async patterns"
-summary: "promises, async/await and asyncio"
-stub: true
-minutes: 8
-xp: 20
+summary: "Use async code well in JavaScript and Python: promises and async/await versus asyncio, running work sequentially or concurrently with Promise.all and asyncio.gather, handling partial failure with allSettled, limiting concurrency so you don't flood a service, backpressure in streams and queues, and cancelling work with AbortController, asyncio timeouts and deadlines."
+minutes: 15
+xp: 50
+takeaways:
+  - "await one after another runs sequentially — total time is the sum. Start independent tasks first and await them together (Promise.all, asyncio.gather or TaskGroup) to run them concurrently — total time is the slowest. Use allSettled or return_exceptions when one failure shouldn't throw away the other results."
+  - "Unbounded concurrency (mapping 10,000 items to fetch calls at once) overloads services, exhausts connections and hits rate limits. Limit it with a pool (p-limit, asyncio.Semaphore) and apply backpressure: when the consumer is slower than the producer, slow the producer down instead of buffering forever."
+  - "Every remote call needs a timeout, and work that's no longer needed should be cancelled. Pass an AbortSignal through fetch and your own functions, use asyncio.timeout or TaskGroup in Python, and propagate a deadline across services so a request that has already failed upstream stops doing work downstream."
+quiz:
+  - q: "Three independent API calls take 300, 200 and 500 ms. How long do they take with await one by one versus Promise.all?"
+    options: ["500 ms and 1000 ms", "1000 ms and 500 ms", "Both 1000 ms", "Both 500 ms"]
+    answer: 1
+  - q: "Why limit concurrency when syncing 10,000 menu items to a partner API?"
+    options: ["JavaScript can't run 10,000 promises", "Unbounded parallel requests overload the service and hit rate limits", "It makes the code shorter", "Promise.all only accepts 100 items"]
+    answer: 1
+  - q: "A user navigates away while a slow search is running. What should the frontend do?"
+    options: ["Nothing", "Abort the request with an AbortController so the work and the response are dropped", "Reload the page", "Retry it"]
+    answer: 1
 cards:
   - q: "Why limit concurrency?"
     a: "Unbounded parallel requests overload services and hit rate limits."
+  - q: "What is backpressure?"
+    a: "A signal from a slow consumer to a fast producer to slow down, so buffers don't grow without limit."
 ---
-<Draft />
 
-## What you'll learn
+`async`/`await` makes asynchronous code read like ordinary code — which also makes it easy to write slow or fragile code by accident. These patterns cover what you'll use every week: running things together, limiting how many, and stopping work that's no longer needed.
 
-- promises, async/await and asyncio
-- limiting concurrency and backpressure
-- cancellation and timeouts
+<Analogy title="the barista's order rail">
+
+A smart barista starts the espresso, then steams the milk while it pours — they don't stand watching the shot (**concurrent awaits**). But they don't start twenty drinks at once either: the machine has two group heads, so tickets wait on the rail (**limited concurrency**). When the rail is full, the cashier pauses taking orders (**backpressure**). And if a customer leaves, the half-made drink is dropped (**cancellation**).
+
+</Analogy>
+
+## Sequential vs concurrent
+
+```js
+// sequential: 300 + 200 + 500 = ~1000 ms
+const menu = await getMenu();
+const stock = await getStock();
+const rates = await getRates();
+
+// concurrent: max(300, 200, 500) = ~500 ms
+const [menu, stock, rates] = await Promise.all([getMenu(), getStock(), getRates()]);
+```
+
+Use sequential only when a step needs the previous result.
+
+```python
+# Python 3.11+
+async with asyncio.TaskGroup() as tg:
+    menu = tg.create_task(get_menu())
+    stock = tg.create_task(get_stock())
+    rates = tg.create_task(get_rates())
+print(menu.result(), stock.result(), rates.result())
+```
+
+## When some fail
+
+| Tool | Behaviour |
+|---|---|
+| `Promise.all` | rejects on the first failure; other results are lost |
+| `Promise.allSettled` | waits for all; gives `{ status, value / reason }` for each |
+| `Promise.any` | first success wins (fallback mirrors) |
+| `Promise.race` | first to settle wins (often used for timeouts) |
+| `asyncio.gather(..., return_exceptions=True)` | collects exceptions as results |
+| `asyncio.TaskGroup` | cancels siblings if one fails, raises an ExceptionGroup |
+
+```js
+const results = await Promise.allSettled(branches.map((b) => syncBranch(b)));
+const failed = results.filter((r) => r.status === 'rejected');
+if (failed.length) log.warn(`${failed.length} branches failed to sync`);
+```
+
+## Limiting concurrency
+
+```js
+// bad: 10,000 requests at once
+await Promise.all(items.map((item) => partnerApi.update(item)));
+
+// good: at most 8 in flight
+import pLimit from 'p-limit';
+const limit = pLimit(8);
+await Promise.all(items.map((item) => limit(() => partnerApi.update(item))));
+```
+
+```python
+sem = asyncio.Semaphore(8)
+async def update(item):
+    async with sem:
+        await partner_api.update(item)
+await asyncio.gather(*(update(i) for i in items))
+```
+
+Pick the limit from the other side's capacity and rate limits, not from your own speed. Add retries with exponential backoff and jitter for `429` and `503` responses.
+
+## Backpressure
+
+When a producer is faster than the consumer, something must give:
+
+- **Streams** — Node streams and `for await` over a readable pause reading when the writer's buffer is full. `stream.pipeline()` handles this for you.
+- **Bounded queues** — `asyncio.Queue(maxsize=100)`: `await queue.put()` waits when full, slowing the producer.
+- **HTTP** — return `429 Too Many Requests` or `503` with `Retry-After` instead of accepting work you can't finish.
+
+```python
+queue = asyncio.Queue(maxsize=100)
+async def producer():
+    async for order in read_orders():
+        await queue.put(order)          # waits when 100 are pending
+async def consumer():
+    while True:
+        order = await queue.get()
+        await process(order)
+        queue.task_done()
+```
+
+## Timeouts and cancellation
+
+```js
+// a timeout on fetch
+const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
+
+// cancel stale work, e.g. search-as-you-type
+let controller;
+async function search(q) {
+  controller?.abort();
+  controller = new AbortController();
+  const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal: controller.signal });
+  return res.json();
+}
+```
+
+Pass the `signal` into your own async functions too, and check `signal.aborted` in long loops.
+
+```python
+async with asyncio.timeout(3):
+    data = await client.get(url)        # raises TimeoutError after 3 s and cancels the request
+```
+
+Across services, pass a **deadline** ("this request must finish by 12:00:03.200") rather than a fresh timeout at each hop, so downstream work stops when the user has already given up.
+
+<Warning>A promise you neither await nor catch is a "floating" promise: if it rejects, the error is lost or crashes the process with an unhandled rejection. Await it, return it, or attach `.catch` — and turn on the `no-floating-promises` lint rule.</Warning>

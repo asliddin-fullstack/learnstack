@@ -1,17 +1,152 @@
 ---
 title: "Practice: a safe order counter"
-summary: "reproduce a race condition"
-stub: true
-minutes: 8
-xp: 20
+summary: "Practice: build the café's 'cups left today' endpoint, prove it oversells under concurrent load with a small load test, then fix the race three ways — an atomic SQL update, a SELECT … FOR UPDATE transaction and optimistic locking with a version column — and compare correctness, throughput and complexity, finishing with an idempotent order request so retries never sell twice."
+minutes: 40
+xp: 100
+takeaways:
+  - "Reproduce before you fix: a load test that fires many concurrent orders at a counter with a known starting value turns an 'occasional' bug into a reliable failing check — sold must never exceed the starting stock."
+  - "Three correct fixes, different trade-offs: one atomic UPDATE … WHERE qty > 0 is simplest and fastest; SELECT … FOR UPDATE allows more logic between read and write at the cost of waiting; optimistic locking avoids holding locks but needs retries under contention."
+  - "Correct under concurrency also means correct under retries: an Idempotency-Key header stored with a unique constraint makes a repeated POST return the original result instead of selling another cup."
+quiz:
+  - q: "How do you prove a race condition is fixed?"
+    options: ["Read the code carefully", "Run many concurrent requests and check the final state is always correct", "Test with one request", "Add logging"]
+    answer: 1
+  - q: "Which fix needs a retry loop to stay correct and useful under heavy contention?"
+    options: ["Atomic UPDATE … WHERE qty > 0", "Optimistic locking with a version column", "A unique constraint", "None"]
+    answer: 1
+  - q: "A phone on a bad connection sends POST /orders twice with the same Idempotency-Key. What should the second request return?"
+    options: ["A second order", "The result of the first order, without selling again", "500", "Nothing"]
+    answer: 1
 cards:
   - q: "How do you prove a race condition is fixed?"
     a: "Run many concurrent requests and check the final state is always correct."
+  - q: "What is an idempotency key?"
+    a: "A unique client-generated id sent with a request so the server can recognise a retry and return the first result instead of doing the work again."
 ---
-<Draft />
 
-## What you'll learn
+The café sells a limited batch of a seasonal drink: 100 cups a day. The app must never sell cup 101 — even at 8 a.m. when everyone orders at once. You'll make the bug happen on purpose, then fix it properly.
 
-- reproduce a race condition
-- fix it three ways
-- load-test the fix
+<Analogy title="numbered tokens">
+
+The café prints 100 numbered tokens each morning. Whoever gets a token gets a drink; when the tokens run out, the counter shows "sold out". No matter how many people grab at once, there are only 100 tokens. Your job is to make the database behave like that pile of tokens.
+
+</Analogy>
+
+## Setup
+
+```sql
+CREATE TABLE seasonal_stock (day date PRIMARY KEY, qty int NOT NULL CHECK (qty >= 0), version int NOT NULL DEFAULT 0);
+CREATE TABLE seasonal_orders (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), day date NOT NULL, user_id text NOT NULL, created_at timestamptz DEFAULT now());
+INSERT INTO seasonal_stock (day, qty) VALUES (current_date, 100);
+```
+
+## Step 1 — the naive endpoint
+
+```ts
+app.post('/seasonal/orders', async (req, res) => {
+  const { rows: [s] } = await pool.query('select qty from seasonal_stock where day = current_date');
+  if (s.qty <= 0) return res.status(409).json({ error: 'Sold out' });
+  await sleep(5);                                               // simulates real work (pricing, logging)
+  await pool.query('update seasonal_stock set qty = $1 where day = current_date', [s.qty - 1]);
+  await pool.query('insert into seasonal_orders (day, user_id) values (current_date, $1)', [req.user.id]);
+  res.status(201).json({ ok: true });
+});
+```
+
+Temporarily remove the `CHECK (qty >= 0)` constraint if you want to see the counter itself go wrong; with it, you'll still see more orders than cups.
+
+## Step 2 — reproduce the race
+
+```js
+// load.mjs — 300 concurrent orders against 100 cups
+const results = await Promise.all(Array.from({ length: 300 }, (_, i) =>
+  fetch('http://localhost:3000/seasonal/orders', { method: 'POST', headers: { Authorization: `Bearer test-${i}` } })
+    .then((r) => r.status)));
+const sold = results.filter((s) => s === 201).length;
+console.log({ sold, soldOut: results.filter((s) => s === 409).length });
+```
+
+```sql
+SELECT count(*) FROM seasonal_orders WHERE day = current_date;   -- expect > 100 with the naive version
+```
+
+Write this as an automated test too: reset stock to 100, fire 300 requests, assert `orders === 100` and `qty === 0`. Run it a few times — it should fail every time.
+
+## Step 3 — fix A: one atomic statement
+
+```ts
+const { rowCount } = await pool.query(
+  'update seasonal_stock set qty = qty - 1 where day = current_date and qty > 0',
+);
+if (rowCount === 0) return res.status(409).json({ error: 'Sold out' });
+await pool.query('insert into seasonal_orders (day, user_id) values (current_date, $1)', [req.user.id]);
+```
+
+Put the update and the insert in one transaction so a crash between them can't lose a cup.
+
+## Step 4 — fix B: pessimistic lock
+
+```ts
+await withTx(async (tx) => {
+  const { rows: [s] } = await tx.query('select qty from seasonal_stock where day = current_date for update');
+  if (s.qty <= 0) throw new SoldOut();
+  await tx.query('update seasonal_stock set qty = qty - 1 where day = current_date');
+  await tx.query('insert into seasonal_orders (day, user_id) values (current_date, $1)', [userId]);
+});
+```
+
+Requests queue on the row lock; correctness is guaranteed while the transaction is open.
+
+## Step 5 — fix C: optimistic lock
+
+```ts
+for (let attempt = 1; attempt <= 5; attempt++) {
+  const { rows: [s] } = await pool.query('select qty, version from seasonal_stock where day = current_date');
+  if (s.qty <= 0) return res.status(409).json({ error: 'Sold out' });
+  const { rowCount } = await pool.query(
+    'update seasonal_stock set qty = qty - 1, version = version + 1 where day = current_date and version = $1',
+    [s.version],
+  );
+  if (rowCount === 1) { /* insert order, respond 201 */ return; }
+  await sleep(Math.random() * 10 * attempt);                  // someone else won; retry
+}
+res.status(503).json({ error: 'Busy, please retry' });
+```
+
+## Step 6 — compare
+
+Run the load test against each version and fill in:
+
+| Version | Orders (must be 100) | Time for 300 requests | Retries / waits | Lines of code |
+|---|---|---|---|---|
+| Naive | ? | ? | — | ? |
+| A: atomic update | 100 | ? | none | ? |
+| B: FOR UPDATE | 100 | ? | row-lock waits | ? |
+| C: optimistic | 100 | ? | ? retries, ? 503s | ? |
+
+Expected: A is simplest and fastest for a counter; B is right when you must read, decide in code, then write; C shines when conflicts are rare (editing menu items), and struggles on one hot row.
+
+## Step 7 — idempotent orders
+
+```sql
+CREATE TABLE idempotency_keys (key text PRIMARY KEY, response jsonb, created_at timestamptz DEFAULT now());
+```
+
+```ts
+const key = req.header('Idempotency-Key');
+if (!key) return res.status(400).json({ error: 'Idempotency-Key required' });
+const existing = await pool.query('select response from idempotency_keys where key = $1', [key]);
+if (existing.rowCount) return res.status(201).json(existing.rows[0].response);
+// … fix A inside a transaction, plus:
+// insert into idempotency_keys (key, response) values ($1, $2)  — same transaction, PK blocks duplicates
+```
+
+Test it: send the same key twice concurrently — exactly one cup is sold and both responses match.
+
+## Check your result
+
+- [ ] The load test fails reliably on the naive version and passes on A, B and C.
+- [ ] Stock never goes below 0 and orders never exceed the starting quantity.
+- [ ] The stock update and order insert happen in one transaction.
+- [ ] Retried requests with the same Idempotency-Key never sell twice.
+- [ ] You can explain when you'd choose each of the three fixes.

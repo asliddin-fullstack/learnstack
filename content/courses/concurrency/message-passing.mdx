@@ -1,17 +1,132 @@
 ---
 title: "Message passing & workers"
-summary: "queues and worker pools"
-stub: true
-minutes: 8
-xp: 20
+summary: "Share data by communicating instead of communicating by sharing data: job queues and worker pools (BullMQ, Celery, SQS) for slow work, actors and channels that give each piece of state a single owner, delivery guarantees (at-most-once, at-least-once) and why exactly-once is mostly a myth, and how idempotency keys, retries with backoff and dead-letter queues make consumers safe."
+minutes: 15
+xp: 50
+takeaways:
+  - "A queue decouples whoever creates work from whoever does it: the API puts 'send receipt for order 42' on a queue and answers immediately; a pool of workers processes jobs at its own pace, retries failures and scales independently. Use it for slow, retryable or bursty work — emails, image processing, webhooks, reports."
+  - "Actors and channels avoid locks by giving state one owner: an actor processes its mailbox one message at a time, and Go-style channels pass values between goroutines. 'Don't communicate by sharing memory; share memory by communicating.'"
+  - "Real queues deliver at least once, so a message can arrive twice. Make consumers idempotent — record processed message ids, use upserts and unique constraints, or idempotency keys with payment providers — retry with exponential backoff, and send messages that keep failing to a dead-letter queue for a human to inspect."
+quiz:
+  - q: "Why make queue consumers idempotent?"
+    options: ["It makes them faster", "Messages can be delivered more than once; processing twice must be safe", "Queues require it to start", "To avoid logging"]
+    answer: 1
+  - q: "A checkout request must resize three uploaded photos and email a receipt, and users wait 8 seconds. What's the usual fix?"
+    options: ["A faster server", "Respond right away and push the slow jobs to a queue processed by workers", "Remove the emails", "Increase the HTTP timeout"]
+    answer: 1
+  - q: "A job fails every time because of a malformed payload. What should eventually happen to it?"
+    options: ["Retry forever", "Move it to a dead-letter queue after N attempts and alert someone", "Delete it silently", "Block the whole queue"]
+    answer: 1
 cards:
   - q: "Why make queue consumers idempotent?"
     a: "Messages can be delivered more than once; processing twice must be safe."
+  - q: "What is a dead-letter queue?"
+    a: "A separate queue where messages go after repeated failures, so they stop blocking work and can be inspected and replayed."
 ---
-<Draft />
 
-## What you'll learn
+Locks protect shared state; message passing removes the sharing. Instead of many tasks touching the same data, tasks send each other messages, and each piece of state has one owner. It's how most backends handle slow work and how many systems stay correct under load.
 
-- queues and worker pools
-- actors and channels
-- idempotency and exactly-once myths
+<Analogy title="the ticket rail">
+
+The cashier doesn't make drinks — they write a ticket and clip it to the rail. Baristas take tickets one by one, at their own pace. If the rush grows, you add a barista; the cashier doesn't change. If a ticket is unreadable, it goes on a spike by the till for the manager to sort out instead of blocking the rail. That's a **queue**, a **worker pool** and a **dead-letter queue**.
+
+</Analogy>
+
+## Queues and worker pools
+
+```ts
+// producer: the API
+import { Queue } from 'bullmq';
+const jobs = new Queue('jobs', { connection: redis });
+
+app.post('/orders', async (req, res) => {
+  const order = await orders.create(req.body);
+  await jobs.add('send-receipt', { orderId: order.id }, {
+    jobId: `receipt:${order.id}`,                 // deduplicates repeated adds
+    attempts: 5, backoff: { type: 'exponential', delay: 2000 },
+  });
+  res.status(201).json(order);                     // answer without waiting for email
+});
+```
+
+```ts
+// consumer: a separate worker process
+import { Worker } from 'bullmq';
+new Worker('jobs', async (job) => {
+  if (job.name === 'send-receipt') await sendReceipt(job.data.orderId);
+}, { connection: redis, concurrency: 10 });
+```
+
+| Ecosystem | Common choices |
+|---|---|
+| Node.js | BullMQ (Redis), pg-boss (Postgres) |
+| Python | Celery, RQ, Dramatiq, arq |
+| Cloud | AWS SQS, Google Pub/Sub, Azure Service Bus |
+| Streams / events | Kafka, Redis Streams, NATS, RabbitMQ |
+
+Benefits: fast responses, retries, rate control (`concurrency`), and the ability to scale workers separately from the API.
+
+## Actors and channels
+
+An **actor** owns its state and handles one message at a time, so it needs no locks:
+
+```ts
+// one actor per branch: all stock changes for a branch go through its mailbox
+class StockActor {
+  private stock = new Map<string, number>();
+  private mailbox = Promise.resolve();
+  send<T>(fn: (s: Map<string, number>) => T): Promise<T> {
+    const result = this.mailbox.then(() => fn(this.stock));
+    this.mailbox = result.then(() => undefined, () => undefined);
+    return result;                                   // messages run strictly one after another
+  }
+}
+```
+
+Erlang/Elixir, Akka and Orleans build whole systems this way. **Channels** in Go pass values between goroutines:
+
+```go
+orders := make(chan Order, 100)          // buffered: backpressure when full
+go func() { for o := range orders { process(o) } }()
+orders <- Order{ID: 42}
+```
+
+## Delivery guarantees
+
+| Guarantee | Meaning | Risk |
+|---|---|---|
+| At most once | sent, never retried | lost messages |
+| At least once | retried until acknowledged | duplicates |
+| Exactly once | each message has effect once | needs cooperation from the consumer |
+
+Networks fail between "processed" and "acknowledged", so real systems give **at least once**. "Exactly once" in brokers like Kafka holds within the broker; once your consumer sends an email or charges a card, it's on you to be idempotent.
+
+## Idempotent consumers
+
+```ts
+async function sendReceipt(orderId: string) {
+  const inserted = await db.query(
+    `insert into processed_messages (key) values ($1) on conflict do nothing returning key`,
+    [`receipt:${orderId}`],
+  );
+  if (inserted.rowCount === 0) return;          // already done — a duplicate delivery
+  await mailer.send(await buildReceipt(orderId));
+}
+```
+
+Better still, put the side effect and the "processed" record in one transaction where possible, or use the provider's idempotency key:
+
+```ts
+await stripe.paymentIntents.create({ amount: 700, currency: 'eur' }, { idempotencyKey: `order:${orderId}` });
+```
+
+Other techniques: upserts instead of inserts, `SET status = 'paid' WHERE status = 'pending'` (applying twice has no extra effect), and natural unique keys.
+
+## Retries and dead letters
+
+- **Retry with exponential backoff and jitter** — 2 s, 4 s, 8 s… plus randomness, so retries don't stampede.
+- **Distinguish errors** — retry timeouts and `503`; don't retry validation errors.
+- **Dead-letter queue** after N attempts, with an alert and a way to replay once fixed.
+- **Monitor queue depth and age** — a growing queue means workers can't keep up.
+
+<Note>The transactional outbox pattern solves "save the order and publish the event" atomically: write the event into an `outbox` table in the same database transaction as the order, and have a separate process publish outbox rows to the queue. No event is lost if the app crashes between the two steps.</Note>

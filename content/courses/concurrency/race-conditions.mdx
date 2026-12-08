@@ -1,17 +1,128 @@
 ---
 title: "Race conditions & locks"
-summary: "shared state and race conditions"
-stub: true
-minutes: 8
-xp: 20
+summary: "Find and fix the classic concurrency bug: race conditions on shared state, including the read-modify-write and check-then-act patterns that also hit async JavaScript; protect critical sections with mutexes, atomic operations and single-writer designs; and avoid the problems locks bring — deadlocks, lock contention and forgotten unlocks."
+minutes: 15
+xp: 50
+takeaways:
+  - "A race condition is a bug where the result depends on the timing of concurrent operations. The two classic shapes are read-modify-write (two tasks read 5, both write 6) and check-then-act (two tasks both see 'one cup left' and both sell it). They happen with threads and with async code that awaits between the read and the write."
+  - "Fix races by making the critical section indivisible: a mutex so only one task enters at a time, an atomic operation (atomic counters, a single UPDATE … SET n = n + 1, Redis INCR), or a design with a single owner of the state. Keep critical sections short and never await slow I/O while holding a lock if you can avoid it."
+  - "Locks bring their own bugs. Deadlock happens when tasks wait for each other's locks in a cycle — prevent it by always taking locks in the same global order, using timeouts, or holding only one lock at a time. Always release locks in finally blocks, and prefer immutable data and message passing to reduce shared state in the first place."
+quiz:
+  - q: "Two requests each read stock = 1, both check stock > 0, both sell and set stock = 0. Two cups were sold but only one existed. What kind of race is this?"
+    options: ["Deadlock", "Check-then-act", "Starvation", "Memory leak"]
+    answer: 1
+  - q: "Can single-threaded Node.js code have race conditions?"
+    options: ["No, never", "Yes — when an async function awaits between reading and writing shared state, other tasks can run in between", "Only in the browser", "Only with worker threads"]
+    answer: 1
+  - q: "Task A holds lock 1 and waits for lock 2; task B holds lock 2 and waits for lock 1. What's the standard prevention?"
+    options: ["Add more locks", "Always acquire locks in the same global order", "Use longer timeouts", "Restart the server"]
+    answer: 1
 cards:
   - q: "What is a race condition?"
     a: "A bug where the result depends on the timing of concurrent operations."
+  - q: "What is a deadlock?"
+    a: "Two or more tasks each waiting for a lock held by another, so none can ever continue."
 ---
-<Draft />
 
-## What you'll learn
+Race conditions are the signature bug of concurrent code: everything works in testing, and once a week in production a total is wrong. Learning their two classic shapes lets you spot them in review before they ship.
 
-- shared state and race conditions
-- mutexes and atomic operations
-- deadlocks and how to avoid them
+<Analogy title="the last croissant">
+
+Two baristas glance at the display: one croissant left. Each tells their customer "yes, we have one", each walks to the display — and one comes back empty-handed. The check ("is there one?") and the action ("take it") weren't done as one step. A **lock** is a rule that only one barista may be at the display at a time; an **atomic** operation is a ticket machine that hands out the last croissant to exactly one person.
+
+</Analogy>
+
+## Read-modify-write
+
+```js
+let visits = 0;
+async function recordVisit() {
+  const current = visits;          // read
+  await audit.log('visit');        // ← other calls run here
+  visits = current + 1;            // write: overwrites their increments
+}
+await Promise.all(Array.from({ length: 100 }, recordVisit));
+console.log(visits);               // often far below 100
+```
+
+The same thing happens with threads (where the switch can happen between any two instructions) and across servers (two app instances updating the same database row).
+
+## Check-then-act
+
+```js
+async function sellCroissant() {
+  const stock = await db.get('croissants');     // check
+  if (stock > 0) {
+    await payments.charge(350);
+    await db.set('croissants', stock - 1);      // act — based on a stale check
+  }
+}
+```
+
+Other classic examples: "if the username is free, create the user", "if the file doesn't exist, create it", "if the coupon is unused, apply it".
+
+## Fix 1: make the operation atomic
+
+The best fix is often to let one system do the check and the change in one indivisible step:
+
+```sql
+-- check-then-act in one statement: succeeds for exactly one buyer
+UPDATE stock SET qty = qty - 1 WHERE item = 'croissant' AND qty > 0 RETURNING qty;
+```
+
+```js
+await redis.incr('visits');                     // atomic increment
+```
+
+- **Unique constraints** make "create if free" atomic: the second insert fails.
+- In Go/Java/C#, **atomic types** (`atomic.AddInt64`, `AtomicInteger`, `Interlocked.Increment`) update counters without locks.
+
+## Fix 2: a mutex around the critical section
+
+When several steps must happen together, allow only one task at a time:
+
+```js
+import { Mutex } from 'async-mutex';
+const stockLock = new Mutex();
+
+async function sellCroissant() {
+  return stockLock.runExclusive(async () => {
+    const stock = await db.get('croissants');
+    if (stock <= 0) return { ok: false };
+    await db.set('croissants', stock - 1);
+    return { ok: true };
+  });
+}
+```
+
+```python
+import threading
+lock = threading.Lock()
+def record_visit():
+    global visits
+    with lock:                 # released automatically, even on exceptions
+        visits += 1
+```
+
+An in-process mutex only protects one process. With several app instances you need a shared mechanism — database row locks or atomic SQL (lesson 5), or a distributed lock (Redis, with care).
+
+## Fix 3: a single owner
+
+Remove sharing: one task owns the state and others send it requests (a queue, an actor, a channel — lesson 4). No lock needed, because only one place ever writes.
+
+## Deadlocks and other lock problems
+
+```text
+task A: lock(orders) ... wants lock(stock)
+task B: lock(stock)  ... wants lock(orders)     → both wait forever
+```
+
+| Problem | Prevention |
+|---|---|
+| Deadlock | take locks in one fixed order everywhere; hold one lock at a time; use timeouts (`tryLock`, `lock_timeout`) |
+| Contention (everyone waits on one lock) | shorter critical sections; finer-grained locks; atomic operations |
+| Forgotten unlock | `try/finally`, `with`, `runExclusive` — never manual unlock on the happy path only |
+| Holding a lock across slow I/O | do the slow call outside; lock only for the state change |
+| Starvation | fair locks or queues so no task waits forever |
+
+<Warning>Tests rarely catch races: they need the unlucky timing. Look for them in review ("what if two of these run at once?"), reproduce them with many concurrent calls, and prefer designs that make them impossible — atomic statements, constraints, single owners — over cleverly placed locks.</Warning>

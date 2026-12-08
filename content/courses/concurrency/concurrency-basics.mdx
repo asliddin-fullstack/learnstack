@@ -1,17 +1,102 @@
 ---
 title: "Concurrency vs parallelism"
-summary: "concurrency vs parallelism"
-stub: true
-minutes: 8
-xp: 20
+summary: "Understand how programs handle many things at once: concurrency (structuring work as tasks that can overlap) versus parallelism (running them at the same instant on several cores), the three tools you get — processes, threads and event loops — what each shares and costs, and how CPU-bound and I/O-bound work decide which tool to reach for in Node.js, Python and the browser."
+minutes: 15
+xp: 50
+takeaways:
+  - "Concurrency is about structure: many tasks in progress, taking turns while others wait. Parallelism is about execution: several tasks literally running at the same moment on different cores. A single-core event loop is concurrent but not parallel; a pool of worker processes can be both."
+  - "Processes have separate memory (safe, heavier, communicate by messages); threads share one process's memory (cheap to switch, but shared state needs protection); an event loop runs many tasks on one thread by switching only at await points. Node.js and browser JavaScript are event loops; Python has threads, processes and asyncio."
+  - "Match the tool to the work. I/O-bound work (HTTP calls, database queries, files) spends its time waiting — async or threads handle thousands of waits cheaply. CPU-bound work (image resizing, hashing, ML) needs real cores — worker threads in Node, processes in Python (until free-threaded Python is the norm)."
+quiz:
+  - q: "A Node.js server handles 1,000 slow HTTP requests on a single thread without blocking. Is this concurrency, parallelism or both?"
+    options: ["Parallelism", "Concurrency — tasks overlap while waiting, but only one runs at a time", "Both", "Neither"]
+    answer: 1
+  - q: "Resizing 10,000 product photos is slow in Python. What helps most?"
+    options: ["asyncio", "A process pool that uses several CPU cores", "More await statements", "A bigger HTTP timeout"]
+    answer: 1
+  - q: "What do threads in one process share that separate processes don't?"
+    options: ["Nothing", "Memory — the same variables and objects", "The CPU clock", "Their exit codes"]
+    answer: 1
 cards:
   - q: "Concurrency vs parallelism?"
     a: "Concurrency is dealing with many tasks at once; parallelism is doing many at the same instant."
+  - q: "I/O-bound vs CPU-bound?"
+    a: "I/O-bound work mostly waits on networks or disks; CPU-bound work keeps a processor busy computing."
 ---
-<Draft />
 
-## What you'll learn
+Every real application does several things at once: serving many users, calling other services, writing to a database, sending emails. This course is about doing that correctly. It starts with the vocabulary — the difference between concurrency and parallelism — and the tools your languages give you.
 
-- concurrency vs parallelism
-- threads, processes and event loops
-- CPU-bound vs I/O-bound work
+<Analogy title="one barista, several baristas">
+
+One barista can handle five orders "at once": start the espresso, steam milk while it pours, take the next order while the milk rests. Only one pair of hands is moving at any instant, but no time is wasted waiting — that's **concurrency**. Hire three baristas at three machines and three drinks are literally being made at the same moment — that's **parallelism**. Most cafés need both, and most bugs come from baristas reaching for the same milk jug.
+
+</Analogy>
+
+## Concurrency and parallelism
+
+```text
+concurrency (1 core):   A──▶ B──▶ A──▶ C──▶ B──▶ A        tasks interleave
+parallelism (3 cores):  A────────────────▶
+                        B────────────────▶                tasks run together
+                        C────────────────▶
+```
+
+- **Concurrency** — the program is structured so several tasks are in progress and can make progress while others wait.
+- **Parallelism** — the hardware actually runs several tasks at the same instant.
+
+You can have concurrency without parallelism (Node's event loop on one core) and parallelism without much concurrency design (splitting one big calculation across cores).
+
+## Processes, threads and event loops
+
+| Tool | What it is | Shares memory? | Cost | Typical use |
+|---|---|---|---|---|
+| Process | a running program with its own memory | no — talks via pipes, sockets, queues | heavy (MBs, slow to start) | isolation, CPU-bound work in Python, separate services |
+| Thread | a line of execution inside a process | yes | lighter; OS switches them | parallel work in Java/Go/C#, blocking I/O in Python |
+| Event loop | one thread running many tasks, switching at `await` | yes (one thread, so no simultaneous access) | very light per task | servers with lots of I/O: Node.js, asyncio, browsers |
+
+In an event loop, a task runs until it awaits something; then the loop picks another ready task:
+
+```js
+app.get('/orders/:id', async (req, res) => {
+  const order = await db.orders.find(req.params.id);   // loop serves other requests while waiting
+  const rates = await fetch(RATES_URL).then((r) => r.json());
+  res.json({ ...order, totalUsd: order.total * rates.USD });
+});
+```
+
+The catch: **anything that doesn't await blocks everyone**. A 2-second CPU loop in a request handler freezes the whole server for 2 seconds.
+
+## CPU-bound vs I/O-bound
+
+| Work | Bottleneck | Good tool |
+|---|---|---|
+| HTTP calls, DB queries, reading files | waiting on the network or disk | async/await (Node, asyncio), or threads |
+| Hashing passwords, resizing images, parsing huge JSON, ML inference | the CPU | worker threads (Node), processes (Python), threads (Go/Java) |
+| Mixed | both | async for I/O, hand CPU-heavy steps to a worker pool or a queue |
+
+Measure before choosing: if CPU sits near 100% on one core, it's CPU-bound; if it's idle while requests are slow, you're waiting on I/O.
+
+## In your languages
+
+**JavaScript (Node.js and browsers)** — one event loop per process. Use `async`/`await` for I/O; move CPU work to `worker_threads` (Node) or Web Workers (browser); scale across cores with several processes (cluster, PM2, or several containers).
+
+**Python** — the GIL lets only one thread run Python bytecode at a time in standard CPython, so:
+
+```python
+# I/O-bound: asyncio or threads
+import asyncio, httpx
+async def main():
+    async with httpx.AsyncClient() as client:
+        pages = await asyncio.gather(*(client.get(u) for u in urls))
+
+# CPU-bound: processes
+from concurrent.futures import ProcessPoolExecutor
+with ProcessPoolExecutor() as pool:
+    thumbs = list(pool.map(make_thumbnail, photo_paths))
+```
+
+Free-threaded Python builds (3.13+) remove the GIL experimentally; libraries are still catching up.
+
+**Go, Java, C#** — threads (or goroutines and virtual threads) run truly in parallel, so shared state needs locks — the subject of the next lesson.
+
+<Note>Concurrency adds bugs that appear only sometimes: under load, on a faster machine, on Fridays. Use the simplest model that meets your needs — often "async for I/O, a queue for heavy work, and no shared mutable state".</Note>

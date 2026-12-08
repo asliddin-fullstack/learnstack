@@ -1,17 +1,126 @@
 ---
 title: "Concurrency in databases"
-summary: "transactions and isolation levels"
-stub: true
-minutes: 8
-xp: 20
+summary: "Keep data correct when many requests change it at once: what transactions guarantee, the isolation levels (read committed, repeatable read, serializable) and the anomalies each allows, the lost-update problem, pessimistic locking with SELECT … FOR UPDATE, optimistic locking with version columns, atomic updates and constraints, and how to retry serialization failures and avoid deadlocks in Postgres."
+minutes: 15
+xp: 50
+takeaways:
+  - "A transaction makes several statements all-or-nothing, but concurrent transactions can still interfere. Postgres defaults to READ COMMITTED, which allows lost updates and check-then-act races between a SELECT and a later UPDATE. REPEATABLE READ and SERIALIZABLE detect more conflicts but make some transactions fail, so you must retry them."
+  - "Prevent lost updates in one of three ways: an atomic statement (UPDATE stock SET qty = qty - 1 WHERE qty > 0), pessimistic locking (SELECT … FOR UPDATE locks the row until commit), or optimistic locking (a version column checked in the UPDATE's WHERE clause, retrying on conflict). Constraints — unique, check, foreign keys — are the last line of defence."
+  - "Keep transactions short, never wait for a user or a slow HTTP call inside one, lock rows in a consistent order to avoid deadlocks, set lock_timeout, and wrap serializable work in a retry loop that re-runs the whole transaction on error 40001."
+quiz:
+  - q: "What is optimistic locking?"
+    options: ["Locking every row you read", "Detecting conflicting updates with a version number instead of holding locks", "Trusting users not to conflict", "Using SERIALIZABLE everywhere"]
+    answer: 1
+  - q: "Two managers edit the same menu item; the second save silently overwrites the first manager's price change. What's this called?"
+    options: ["A dirty read", "A lost update", "A phantom", "A deadlock"]
+    answer: 1
+  - q: "Your transaction fails with 'could not serialize access' (40001) under SERIALIZABLE. What should the code do?"
+    options: ["Show an error page", "Retry the whole transaction, a limited number of times", "Switch to READ UNCOMMITTED", "Ignore it"]
+    answer: 1
 cards:
   - q: "What is optimistic locking?"
     a: "Detecting conflicting updates with a version number instead of holding locks."
+  - q: "What does SELECT … FOR UPDATE do?"
+    a: "Locks the selected rows until the transaction ends, so other transactions that want to change or lock them must wait."
 ---
-<Draft />
 
-## What you'll learn
+Your app may run on ten servers, but they all share one database — so that's where most real concurrency bugs live. Postgres gives you strong tools; you need to know which one each situation calls for.
 
-- transactions and isolation levels
-- optimistic vs pessimistic locking
-- lost updates and how to prevent them
+<Analogy title="the shared reservation book">
+
+The café's table reservations live in one book at the front. If two hosts each read "table 4 free at 7", walk away, and come back to write a name, you get a double booking — a **lost update**. Options: only one host may hold the book while booking (**pessimistic lock**), or each page has a revision number, and you may only write if it hasn't changed since you read it (**optimistic lock**), or the book physically won't accept two names in one slot (**constraint**).
+
+</Analogy>
+
+## Transactions and isolation levels
+
+```sql
+BEGIN;
+  UPDATE accounts SET balance = balance - 700 WHERE id = 'ana';
+  INSERT INTO orders (user_id, total) VALUES ('ana', 700);
+COMMIT;   -- both or neither
+```
+
+Isolation decides what concurrent transactions see of each other:
+
+| Level (Postgres) | Prevents | Still allows |
+|---|---|---|
+| READ COMMITTED (default) | dirty reads | non-repeatable reads, lost updates via read-then-write, write skew |
+| REPEATABLE READ | the above; concurrent updates to the same row fail | write skew (two rows checked, two different rows changed) |
+| SERIALIZABLE | all anomalies — behaves as if transactions ran one at a time | nothing, but transactions may fail with 40001 and must be retried |
+
+## The lost update
+
+```ts
+// two requests at once, both READ COMMITTED
+const item = await db.one('select price, name from menu where id = $1', [id]);
+await db.none('update menu set price = $1, name = $2 where id = $3', [newPrice, item.name, id]);
+// whichever commits last wins; the other's change vanishes
+```
+
+## Fix 1: atomic updates and constraints
+
+```sql
+UPDATE stock SET qty = qty - $2 WHERE item = $1 AND qty >= $2 RETURNING qty;   -- 0 rows = not enough stock
+UPDATE loyalty SET stamps = stamps + 1 WHERE user_id = $1;
+INSERT INTO reservations (table_id, slot) VALUES (4, '19:00');                  -- UNIQUE (table_id, slot)
+```
+
+When the whole decision fits in one statement, use it — it's the simplest and fastest fix.
+
+## Fix 2: pessimistic locking
+
+```sql
+BEGIN;
+SELECT qty FROM stock WHERE item = 'croissant' FOR UPDATE;   -- others wait here
+-- application logic: check qty, compute, call nothing slow
+UPDATE stock SET qty = qty - 1 WHERE item = 'croissant';
+COMMIT;                                                      -- lock released
+```
+
+Variants: `FOR UPDATE NOWAIT` (fail instead of waiting), `FOR UPDATE SKIP LOCKED` (great for job queues in Postgres — each worker takes rows nobody else holds).
+
+## Fix 3: optimistic locking
+
+```sql
+ALTER TABLE menu ADD COLUMN version int NOT NULL DEFAULT 0;
+```
+
+```ts
+async function updatePrice(id: string, price: number, expectedVersion: number) {
+  const res = await db.query(
+    'update menu set price = $1, version = version + 1 where id = $2 and version = $3',
+    [price, id, expectedVersion],
+  );
+  if (res.rowCount === 0) throw new Conflict('Someone else changed this item — reload and try again');
+}
+```
+
+The client sends the version it loaded (often as an `ETag` / `If-Match` header). Optimistic locking suits edits by people (conflicts are rare, holding locks across a form would be wrong); pessimistic locking suits short, hot, server-side updates.
+
+## Serializable and retries
+
+```ts
+async function withSerializableRetry<T>(fn: (tx: Tx) => Promise<T>, attempts = 3): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await db.tx({ isolationLevel: 'serializable' }, fn);
+    } catch (e: any) {
+      if (e.code !== '40001' || i === attempts) throw e;
+      await sleep(20 * 2 ** i + Math.random() * 20);
+    }
+  }
+}
+```
+
+Retry the **whole** transaction — including the reads — never just the failed statement.
+
+## Deadlocks and long transactions
+
+- Postgres detects deadlocks and aborts one transaction (`40P01`) — treat it like a serialization failure and retry.
+- **Lock rows in a consistent order** (e.g. sort ids before `FOR UPDATE`) so two transactions can't wait on each other.
+- **Keep transactions short**: no HTTP calls, emails or user think-time inside them.
+- Set **`lock_timeout`** and **`statement_timeout`** so a stuck lock fails fast instead of piling up connections.
+- Watch `pg_stat_activity` for `idle in transaction` sessions — they hold locks and block vacuum.
+
+<Note>ORMs have these tools too: Prisma `$transaction` with `isolationLevel`, TypeORM `lock: { mode: 'optimistic', version }`, Django `select_for_update()` and `F('qty') - 1`, SQLAlchemy `with_for_update()` and `version_id_col`. Learn the SQL first; then find the ORM's spelling.</Note>
