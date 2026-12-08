@@ -1,0 +1,115 @@
+---
+title: "Brauzer sahifalarni qanday yuklaydi"
+summary: "Sahifaning URL kiritishdan ekrandagi piksellargacha boʻlgan yoʻlini kuzating: DNS qidiruvi, TCP va TLS qoʻl siqishlari, HTTP soʻrovlari va keshlash, HTMLʼni DOMʼga va CSSʼni CSSOMʼga tahlil qilish, chizishni bloklovchi CSS va tahlilni bloklovchi skriptlar (async, defer, modullar), render daraxti, layout, paint va kompozitsiya hamda kritik render yoʻlini qanday qisqartirish."
+takeaways:
+  - "HTML kelishidan oldin brauzer DNSʼni hal qiladi, TCP ulanishini ochadi, TLS boʻyicha kelishadi va HTTP soʻrovini yuboradi; HTTP/2 va HTTP/3 ulanishlarni qayta ishlatadi, kesh yoki CDN esa yoʻlning koʻp qismini oʻtkazib yuborish imkonini beradi. Har bir aylanma kechikish talab qiladi, shuning uchun kamroq origin va redirect yaxshiroq."
+  - "Brauzer HTMLʼni DOMʼga, CSSʼni CSSOMʼga tahlil qiladi, ularni render daraxtiga birlashtiradi, soʻng layoutni hisoblaydi, chizadi va qatlamlarni birlashtiradi. CSS chizishni bloklaydi; klassik skriptlar tahlilni bloklaydi — HTML tahlil qilinishda davom etishi uchun defer, async yoki type=module dan foydalaning."
+  - "Kritik render yoʻli — birinchi chizish uchun kerak boʻlgan hamma narsa. Uni qisqartiring: kritik CSSʼni joylang yoki ustuvor qiling, muhim boʻlmagan JSʼni kechiktiring, asosiy originlarga preconnect qiling, asosiy rasm va shriftlarni preload qiling va HTMLʼni erta yuboring (streaming/SSR)."
+quiz:
+  - q: "Nega CSS fayllar chizishni bloklaydi?"
+    options: ["CSS fayllar doim katta", "Brauzerga sahifani joylashtirish va chizishdan oldin stillar kerak", "CSS JavaScriptʼni bajaradi", "Brauzerlar CSSʼni oxirida yuklaydi"]
+  - q: "Skriptdagi defer atributi nima qiladi?"
+    options: ["Skriptni hech qachon ishga tushirmaydi", "Uni parallel yuklab, HTML tahlil qilingandan keyin tartib bilan ishga tushiradi", "Uni hammadan oldin ishga tushiradi", "Uni faqat bosilganda yuklaydi"]
+  - q: "Qaysi xususiyatni oʻzgartirish odatda layout va paintsiz, faqat kompozitsiya bilan amalga oshadi?"
+    options: ["width", "transform", "font-size", "margin"]
+cards:
+  - q: "Nega CSS fayllar chizishni bloklaydi?"
+    a: "Brauzerga sahifani joylashtirish va chizishdan oldin stillar kerak."
+  - q: "async va defer farqi?"
+    a: "Ikkalasi ham tahlilni bloklamasdan yuklanadi; async kelishi bilan bajariladi (istalgan tartibda), defer tahlil tugagach, hujjat tartibida bajariladi."
+---
+
+`cafe.example` ni yozib, menyuni koʻrish bir zumda boʻlgandek tuyuladi. Uning ortida oʻnlab qadamlar bor va ularni bilsangiz, uchratadigan deyarli har bir unumdorlik usulini tushunasiz.
+
+<Analogy title="mehmon kafega keladi">
+
+Mehmon manzilni qidiradi (DNS), kafega yetib keladi (TCP), eshikda hujjat koʻrsatadi (TLS) va menyu soʻraydi (HTTP soʻrovi). Ofitsiant menyuni sahifama-sahifa olib keladi (HTML streaming). Mehmon rasmlar kelguncha taomlarni tasavvur qila olmaydi (CSS chizishni bloklaydi), agar ofitsiant menyu oʻrtasida uzun eʼlonni oʻqish uchun toʻxtasa, hammasi toʻxtab qoladi (bloklovchi skript).
+
+</Analogy>
+
+## 1. Baytlarni olish
+
+```
+DNS lookup        cafe.example → 76.76.21.21            (cached afterwards)
+TCP handshake     SYN → SYN-ACK → ACK                   1 round trip
+TLS handshake     certificates, keys                    1 round trip (TLS 1.3)
+HTTP request      GET / → 200 OK + HTML                 1 round trip + server time
+```
+
+- 100 ms lik aylanmalar bilan HTMLʼning birinchi baytigacha bir necha yuz millisekund oʻtadi.
+- **HTTP/2** bitta ulanishda koʻp soʻrovlarni multiplekslaydi; **HTTP/3** (QUIC) transport va TLS qoʻl siqishlarini birlashtiradi va yoʻqolgan paketlar bilan yaxshiroq ishlaydi.
+- **Redirectlar** (`http → https → www`) har biri aylanma qoʻshadi.
+- **Keshlash**: xeshlangan resurslardagi `Cache-Control: max-age=31536000, immutable` takroriy tashriflarda tarmoqqa umuman murojaat qilmaslikni anglatadi. CDN nusxalarni foydalanuvchilarga yaqin joylashtiradi.
+
+```html
+<link rel="preconnect" href="https://api.cafe.example">
+<link rel="dns-prefetch" href="https://images.cafe.example">
+```
+
+## 2. HTML va CSSʼni tahlil qilish
+
+Brauzer baytlar kelishi bilan HTMLʼni yuqoridan pastga **DOM** ga tahlil qiladi. CSS (`<link>` va `<style>` dan) **CSSOM** ga aylanadi.
+
+- **Preload scanner** oldinga qarab, rasmlar, skriptlar va stil jadvallarini erta yuklay boshlaydi.
+- **CSS chizishni bloklaydi**: `<head>` dagi stil jadvallari kelmaguncha sahifa chizilmaydi — aks holda stilsiz kontent miltillab koʻrinardi.
+- **Klassik skriptlar tahlilni bloklaydi**: `<script src>` skript yuklanib, bajarilmaguncha HTML tahlilini toʻxtatadi, chunki u DOMʼni oʻzgartirishi mumkin.
+
+## Skriptlar: async, defer, module
+
+```html
+<script src="analytics.js" async></script>      <!-- runs when ready, any order -->
+<script src="app.js" defer></script>            <!-- runs after parsing, in order -->
+<script type="module" src="main.js"></script>   <!-- deferred by default -->
+```
+
+| | Tahlilni bloklaydi | Bajariladi |
+|---|---|---|
+| `<script>` | ha | darhol |
+| `async` | yoʻq | yuklanishi bilan |
+| `defer` | yoʻq | HTML tahlilidan keyin, tartib bilan |
+| `type="module"` | yoʻq | defer kabi |
+
+## 3. Render daraxti, layout, paint, kompozitsiya
+
+```
+DOM + CSSOM → render tree (visible nodes + styles)
+            → layout (sizes and positions)
+            → paint (pixels into layers)
+            → composite (layers assembled on the GPU)
+```
+
+| Oʻzgarish | Nimani ishga tushiradi |
+|---|---|
+| `width`, `top`, `font-size`, element qoʻshish | layout → paint → kompozitsiya |
+| `color`, `background` | paint → kompozitsiya |
+| `transform`, `opacity` | faqat kompozitsiya |
+
+Shuning uchun animatsiyalar `transform` va `opacity` dan foydalanishi kerak. Stillarni yozgandan keyin darhol layoutni oʻqish (`offsetHeight`) sinxron layoutga majbur qiladi — buni sikllarda qilmang.
+
+## Kritik render yoʻli
+
+Birinchi mazmunli chizish uchun kerak boʻlgan hamma narsa:
+
+1. HTML hujjat;
+2. `<head>` dagi CSS;
+3. har qanday bloklovchi skriptlar;
+4. birinchi ekrandagi qism uchun shriftlar va asosiy (LCP) rasm.
+
+Uni qisqartiring:
+
+- HTMLʼni tez yuboring (CDN, server render, streaming);
+- kritik CSSʼni kichik saqlang (joylang yoki ustuvor qiling), qolganini bloklamasdan yuklang;
+- skriptlar uchun `defer` yoki `type="module"`;
+- asosiy rasm va asosiy shriftni `preload` qiling;
+- uzun redirect zanjirlari va koʻp originlardan qoching.
+
+```html
+<link rel="preload" as="image" href="/hero.avif" fetchpriority="high">
+<link rel="preload" as="font" href="/fonts/inter.woff2" type="font/woff2" crossorigin>
+```
+
+## Oʻzingiz koʻring
+
+DevTools → **Network** (sharshara, har bir soʻrov vaqti, protokol ustuni) va **Performance** (tahlil, layout va paintʼni vaqt shkalasida koʻrish uchun sahifa yuklanishini yozib oling). Haqiqiy telefonlar koʻradigan narsani koʻrish uchun “Fast 4G” va sekinroq CPU bilan cheklang.
+
+<Note>Keyingi dars buni raqamlarga — Core Web Vitals ga — va aniq tuzatishlarga aylantiradi. Bu tuzatishlarning aksariyati shunchaki shu darsdagi qadamlarni qisqartirish usullaridir.</Note>

@@ -1,0 +1,152 @@
+---
+title: "Xavfsizlik (OWASP)"
+summary: "OWASP Top 10 asosida kafe ilovasini haqiqatda sodir boʻladigan hujumlardan himoya qiling: buzilgan kirish nazorati, inyeksiyalar (SQL, NoSQL, buyruqlar), XSS va Content Security Policy, CSRF va SameSite cookieʼlar, toʻgʻri CORS, autentifikatsiya va sessiya xatolari, helmet bilan xavfsizlik sarlavhalari, soʻrovlar chastotasini cheklash, SSRF, zaif bogʻliqliklar va xavfsiz xatolarni qayta ishlash."
+takeaways:
+  - "Buzilgan kirish nazorati — eng keng tarqalgan zaiflik: serverda, har bir soʻrov uchun bu foydalanuvchi aynan shu yozuv bilan ishlashi mumkinligini tekshiring. Mijoz yuborgan ID, rol yoki narxlarga hech qachon ishonmang."
+  - "Inyeksiyalarning oldi soʻrovlar va buyruqlarni hech qachon satrlardan yigʻmaslik bilan olinadi — parametrlangan soʻrovlar/ORM va argumentlar massividan foydalaning. XSSʼning oldi chiqishni ekranlash (freymvorklar buni standart qiladi), xom HTML joylashdan qochish, formatlangan matnni tozalash va Content Security Policy bilan olinadi."
+  - "HttpOnly, Secure, SameSite cookieʼlardan (kerak joyda CSRF tokenlari bilan), aniq CORS ruxsat roʻyxatidan, xavfsizlik sarlavhalaridan (helmet), kirish va qimmat endpointlardagi limitlardan, bogʻliqliklarni skanerlashdan va hech qachon stack trace yoki sirlarni oshkor qilmaydigan umumiy xato xabarlaridan foydalaning."
+quiz:
+  - q: "CORS nimani nazorat qiladi?"
+    options: ["Qaysi foydalanuvchilar kira olishini", "Brauzerlar qaysi boshqa originlarga APIʼngizni chaqirishga ruxsat berishini", "Parollar qanday xeshlanishini", "Server qaysi portlarni tinglashini"]
+  - q: "GET /api/orders/123 raqamni oʻzgartirgan har qanday tizimga kirgan foydalanuvchiga istalgan buyurtmani qaytaradi. Zaiflik nima?"
+    options: ["XSS", "Buzilgan kirish nazorati (IDOR) — server buyurtma foydalanuvchiga tegishli ekanini tekshirishi kerak", "CSRF", "Sekin baza"]
+  - q: "Qaysi qator SQL inyeksiyadan himoyalangan?"
+    options: ["db.query(\"SELECT * FROM drinks WHERE name = '\" + name + \"'\")", "db.query('SELECT * FROM drinks WHERE name = $1', [name])", "db.query(`SELECT * FROM drinks WHERE name = '${name}'`)", "Hammasi, agar name qisqa boʻlsa"]
+cards:
+  - q: "CORS nimani nazorat qiladi?"
+    a: "Brauzerlar qaysi boshqa originlarga APIʼngizni chaqirishga ruxsat berishini."
+  - q: "Content Security Policy nima qiladi?"
+    a: "Brauzerga qaysi manbalardan skriptlar, stillar, rasmlar va ulanishlarga ruxsat berilganini aytadi, shunda joylashtirilgan skriptlar ishlay olmaydi yoki maʼlumotlarni boshqa joyga yubora olmaydi."
+---
+
+Koʻp buzib kirishlar ayyorona eksploytlardan emas — yetishmagan ruxsat tekshiruvi, satrlardan yigʻilgan soʻrov yoki sizib chiqqan kalitdan foydalanadi. OWASP Top 10 hujumchilar eng koʻp topadigan xatolarni sanaydi; ularni tuzatish xavfingizning koʻp qismini qoplaydi.
+
+<Analogy title="kafeni qulflash">
+
+Kirish eshigidagi qulf (autentifikatsiya), agar ichkaridagi har kim ofisni ocha olsa (kirish nazorati), takliflar qutisi yozuvlarni toʻgʻridan-toʻgʻri oshxonaga buyurtma sifatida uzatsa (inyeksiya) yoki begona odam menyu taxtasiga soxta yozuv yopishtira olsa (XSS), yordam bermaydi. Xavfsizlik — faqat kirish eshigini emas, har bir eshikni tekshirish.
+
+</Analogy>
+
+## Buzilgan kirish nazorati
+
+```ts
+// ❌ any logged-in user can read any order
+app.get('/api/orders/:id', auth, async (req, res) => {
+  res.json(await db.order.findUnique({ where: { id: req.params.id } }));
+});
+
+// ✅ scope every query to the user (or check the role)
+app.get('/api/orders/:id', auth, async (req, res) => {
+  const order = await db.order.findFirst({ where: { id: req.params.id, userId: req.user.id } });
+  if (!order) return res.status(404).end();
+  res.json(order);
+});
+```
+
+- Standart holatda rad eting; har bir amal uchun ruxsatlarni serverda tekshiring.
+- Mijoz yuborgan `userId`, `role`, `price` yoki `isAdmin` ga hech qachon ishonmang.
+- Sinab koʻring: B foydalanuvchi sifatida kirib, A foydalanuvchining resurslarini soʻrang.
+
+## Inyeksiya
+
+```ts
+// ❌ string-built SQL
+db.query(`SELECT * FROM users WHERE email = '${email}'`);   // email = "' OR '1'='1"
+
+// ✅ parameterised
+db.query('SELECT * FROM users WHERE email = $1', [email]);
+```
+
+- ORMʼlar va soʻrov quruvchilar siz uchun parametrlaydi — ularning “xom” yoʻllaridan ehtiyot boʻling.
+- **NoSQL**: satr kutilgan joyga `{ "$ne": null }` kelmasligi uchun tiplarni tekshiring.
+- **Buyruqlar**: `execFile('convert', [input, output])`, hech qachon `exec('convert ' + input)` emas.
+- Barcha kiritishlarni chegarada sxema (zod, pydantic) bilan tekshiring.
+
+## XSS (saytlararo skripting)
+
+React, Vue, Django va Jinja chiqishni standart holatda ekranlaydi. Xavfli joylar:
+
+- foydalanuvchi kontenti bilan `dangerouslySetInnerHTML`, `v-html`, `|safe`, `innerHTML` → avval DOMPurify bilan tozalang;
+- `href={userUrl}` → faqat `https:` URLʼlarga ruxsat bering (`javascript:` ni bloklang);
+- serverda HTML satrlarini yigʻish.
+
+Ikkinchi himoya chizigʻi sifatida **Content Security Policy** qoʻshing:
+
+```
+Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-r4nd0m'; img-src 'self' https://images.cafe.example; connect-src 'self' https://api.cafe.example; frame-ancestors 'none'
+```
+
+## CSRF va cookieʼlar
+
+Agar autentifikatsiya cookieʼlarda boʻlsa, boshqa sayt brauzerni ularni soxta soʻrov bilan birga yuborishga majbur qilishi mumkin.
+
+```ts
+res.cookie('session', token, {
+  httpOnly: true,     // JavaScript can't read it (limits XSS damage)
+  secure: true,       // HTTPS only
+  sameSite: 'lax',    // not sent on cross-site POSTs
+  maxAge: 7 * 24 * 3600 * 1000,
+});
+```
+
+`SameSite=Lax` CSRFʼning koʻp qismini bloklaydi; muhim amallar uchun yoki `SameSite=None` kerak boʻlsa, CSRF tokenlarini qoʻshing. Holatni hech qachon GET soʻrovlari bilan oʻzgartirmang.
+
+## Toʻgʻri CORS
+
+CORS tanlangan originlar uchun brauzerning bir xil manba qoidasini yumshatadi. Bu autentifikatsiya emas.
+
+```ts
+app.use(cors({
+  origin: ['https://cafe.example', 'https://admin.cafe.example'],
+  credentials: true,
+}));
+```
+
+- `credentials: true` bilan hech qachon istalgan `Origin` ni qaytarmang.
+- `*` faqat haqiqatan ommaviy, cookieʼsiz APIʼlar uchun mos.
+
+## Autentifikatsiya xatolari
+
+- Parollarni argon2id yoki bcrypt bilan xeshlang; ularni hech qachon saqlamang va loglamang.
+- Kirish va parolni tiklash chastotasini cheklang; umumiy xabarlardan foydalaning (“email yoki parol notoʻgʻri”).
+- Qisqa muddatli tokenlar, almashtirish, sessiyalarni haqiqatan bekor qiladigan chiqish.
+- Admin akkauntlari uchun MFA taklif qiling yoki talab qiling.
+
+## Xavfsizlik sarlavhalari va limitlar
+
+```ts
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+
+app.use(helmet());                                        // HSTS, nosniff, frame options, CSP…
+app.use('/api/auth', rateLimit({ windowMs: 15 * 60_000, limit: 20 }));
+```
+
+Kirish, roʻyxatdan oʻtish, parolni tiklash, qidiruv va pul talab qiladigan hamma narsa (SMS, AI chaqiruvlari) uchun foydalanuvchi va IP boʻyicha chastotani cheklang. `429 Too Many Requests` qaytaring.
+
+## SSRF
+
+Agar server foydalanuvchi bergan URLʼlarni yuklasa (rasm importi, webhooklar), hujumchi uni ichki manzillarga (`http://169.254.169.254/` bulut metamaʼlumotlari, `localhost:5432`) yoʻnaltirishi mumkin. Xostlarni ruxsat roʻyxati bilan cheklang, xususiy IP diapazonlarini bloklang va redirectlarga koʻr-koʻrona ergashmang.
+
+## Zaif bogʻliqliklar
+
+- Yangilanishlar uchun `npm audit`, `pip-audit`, Dependabot yoki Renovate.
+- Lock-fayllarni commit qiling; yangi bogʻliqliklarni qoʻshishdan oldin koʻrib chiqing.
+- CIʼda konteyner obrazlarini skanerlang.
+
+## Xatolar va loglash
+
+- Productiondagi xatolar umumiy xabarlarni qaytaradi (`{"error": "Internal error", "requestId": "…"}`), hech qachon stack trace yoki SQL emas.
+- Xavfsizlik hodisalarini (muvaffaqiyatsiz kirishlar, ruxsat rad etilishi) loglang — parollar, tokenlar va karta raqamlarisiz.
+
+## Qisqa tekshiruv roʻyxati
+
+- [ ] Har bir endpoint foydalanuvchi kimligini va u shu yozuvga tegishi mumkinligini tekshiradi
+- [ ] Satrlardan yigʻilgan SQL yoki shell buyruqlari yoʻq
+- [ ] Tozalanmagan xom HTML yoʻq; CSP oʻrnatilgan
+- [ ] Cookieʼlar HttpOnly, Secure, SameSite
+- [ ] CORS ruxsat roʻyxati, credentials bilan `*` emas
+- [ ] helmet, limitlar, hamma joyda HTTPS
+- [ ] Bogʻliqliklar skanerlanadi; sirlar kodda yoʻq
+
+<Warning>Hujumlarni sizga tegishli boʻlmagan yoki sinash uchun yozma ruxsatingiz boʻlmagan tizimlarda hech qachon sinamang. Oʻz ilovangizda, lokal nusxalarda yoki OWASP Juice Shop kabi ataylab zaif qilingan laboratoriyalarda mashq qiling.</Warning>

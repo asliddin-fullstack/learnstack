@@ -1,0 +1,167 @@
+---
+title: "CI/CD"
+summary: "Tekshiruvlar va relizlarni avtomatlashtiring: har bir push va pull requestda linter, tip tekshiruvi, testlar va qurishni bajaradigan uzluksiz integratsiya, muvaffaqiyatsiz kod birlashtirilmasligi uchun branch himoyasi, GitHub Actions workflowlari, joblar, keshlash, matritsalar va servis konteynerlari, CIʼdagi sirlar, tasdiqlar bilan staging va productionga uzluksiz yetkazish, preview muhitlari va tez, ishonchli pipelinelar."
+takeaways:
+  - "Uzluksiz integratsiya har bir push va pull requestda bir xil tekshiruvlarni — linter, tip tekshiruvi, testlar, qurish — bajaradi, shuning uchun muammolar productionda emas, bir necha daqiqada ushlanadi. Branch himoyasi bu tekshiruvlarni birlashtirishdan oldin majburiy qiladi."
+  - "GitHub Actions workflowlari .github/workflows da yashaydi: triggerlar (on), toza mashinalarda parallel ishlaydigan joblar va buyruqlar yoki qayta ishlatiladigan actionlarni bajaradigan steplar. Bogʻliqliklarni keshlang, Postgres uchun servis konteynerlaridan foydalaning va sirlarni repozitoriya yoki muhit sirlarida saqlang."
+  - "Uzluksiz yetkazish tekshiruvlar oʻtgach avtomatik deploy qiladi: pull requestlar uchun preview, birlashtirishda staging, main yoki teg boʻyicha production — kerakli joyda muhit tasdiqlari bilan. Pipelinelarni tez va deterministik saqlang, orqaga qaytarishni esa deploy kabi oson qiling."
+quiz:
+  - q: "CI nimani bloklashi kerak?"
+    options: ["Juma kunlari har bir commitni", "Testlardan oʻtmagan kodni birlashtirishni", "Yangi ishtirokchilarning pull requestlarini", "Soat 18:00 dan keyingi deploylarni"]
+  - q: "GitHub Actionsʼdagi testga haqiqiy Postgres kerak. Odatiy yondashuv?"
+    options: ["CIʼni production bazasiga yoʻnaltirish", "Postgresʼni jobda servis konteyneri sifatida ishga tushirish", "Testni CIʼda oʻtkazib yuborish", "Hammasini tasodifiy maʼlumotlar bilan mock qilish"]
+  - q: "Qaysi oʻzgarish tekshiruvlarni yoʻqotmasdan sekin pipelineni eng koʻp tezlashtiradi?"
+    options: ["Testlarni oʻchirish", "Bogʻliqliklarni keshlash va mustaqil joblarni parallel ishga tushirish", "CIʼni haftada bir marta ishga tushirish", "Kattaroq logotip qoʻyish"]
+cards:
+  - q: "CI nimani bloklashi kerak?"
+    a: "Testlardan oʻtmagan kodni birlashtirishni."
+  - q: "Continuous delivery va continuous deployment farqi?"
+    a: "Delivery: tekshiruvdan oʻtgan har bir oʻzgarish relizga tayyor (ehtimol qoʻlda tasdiq bilan). Deployment: oʻtgan har bir oʻzgarish avtomatik ravishda productionga ketadi."
+---
+
+Avtomatlashtirishsiz “testlarni kimdir ishga tushirdimi?” — taxmin, har bir reliz esa qoʻlda bajariladigan marosim. CI/CD ikkalasini ham har safar bir xil ishlaydigan pipelinega aylantiradi.
+
+<Analogy title="restoran oshxonasidagi tarqatish joyi">
+
+Har bir likopcha mehmonga yetib borishidan oldin tarqatish joyidagi bosh oshpazdan oʻtadi: toʻgʻri taom, toʻgʻri harorat, bezak joyida (CI tekshiruvlari). Tekshiruvdan oʻtmagan likopcha qaytariladi — u zalga hech qachon chiqmaydi (branch himoyasi). Tasdiqlangach, ofitsiantlar uni darhol olib chiqadi (uzluksiz yetkazish), agar mehmonga yoqmasa, oshxona aynan qaysi likopcha ekanini biladi.
+
+</Analogy>
+
+## Uzluksiz integratsiya
+
+Har bir push va pull requestda:
+
+1. Bogʻliqliklarni oʻrnatish (lock-fayldan).
+2. Linter va formatlash tekshiruvi.
+3. Tip tekshiruvi.
+4. Unit va integratsion testlar.
+5. Qurish (faqat qurishda chiqadigan xatolarni ushlaydi).
+
+Biror qadam muvaffaqiyatsiz boʻlsa, pull request qizil ❌ koʻrsatadi va uni birlashtirib boʻlmaydi.
+
+## GitHub Actions workflowi
+
+```yaml
+# .github/workflows/ci.yml
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:test@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npx tsc --noEmit
+      - run: npx prisma migrate deploy
+      - run: npm test
+      - run: npm run build
+```
+
+| Qism | Maʼnosi |
+|---|---|
+| `on` | triggerlar: push, pull_request, schedule, workflow_dispatch (qoʻlda), teglar |
+| `jobs` | `needs` bilan bogʻlanmasa, toza virtual mashinalarda parallel ishlaydi |
+| `steps` | shell buyruqlari (`run`) yoki qayta ishlatiladigan actionlar (`uses`) |
+| `services` | job davomida mavjud konteynerlar (Postgres, Redis) |
+| `concurrency` | bir xil branch uchun eskirgan ishga tushirishlarni bekor qilish |
+
+## Branch himoyasi
+
+`main` uchun **Settings → Branches / Rulesets** da:
+
+- pull request va kamida bitta koʻrib chiqishni talab qiling;
+- status tekshiruvlari (`ci / test`) oʻtishini talab qiling;
+- branchlar yangilangan boʻlishini talab qiling;
+- force pushʼni taqiqlang.
+
+## Matritsalar va keshlash
+
+```yaml
+strategy:
+  matrix:
+    python: ["3.12", "3.13"]
+steps:
+  - uses: actions/setup-python@v5
+    with:
+      python-version: ${{ matrix.python }}
+  - uses: astral-sh/setup-uv@v5
+    with:
+      enable-cache: true
+  - run: uv sync --frozen
+  - run: uv run pytest -q
+```
+
+Bogʻliqliklarni lock-fayl xeshi boʻyicha keshlang; sekin test toʻplamlarini parallel joblarga boʻling.
+
+## CIʼdagi sirlar
+
+- Ularni **repozitoriya** yoki **muhit** sirlarida saqlang; `${{ secrets.NAME }}` deb murojaat qiling.
+- Forklardan kelgan pull requestlar sirlarni olmaydi — bu ataylab shunday.
+- Bulutlarga saqlangan kalitlarsiz kirish uchun OIDC (`id-token: write`) afzal.
+- Uchinchi tomon actionlarini versiya yoki commit SHA ga mahkamlang va `GITHUB_TOKEN` ga minimal `permissions` bering.
+
+## Uzluksiz yetkazish
+
+```yaml
+# .github/workflows/deploy.yml
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy-staging:
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/deploy.sh staging ${{ github.sha }}
+
+  deploy-production:
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    environment: production        # can require a reviewer's approval
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/deploy.sh production ${{ github.sha }}
+```
+
+| Bosqich | Qachon |
+|---|---|
+| preview | har bir pull request (Vercel/Render previewʼlari) |
+| staging | mainʼga birlashtirish |
+| production | staging oʻtgandan keyin — avtomatik yoki tasdiq bilan |
+
+Vercel va Render kabi platformalar pushʼda oʻzlari deploy qiladi; u holda CI deployni bajarmaydi, balki birlashtirishlarni nazorat qiladi.
+
+## Sogʻlom pipelinelar
+
+- **Tez**: taxminan 10 daqiqadan kamroqqa intiling; sekin CIʼni oʻtkazib yuborishni boshlashadi.
+- **Deterministik**: beqaror testlar yoʻq — ularni ajrating va tuzating.
+- **Lokal ham bir xil buyruqlar**: `npm run lint`, `npm test` noutbukda ham ishlaydi.
+- **Kichik pull requestlar**: koʻrib chiqish osonroq, orqaga qaytarish tezroq.
+- **Bir bosishda orqaga qaytish**: oldingi qurishni qayta deploy qilish.
+
+<Note>Push qilishdan oldin CI tekshiruvlarini lokal ishga tushiring (pre-push hook yoki bitta `npm run check` skripti). CI — xavfsizlik toʻri, testlarni birinchi ishga tushirish joyi emas.</Note>

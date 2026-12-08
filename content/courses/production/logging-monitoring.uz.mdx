@@ -1,0 +1,126 @@
+---
+title: "Loglash va monitoring"
+summary: "Ilovangiz productionda nima qilayotganini biling: darajalar va soʻrov IDʼlari bilan tuzilgan JSON loglar, nimani loglash va nimani hech qachon loglamaslik, metrikalar (hisoblagichlar, gauge, gistogrammalar) va RED usuli, dashboardlar, kerakli odamni uygʻotadigan ogohlantirishlar, Sentry bilan xatolarni kuzatish, mavjudlik tekshiruvlari, OpenTelemetry bilan taqsimlangan trassirovka hamda runbook va hodisalar tahlili bilan navbatchilik asoslari."
+takeaways:
+  - "Loglarni daraja, xabar, vaqt, soʻrov ID va foydali maydonlar (userId, orderId, durationMs) bilan tuzilgan JSON sifatida yozing. Shunda ular boʻyicha qidirish va filtrlash mumkin. Parollar, tokenlar, karta raqamlari va toʻliq shaxsiy maʼlumotlarni hech qachon loglamang."
+  - "Metrikalar “qancha va qanchalik tez” degan savolga javob beradi: har bir endpoint uchun chastota, xatolar va davomiylikni (RED), resurslar uchun esa toʻyinishni kuzating. Xatolarni kuzatish (Sentry) istisnolarni stack trace va relizlar bilan guruhlaydi; trassirovka (OpenTelemetry) bitta soʻrovni servislar boʻylab kuzatadi."
+  - "Foydalanuvchilar sezadigan alomatlarga — yuqori xatolar ulushi, sekin javoblar, muvaffaqiyatsiz mavjudlik tekshiruvlari, oʻsayotgan navbatlar — ogohlantirish qoʻying va har birini runbook bilan kishiga yuboring. Hodisalardan keyin aybdor qidirmaydigan tahlil yozing va sababni tuzating."
+quiz:
+  - q: "Nega tuzilgan (JSON) loglar?"
+    options: ["Chiroyliroq koʻrinadi", "Ular boʻyicha qidirish va filtrlash mumkin", "Matndan kichikroq", "Brauzerlar talab qiladi"]
+  - q: "Mijoz 14:03 da muvaffaqiyatsiz toʻlov haqida xabar beradi. Kerakli loglarni topishni nima osonlashtiradi?"
+    options: ["Hammasini debug darajasida loglash", "Har bir log qatorida soʻrov ID (va mijozga qaytariladi), shunda bitta soʻrovning butun tarixini filtrlash mumkin", "Stack traceʼni brauzerga chiqarish", "Serverni qayta ishga tushirish"]
+  - q: "Loglarda nima hech qachon boʻlmasligi kerak?"
+    options: ["Buyurtma IDʼlari", "Javob vaqtlari", "Parollar va kirish tokenlari", "HTTP status kodlari"]
+cards:
+  - q: "Nega tuzilgan (JSON) loglar?"
+    a: "Ular boʻyicha qidirish va filtrlash mumkin."
+  - q: "RED usuli nima?"
+    a: "Har bir servis yoki endpoint uchun Rate (soniyadagi soʻrovlar), Errors (muvaffaqiyatsiz soʻrovlar) va Duration (kechikish persentillari) ni kuzating."
+---
+
+Kafe ilovasi ishga tushgach, mijoz soʻroviga breakpoint qoʻya olmaysiz. Loglar, metrikalar, xatolarni kuzatish va trassalar nima boʻlganini koʻrsatadi, ogohlantirishlar esa mijozlar aytishidan oldin bilib olishingizga yordam beradi.
+
+<Analogy title="kafening jurnali va tablosi">
+
+Oshxona jurnali har bir buyurtmani yozib boradi: vaqt, stol, taom, kim pishirgan va har qanday muammo (tuzilgan loglar). Devordagi tablo soatiga buyurtmalar va oʻrtacha kutishni koʻrsatadi (metrikalar). Kutish 20 daqiqadan oshganda qoʻngʻiroq chalinadi (ogohlantirishlar). Biror narsa notoʻgʻri ketganda esa jamoa oshpazni ayblash uchun emas, jarayonni tuzatish uchun jurnalni koʻrib chiqadi (hodisa tahlili).
+
+</Analogy>
+
+## Tuzilgan loglar
+
+```ts
+import pino from 'pino';
+export const logger = pino({ level: process.env.LOG_LEVEL ?? 'info', redact: ['req.headers.authorization', '*.password', '*.token'] });
+
+logger.info({ orderId, userId, totalCents, durationMs }, 'order placed');
+logger.error({ err, orderId }, 'payment failed');
+```
+
+```json
+{"level":"error","time":"2026-12-08T14:03:12.481Z","requestId":"req_7f3a","orderId":"o_42","msg":"payment failed","err":{"type":"CardDeclined","message":"insufficient funds"}}
+```
+
+```python
+import structlog
+log = structlog.get_logger()
+log.info("order_placed", order_id=order.id, total=str(order.total), duration_ms=elapsed)
+```
+
+| Daraja | Qachon |
+|---|---|
+| `error` | biror narsa buzildi va eʼtibor talab qiladi |
+| `warn` | kutilmagan, lekin hal qilingan (qayta urinish muvaffaqiyatli, zaxira ishlatildi) |
+| `info` | muhim biznes hodisalari (buyurtma berildi, foydalanuvchi roʻyxatdan oʻtdi) |
+| `debug` | ishlab chiqish uchun tafsilotlar, productionda oʻchiq |
+
+## Soʻrov IDʼlari
+
+```ts
+app.use((req, res, next) => {
+  req.id = req.headers['x-request-id']?.toString() ?? crypto.randomUUID();
+  res.setHeader('x-request-id', req.id);
+  req.log = logger.child({ requestId: req.id });
+  next();
+});
+```
+
+Foydalanuvchilarga xato xabarlarida soʻrov IDʼsini koʻrsating — yordam xizmati aniq loglarni topa oladi.
+
+## Nimani loglamaslik kerak
+
+- parollar, tokenlar, API kalitlari, sessiya cookieʼlari;
+- toʻliq karta raqamlari, CVV;
+- keraksiz shaxsiy maʼlumotlar (email va manzil emas, `userId` ni loglang);
+- ulkan soʻrov tanalari.
+
+Loglarni stdoutʼga yozing; platforma ularni yigʻib, yuborsin (Render, Vercel, CloudWatch, Datadog, Grafana Loki, Better Stack). Saqlash muddatini belgilang.
+
+## Metrikalar
+
+| Turi | Misol |
+|---|---|
+| hisoblagich | `orders_total`, `http_requests_total{status="500"}` |
+| gauge | `queue_depth`, `db_connections_in_use` |
+| gistogramma | `http_request_duration_seconds` → p50/p95/p99 |
+
+Servislar uchun RED: **Rate**, **Errors**, **Duration**. Resurslar uchun USE: **Utilisation**, **Saturation**, **Errors**. Biznes metrikalarini ham qoʻshing: daqiqadagi buyurtmalar, muvaffaqiyatli toʻlovlar ulushi.
+
+## Xatolarni kuzatish
+
+```ts
+import * as Sentry from '@sentry/node';
+Sentry.init({ dsn: process.env.SENTRY_DSN, environment: process.env.NODE_ENV, release: process.env.GIT_SHA, tracesSampleRate: 0.1 });
+```
+
+Sentry (yoki oʻxshashi) bir xil xatolarni guruhlaydi, source maplar bilan stack trace, ularni kiritgan reliz, taʼsirlangan foydalanuvchilar va breadcrumbsʼni koʻrsatadi. Frontend xatolarini ham kuzating — koʻp xatolar faqat brauzerlarda yuz beradi.
+
+## Trassirovka
+
+Kafe ilovasidagi bitta bosish frontend, API, baza, Redis va toʻlov provayderiga tegishi mumkin. **OpenTelemetry** har bir qadam uchun span bilan trassa yaratadi, shunda 3 soniya qayerga ketganini koʻrasiz. Koʻp platformalar (Datadog, Honeycomb, Grafana Tempo, Sentry) OpenTelemetry maʼlumotlarini qabul qiladi; avtoinstrumentatsiya HTTP, baza va navbat kutubxonalarini qamraydi.
+
+## Dashboardlar va mavjudlik
+
+- Har bir servis uchun bitta dashboard: RED metrikalari, xatolar soni, deploy belgilari, baza va navbat sogʻligʻi.
+- Bir necha hududdan `/health` va buyurtma berish sahifasiga har daqiqada tashqi mavjudlik tekshiruvlari (Better Stack, UptimeRobot, Checkly).
+- Mijozlar sizga tayansa, ular uchun ommaviy status sahifasi.
+
+## Ogohlantirishlar
+
+| Yaxshi ogohlantirish | Shovqinli ogohlantirish |
+|---|---|
+| 5 daqiqa davomida 5xx ulushi > 2% | bitta xato |
+| 10 daqiqa davomida p95 kechikish > 1,5 s | CPU 70% da |
+| buyurtma berish mavjudlik tekshiruvi muvaffaqiyatsiz | disk 50% band |
+| navbat 15 daqiqa davomida oʻsmoqda | har bir warn log |
+
+Har bir ogohlantirishning egasi, jiddiylik darajasi (hozir uygʻotish yoki ertaga tiket) va runbook havolasi bor. Ogohlantirish ishga tushsa-yu, hech kim harakat qilishi shart boʻlmasa, uni oʻchiring yoki sozlang.
+
+## Hodisalar va tahlillar
+
+1. **Aniqlash** — ogohlantirish yoki foydalanuvchi xabari.
+2. **Yumshatish** — orqaga qaytarish, masshtablash, funksiya bayrogʻini oʻchirish; toʻgʻri tuzatish keyin.
+3. **Xabar berish** — status sahifasi, jamoa kanali.
+4. **Tahlil** — aybdor qidirmaydigan tahlil: xronologiya, taʼsir, asosiy sabab, nima yaxshi ishladi, masʼullari bilan vazifalar.
+
+<Note>Kerak boʻlishidan oldin mashq oʻtkazing: stagingda biror narsani buzing va ogohlantirish ishga tushadimi, loglar buni tushuntiradimi va runbook tuzatishga olib boradimi, koʻring. Bosim ostida hech qachon ishlatilmagan kuzatuvchanlikda odatda boʻshliqlar boʻladi.</Note>
