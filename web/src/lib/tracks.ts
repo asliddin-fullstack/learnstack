@@ -1,6 +1,6 @@
 import type { Track } from '@learnstack/content';
 
-export const TRACKS: readonly Track[] = ['frontend', 'backend', 'fullstack', 'ai', 'ml', 'se'];
+export const TRACKS: readonly Track[] = ['frontend', 'backend', 'fullstack', 'se', 'ai', 'ml'];
 
 /** Courses grouped by track, in track order; empty tracks are left out. */
 export const byTrack = <T extends { track: Track }>(courses: T[]) =>
