@@ -1,17 +1,131 @@
 ---
 title: "Payments & monetization"
-summary: "pricing models: subscription, one-off, freemium"
-stub: true
-minutes: 8
-xp: 20
+summary: "Charge for your product without surprises: pricing models (subscription, one-off, usage-based, freemium, free trial), choosing a price from value and alternatives, Stripe Checkout and the customer portal, why payments must be confirmed by webhooks, handling failed payments and refunds, tax and invoices, and local payment options when Stripe isn't available."
+minutes: 15
+xp: 50
+takeaways:
+  - "Pick a pricing model that matches how customers get value: subscriptions for ongoing use, one-off for a finished result, usage-based when value scales with volume, freemium or a trial to lower the barrier. Price from the value and the alternatives, not from your costs — and start higher than feels comfortable."
+  - "Use a hosted checkout (Stripe Checkout, Paddle, Lemon Squeezy) so card data never touches your server. Grant access only when the provider confirms payment to your server through a verified webhook — the browser's redirect to a success page can be faked or never arrive."
+  - "Plan for the boring parts: failed renewals (retries and dunning emails), cancellations and refunds, a customer portal, receipts and tax. Where Stripe isn't available, use a merchant of record or local providers (in Uzbekistan Payme and Click) with the same webhook discipline."
+quiz:
+  - q: "Why handle payments through webhooks?"
+    options: ["Webhooks are faster than redirects", "The provider confirms the payment to your server, which the browser can't fake", "Browsers block payments", "Webhooks are required by law"]
+    answer: 1
+  - q: "A café owner gets clear monthly value from your loyalty app. Which model fits best?"
+    options: ["A one-off payment for lifetime access", "A monthly subscription, possibly with a free trial", "Pay per page view", "Donations only"]
+    answer: 1
+  - q: "Your webhook handler may receive the same event twice. What should it do?"
+    options: ["Grant access twice", "Process idempotently — record the event ID and skip duplicates", "Return 500 so it stops", "Ignore all webhooks"]
+    answer: 1
 cards:
   - q: "Why handle payments through webhooks?"
     a: "The provider confirms the payment to your server, which the browser can't fake."
+  - q: "What is a merchant of record?"
+    a: "A company (Paddle, Lemon Squeezy) that sells on your behalf and handles payments, sales tax/VAT and invoices globally, in exchange for a higher fee."
 ---
-<Draft />
 
-## What you'll learn
+Money is the strongest signal that you're solving a real problem. Charging early also forces clarity: what exactly is the customer paying for, and is it worth it to them?
 
-- pricing models: subscription, one-off, freemium
-- Stripe Checkout and webhooks
-- local payment options
+<Analogy title="the coffee subscription">
+
+A café can sell single cups (one-off), a monthly coffee pass (subscription), coffee by weight for offices (usage-based), or give the first cup free (trial). Each suits different customers. And no barista hands over a pass just because a customer says "I paid at the other till" — they check the receipt from the till itself (the webhook).
+
+</Analogy>
+
+## Pricing models
+
+| Model | Good when | Example |
+|---|---|---|
+| subscription | ongoing value | $10/month per café |
+| one-off | a finished result | $49 template, one-time setup |
+| usage-based | value grows with volume | $0.01 per SMS sent |
+| freemium | wide audience, upgrade for power features | free up to 100 customers |
+| free trial | value is obvious after use | 30 days free, card optional |
+| tiers | different customer sizes | Starter / Pro / Multi-branch |
+
+## Choosing a price
+
+- **Value**: how much is a returning regular worth? If StampBox brings back 10 regulars a month who spend $20 each, $10/month is easy.
+- **Alternatives**: what do they pay now (printing cards, big platforms)?
+- **Signals**: if nobody complains about the price, it's probably too low.
+- Talk about price in interviews and pilots; test it on the landing page.
+
+## Stripe Checkout
+
+```ts
+// app/api/checkout/route.ts
+import Stripe from 'stripe';
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+
+export async function POST(req: Request) {
+  const user = await requireUser(req);
+  const session = await stripe.checkout.sessions.create({
+    mode: 'subscription',
+    line_items: [{ price: process.env.STRIPE_PRICE_PRO!, quantity: 1 }],
+    customer_email: user.email,
+    client_reference_id: user.id,
+    success_url: `${process.env.APP_URL}/billing?status=success`,
+    cancel_url: `${process.env.APP_URL}/pricing`,
+  });
+  return Response.json({ url: session.url });
+}
+```
+
+The user pays on Stripe's page; card data never touches your server.
+
+## Webhooks: the source of truth
+
+```ts
+// app/api/stripe/webhook/route.ts
+export async function POST(req: Request) {
+  const body = await req.text();
+  const sig = req.headers.get('stripe-signature')!;
+  const event = stripe.webhooks.constructEvent(body, sig, process.env.STRIPE_WEBHOOK_SECRET!);
+
+  if (await db.webhookEvent.findUnique({ where: { id: event.id } })) {
+    return new Response('ok');                        // already processed
+  }
+
+  switch (event.type) {
+    case 'checkout.session.completed':
+      await activatePlan(event.data.object.client_reference_id, 'pro');
+      break;
+    case 'customer.subscription.deleted':
+      await downgrade(event.data.object.customer as string);
+      break;
+    case 'invoice.payment_failed':
+      await notifyPaymentFailed(event.data.object.customer as string);
+      break;
+  }
+  await db.webhookEvent.create({ data: { id: event.id } });
+  return new Response('ok');
+}
+```
+
+- **Verify the signature** — otherwise anyone can call your endpoint.
+- **Idempotent**: events can arrive twice or out of order.
+- The success page only says "thanks, we're confirming" — access comes from the webhook.
+- Test locally with `stripe listen --forward-to localhost:3000/api/stripe/webhook`.
+
+## The rest of billing
+
+- **Customer portal**: let users update cards, see invoices and cancel themselves (Stripe Billing Portal).
+- **Failed payments**: automatic retries plus reminder emails (dunning); keep a grace period before downgrading.
+- **Refunds and cancellations**: clear policy on the pricing page.
+- **Tax and invoices**: VAT/sales tax depends on where customers are; a merchant of record (Paddle, Lemon Squeezy) handles it for a higher fee.
+
+## Local payment options
+
+When Stripe doesn't support your country or customers prefer local methods:
+
+- **Uzbekistan**: Payme, Click, Uzum — redirect to their checkout, receive a server callback, verify it, then activate.
+- **Elsewhere**: local acquirers, bank transfers with invoice numbers, or a merchant of record.
+- Same rules everywhere: never trust the browser, verify callbacks, store transaction IDs, handle duplicates.
+
+## Pilots and first revenue
+
+- Manual invoicing is fine for the first 10 customers.
+- Ask pilot users to pay after the trial — their answer is your best pricing research.
+- Track MRR (monthly recurring revenue), churned revenue and average revenue per customer.
+
+<Note>Never store card numbers yourself and never grant paid access from client-side code. A hosted checkout plus a verified, idempotent webhook keeps you out of PCI scope and makes "I paid but nothing happened" bugs rare.</Note>
