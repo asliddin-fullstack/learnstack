@@ -1,0 +1,135 @@
+---
+title: "Steklar va navbatlar"
+summary: "Koʻp masalalarni yechadigan ikki oddiy tartibni oʻzlashtiring: steklar (oxirgi kelgan — birinchi ketadi) qavslarni moslashtirish, bekor qilish, tahlil qilish va chuqurlikka qarab ishlash uchun hamda navbatlar (birinchi kelgan — birinchi ketadi) tartib boʻyicha qayta ishlash va kenglik boʻyicha qidiruv uchun — shuningdek deklar, “keyingi kattaroq element” masalalari uchun monoton stek va “doim eng kichigini ol” uchun ustuvor navbatlar (uyumlar)."
+takeaways:
+  - "Stek — LIFO: tepada push va pop O(1) da. Eng soʻnggi elementni birinchi qayta ishlash kerak boʻlganda foydalaning: qavslarni moslashtirish, bekor qilish tarixi, ifodalarni hisoblash, orqaga qaytish va iterativ DFS. Pythonʼda list, JSʼda push/pop bilan massiv yetarli."
+  - "Navbat — FIFO: oxiriga qoʻshish va boshidan olish O(1) da — list.pop(0) emas, collections.deque dan foydalaning. Navbatlar ishni kelish tartibida qayta ishlaydi va kenglik boʻyicha qidiruv asosida yotadi; uyum (ustuvor navbat) esa eng kichik kalitni O(log n) da chiqaradi."
+  - "Monoton stek elementlarni oʻsuvchi yoki kamayuvchi tartibda saqlaydi va endi javob boʻla olmaydiganlarini chiqarib tashlaydi. U har bir pozitsiya uchun keyingi kattaroq yoki kichikroq elementni O(n) da topadi — kunlik haroratlar, aksiya oraliqlari, eng katta toʻrtburchak."
+quiz:
+  - q: "Qaysi tuzilma qavslar muvozanatini tekshiradi?"
+    options: ["Navbat", "Stek", "Xesh-toʻplam", "Saralangan massiv"]
+  - q: "Barista buyurtmalarni kelish tartibida berishi kerak. Qaysi tuzilma mos?"
+    options: ["Stek", "Navbat (FIFO)", "Toʻplam", "Narx boʻyicha tartiblangan uyum"]
+  - q: "Nega Pythonʼda navbat uchun list emas, collections.deque ishlatiladi?"
+    options: ["deque saralangan", "deque da popleft() O(1), listda pop(0) esa O(n)", "Roʻyxatlar satr saqlay olmaydi", "deque bilan kod kamroq"]
+cards:
+  - q: "Qaysi tuzilma qavslar muvozanatini tekshiradi?"
+    a: "Stek."
+  - q: "Monoton stek nima uchun kerak?"
+    a: "Har bir element uchun keyingi kattaroq (yoki kichikroq) elementni bitta O(n) oʻtishda topish uchun — yangi element ustun kelgan elementlarni chiqarib tashlab."
+---
+
+Steklar va navbatlar — qaysi uchidan foydalanish haqida qoidasi bor roʻyxatlar xolos. Aynan shu qoida koʻp masalalarga kerak.
+
+<Analogy title="likopchalar va buyurtma navbati">
+
+Toza likopchalar ustma-ust qoʻyiladi: oxirgi yuvilgani birinchi ishlatiladi (stek, LIFO). Mijozlar navbatda kutadi: birinchi kelgan birinchi xizmat oladi (navbat, FIFO). Eng shoshilinch buyurtma doim oldinga oʻtadigan VIP roʻyxat esa ustuvor navbat.
+
+</Analogy>
+
+## Stek (LIFO)
+
+```python
+stack = []
+stack.append("latte")      # push  O(1)
+stack.append("mocha")
+stack[-1]                  # peek → "mocha"
+stack.pop()                # pop   O(1) → "mocha"
+not stack                  # is empty?
+```
+
+### Muvozanatli qavslar
+
+```python
+def balanced(s):
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack = []
+    for ch in s:
+        if ch in "([{":
+            stack.append(ch)
+        elif ch in pairs:
+            if not stack or stack.pop() != pairs[ch]:
+                return False
+    return not stack
+```
+
+Stekning boshqa vazifalari: bekor qilish/qaytarish, brauzer tarixi, `3 4 + 2 *` ni hisoblash (postfiks yozuv), yoʻllarni soddalashtirish (`/a/./b/../c` → `/a/c`), iterativ chuqurlik boʻyicha qidiruv va rekursiya ortidagi chaqiruvlar steki.
+
+## Navbat (FIFO)
+
+```python
+from collections import deque
+
+q = deque()
+q.append("order-1")        # enqueue at the back  O(1)
+q.append("order-2")
+q.popleft()                # dequeue from front   O(1) → "order-1"
+```
+
+```ts
+// JS: shift() is O(n); for big queues use an index pointer or a deque library
+const q: string[] = []; let head = 0;
+q.push('order-1');
+const next = q[head++];
+```
+
+Navbatlar ishni kelish tartibida adolatli qayta ishlaydi: vazifalar navbatlari (BullMQ, Celery), chop etish navbatlari, chastota cheklagichlari va kenglik boʻyicha qidiruv (keyingi darslar).
+
+## Dek
+
+Ikki tomonlama navbat ikkala uchida ham O(1) push va pop ni qoʻllaydi — stek va navbat birda. Undan sirpanuvchi oyna maksimumi va “oxirgi N ta hodisa”ni saqlash uchun foydalaning:
+
+```python
+recent = deque(maxlen=100)   # old items drop off automatically
+recent.append(event)
+```
+
+## Monoton stek
+
+Har bir kunning savdosi uchun: savdosi kattaroq kungacha necha kun bor?
+
+```python
+def days_until_higher(sales):
+    answer = [0] * len(sales)
+    stack = []                       # indices, sales decreasing
+    for i, x in enumerate(sales):
+        while stack and sales[stack[-1]] < x:
+            j = stack.pop()
+            answer[j] = i - j        # i is j's next greater day
+        stack.append(i)
+    return answer
+
+days_until_higher([30, 38, 32, 31, 40])   # [1, 3, 2, 1, 0]
+```
+
+Har bir indeks bir marta qoʻshiladi va bir marta chiqariladi → O(n), har bir keyingi kunni tekshirishdagi O(n²) oʻrniga.
+
+## Ustuvor navbat (uyum)
+
+“Keyingisi” eng eskisi emas, eng kichigi (yoki eng shoshilinchi) boʻlganda:
+
+```python
+import heapq
+
+pq = []
+heapq.heappush(pq, (2, "regular order"))
+heapq.heappush(pq, (0, "staff order"))
+heapq.heappush(pq, (1, "app pre-order"))
+heapq.heappop(pq)            # (0, 'staff order')  — O(log n)
+
+heapq.nlargest(3, sales)     # top 3 in O(n log 3)
+```
+
+Uyumlar vazifa rejalashtiruvchilari, Deykstraning eng qisqa yoʻli, saralangan roʻyxatlarni birlashtirish va “top k” masalalari asosida turadi.
+
+## Tanlash
+
+| Kerak | Tuzilma |
+|---|---|
+| eng soʻnggisi birinchi, moslashtirish, bekor qilish | stek |
+| eng eskisi birinchi, adolatli qayta ishlash, BFS | navbat (deque) |
+| ikkala uch, sirpanuvchi oyna maksimumi | dek |
+| eng kichigi/eng shoshilinchi birinchi, top k | uyum |
+| keyingi kattaroq/kichikroq element | monoton stek |
+
+<Note>Masalada “eng yaqin”, “oldingi/keyingi kattaroq”, ichma-ichlik yoki juft elementlar tilga olinsa — stek haqida oʻylang. Darajalar, raundlar, eng kam qadamlar yoki tartib boʻyicha qayta ishlash tilga olinsa — navbat haqida oʻylang.</Note>

@@ -1,0 +1,178 @@
+---
+title: "Rekursiya va dinamik dasturlash"
+summary: "Rekursiv fikrlang, soʻng uni tezlashtiring: asosiy va rekursiv holatlar, chaqiruvlar steki, daraxtlarda rekursiya va orqaga qaytish (toʻplamostilar, oʻrin almashtirishlar), takrorlanuvchi kichik masalalarni tanish, kesh bilan memoizatsiya, pastdan yuqoriga jadvallar va klassik DP masalalari — zinadan chiqish, tangalar bilan maydalash, eng uzun umumiy qism ketma-ketlik va ryukzak — holatlar va oʻtishlarni aniqlashning takrorlanadigan usuli bilan."
+takeaways:
+  - "Rekursiv funksiya masalani oʻzini kichikroq kirishlarda chaqirib yechadi; unga toʻxtatuvchi asosiy holat va masalani kichraytiruvchi rekursiv holat kerak. Har bir chaqiruv stekda joy egallaydi, Pythonʼning standart chegarasi esa taxminan 1000 kadr."
+  - "Dinamik dasturlash bir xil kichik masalalar takrorlanganda qoʻllaniladi. Memoizatsiya har bir natijani keshlaydi (yuqoridan pastga, @cache); pastdan yuqoriga jadvallash jadvalni eng kichik holatlardan toʻldiradi. Ikkalasi ham eksponensial rekursiyani polinomial vaqtga aylantiradi."
+  - "Usul: holatni (dp[i] nimani anglatadi), oʻtishni (u kichikroq holatlardan qanday quriladi), asosiy holatlarni va javob katagini aniqlang; soʻng vaqtni = holatlar soni × har holatdagi ish deb tekshiring. Orqaga qaytish tanlovlarni (toʻplamostilar, oʻrin almashtirishlar) oʻrganadi va qaytishda ularni bekor qiladi."
+quiz:
+  - q: "Memoizatsiya nima qiladi?"
+    options: ["Eski natijalarni oʻchiradi", "Kichik masalalar natijalarini keshlaydi, shunda har biri bir marta hisoblanadi", "Kirishni saralaydi", "Rekursiyani xotirasiz qiladi"]
+  - q: "Rekursiv funksiya toʻxtamaydi va RecursionError bilan qulaydi. Eng ehtimol nima yetishmaydi?"
+    options: ["Sikl", "Toʻgʻri asosiy holat (yoki unga qarab harakat)", "Qaytarish turi", "Global oʻzgaruvchi"]
+  - q: "Yagona oʻlcham A boʻlganda “A summani yigʻish uchun eng kam tangalar” DP sida nechta holat bor?"
+    options: ["Bitta", "A + 1 (0..A summalar)", "2^A", "A²"]
+cards:
+  - q: "Memoizatsiya nima qiladi?"
+    a: "Kichik masalalar natijalarini keshlaydi, shunda har biri bir marta hisoblanadi."
+  - q: "Yuqoridan pastga va pastdan yuqoriga DP?"
+    a: "Yuqoridan pastga: rekursiya va kesh, faqat kerakli holatlar hisoblanadi. Pastdan yuqoriga: jadval asosiy holatlardan iterativ toʻldiriladi; rekursiya chuqurligi chegarasi yoʻq va koʻpincha xotira kamroq."
+---
+
+Baʼzi masalalarni ularning kichikroq versiyalari orqali tasvirlash eng oson. Rekursiya buni bevosita ifodalaydi — dinamik dasturlash esa uning bir xil ishni million marta qilishiga yoʻl qoʻymaydi.
+
+<Analogy title="ichma-ich sovgʻa qutilari va daftar">
+
+Ichma-ich sovgʻa qutilarini ochish — rekursiya: qutini och; ichida yana quti boʻlsa, xuddi shunday qil; sovgʻani topganda toʻxta (asosiy holat). Dinamik dasturlash — peshtaxtadagi daftar: “30 tsentni necha usulda maydalash mumkin”ni hisoblaganingizda uni yozib qoʻyasiz, keyingi safar kimdir soʻrasa, javobni oʻqiysiz xolos.
+
+</Analogy>
+
+## Rekursiya asoslari
+
+```python
+def factorial(n):
+    if n <= 1:              # base case
+        return 1
+    return n * factorial(n - 1)   # recursive case, smaller input
+```
+
+```python
+def total_items(category):       # nested menu categories
+    return len(category.items) + sum(total_items(c) for c in category.children)
+```
+
+Har bir chaqiruv uning ichki chaqiruvlari qaytguncha chaqiruvlar stekida kutadi. Chuqur rekursiya uni toʻldirib yuborishi mumkin — chuqurlik katta boʻlishi mumkin boʻlsa, aniq stekli siklga oʻting.
+
+## Orqaga qaytish
+
+Tanlovlarni oʻrganing, rekursiv tushing, soʻng tanlovni bekor qiling.
+
+```python
+def subsets(items):
+    out, path = [], []
+    def go(i):
+        if i == len(items):
+            out.append(path[:])
+            return
+        go(i + 1)                 # skip items[i]
+        path.append(items[i])     # take items[i]
+        go(i + 1)
+        path.pop()                # undo
+    go(0)
+    return out
+
+def permutations(items):
+    out = []
+    def go(path, remaining):
+        if not remaining:
+            out.append(path)
+            return
+        for i, x in enumerate(remaining):
+            go(path + [x], remaining[:i] + remaining[i + 1:])
+    go([], items)
+    return out
+```
+
+Toʻplamostilar: O(2ⁿ); oʻrin almashtirishlar: O(n!). Kichik n uchun (kombo-taom variantlari) yaxshi, katta n uchun umidsiz — muvaffaqiyatga olib bormaydigan shoxlarni kesing.
+
+## Takrorlanuvchi kichik masalalar
+
+```python
+def ways(n):                 # climb n steps taking 1 or 2 at a time
+    if n <= 1:
+        return 1
+    return ways(n - 1) + ways(n - 2)
+```
+
+`ways(40)` `ways(38)` ni ikki marta, `ways(37)` ni uch marta chaqiradi… — O(2ⁿ). Bir xil bir necha oʻnlab holatlar milliardlab marta qayta hisoblanadi.
+
+## Memoizatsiya (yuqoridan pastga)
+
+```python
+from functools import cache
+
+@cache
+def ways(n):
+    if n <= 1:
+        return 1
+    return ways(n - 1) + ways(n - 2)
+```
+
+Har bir n bir marta hisoblanadi → O(n).
+
+## Jadvallash (pastdan yuqoriga)
+
+```python
+def ways(n):
+    dp = [1] * (n + 1)
+    for i in range(2, n + 1):
+        dp[i] = dp[i - 1] + dp[i - 2]
+    return dp[n]
+
+def ways_small(n):          # only the last two values are needed → O(1) space
+    a, b = 1, 1
+    for _ in range(n - 1):
+        a, b = b, a + b
+    return b
+```
+
+## DP usuli
+
+1. **Holat**: `dp[i]` (yoki `dp[i][j]`) soʻz bilan nimani anglatadi?
+2. **Oʻtish**: u kichikroq holatlardan qanday quriladi?
+3. **Asosiy holatlar**: bevosita maʼlum boʻlgan eng kichik holatlar.
+4. **Javob**: natija qaysi katakda?
+5. **Narx**: holatlar soni × har holatdagi ish.
+
+## Tangalar bilan maydalash: eng kam tangalar
+
+```python
+def fewest_coins(coins, amount):
+    INF = float("inf")
+    dp = [0] + [INF] * amount            # dp[a] = fewest coins to make a
+    for a in range(1, amount + 1):
+        for c in coins:
+            if c <= a and dp[a - c] + 1 < dp[a]:
+                dp[a] = dp[a - c] + 1
+    return dp[amount] if dp[amount] != INF else -1
+
+fewest_coins([1, 5, 10, 25], 63)          # 6 (25+25+10+1+1+1)
+```
+
+O(amount × coins). Ochkoʻz yondashuv (“doim eng katta tangani ol”) [1, 3, 4] va 6 kabi toʻplamlarda ishlamaydi — DP esa ishlaydi.
+
+## Eng uzun umumiy qism ketma-ketlik
+
+```python
+def lcs(a, b):
+    m, n = len(a), len(b)
+    dp = [[0] * (n + 1) for _ in range(m + 1)]   # dp[i][j]: LCS of a[:i], b[:j]
+    for i in range(1, m + 1):
+        for j in range(1, n + 1):
+            if a[i - 1] == b[j - 1]:
+                dp[i][j] = dp[i - 1][j - 1] + 1
+            else:
+                dp[i][j] = max(dp[i - 1][j], dp[i][j - 1])
+    return dp[m][n]
+```
+
+Xuddi shu toʻr gʻoyasi diff vositalari va tahrirlash masofasi (imlo tekshiruvi takliflari) asosida turadi.
+
+## 0/1 ryukzak
+
+Tadbir uchun byudjet doirasida menyu pozitsiyalarini tanlang, reytingni maksimallashtiring:
+
+```python
+def best_rating(costs, ratings, budget):
+    dp = [0] * (budget + 1)                     # dp[b] = best rating with budget b
+    for cost, rating in zip(costs, ratings):
+        for b in range(budget, cost - 1, -1):   # backwards: each item used once
+            dp[b] = max(dp[b], dp[b - cost] + rating)
+    return dp[budget]
+```
+
+## DP ni tanish
+
+Ishoralar: “usullar soni”, “minimum/maksimum”, “eng uzun/eng qisqa”, “yetib boʻladimi”, har qadamda tanlov va bir xil kichik masalalarni takrorlaydigan toʻliq sinash.
+
+<Note>Avval oddiy rekursiv yechimni yozing, `@cache` qoʻshing va kichik kirishlarda tekshiring. Pastdan yuqoriga jadvalga faqat rekursiya chegarasidan qochish yoki xotirani kamaytirish kerak boʻlsa oʻting.</Note>

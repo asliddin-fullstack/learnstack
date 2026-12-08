@@ -1,0 +1,168 @@
+---
+title: "Saralash va binar qidiruv"
+summary: "Maʼlumotlarni saralang va ularda tez qidiring: birlashtirib saralash va tezkor saralash qanday ishlaydi va qancha turadi, barqarorlik va nega oʻrnatilgan saralash (Timsort) odatda eng yaxshi javob, kalit funksiyalari va taqqoslagichlar bilan saralash, soʻng saralangan maʼlumotlarda binar qidiruv — aniq moslik, birinchi va oxirgi oʻrinlar, bisect bilan qoʻshish nuqtalari va minimal sigʻim kabi masalalar uchun “javob boʻyicha binar qidiruv”."
+takeaways:
+  - "Taqqoslash orqali saralashlar O(n log n) dan tez boʻla olmaydi. Birlashtirib saralash boʻladi, yarmlarni saralaydi va birlashtiradi — doim O(n log n) va barqaror, lekin O(n) qoʻshimcha xotira kerak; tezkor saralash tayanch element atrofida boʻladi — oʻrtacha O(n log n), joyida, lekin yomon tayanchlarda eng yomon holat O(n²)."
+  - "Haqiqiy kodda oʻrnatilgan saralashdan (Pythonʼda Timsort, zamonaviy JSʼda barqaror) kalit yoki taqqoslagich bilan foydalaning: sorted(orders, key=lambda o: (o.status, -o.total)). Barqarorlik bir nechta maydon boʻyicha bir necha oʻtishda saralash imkonini beradi. JSʼning standart saralashi satrlarni taqqoslaydi, shuning uchun sonlar uchun doim taqqoslagich bering."
+  - "Binar qidiruv har qadamda saralangan oraliqni ikkiga boʻladi — O(log n). Chegaralarni toʻgʻri qoʻying (lo ≤ hi yoki yarim ochiq lo < hi), qoʻshish nuqtalari va birinchi/oxirgi uchrashuvlar uchun bisect dan foydalaning va uni “hammasini D kunda yetkazish uchun eng kichik sigʻim” kabi monoton ha/yoʻq savollariga qoʻllang."
+quiz:
+  - q: "Binar qidiruv murakkabligi?"
+    options: ["O(n)", "O(log n)", "O(n log n)", "O(1)"]
+  - q: "JavaScriptʼda [10, 9, 1].sort() [1, 10, 9] qaytaradi. Nega?"
+    options: ["Bu dvigateldagi xato", "Standart saralash qiymatlarni satr sifatida taqqoslaydi; sonlar uchun (a, b) => a - b bering", "Saralash faqat satrlar bilan ishlaydi", "Massivni avval nusxalash kerak"]
+  - q: "Saralangan vaqtlar roʻyxatida ≥ 14:00 boʻlgan eng erta buyurtma vaqti kerak. Nima eng mos?"
+    options: ["Boshidan sikl", "bisect_left (pastki chegara binar qidiruvi)", "Roʻyxatni yana saralash", "Stek"]
+cards:
+  - q: "Binar qidiruv murakkabligi?"
+    a: "O(log n)."
+  - q: "Barqaror saralash nimani kafolatlaydi?"
+    a: "Teng kalitli elementlar asl nisbiy tartibini saqlaydi — bir nechta maydon boʻyicha navbatma-navbat saralashda foydali."
+---
+
+Saralash uyumni tez qidirish, guruhlash va taqqoslash mumkin boʻlgan narsaga aylantiradi. Deyarli doim oʻrnatilgan saralashni chaqirasiz, lekin saralashlar qanday ishlashini — va natijada binar qidiruvni — bilish asosiy muhandislik bilimidir.
+
+<Analogy title="cheklarni tartiblash">
+
+Bir quti chekni ikkiga boʻlib, har bir yarmini hamkasbga saralash uchun berish, soʻng ikki tartibli toʻplamni birlashtirish — birlashtirib saralash. Saralangan toʻplamdan soat 14:00 dagi chekni topish uchun uni oʻrtasidan ochasiz, 16:30 ni koʻrasiz va butun yuqori yarmini eʼtiborsiz qoldirasiz — har bir qarash ishni ikki baravar kamaytiradi (binar qidiruv).
+
+</Analogy>
+
+## Birlashtirib saralash
+
+```python
+def merge_sort(a):
+    if len(a) <= 1:
+        return a
+    mid = len(a) // 2
+    left, right = merge_sort(a[:mid]), merge_sort(a[mid:])
+    out, i, j = [], 0, 0
+    while i < len(left) and j < len(right):
+        if left[i] <= right[j]:          # <= keeps it stable
+            out.append(left[i]); i += 1
+        else:
+            out.append(right[j]); j += 1
+    return out + left[i:] + right[j:]
+```
+
+log n daraja boʻlish × har darajada O(n) birlashtirish = doim O(n log n).
+
+## Tezkor saralash
+
+```python
+import random
+
+def quicksort(a):
+    if len(a) <= 1:
+        return a
+    pivot = random.choice(a)
+    less = [x for x in a if x < pivot]
+    equal = [x for x in a if x == pivot]
+    more = [x for x in a if x > pivot]
+    return quicksort(less) + equal + quicksort(more)
+```
+
+Oʻrtacha O(n log n); tasodifiy tayanch O(n²) eng yomon holatni juda kam ehtimolli qiladi. Ishlab chiqarish versiyalari joyida boʻladi.
+
+| Algoritm | Vaqt | Qoʻsh. xotira | Barqaror |
+|---|---|---|---|
+| birlashtirib | O(n log n) | O(n) | ha |
+| tezkor | oʻrt. O(n log n), eng yomon O(n²) | O(log n) | yoʻq |
+| uyumli | O(n log n) | O(1) | yoʻq |
+| Timsort (oʻrnatilgan) | O(n log n), deyarli saralanganlarda O(n) | O(n) | ha |
+| sanab/razryadli | kichik butun kalitlar uchun O(n + k) | O(k) | ha |
+
+## Oʻrnatilgan saralash
+
+```python
+orders.sort(key=lambda o: o.created_at)                     # in place
+top = sorted(orders, key=lambda o: o.total, reverse=True)[:5]
+sorted(orders, key=lambda o: (o.status, -o.total))          # by status, then total desc
+```
+
+```ts
+prices.sort((a, b) => a - b);                               // numbers!
+orders.sort((a, b) => a.status.localeCompare(b.status) || b.total - a.total);
+const copy = orders.toSorted((a, b) => a.total - b.total);  // non-mutating
+```
+
+Faqat top k kerakmi? `heapq.nlargest(k, items)` — O(n log k).
+
+## Binar qidiruv
+
+```python
+def binary_search(a, x):
+    lo, hi = 0, len(a) - 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if a[mid] == x:
+            return mid
+        if a[mid] < x:
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return -1
+```
+
+Har qadam oraliqni ikkiga boʻladi: million element uchun taxminan 20 ta taqqoslash kerak.
+
+## bisect bilan chegaralar
+
+```python
+from bisect import bisect_left, bisect_right, insort
+
+times = [9, 10, 10, 12, 14, 14, 16]
+bisect_left(times, 14)          # 4 → first index with value >= 14
+bisect_right(times, 14)         # 6 → first index with value > 14
+bisect_right(times, 14) - bisect_left(times, 14)   # 2 occurrences
+insort(times, 13)               # insert keeping order
+```
+
+Pastki va yuqori chegara savollari — “birinchi ≥”, “oxirgi ≤”, “oraliqda nechta” — birga adashish xatolari yashaydigan joy. bisect yoki `while lo < hi` bilan yarim ochiq `lo, hi = 0, len(a)` andozasidan foydalaning.
+
+## Javob boʻyicha binar qidiruv
+
+Agar ha/yoʻq sharti son oʻsgani sari yolgʻondan rostga oʻtsa, oʻsha sonni binar qidiring.
+
+Barcha buyurtmalarni (ketma-ket) `days` kun ichida yetkazadigan furgonning eng kichik sigʻimi:
+
+```python
+def min_capacity(weights, days):
+    def fits(cap):
+        used, load = 1, 0
+        for w in weights:
+            if load + w > cap:
+                used, load = used + 1, 0
+            load += w
+        return used <= days
+
+    lo, hi = max(weights), sum(weights)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if fits(mid):
+            hi = mid           # mid works — try smaller
+        else:
+            lo = mid + 1
+    return lo
+```
+
+O(n log(sum)). Xuddi shu shakl “minimal tezlik”, “eng kichik maksimum”, “eng erta kun”ni yechadi.
+
+## Vosita sifatida saralash
+
+- Guruhlash yoki dublikatlarni olib tashlash: saralang, keyin qoʻshnilarni solishtiring.
+- Majlis xonalari / kesishuvchi oraliqlar: boshlanish boʻyicha saralang, keyin ketma-ket oʻting.
+- Juftliklar uchun ikki koʻrsatkich: avval saralang.
+
+```python
+def merge_intervals(iv):
+    iv.sort()
+    out = []
+    for s, e in iv:
+        if out and s <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], e)
+        else:
+            out.append([s, e])
+    return out
+```
+
+<Note>Binar qidiruv faqat saralangan maʼlumotlarda (yoki monoton shart bilan) ishlaydi. Bitta saralanmagan roʻyxatda koʻp marta qidirsangiz, uni bir marta saralang — O(n log n) — shunda har bir qidiruv O(log n) boʻladi.</Note>

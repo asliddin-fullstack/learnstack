@@ -1,0 +1,207 @@
+---
+title: "Daraxtlar va graflar"
+summary: "Ierarxiya va tarmoqlarni modellashtiring: binar daraxtlar va ularni aylanib chiqish (toʻgʻri, simmetrik, teskari va darajalar boʻyicha), binar qidiruv daraxtlari va nega muvozanat muhim, graflar qoʻshnilik roʻyxatlari sifatida, chuqurlik va kenglik boʻyicha qidiruv, vaznsiz graflarda eng qisqa yoʻllar, bogʻlanganlik komponentlari va toʻrdagi orollarni sanash, sikllarni aniqlash va bogʻliqliklar uchun topologik saralash hamda Deykstra bilan tanishuv."
+takeaways:
+  - "Daraxt — farzandlari bor va sikllari yoʻq tugunlar; binar qidiruv daraxti kichik kalitlarni chapda, kattalarini oʻngda saqlaydi, bu muvozanatli boʻlganda qidiruv, qoʻshish va oʻchirishni O(log n) qiladi (chiziqqa aylanib qolsa O(n)). BST ni simmetrik aylanib chiqish kalitlarni saralangan tartibda beradi."
+  - "Graflarni qoʻshnilik roʻyxatlari (tugun → qoʻshnilar lugʻati) bilan ifodalang. DFS (rekursiya yoki stek) avval chuqurga boradi — bogʻlanganlik, sikllar va yoʻllar uchun ajoyib; BFS (navbat) daraja boʻyicha yuradi va vaznsiz grafda eng qisqa yoʻlni topadi. Ikkalasi O(V + E); tashrif buyurilgan tugunlarni belgilang."
+  - "Toʻrlar — qoʻshnilari yuqori/pastki/chap/oʻng boʻlgan graflar. Topologik saralash vazifalarni har bir bogʻliqlik oldin keladigan qilib tartiblaydi (va sikllarni aniqlaydi); uyumli Deykstra qirralar vazni manfiy boʻlmaganda eng qisqa yoʻllarni topadi."
+quiz:
+  - q: "Vaznsiz grafda eng qisqa yoʻlni qaysi aylanib chiqish topadi?"
+    options: ["DFS", "BFS", "Simmetrik aylanib chiqish", "Tasodifiy yurish"]
+  - q: "Sikllari bor grafda qidiruvda tashrif buyurilgan tugunlarni belgilamasangiz nima boʻladi?"
+    options: ["U tezlashadi", "U cheksiz aylanishi yoki tugunlarga koʻp marta qayta kirishi mumkin", "U BFS ga aylanadi", "Hech narsa"]
+  - q: "Kafe yigʻish qadamlarida bogʻliqliklar bor (install → build → test → deploy). Qaysi algoritm ularni tartiblaydi?"
+    options: ["Binar qidiruv", "Topologik saralash", "Birlashtirib saralash", "Ikki koʻrsatkich"]
+cards:
+  - q: "Vaznsiz grafda eng qisqa yoʻlni qaysi aylanib chiqish topadi?"
+    a: "BFS."
+  - q: "BST ni simmetrik (in-order) aylanib chiqish nima beradi?"
+    a: "Kalitlarni saralangan (oʻsuvchi) tartibda."
+---
+
+Menyuda kichik toifalari bor toifalar mavjud (daraxt). Mijozlar doʻstlarini tavsiya qiladi, yetkazib berish marshrutlari koʻchalarni bogʻlaydi (graflar). Bu tuzilmalarni DFS va BFS bilan aylanib chiqishni oʻrgangach, ulkan masalalar oilasi ochiladi.
+
+<Analogy title="menyu daraxti va yetkazib berish xaritasi">
+
+Menyu — daraxt: “Ichimliklar” “Qahva” va “Choy”ga, “Qahva” esa “Latte” va “Espresso”ga tarmoqlanadi — har bir bandning aynan bitta ota-onasi bor. Yetkazib berish xaritasi — graf: koʻchalar halqalar hosil qiladi va bitta chorrahaga turli yoʻllar bilan yetish mumkin. Bitta koʻchani oxirigacha oʻtib, keyin orqaga qaytish — DFS; bir mavze uzoqlikdagi barcha chorrahalarni, keyin ikki mavze uzoqlikdagilarni aylanish — BFS.
+
+</Analogy>
+
+## Binar daraxtlar
+
+```python
+class TreeNode:
+    def __init__(self, val, left=None, right=None):
+        self.val, self.left, self.right = val, left, right
+
+def depth(node):
+    if not node:
+        return 0
+    return 1 + max(depth(node.left), depth(node.right))
+
+def inorder(node, out):          # left, node, right
+    if node:
+        inorder(node.left, out)
+        out.append(node.val)
+        inorder(node.right, out)
+```
+
+| Aylanib chiqish | Tartib | Odatiy qoʻllanish |
+|---|---|---|
+| toʻgʻri (pre-order) | tugun, chap, oʻng | daraxtni nusxalash/seriyalash |
+| simmetrik (in-order) | chap, tugun, oʻng | BST ning saralangan chiqishi |
+| teskari (post-order) | chap, oʻng, tugun | pastdan yuqoriga oʻchirish/oʻlchamlarni hisoblash |
+| darajalar boʻyicha | chuqurlik boʻyicha (BFS) | darajalarni chiqarish, eng yaqin barg |
+
+## Binar qidiruv daraxtlari
+
+```python
+def bst_contains(node, x):
+    while node:
+        if x == node.val:
+            return True
+        node = node.left if x < node.val else node.right
+    return False
+```
+
+Muvozanatli (AVL, qizil-qora, bazalardagi B-daraxtlar): O(log n). Saralangan maʼlumotlarni oddiy BST ga qoʻshish uni bogʻlangan roʻyxatga aylantiradi: O(n). Aynan shuning uchun baza indekslari B-daraxtlardir.
+
+## Graflar qoʻshnilik roʻyxatlari sifatida
+
+```python
+from collections import defaultdict
+
+edges = [("A", "B"), ("A", "C"), ("B", "D"), ("C", "D"), ("D", "E")]
+graph = defaultdict(list)
+for u, v in edges:
+    graph[u].append(v)
+    graph[v].append(u)          # undirected
+```
+
+Yoʻnaltirilgan graflarda faqat `graph[u].append(v)` qoʻshiladi. Vaznli graflar `(neighbour, weight)` juftliklarini saqlaydi.
+
+## DFS
+
+```python
+def dfs(graph, start):
+    visited = set()
+    stack = [start]
+    while stack:
+        node = stack.pop()
+        if node in visited:
+            continue
+        visited.add(node)
+        for nxt in graph[node]:
+            if nxt not in visited:
+                stack.append(nxt)
+    return visited
+```
+
+## BFS va eng qisqa yoʻllar
+
+```python
+from collections import deque
+
+def shortest_steps(graph, start, goal):
+    dist = {start: 0}
+    q = deque([start])
+    while q:
+        node = q.popleft()
+        if node == goal:
+            return dist[node]
+        for nxt in graph[node]:
+            if nxt not in dist:
+                dist[nxt] = dist[node] + 1
+                q.append(nxt)
+    return -1
+```
+
+BFS har bir tugunga birinchi marta eng kam qirralar orqali yetadi, shuning uchun maqsadni birinchi koʻrganingizda uning masofasi minimal boʻladi.
+
+## Toʻrlar: orollarni sanash
+
+```python
+def count_islands(grid):
+    rows, cols = len(grid), len(grid[0])
+    seen = set()
+
+    def sink(r, c):
+        stack = [(r, c)]
+        while stack:
+            r, c = stack.pop()
+            if (r, c) in seen or not (0 <= r < rows and 0 <= c < cols) or grid[r][c] != "1":
+                continue
+            seen.add((r, c))
+            stack += [(r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)]
+
+    count = 0
+    for r in range(rows):
+        for c in range(cols):
+            if grid[r][c] == "1" and (r, c) not in seen:
+                sink(r, c)
+                count += 1
+    return count
+```
+
+Xuddi shu gʻoya bogʻlanganlik komponentlarini (doʻstlar guruhlari, bogʻlangan akkauntlar) sanaydi.
+
+## Topologik saralash
+
+```python
+from collections import deque
+
+def topo_order(tasks, deps):              # deps: (before, after)
+    indegree = {t: 0 for t in tasks}
+    graph = defaultdict(list)
+    for a, b in deps:
+        graph[a].append(b)
+        indegree[b] += 1
+    q = deque(t for t in tasks if indegree[t] == 0)
+    order = []
+    while q:
+        t = q.popleft()
+        order.append(t)
+        for nxt in graph[t]:
+            indegree[nxt] -= 1
+            if indegree[nxt] == 0:
+                q.append(nxt)
+    if len(order) != len(tasks):
+        raise ValueError("cycle in dependencies")
+    return order
+```
+
+Yigʻish vositalari, paket menejerlari, migratsiyalar va jadvallarni qayta hisoblashda ishlatiladi.
+
+## Vaznli eng qisqa yoʻllar: Deykstra
+
+```python
+import heapq
+
+def dijkstra(graph, start):               # graph[u] = [(v, minutes), ...]
+    dist = {start: 0}
+    pq = [(0, start)]
+    while pq:
+        d, u = heapq.heappop(pq)
+        if d > dist.get(u, float("inf")):
+            continue
+        for v, w in graph[u]:
+            nd = d + w
+            if nd < dist.get(v, float("inf")):
+                dist[v] = nd
+                heapq.heappush(pq, (nd, v))
+    return dist
+```
+
+O((V + E) log V); manfiy boʻlmagan vaznlarni talab qiladi.
+
+## Tanlash
+
+| Savol | Vosita |
+|---|---|
+| eng kam qadamlar, eng yaqin, daraja boʻyicha | BFS |
+| yetib boʻladimi, guruhlarni sanash, sikllarni topish, barcha yoʻllar | DFS |
+| bogʻliqliklar bilan tartib | topologik saralash |
+| vaznlar bilan eng arzon marshrut | Deykstra |
+| tez tartiblangan qidiruvlar | muvozanatli BST / B-daraxt |
+
+<Note>Rekursiv DFS chiroyli, lekin Pythonʼning standart rekursiya chegarasi taxminan 1000 kadr. Katta graflar yoki toʻrlar uchun yuqoridagidek aniq stekdan foydalaning.</Note>

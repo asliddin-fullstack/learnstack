@@ -1,0 +1,161 @@
+---
+title: "Bogʻlangan roʻyxatlar"
+summary: "Koʻrsatkichlar bilan bogʻlangan tugunlarni va suhbatlarda sevilgan klassik usullarni tushuning: aylanib chiqish, soxta bosh bilan qoʻshish va oʻchirish, roʻyxatni joyida teskari aylantirish, ikki saralangan roʻyxatni birlashtirish, oʻrtani topish yoki siklni aniqlash uchun tez va sekin koʻrsatkichlar, oxiridan n-tugunni oʻchirish — va haqiqiy kod qachon massivlar oʻrniga bogʻlangan tuzilmalardan (LRU keshlar, navbatlar) foydalanishi."
+takeaways:
+  - "Bogʻlangan roʻyxat — tugunlar zanjiri, har biri qiymat va keyingi tugunga koʻrsatkich saqlaydi. Maʼlum tugunda qoʻshish yoki oʻchirish O(1), chunki hech narsa surilmaydi, lekin i-elementga yetish O(n) — indeks yoʻq."
+  - "Roʻyxat masalalarining koʻpi koʻrsatkichlar hisobi: prev/curr/next oʻzgaruvchilarini yuriting, birinchi element alohida holat boʻlmasligi uchun soxta bosh tugundan foydalaning va oʻzgartirishdan oldin strelkalarni chizing. Joyida teskari aylantirish — asosiy mashq."
+  - "Tez va sekin koʻrsatkichlar koʻp masalalarni bitta oʻtishda O(1) xotira bilan yechadi: tez (ikki qadam) oxiriga yetganda sekin (bir qadam) oʻrtada; ular uchrashsa — sikl bor; tez n qadam oldin boshlasa, oxiridan n-tugun topiladi."
+quiz:
+  - q: "Bogʻlangan roʻyxatning oʻrtasini bitta oʻtishda qanday topasiz?"
+    options: ["Tugunlarni sanab, keyin yarmini yurish — bu ikki oʻtish", "Sekin koʻrsatkich 1 ga, tez koʻrsatkich 2 ga yuradi; tez oxiriga yetganda sekin oʻrtada", "Binar qidiruv bilan", "Uni toʻplamga aylantirish"]
+  - q: "Bir tomonlama bogʻlangan roʻyxatning 1000-tuguniga kirish qancha turadi?"
+    options: ["O(1)", "O(n) — boshidan koʻrsatkichlar boʻylab yurish kerak", "O(log n)", "Bu mumkin emas"]
+  - q: "Roʻyxatdan qiymatlarni oʻchirishda nega soxta bosh tugun ishlatiladi?"
+    options: ["U roʻyxatni saralaydi", "Birinchi haqiqiy tugunni oʻchirish boshqa istalgan tugunni oʻchirish bilan bir xil boʻladi — alohida holatsiz", "U xotirani tejaydi", "Python buni talab qiladi"]
+cards:
+  - q: "Bogʻlangan roʻyxatning oʻrtasini bitta oʻtishda qanday topasiz?"
+    a: "Sekin koʻrsatkich 1 ga, tez koʻrsatkich 2 ga yuradi; tez oxiriga yetganda sekin oʻrtada."
+  - q: "Bogʻlangan roʻyxatda siklni qanday aniqlaysiz?"
+    a: "Floyd algoritmi: sekinni 1 qadam, tezni 2 qadam yuring; ular qachondir bitta tugunga ishora qilsa — sikl bor."
+---
+
+Veb-ilova uchun bogʻlangan roʻyxatni kamdan-kam qurasiz, lekin uning ortidagi koʻrsatkichlar bilan fikrlash daraxtlar, graflar, LRU keshlar va suhbatlarda namoyon boʻladi. Bu ehtiyotkor, qadamma-qadam fikrlash uchun ham eng yaxshi mashq.
+
+<Analogy title="buyurtma cheklari boʻyicha xazina qidiruvi">
+
+Har bir chekda nima tayyorlash va keyingi chek qayerga ilinganligi yozilgan. Beshinchi chekni topish uchun toʻrtta ishorani kuzatish kerak (indeks yoʻq). Lekin zanjirga yangi chekni qoʻshish oson: bitta “keyingi” yozuvini oʻzgartirsangiz boʻldi — hech kim devordagi boshqa cheklarni surishi shart emas.
+
+</Analogy>
+
+## Tugunlar
+
+```python
+class Node:
+    def __init__(self, val, next=None):
+        self.val = val
+        self.next = next
+
+# latte → mocha → tea → None
+head = Node("latte", Node("mocha", Node("tea")))
+
+def to_list(head):
+    out = []
+    while head:
+        out.append(head.val)
+        head = head.next
+    return out
+```
+
+| Amal | Bogʻlangan roʻyxat | Massiv |
+|---|---|---|
+| i-elementga kirish | O(n) | O(1) |
+| boshida qoʻshish/oʻchirish | O(1) | O(n) |
+| maʼlum tugundan keyin qoʻshish/oʻchirish | O(1) | O(n) |
+| xotira | har tugunga qoʻshimcha koʻrsatkich | uzluksiz, keshga qulay |
+
+Ikki tomonlama bogʻlangan roʻyxat `prev` koʻrsatkichini qoʻshadi: qoʻlingizdagi tugunni O(1) da oʻchirish va ikki tomonga yurish mumkin boʻladi.
+
+## Soxta bosh
+
+```python
+def remove_all(head, val):
+    dummy = Node(None, head)
+    prev = dummy
+    while prev.next:
+        if prev.next.val == val:
+            prev.next = prev.next.next     # unlink
+        else:
+            prev = prev.next
+    return dummy.next
+```
+
+## Joyida teskari aylantirish
+
+```python
+def reverse(head):
+    prev = None
+    curr = head
+    while curr:
+        nxt = curr.next     # 1. remember the rest
+        curr.next = prev    # 2. flip the arrow
+        prev = curr         # 3. step forward
+        curr = nxt
+    return prev             # new head
+```
+
+Uchta toʻrtburchak va har qadam uchun strelkalarni chizing — kod oʻzi yoziladi.
+
+## Ikki saralangan roʻyxatni birlashtirish
+
+```python
+def merge(a, b):
+    dummy = tail = Node(None)
+    while a and b:
+        if a.val <= b.val:
+            tail.next, a = a, a.next
+        else:
+            tail.next, b = b, b.next
+        tail = tail.next
+    tail.next = a or b
+    return dummy.next
+```
+
+Bu birlashtirib saralashning birlashtirish qadami.
+
+## Tez va sekin koʻrsatkichlar
+
+```python
+def middle(head):
+    slow = fast = head
+    while fast and fast.next:
+        slow = slow.next
+        fast = fast.next.next
+    return slow
+
+def has_cycle(head):
+    slow = fast = head
+    while fast and fast.next:
+        slow, fast = slow.next, fast.next.next
+        if slow is fast:
+            return True
+    return False
+
+def remove_nth_from_end(head, n):
+    dummy = Node(None, head)
+    fast = slow = dummy
+    for _ in range(n):
+        fast = fast.next
+    while fast.next:
+        fast, slow = fast.next, slow.next
+    slow.next = slow.next.next
+    return dummy.next
+```
+
+Uchalasi ham O(n) vaqt va O(1) qoʻshimcha xotira.
+
+## Haqiqiy kodda bogʻlangan tuzilmalar qayerda uchraydi
+
+- **LRU kesh**: O(1) qidiruv uchun xesh-jadval va O(1) “boshiga oʻtkazish” hamda “eng eskisini chiqarish” uchun ikki tomonlama bogʻlangan roʻyxat (`collections.OrderedDict` aynan shunday qiladi).
+- **Navbatlar va deklar** koʻpincha bogʻlangan bloklar sifatida amalga oshiriladi.
+- **Bekor qilish tarixi, pleylistlar, brauzerning orqaga/oldinga tugmalari**.
+- **Daraxtlar va graflar** — bir nechta koʻrsatkichli tugunlar.
+
+```python
+from collections import OrderedDict
+
+class LRU:
+    def __init__(self, cap):
+        self.cap, self.data = cap, OrderedDict()
+    def get(self, k):
+        if k not in self.data:
+            return None
+        self.data.move_to_end(k)
+        return self.data[k]
+    def put(self, k, v):
+        self.data[k] = v
+        self.data.move_to_end(k)
+        if len(self.data) > self.cap:
+            self.data.popitem(last=False)
+```
+
+<Warning>Klassik xato — roʻyxatning qolgan qismini yoʻqotish: `curr.next` ni saqlamasdan `curr.next = prev` qilsangiz, `curr` dan keyingi hamma narsa yoʻqoladi. Doim avval keyingi koʻrsatkichni saqlang va uzunligi 0, 1 va 2 boʻlgan roʻyxatlarda sinab koʻring.</Warning>
