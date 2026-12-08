@@ -1,0 +1,86 @@
+---
+title: "Xavfsizlik tafakkuri va tahdidlarni modellashtirish"
+summary: "Himoyaning birinchi qatorini yozishdan oldin hujumchi kabi oʻylang: himoyaga arziydigan aktivlarni, ularga kim va qanday hujum qilishi mumkinligini va ilovangizda ishonch chegaralari qayerdan oʻtishini aniqlang; maʼlumotlar oqimi diagrammasida yengil STRIDE tahdid modelini oʻtkazing; xavflarni ehtimol va taʼsir boʻyicha tartiblang; va hech bir xato halokatli boʻlmasligi uchun himoyani qatlamlab quring."
+takeaways:
+  - "Xavfsizlik uchta savoldan boshlanadi: nimani himoya qilyapmiz (aktivlar — mijoz maʼlumotlari, pul, hisoblar, mavjudlik), kimdan (zerikkan skript ishlatuvchilar, firibgarlar, ichki odamlar, raqobatchilar) va ular qayerdan kira oladi (har bir kiritish, API, bogʻliqlik va kirish huquqi bor odam). Har bir ishonch chegarasi — brauzer va API, API va baza, kodingiz va uchinchi tomon — tekshiruvlar boʻlishi kerak boʻlgan joy."
+  - "STRIDE maʼlumotlar oqimi diagrammasining har bir elementi uchun tekshiruv roʻyxatini beradi: Spoofing (oʻzini boshqa odam qilib koʻrsatish), Tampering (maʼlumotni oʻzgartirish), Repudiation (harakatni inkor qilish), Information disclosure (sizib chiqishlar), Denial of service (xizmatni rad etish) va Elevation of privilege (imtiyozni oshirish). Har bir tahdid uchun qaror qiling: kamaytirish, qabul qilish, oʻtkazish yoki qochish — va uni yozib qoʻying."
+  - "Chuqur himoya har bir qatlam ishdan chiqishi mumkin deb hisoblaydi: API da validatsiya va bazada cheklovlar, har bir soʻrovda autentifikatsiya va avtorizatsiya tekshiruvi, minimal huquqli hisob maʼlumotlari, soʻrov limitlari, log va ogohlantirishlar. Xavfsiz standartlar va kichik hujum yuzasi aqlli aniqlashdan yaxshiroq."
+quiz:
+  - q: "Ishonch chegarasi nima?"
+    options: ["Faervol qoidasi", "Maʼlumot yoki boshqaruv turli ishonch darajasidagi qismlar orasida oʻtadigan nuqta", "Ofis tarmogʻining cheti", "Parol siyosati"]
+  - q: "Foydalanuvchi /api/orders/41 ni /api/orders/42 ga oʻzgartiradi va boshqa birovning buyurtmasini koʻradi. Bu asosan STRIDE ning qaysi toifasi?"
+    options: ["Xizmatni rad etish", "Maʼlumotning oshkor boʻlishi (yetishmayotgan avtorizatsiya orqali)", "Harakatni inkor qilish", "Oʻzini boshqa odam qilib koʻrsatish"]
+  - q: "Frontend menejer boʻlmaganlardan “Qaytarish” tugmasini yashiradi. Shu yetarlimi?"
+    options: ["Ha, koʻrinmaydigan narsani bosib boʻlmaydi", "Yoʻq — API ham rolni tekshirishi kerak, chunki hujumchilar API ni toʻgʻridan-toʻgʻri chaqiradi", "Faqat mobil qurilmada", "Ha, agar tugma DOM dan olib tashlansa"]
+cards:
+  - q: "Ishonch chegarasi nima?"
+    a: "Maʼlumot yoki boshqaruv turli ishonch darajasidagi qismlar orasida oʻtadigan nuqta."
+  - q: "STRIDE nimani anglatadi?"
+    a: "Spoofing, Tampering, Repudiation, Information disclosure, Denial of service, Elevation of privilege — oʻzini boshqa odam qilib koʻrsatish, oʻzgartirish, inkor qilish, oshkor qilish, xizmatni rad etish, imtiyozni oshirish."
+---
+
+Butun yoʻnalish davomida autentifikatsiya, validatsiya va HTTPS qoʻshdingiz. Bu kurs bu odatlarni intizomga aylantiradi: narsalar tasodifan emas, ataylab qanday buzilishi haqida tizimli oʻylash. U har qanday koddan oldin — nimani himoya qilayotganingiz modelidan boshlanadi.
+
+<Analogy title="kafeni tunga yopish">
+
+Tungi boshqaruvchi har bir gʻishtni tekshirmaydi. U oʻylaydi: nima qimmatli (kassa, qahva mashinasi, yetkazib beruvchilar hisoblari bor noutbuk), uni kim xohlashi mumkin (oʻtkinchilar, xafa boʻlgan sobiq xodim) va ular qayerdan kirishi mumkin (old eshik, axlat qutilari yonidagi orqa eshik, devordagi Wi-Fi paroli). Keyin u bir nechta qatlamni qulflaydi — eshiklar, kassa, seyf — chunki ularning har biri bir kechasi ochiq qolib ketishi mumkin.
+
+</Analogy>
+
+## Aktivlar, hujumchilar va kirish nuqtalari
+
+| Savol | Kafe ilovasi uchun |
+|---|---|
+| Aktivlar | mijoz hisoblari va emaillari, buyurtmalar tarixi, toʻlov jarayoni, admin panel, xodimlarning hisob maʼlumotlari, ertalab soat 8 dagi ishlash |
+| Hujumchilar | maʼlum xatolarni qidiradigan avtomatik botlar, sizib chiqqan parollarni sinovchilar, bepul qahva istagan mijoz, sobiq xodim, buzilgan npm paket |
+| Kirish nuqtalari | kirish va roʻyxatdan oʻtish, har bir API endpoint va parametr, fayl yuklash, vebhuklar, admin panel, CI sirlari, bogʻliqliklar, xodimlar noutbuklari |
+
+Koʻp hujumlar tasodifiy va avtomatlashtirilgan: botlar butun internet boʻylab keng tarqalgan parollarni, maʼlum CVE larni va ochiq `.env` fayllarni sinaydi. Hujumga uchrash uchun nishon boʻlish shart emas.
+
+## Ishonch chegaralari
+
+```text
+[Browser] ──HTTPS──▶ [API] ──▶ [Postgres]
+   untrusted         │  trusted?    trusted
+                     ├──▶ [Stripe]        third party
+                     ├──◀ [Stripe webhook]  untrusted until signature verified
+                     └──▶ [S3 uploads]    untrusted content
+```
+
+Chegarani ichkariga kesib oʻtgan maʼlumot tekshirilmaguncha ishonchsiz: brauzer istalgan narsani yuborishi mumkin (u birovning mashinasida turganda endi “sizning” frontendingiz emas), vebhuklarni soxtalashtirish mumkin, yuklangan fayllar zararli boʻlishi mumkin, hatto hamkor bazasidagi qatorlar ham. Tekshiruvlar chegarada — serverda boʻlishi kerak.
+
+## STRIDE
+
+Diagrammaning har bir elementi uchun oltita savol bering:
+
+| Tahdid | Buzadi | Kafedagi misol | Odatiy himoya |
+|---|---|---|---|
+| **S**poofing (oʻzini boshqa qilib koʻrsatish) | autentifikatsiyani | sizib chiqqan parol bilan boshqa mijoz sifatida kirish | kuchli autentifikatsiya, xodimlar uchun MFA, kirishga limit |
+| **T**ampering (oʻzgartirish) | yaxlitlikni | buyurtma soʻrovidagi narxni oʻzgartirish | serverdagi narxlar, imzolar, DB cheklovlari |
+| **R**epudiation (inkor qilish) | hisobdorlikni | barista qaytarish qilganini inkor qiladi | kim/qachon/nima audit logi |
+| **I**nformation disclosure (oshkor qilish) | maxfiylikni | `/api/orders/42` istalgan kishining buyurtmasini koʻrsatadi | har bir obyektda avtorizatsiya, javob va loglarda sirlar yoʻq |
+| **D**enial of service (xizmatni rad etish) | mavjudlikni | soniyasiga 10 000 kirish urinishi | soʻrov limitlari, taymautlar, hajm cheklovlari, CDN |
+| **E**levation of privilege (imtiyozni oshirish) | avtorizatsiyani | mijoz admin qaytarish endpointini chaqiradi | serverda rol tekshiruvi, minimal huquqlar |
+
+Natijalarni qisqa jadval sifatida yozing: tahdid, xavf (ehtimol × taʼsir), qaror (kamaytirish / qabul qilish / oʻtkazish / qochish), masʼul. Dizayn oʻzgarganda — yangi imkoniyat, yangi integratsiya — unga qayting.
+
+## Baholash va qaror qilish
+
+| | Kam taʼsir | Katta taʼsir |
+|---|---|---|
+| **Ehtimoli yuqori** | tez orada tuzatish | birinchi navbatda tuzatish |
+| **Ehtimoli past** | qabul qilish, hujjatlash | kamaytirish yoki kuzatish |
+
+“Qabul qilish” aniq boʻlsa, qonuniy qaror. “Qochish” (xavfli imkoniyatni qurmaslik, maʼlumotni saqlamaslik) koʻpincha eng arzoni: hech qachon yigʻmagan maʼlumotingiz sizib chiqmaydi.
+
+## Chuqur himoya
+
+Hech bir nazorat mukammal emas, shuning uchun ularni qatlamlang:
+
+1. **Chekka** — hamma joyda HTTPS, xavfsizlik sarlavhalari, CDN da WAF yoki soʻrov limitlari.
+2. **Ilova** — autentifikatsiya, har bir soʻrovda avtorizatsiya, kiritishni tekshirish, chiqishni kodlash.
+3. **Maʼlumotlar** — parametrli soʻrovlar, cheklovlar, row-level security, diskda shifrlash, minimal huquqli DB foydalanuvchilari.
+4. **Ekspluatatsiya** — menejerdagi sirlar, yangilangan bogʻliqliklar, log va ogohlantirishlar, tiklab koʻrilgan zaxira nusxalar.
+5. **Odamlar** — MFA, minimal kirish huquqi, ishdan ketganda kirishni olib qoʻyish, xavfli oʻzgarishlarni review qilish.
+
+<Note>Xavfsiz standartlar yaxshi niyatdan ustun. Chiqishni standart holatda ekranlaydigan freymvork, siyosat ruxsat bermasa rad etadigan API, ochiq qilinmaguncha yopiq turadigan bucket — har biri “kimdir unutib qoʻydi” xatolarining butun bir sinfini yoʻq qiladi.</Note>

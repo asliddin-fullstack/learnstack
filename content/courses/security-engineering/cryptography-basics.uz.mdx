@@ -1,0 +1,122 @@
+---
+title: "Kriptografiya asoslari"
+summary: "Kriptografiyadan hech narsa oʻylab topmasdan toʻgʻri foydalaning: xeshlash, shifrlash va imzolash orasidagi farq, nega parollarga oddiy SHA-256 emas, sekin tuzli xeshlar (argon2id, bcrypt) kerak, simmetrik va ochiq kalitli shifrlash, vebhuk imzolari uchun HMAC, TLS va sertifikatlar trafikni qanday himoya qiladi, xavfsiz tasodifiy tokenlar va boshqa jihatdan yaxshi kriptografiyani buzadigan xatolarning qisqa roʻyxati."
+takeaways:
+  - "Xeshlash bir tomonlama (barmoq izi: yaxlitlikni tekshirish uchun SHA-256); shifrlash kalit bilan ikki tomonlama (qaytarib olish kerak boʻlgan maʼlumotni himoya qilish uchun AES-GCM); imzolash narsani kim yuborganini va u oʻzgartirilmaganini isbotlaydi (umumiy sir bilan HMAC yoki ochiq kalit bilan tekshiriladigan yopiq kalitli Ed25519/RSA)."
+  - "Parollarga sekin, tuzli, xotira talab qiladigan xesh kerak — argon2id (yoki cost ≥ 12 bilan bcrypt) — shunda oʻgʻirlangan xeshlarni buzish qimmatga tushadi. Parollarni hech qachon shifrlangan holda saqlamang, ular uchun MD5 yoki SHA-256 kabi tez xeshlardan foydalanmang va hech qachon oʻz sxemangizni yozmang: kutubxonaning hash va verify funksiyalaridan foydalaning."
+  - "Yaxshi tekshirilgan kutubxona va protokollardan foydalaning: hamma joyda TLS (yaroqli sertifikatli HTTPS, HSTS), tokenlar uchun crypto.randomBytes yoki secrets.token_urlsafe, sirlarni doimiy vaqtda solishtirish, noyob nonceʼli autentifikatsiyalangan shifrlash (AES-GCM, libsodium) va sirlar menejeridagi kalitlar — hech qachon kodga yozilgan emas."
+quiz:
+  - q: "Xeshlash yoki shifrlash?"
+    options: ["Ular bir xil", "Xeshlash bir tomonlama; shifrlashni kalit bilan qaytarish mumkin", "Shifrlash bir tomonlama; xeshlashni qaytarish mumkin", "Xeshlashga ochiq kalit kerak"]
+  - q: "Foydalanuvchi parollarini saqlash uchun qaysi biri toʻgʻri?"
+    options: ["Parolning SHA-256 i", "AES bilan shifrlangan parol", "Kutubxonaning hash/verify funksiyalari orqali argon2id (yoki bcrypt)", "Base64 kodlash"]
+  - q: "Kafe vebhuk haqiqatan toʻlov provayderidan kelganini qanday tekshiradi?"
+    options: ["Faqat yuboruvchining IP sini tekshirib", "Umumiy vebhuk siri bilan HMAC imzo sarlavhasini doimiy vaqtli solishtirish bilan tekshirib", "JSON dagi 'source' maydoniga ishonib", "HTTPS oʻrniga HTTP ishlatib"]
+cards:
+  - q: "Xeshlash yoki shifrlash?"
+    a: "Xeshlash bir tomonlama; shifrlashni kalit bilan qaytarish mumkin."
+  - q: "Nega parol xeshlariga tuz qoʻshiladi?"
+    a: "Har bir parol uchun noyob tasodifiy tuz bir xil parollarga turli xeshlar beradi va oldindan hisoblangan jadvallarni foydasiz qiladi."
+---
+
+Kriptografiyani kamdan-kam amalga oshirasiz, lekin uni doim tanlaysiz va ishlatasiz: parollarni saqlash, tokenlar, vebhuklar, HTTPS, shifrlangan maydonlar. Qoida oddiy — isbotlangan kutubxona va protokollardan foydalaning — lekin toʻgʻrisini tanlash uchun lugʻat kerak.
+
+<Analogy title="kafening muhrlari, seyflari va imzolari">
+
+**Xesh** pul xaltasidagi mum muhr naqshiga oʻxshaydi: xalta ochilmaganini tekshirish mumkin, lekin muhrdan ichidagini tiklab boʻlmaydi. **Shifrlash** — seyf: kaliti bor har kim ichidagini qaytarib oladi. **Imzo** — qaytarish varaqasidagi boshqaruvchi imzosi: hamma uni uniki ekanini tekshira oladi, lekin faqat u qoʻya oladi.
+
+</Analogy>
+
+## Xeshlash, shifrlash va imzolash
+
+| Vosita | Qaytariladimi? | Kalit | Nima uchun | Misollar |
+|---|---|---|---|---|
+| Xesh | yoʻq | yoʻq | yaxlitlik, barmoq izlari, takrorlarni topish | SHA-256, BLAKE3 |
+| Parol xeshi | yoʻq | yoʻq (tuzli, sekin) | parollarni saqlash | argon2id, bcrypt, scrypt |
+| Simmetrik shifrlash | ha | bitta umumiy kalit | diskdagi maʼlumotlar, sessiyalarni shifrlash | AES-256-GCM, ChaCha20-Poly1305 |
+| Ochiq kalitli shifrlash | ha | ochiq bilan shifrlanadi, yopiq bilan ochiladi | kalit almashish, TLS | RSA-OAEP, X25519 |
+| MAC | yoʻq (tekshiradi) | umumiy sir | vebhuk imzolari, cookieʼlar | HMAC-SHA256 |
+| Raqamli imzo | yoʻq (tekshiradi) | yopiq bilan imzolanadi, ochiq bilan tekshiriladi | JWT lar, relizlar, sertifikatlar | Ed25519, ECDSA, RSA-PSS |
+
+## Parollarni xeshlash
+
+```ts
+import argon2 from 'argon2';
+
+const hash = await argon2.hash(password, { type: argon2.argon2id });   // salt included in the output
+await db.user.create({ data: { email, passwordHash: hash } });
+
+const ok = await argon2.verify(user.passwordHash, attempt);              // constant-time inside
+```
+
+```python
+from argon2 import PasswordHasher
+ph = PasswordHasher()
+hash = ph.hash(password)
+ph.verify(hash, attempt)        # raises VerifyMismatchError on a wrong password
+```
+
+Nega sekin va tuzli: bazani oʻgʻirlagan hujumchilar tez xeshlarga qarshi soniyasiga milliardlab taxminni sinaydi. argon2id har bir taxminni vaqt va xotira jihatidan qimmat qiladi; har bir parol uchun tuz oldindan hisoblangan jadvallarni toʻxtatadi va bir xil parollarni har xil koʻrsatadi. Django va koʻp freymvorklar buni siz uchun qiladi — ularning standartlarini saqlang.
+
+## Shifrlash
+
+Autentifikatsiyalangan shifrlashdan foydalaning — u ham yashiradi, ham oʻzgartirishdan himoya qiladi:
+
+```ts
+import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
+
+const key = Buffer.from(process.env.FIELD_KEY!, 'base64');       // 32 bytes from a secrets manager
+export function encrypt(plain: string) {
+  const iv = randomBytes(12);                                     // unique per message — never reuse with the same key
+  const c = createCipheriv('aes-256-gcm', key, iv);
+  const data = Buffer.concat([c.update(plain, 'utf8'), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), data]).toString('base64');
+}
+```
+
+Iloji boʻlsa, yuqori darajali kutubxonalarni afzal koʻring (libsodium `secretbox`, Python `cryptography.fernet`) va ilova darajasidagi shifrlash umuman kerakmi, oʻylab koʻring — boshqariladigan bazalar allaqachon diskda shifrlaydi; maydon darajasidagi shifrlash pasport raqamlari kabi oʻta nozik maʼlumotlar uchun.
+
+## Imzolar va HMAC
+
+```ts
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+function verifyWebhook(rawBody: Buffer, header: string, secret: string) {
+  const expected = createHmac('sha256', secret).update(rawBody).digest('hex');
+  const a = Buffer.from(expected), b = Buffer.from(header);
+  return a.length === b.length && timingSafeEqual(a, b);          // constant time: no timing leaks
+}
+```
+
+Haqiqiy provayderlar takroriy yuborishlarni bloklash uchun imzolanadigan maʼlumotga vaqt belgisini qoʻshadi; SDK ida tekshirish funksiyasi boʻlsa, undan foydalaning. JWT lar imzolangan (shifrlanmagan) — har kim tarkibini oʻqiy oladi, shuning uchun ularga hech qachon sir qoʻymang va doim imzo va kutilgan algoritmni tekshiring.
+
+## TLS va sertifikatlar
+
+HTTPS = TLS ustidagi HTTP. Server oʻz shaxsini **sertifikat** (brauzer ishonadigan sertifikatlash markazi imzolagan ochiq kaliti) bilan isbotlaydi; keyin ikki tomon sessiya uchun simmetrik kalitlarga kelishadi.
+
+- Hamma joyda HTTPS ishlating — hosting platformalari va Letʼs Encrypt sertifikatlarni bepul va avtomatik qiladi.
+- Brauzerlar keyingi safar oddiy HTTP ni rad etishi uchun `Strict-Transport-Security` yuboring.
+- Baza va ichki ulanishlar uchun ham TLS ishlating (`sslmode=require`).
+- Lokal testdan tashqarida hech qachon sertifikat tekshiruvini oʻchirmang (`rejectUnauthorized: false`, `verify=False`).
+
+## Tasodifiy tokenlar va keng tarqalgan xatolar
+
+```ts
+const token = randomBytes(32).toString('base64url');   // password reset, API keys, session ids
+```
+
+```python
+token = secrets.token_urlsafe(32)
+```
+
+| Xato | Uning oʻrniga |
+|---|---|
+| Tokenlar uchun `Math.random()` / `random` | `crypto.randomBytes` / `secrets` |
+| Parollar uchun MD5/SHA-1/SHA-256 | argon2id / bcrypt |
+| ECB rejimi, qayta ishlatilgan IV/nonce | yangi nonceʼli AES-GCM yoki libsodium |
+| Imzolarni `==` bilan solishtirish | doimiy vaqtli solishtirish |
+| Kod yoki git dagi kalitlar | sirlar menejeri, almashtirish rejasi |
+| Uyda yasalgan kripto sxemalar | standart kutubxona va protokollar |
+| Tiklash tokenlarini ochiq saqlash | token xeshini saqlang, tez eskirtiring |
+
+<Warning>“Base64” — shifrlash emas, kodlash: uni har kim ocha oladi. Base64, ROT13 yoki qatʼiy kalitli XOR bilan “himoyalangan” nozik maʼlumotni koʻrsangiz, uni ochiq matn deb hisoblang.</Warning>

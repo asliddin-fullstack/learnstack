@@ -1,0 +1,109 @@
+---
+title: "Xavfsiz dasturlash"
+summary: "Xavfsizlikni kundalik kodga singdiring: har bir chegarada kiritishni qatʼiy sxemalar bilan tekshiring va chiqishni kontekstiga mos kodlang, sirlarni toʻgʻri saqlang va ishlating (muhit oʻzgaruvchilari va sirlar menejerlari, hech qachon git da emas, sizib chiqqanda almashtirish), foydalanuvchilar, servislar va baza rollariga minimal huquq bering, xavfsiz standartlarni tanlang, xatolarni tafsilotlarni oshkor qilmasdan qayta ishlang va yuklashlar, sessiyalar hamda loglarni himoya qiling."
+takeaways:
+  - "Kirishda tekshiring, chiqishda kodlang. Har bir soʻrov tanasi, soʻrov parametrlari va sarlavhani faqat kutganingizni — turlar, uzunliklar, diapazonlar, enumlar — oʻtkazadigan va qolganini rad etadigan sxema (Zod, Pydantic) bilan tahlil qiling. Chiqishni boradigan joyiga qarab kodlang: HTML ekranlash, URL kodlash, parametrli SQL, JSON serializatsiya."
+  - "Sirlar muhit oʻzgaruvchilarida yoki sirlar menejerida yashaydi, hech qachon kodda, git tarixida, loglarda yoki mijoz bundlelarida emas. Har bir muhitga oʻz sirlarini bering, commitlarni gitleaks kabi vositalar bilan skanerlang va sir sizib chiqsa, uni darhol almashtiring — commitni oʻchirish yetarli emas."
+  - "Hamma joyda minimal huquq: foydalanuvchilar minimal rol oladi, servislar cheklangan API kalitlarini oladi, ilovaning baza foydalanuvchisi jadvallarni oʻchira olmaydi, CI tokenlari koʻproq kerak boʻlmasa faqat oʻqish uchun. Buni xavfsiz standartlar bilan birlashtiring — standart holatda rad etish, standart holatda yopiq, xavfsiz cookieʼlar, foydalanuvchilar uchun umumiy xato xabarlari va siz uchun batafsil loglar."
+quiz:
+  - q: "Sirlar qayerda yashashi kerak?"
+    options: ["Git ga commit qilingan config.ts faylida", "Sirlar menejerida yoki muhit oʻzgaruvchilarida — hech qachon kodda yoki git da emas", "Frontend bundleʼida", "README da"]
+  - q: "API kaliti bir soat oldin ochiq repozitoriyga commit qilindi va keyingi commitda olib tashlandi. Nima qilish kerak?"
+    options: ["Hech narsa, u oʻchirilgan", "Kalitni darhol almashtirish (bekor qilib, yangisini berish), keyin tarixni tozalash", "Repozitoriyni yopiq qilish", "Oʻzgaruvchi nomini oʻzgartirish"]
+  - q: "Kirish xatosi “ana@cafe.example emailli foydalanuvchi yoʻq” deydi. Muammo nimada?"
+    options: ["Hech qanday", "Bu hujumchilarga qaysi emaillarning hisobi borligini aniqlashga imkon beradi — umumiy xabar ishlating", "Juda uzun", "U rus tilida boʻlishi kerak"]
+cards:
+  - q: "Sirlar qayerda yashashi kerak?"
+    a: "Sirlar menejerida yoki muhit oʻzgaruvchilarida — hech qachon kodda yoki git da emas."
+  - q: "Minimal huquq tamoyili nima?"
+    a: "Har bir foydalanuvchi, servis va hisob maʼlumotiga faqat ishi uchun kerakli huquqlarni berish, ortiqcha hech narsa emas."
+---
+
+Koʻp zaifliklar ekzotik emas; ular notoʻgʻri narsaga ishongan oddiy kod. Xavfsiz dasturlash — xavfsiz yoʻlni oson qiladigan odatlar toʻplami — har bir chegarada, har kuni qoʻllanadi.
+
+<Analogy title="kafe oshxonasining odatlari">
+
+Xavfsiz oshxona qahramonlikka emas, odatlarga tayanadi: har bir yetkazib berish muzlatgichga qoʻyilishidan oldin buyurtma bilan solishtiriladi (**validatsiya**), chiqadigan har bir likopchada allergenlar belgilanadi (**chiqishni kodlash**), seyf kodini faqat boshqaruvchilar biladi va kimdir ketganda u oʻzgartiriladi (**sirlar**), idish yuvuvchining kaliti ofisni emas, idish xonasini ochadi (**minimal huquq**).
+
+</Analogy>
+
+## Kiritishni sxemalar bilan tekshiring
+
+```ts
+import { z } from 'zod';
+
+const CreateOrder = z.object({
+  items: z.array(z.object({
+    drinkId: z.string().regex(/^[a-z0-9-]{1,40}$/),
+    qty: z.number().int().min(1).max(20),
+  })).min(1).max(50),
+  note: z.string().max(200).optional(),
+}).strict();                                     // unknown keys (e.g. "price", "role") are rejected
+
+app.post('/orders', auth, async (req, res) => {
+  const parsed = CreateOrder.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid order' });
+  // prices come from the database, never from the client
+});
+```
+
+```python
+class CreateOrder(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    items: conlist(OrderItem, min_length=1, max_length=50)
+    note: constr(max_length=200) | None = None
+```
+
+Amaliy qoidalar: taqiqlar roʻyxatidan koʻra ruxsatlar roʻyxati, hajmlarni cheklang (tana hajmi, satr uzunligi, massiv uzunligi, fayl hajmi), turlar va diapazonlarni tekshiring va sarlavhalar, cookieʼlar, soʻrov satrlari hamda vebhuk tanalarini ham kiritish deb hisoblang.
+
+## Chiqishni kontekstiga mos kodlang
+
+| Chiqish qayerga boradi | Foydalaning |
+|---|---|
+| HTML tanasi | freymvork ekranlashi (React, Jinja, Django shablonlari) |
+| HTML atributi / URL | ekranlash va ruxsat etilgan sxemalar (foydalanuvchi havolalari uchun faqat `https:`) |
+| SQL | parametrlar, hech qachon satr ulash emas |
+| Shell | shellsiz: argumentlar roʻyxati bilan `execFile` / `subprocess.run([...])` |
+| JSON | `JSON.stringify` / `json.dumps`, toʻgʻri `Content-Type` |
+| Loglar | log inyeksiyasining oldini olish uchun yangi qator va boshqaruv belgilarini olib tashlang |
+
+## Sirlarni boshqarish
+
+```bash
+# .gitignore
+.env
+.env.*
+!.env.example
+```
+
+- Lokal: hech qachon commit qilinmaydigan `.env` fayllar; oʻrinbosar qiymatlar bilan `.env.example` ni commit qiling.
+- Deployda: platformaning muhit oʻzgaruvchilari (Vercel, Render) yoki sirlar menejeri (AWS Secrets Manager, Doppler, Vault, 1Password).
+- Hech qachon sirlarni frontend kodiga qoʻymang: brauzer uchun yigʻiladigan hamma narsa (`NEXT_PUBLIC_*`, `VITE_*`) ochiq.
+- Sizib chiqishlarni skanerlang: CI da va pre-commit huk sifatida `gitleaks` yoki GitHub sirlarni skanerlash.
+- Sir sizib chiqsa: **avval almashtiring** (bekor qilib, yangisini bering), keyin tarixni tozalang, keyin bu qanday boʻlganini aniqlang.
+- Sirlarni loglamang: logger sozlamalarida `authorization`, `cookie`, `password`, `token` maydonlarini yashiring.
+
+## Minimal huquq
+
+```sql
+-- the app's DB role: can read and write its tables, cannot change the schema
+CREATE ROLE cafe_app LOGIN PASSWORD '…';
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO cafe_app;
+-- migrations run as a separate, more privileged role in CI
+```
+
+- **Foydalanuvchilar** — mijoz, barista, menejer, admin kabi rollar; ularni serverda tekshiring.
+- **Servislar** — kerakli narsa bilan cheklangan API kalitlari (Stripe restricted keys, faqat oʻqish tokenlari).
+- **Bulut** — hamma narsa boʻlishadigan bitta admin kalit emas, har bir servis uchun IAM siyosatlari.
+- **Odamlar** — MFA, ishdan ketganda kirishni olib qoʻyish, prodakshnga kirish soʻrov orqali.
+
+## Xavfsiz standartlar va xatolarni qayta ishlash
+
+- Standart holatda rad etish: ochiq marshrutlar uchun aniq istisnolar bilan autentifikatsiyani talab qiladigan middleware.
+- Cookieʼlar: `HttpOnly`, `Secure`, `SameSite=Lax`, nozik sessiyalar uchun qisqa muddat.
+- Xavfsizlik sarlavhalari: `Content-Security-Policy`, `Strict-Transport-Security`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `frame-ancestors` (Express uchun Helmet, Next.js da middleware).
+- Xatolar: foydalanuvchilarga umumiy (“Email yoki parol notoʻgʻri”), loglarda soʻrov id si bilan batafsil. Mijozlarga hech qachon stek izini yubormang.
+- Yuklashlar: hajm va turni tarkib boʻyicha tekshiring (sehrli baytlar), oʻz fayl nomlaringizni yarating, veb ildizidan tashqarida yoki obyekt omborida saqlang, `Content-Disposition` bilan va bajarishsiz bering.
+- Kirish, roʻyxatdan oʻtish, parol tiklash, qidiruv va har qanday qimmat amalga soʻrov limitlari.
+
+<Note>Kod review da topilgan xavfsizlik xatolari eng arzon. Autentifikatsiya, toʻlovlar, yuklashlar yoki soʻrovlarga tegadigan pull requestlarga qisqa tekshiruv roʻyxati qoʻshing: “kiritish tekshirilganmi? egalik tekshirilganmi? sirlar koddan tashqaridami? xatolar umumiymi? taqiqlangan holat uchun testlar bormi?”</Note>

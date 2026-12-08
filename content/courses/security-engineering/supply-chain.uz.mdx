@@ -1,0 +1,107 @@
+---
+title: "Bogʻliqliklar va taʼminot zanjiri"
+summary: "Siz yozmagan kodni himoya qiling: nega ilovangizning koʻp qismi bogʻliqliklar, maʼlum zaifliklar (CVE) npm audit, pip-audit va GitHub ogohlantirishlari bilan qanday topiladi, lockfayllar, versiyalarni qotirish va takrorlanadigan oʻrnatishlar kutilmagan yangilanishlarni qanday toʻxtatadi, typosquatting, zararli yangilanishlar va buzilgan maintainerlar taʼminot zanjiriga qanday hujum qiladi hamda Dependabot yoki Renovate, SBOM, provenance va himoyalangan CI uni qanday nazoratda ushlaydi."
+takeaways:
+  - "Odatiy veb-ilova asosan uchinchi tomon kodidan iborat, shuning uchun uning zaifliklari — sizniki. Muntazam audit qiling (npm audit, pip-audit, GitHub Dependabot ogohlantirishlari, osv-scanner), tuzatilgan versiyalarga yangilab tuzating va har bir topilmani zaif kod ilovangizda haqiqatan yetib boriladigan-bormasligiga qarab baholang."
+  - "Har bir oʻrnatish — noutbuklarda, CI va prodakshnda — aynan bir xil koʻrib chiqilgan versiyalarni olishi uchun lockfayllarni commit qiling va npm ci / uv sync --frozen bilan oʻrnating. Bogʻliqliklarni oz va sogʻlom saqlang: qoʻshishdan oldin yuklab olishlar, qoʻllab-quvvatlash, maintainerlar va install skriptlarni tekshiring, ishlatilmaganlarini olib tashlang."
+  - "Taʼminot zanjiri hujumlari quvurning oʻzini nishonga oladi: typosquat nomlar, mashhur paketlarning zararli yangi versiyalari, buzilgan maintainer hisoblari va sizib chiquvchi CI. Testlaringizni ishga tushiradigan avtomatik kichik yangilanishlar (Dependabot yoki Renovate), yangi relizlarni qabul qilishdan oldin qisqa kechikish, minimal huquqli CI tokenlari, qotirilgan GitHub Actions hamda nima yetkazayotganingizni bilish uchun SBOM va provenance bilan himoyalaning."
+quiz:
+  - q: "Nega lockfayllarni commit qilish kerak?"
+    options: ["Ular oʻrnatishni sekinlashtiradi", "Har bir oʻrnatish aynan bir xil, koʻrib chiqilgan bogʻliqlik versiyalarini olishi uchun", "npm ularsiz ishlamaydi", "Sirlarni saqlash uchun"]
+  - q: "Siz xato qilib 'expresss' (uchta s) ni oʻrnatdingiz. Bu qanday hujum boʻlishi mumkin?"
+    options: ["SQL inyeksiya", "Typosquatting — nomi mashhur paketga yaqin zararli paket", "CSRF", "Poyga holati"]
+  - q: "npm audit faqat test ishga tushiruvchingiz ishlatadigan paketda yuqori darajali muammo haqida xabar beradi. Oqilona javob qanday?"
+    options: ["Vahimaga tushib, barcha deploylarni toʻxtatish", "Yetib borish mumkinligini baholash — u prodakshnga chiqmaydi — keyin qulay paytda yangilash", "Audit natijasini abadiy eʼtiborsiz qoldirish", "Lockfaylni oʻchirish"]
+cards:
+  - q: "Nega lockfayllarni commit qilish kerak?"
+    a: "Har bir oʻrnatish aynan bir xil, koʻrib chiqilgan bogʻliqlik versiyalarini olishi uchun."
+  - q: "SBOM nima?"
+    a: "Dasturiy taʼminot materiallari roʻyxati: yigʻmangizdagi har bir komponent va versiyaning mashina oʻqiy oladigan roʻyxati, yangi zaiflik nimaga taʼsir qilishini topish uchun ishlatiladi."
+---
+
+Bu yoʻnalishdagi istalgan ilovada `npm ls --all | wc -l` ni ishga tushiring va yuzlab yoki minglab paketni koʻrasiz. Ularning har biri ilovangiz huquqlari bilan ishlaydigan kod. Taʼminot zanjiri xavfsizligi — nimaga bogʻliqligingizni bilish, uni yangilab turish va hujumchiga biror narsani suqib qoʻyishni qiyinlashtirish.
+
+<Analogy title="kafening yetkazib beruvchilari">
+
+Kafe oʻz qahvasini oʻstirmaydi, oʻz kruassanlarini pishirmaydi va oʻz sutini ishlab chiqarmaydi. U yetkazib beruvchilarga tayanadi — va bitta yetkazib beruvchining yomon partiyasi har bir chashkaga tushadi. Shuning uchun kafe tasdiqlangan yetkazib beruvchilar roʻyxatini yuritadi, yetkazib berishlarni buyurtma bilan solishtiradi, mahsulotni qaytarib olish xabarlarini kuzatadi va shunchaki odatiy yetkazib beruvchidanman deb kelgan furgon tufayli yangi yetkazib beruvchiga oʻtmaydi.
+
+</Analogy>
+
+## Maʼlum zaifliklarni topish
+
+```bash
+npm audit                       # or: pnpm audit, yarn npm audit
+npm audit fix                   # applies semver-compatible patches
+pip-audit                       # Python
+osv-scanner --recursive .       # many ecosystems, using the OSV database
+```
+
+Maʼlum zaifliklar **CVE** id lari va jiddiylik ballarini (CVSS) oladi. Har bir topilma uchun soʻrang:
+
+1. Zaif paket prodakshnga chiqadimi yoki u dev/test vositasimi?
+2. Zaif funksiyaga hujumchi boshqaradigan kiritish bilan yetib borish mumkinmi?
+3. Tuzatilgan versiya bormi? Yangilang — toʻgʻridan-toʻgʻri yoki tranzitiv bogʻliqliklar uchun `overrides` (npm) / constraints (pip) orqali.
+
+Hisobotdagi jiddiylik ilovangizdagi xavf bilan bir xil emas; yigʻish vositasidagi kritik xato soʻrov tahlilchingizdagi oʻrtachadan kamroq shoshilinch.
+
+## Lockfayllar va qotirish
+
+```bash
+npm ci                    # installs exactly package-lock.json, fails if it's out of sync
+uv sync --frozen          # Python with uv
+pip install -r requirements.txt --require-hashes
+```
+
+- **Lockfayllarni commit qiling** (`package-lock.json`, `pnpm-lock.yaml`, `uv.lock`, `poetry.lock`) — ular har bir tranzitiv versiyani va uning yaxlitlik xeshini qotiradi.
+- CI va Docker yigʻmalarida `npm install` emas, `npm ci` dan foydalaning.
+- `package.json` dagi `^4.18.0` kabi diapazonlar lockfayl **bilan** yaxshi; yangilanishlar shunda ongli ravishda, koʻrib chiqilgan PR da boʻladi.
+- **GitHub Actions** ni harakatlanuvchi teglar emas, commit SHA lariga qotiring (`uses: actions/checkout@<sha>`).
+- Takrorlanadigan yigʻmalar uchun Dockerfileʼlardagi asosiy obrazlarni digest boʻyicha qotiring.
+
+## Taʼminot zanjiri hujumlari
+
+| Hujum | Misol | Himoya |
+|---|---|---|
+| Typosquatting | `expresss`, `reqeusts` | nomlarni rasmiy hujjatlardan nusxalang, yangi bogʻliqliklarni koʻrib chiqing |
+| Zararli yangilanish | mashhur paket muhit oʻzgaruvchilarini oʻgʻirlaydigan versiya chiqaradi | lockfayllar, yangi versiyalarni qabul qilishdan oldin kechikish, muhim bogʻliqliklar diffʼlarini koʻrib chiqish |
+| Buzilgan maintainer | oʻgʻirlangan npm token zararli dastur chiqaradi | provenance tekshiruvlari, minimal bogʻliqliklar |
+| Install skriptlar | `postinstall` ixtiyoriy kodni ishga tushiradi | iloji boʻlsa `npm ci --ignore-scripts`, pnpm ning skript ruxsat roʻyxati |
+| Bogʻliqlik chalkashligi | ochiq paket xususiy paketingizni soya qiladi | scopeʼli paketlar (`@cafe/…`), reyestr sozlamalari |
+| CI buzilishi | PR deploy tokenini sizdiradi | minimal huquqli tokenlar, fork PR lariga sirlar yoʻq, uzoq muddatli kalitlar oʻrniga OIDC |
+
+## Bogʻliqliklarni tanlash
+
+`npm install something` dan oldin tekshiring:
+
+- U kerakmi? 10 qatorli yordamchi 40 ta tranzitiv bogʻliqlikli paketdan yaxshiroq boʻlishi mumkin.
+- U qoʻllab-quvvatlanadimi (yangi relizlar, issuesʼlarga javob), keng ishlatiladimi va bittadan koʻp maintainer bormi?
+- Install skriptlari yoki native binarlari bormi?
+- U nimalarni tortib keladi (`npm view pkg dependencies`, bundlephobia)?
+
+Ishlatilmaydigan bogʻliqliklarni muntazam olib tashlang (`knip`, `depcheck`, `deptry`).
+
+## Avtomatik yangilanishlar
+
+```yaml
+# .github/dependabot.yml
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      minor-and-patch: { update-types: [minor, patch] }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+```
+
+Kichik, tez-tez, sinalgan yangilanishlar yillik yangilanishdan ancha kam ogʻriqli. Renovate koʻproq nazorat beradi (CI dan oʻtgan patch yangilanishlarni avtomatik birlashtirish, yangi versiyalarni qabul qilishdan oldin minimal reliz yoshi).
+
+## SBOM va provenance
+
+- **SBOM** — yigʻmangizdagi hamma narsaning roʻyxati (`npm sbom --sbom-format cyclonedx`, konteyner obrazlari uchun Syft). Keyingi katta zaiflik paydo boʻlganda “bizga taʼsir qiladimi?” degan savolga daqiqalarda javob bera olasiz.
+- **Provenance** — paket qayerda va qanday yigʻilgani haqidagi imzolangan bayonotlar. npm CI dan chiqarilgan paketlar uchun provenanceʼni koʻrsatadi (`npm publish --provenance`); `npm audit signatures` reyestr imzolarini tekshiradi.
+- **Konteyner skanerlash** — obrazlaringizdagi Trivy yoki Grype zaif OT paketlarini ham ushlaydi.
+
+<Note>CI ga uchta arzon tekshiruv qoʻshing: `npm ci` (lockfayl sinxron), `npm audit --omit=dev --audit-level=high` (prodakshn zaifliklari) va sirlarni skanerlash. Ular taʼminot zanjiri muammolarining koʻpini prodakshnga yetmasdan ushlaydi.</Note>

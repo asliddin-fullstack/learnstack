@@ -1,0 +1,137 @@
+---
+title: "Amaliyot: ilovani audit qilish va tuzatish"
+summary: "Amaliyot: kafening kichik buyurtma ilovasi uchun tahdid modelini tuzing, keyin uni audit qiling va qoʻyilgan beshta zaiflikni tuzating — buyurtmalardagi IDOR, qidiruvdagi SQL inyeksiya, sharhlardagi saqlanadigan XSS, qaytarishlarda yetishmayotgan rol tekshiruvi va zaif parol xeshlash bilan sizib chiqqan sir — har birini tuzatishdan oldin uni isbotlaydigan yiqiluvchi test yozing va oxirida CI ga xavfsizlik tekshiruvlarini (bogʻliqlik auditi, sirlarni skanerlash, statik tahlil, sarlavhalar) qoʻshing."
+takeaways:
+  - "Skanerdan emas, tahdid modelidan boshlang: ishonch chegaralari bilan maʼlumotlar oqimi diagrammasi va STRIDE dan oʻtish qayerga qarashni aytadi va noaniq “audit”ni aniq savollar roʻyxatiga aylantiradi."
+  - "Har bir zaiflik uchun: avval uni namoyish qiladigan test yozing (boshqa foydalanuvchining buyurtmasi qaytariladi, kiritilgan soʻrov ishlaydi, skript chiziladi), uning toʻgʻri sabab bilan yiqilishini koʻring, asosiy sababni tuzating va xato hech qachon qaytmasligi uchun testni saqlang."
+  - "Tuzatilgan narsa tuzatilgan holda qolishi uchun iloji boricha avtomatlashtiring: bogʻliqlik auditlari, sirlarni skanerlash, xavfli shablonlar uchun Semgrep yoki CodeQL qoidalari, xavfsizlik sarlavhalarini tekshirish — barchasi majburiy CI qadamlari sifatida, kod review esa vositalar oʻtkazib yuboradigan kirish nazorati va mantiqni qamraydi."
+quiz:
+  - q: "Har bir xavfsizlik tuzatishi nima bilan kelishi kerak?"
+    options: ["Blog posti bilan", "Zaiflik yoʻqolganini va yoʻqolgan holda qolishini isbotlaydigan test bilan", "Yangi bogʻliqlik bilan", "Uzunroq parol siyosati bilan"]
+  - q: "Qoʻyilgan xatolardan qaysi birini skaner oʻzi topishi ehtimoli eng past?"
+    options: ["Maʼlum zaifligi bor bogʻliqlik", "Commit qilingan API kaliti", "GET /orders/:id da yetishmayotgan egalik tekshiruvi", "Satrlardan yigʻilgan SQL soʻrov"]
+  - q: "Ilova parollarni SHA-256 bilan saqlaydi. Xavfsiz migratsiya qanday?"
+    options: ["Ularni deshifrlab, qayta xeshlash", "Har bir foydalanuvchi keyingi safar kirganda argon2id bilan qayta xeshlash (yoki eski xeshni oʻrash) va nofaol hisoblar uchun parolni majburiy tiklash", "Barcha hisoblarni oʻchirish", "SHA-512 ga oʻtish"]
+cards:
+  - q: "Har bir xavfsizlik tuzatishi nima bilan kelishi kerak?"
+    a: "Zaiflik yoʻqolganini va yoʻqolgan holda qolishini isbotlaydigan test bilan."
+  - q: "Nega yiqiluvchi xavfsizlik testi tuzatishdan oldin yoziladi?"
+    a: "U zaiflik haqiqiyligini va test uni aniqlashini isbotlaydi, shunda tuzatishdan keyin oʻtgan test haqiqatan biror narsani anglatadi."
+---
+
+Siz kafening buyurtma ilovasini shoshilib qurgan kichik jamoaga qoʻshildingiz. Ishga tushirishdan oldin sizdan xavfsizlik tekshiruvi soʻraladi. Tahdidlarni modellashtirasiz, beshta zaiflikni topib, isbotlaysiz, ularni tuzatasiz va quvurni ularning qaytishidan qoʻriqlaydigan holda qoldirasiz.
+
+<Analogy title="sanitariya tekshiruvi mashqi">
+
+Haqiqiy sanitariya inspektori kelishidan oldin yaxshi boshqaruvchi oʻz tekshiruvini oʻtkazadi: rasmiy roʻyxat bilan oshxonani aylanib chiqadi, har bir muammoni surati bilan yozib oladi, har birini tuzatadi va u qaytmasligi uchun kundalik tartibni oʻzgartiradi. Siz ilova uchun xuddi shuni qilasiz — suratlar oʻrniga testlar bilan.
+
+</Analogy>
+
+## Ilova
+
+- Express + Postgres API: `POST /login`, `GET /orders/:id`, `GET /menu/search?q=`, `POST /reviews`, `GET /reviews`, `POST /orders/:id/refund`.
+- Sharhlarni chizadigan React frontend.
+- Rollar: mijoz, barista, menejer.
+- Toʻlov provayderidan vebhuk.
+
+## 1-qadam — tahdid modeli (30 daqiqa)
+
+Maʼlumotlar oqimini chizing: brauzer → API → Postgres, API → toʻlov provayderi, provayder → vebhuk. Ishonch chegaralarini belgilang. Keyin API uchun STRIDE jadvalini toʻldiring:
+
+| Element | Tahdid | Xavf | Tekshiruv |
+|---|---|---|---|
+| `GET /orders/:id` | maʼlumot oshkor boʻlishi — boshqa foydalanuvchilar buyurtmalari | yuqori | egalik tekshiruvi? |
+| `/menu/search` | oʻzgartirish — inyeksiya | yuqori | parametrlanganmi? |
+| sharhlar | oʻzgartirish/XSS | yuqori | chiqishni kodlash? |
+| qaytarishlar | imtiyozni oshirish | yuqori | serverda rol tekshiruvi? |
+| kirish, sirlar | oʻzini boshqa qilib koʻrsatish | yuqori | parol xeshlash, git dagi sirlar? |
+| vebhuk | oʻzini boshqa qilib koʻrsatish | yuqori | imzo tekshirilganmi? |
+
+## 2-qadam — har bir zaiflikni isbotlang va tuzating
+
+Har biri uchun: **yiqiluvchi test → tuzatish → test oʻtadi**.
+
+**1. Buyurtmalardagi IDOR**
+
+```ts
+it("doesn't show another customer's order", async () => {
+  const anaOrder = await createOrderAs('ana');
+  const res = await request(app).get(`/orders/${anaOrder.id}`).set(authAs('bo'));
+  expect(res.status).toBe(404);
+});
+```
+
+Tuzatish: mijozlar uchun `findFirst({ where: { id, userId: req.user.id } })`; xodim rollari aniq siyosat orqali oʻtadi.
+
+**2. Qidiruvdagi SQL inyeksiya**
+
+```ts
+it('treats search input as data', async () => {
+  const res = await request(app).get('/menu/search').query({ q: "x' OR '1'='1" });
+  expect(res.body).toEqual([]);
+});
+```
+
+Tuzatish: `` [`%${q}%`] `` bilan `where name ilike $1` va `q` uzunligiga cheklov.
+
+**3. Sharhlardagi saqlanadigan XSS**
+
+Test (React Testing Library): matni `<img src=x onerror="window.__xss=1">` boʻlgan sharhni chizing va hech qanday `img` elementi yaratilmasligini va `window.__xss` undefined qolishini tekshiring. Tuzatish: `dangerouslySetInnerHTML` oʻrniga `{review.text}` ni chizing; skriptlar uchun `unsafe-inline` siz CSP sarlavhasini qoʻshing.
+
+**4. Qaytarishlarda yetishmayotgan rol tekshiruvi**
+
+```ts
+it('forbids customers from issuing refunds', async () => {
+  const res = await request(app).post(`/orders/${orderId}/refund`).set(authAs('ana'));
+  expect(res.status).toBe(403);
+});
+```
+
+Tuzatish: marshrutda `requireRole('manager')` middleware va har bir qaytarish uchun audit log yozuvi.
+
+**5. Sizib chiqqan sir va zaif xeshlash**
+
+- `git log -p | grep -i "sk_live\|secret"` (yoki `gitleaks detect`) dastlabki commitlardan birida commit qilingan toʻlov kalitini topadi. **Avval** uni provayder panelida almashtiring, muhitga koʻchiring, keyin CI ga gitleaks qoʻshing.
+- Parollar SHA-256 xeshlari. Migratsiya: muvaffaqiyatli kirishda eski xeshni tekshiring va uni argon2id bilan almashtiring; 90 kun kirmagan hisoblarni parolni tiklashga belgilang.
+- Test: kirishdan keyin saqlangan xesh `$argon2id$` bilan boshlanadi.
+
+## 3-qadam — tezkor yutuqlar
+
+- Xavfsizlik sarlavhalari uchun Helmet (yoki ekvivalenti); `curl -I` bilan tekshiring.
+- `/login` va `/reviews` da soʻrov limiti.
+- Vebhuk imzosini provayder SDK si bilan tekshiring; oʻzgartirilgan tana bilan sinang.
+- Umumiy kirish xato xabari; javoblarda stek izlari yoʻq.
+- Cookieʼlar `HttpOnly`, `Secure`, `SameSite=Lax`.
+
+## 4-qadam — CI da xavfsizlik
+
+```yaml
+# .github/workflows/security.yml (excerpt)
+- run: npm ci
+- run: npm audit --omit=dev --audit-level=high
+- uses: gitleaks/gitleaks-action@<pinned-sha>
+- uses: returntocorp/semgrep-action@<pinned-sha>
+  with: { config: p/owasp-top-ten }
+- run: npm test            # includes the five security tests
+```
+
+Dependabot ogohlantirishlari va xavfsizlik yangilanishlarini hamda bu tekshiruvlarni talab qiladigan tarmoq himoyasini yoqing.
+
+## Hisobot yozing
+
+Bir sahifa:
+
+| # | Topilma | Jiddiylik | Dalil (test) | Tuzatish | Holat |
+|---|---|---|---|---|---|
+| 1 | GET /orders/:id da IDOR | yuqori | `orders.security.test.ts` | egalik boʻyicha cheklash | tuzatildi |
+| … | | | | | |
+
+Shuningdek: sabablari bilan qabul qilingan xavflar va keyingi qadamlar (xodimlar uchun MFA, bayram mavsumidan oldin penetratsion test).
+
+## Natijani tekshiring
+
+- [ ] Beshta zaiflikning har birida tuzatishdan oldin yiqilgan va hozir oʻtadigan test bor.
+- [ ] Sizib chiqqan kalit shunchaki oʻchirilmadi, almashtirildi.
+- [ ] Parollar har bir foydalanuvchini tiklashga majburlamasdan argon2id ga koʻchadi.
+- [ ] CI har bir pull requestda audit, sirlarni skanerlash va statik tahlilni ishga tushiradi.
+- [ ] Hisobot topilmalar, dalillar, tuzatishlar va qabul qilingan xavflarni sanab oʻtadi.

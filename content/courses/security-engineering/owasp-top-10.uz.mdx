@@ -1,0 +1,116 @@
+---
+title: "OWASP Top 10"
+summary: "Kafe ilovasidagi aniq hujumlar va tuzatishlar bilan OWASP Top 10 dagi eng keng tarqalgan va xavfli veb-ilova xavflarini koʻrib chiqing: buzilgan kirish nazorati va IDOR, inyeksiya (SQL, buyruq, shablon), saytlararo skripting, saytlararo soʻrovni soxtalashtirish, server tomonida soʻrovni soxtalashtirish, xavfsizlik konfiguratsiyasidagi xatolar, zaif komponentlar, autentifikatsiya nosozliklari, yaxlitlik buzilishlari va yetishmayotgan loglash."
+takeaways:
+  - "Buzilgan kirish nazorati — eng keng tarqalgan jiddiy kamchilik: foydalanuvchilar oʻzlariniki boʻlmagan obyekt yoki harakatlarga yetib boradi (URL dagi id ni oʻzgartirish, admin endpointini chaqirish). Har bir soʻrovda egalik va rolni serverda tekshiring, standart holatda rad eting va mijozdan kelgan id larga ishonish oʻrniga soʻrovlarni joriy foydalanuvchi bilan cheklang."
+  - "Inyeksiya ishonchsiz kiritish kodga aylanganda yuz beradi — SQL, shell buyruqlari, shablonlar. Parametrli soʻrovlar va ORM lardan foydalaning, shell va eval dan qoching, kiritishni qatʼiy sxemalar bilan tekshiring. XSS — HTML/JS ga inyeksiya: freymvork ekranlashiga tayaning, dangerouslySetInnerHTML dan qoching yoki DOMPurify bilan tozalang va Content-Security-Policy qoʻshing."
+  - "CSRF brauzerning cookieʼlarni avtomatik yuborishidan foydalanadi — SameSite cookieʼlar, CSRF tokenlar va Origin ni tekshirish uni toʻxtatadi. SSRF serveringizni ichki URL larni soʻrashga majbur qiladi — manzillarni ruxsat roʻyxati bilan cheklang va xususiy IP diapazonlarini bloklang. Koʻp buzilishlar — oddiy konfiguratsiya xatolari: prodakshnda debug rejimi, standart parollar, ochiq bucketlar, batafsil xatolar — ularni xavfsiz standartlar va avtomatik tekshiruvlar bilan tuzating."
+quiz:
+  - q: "Eng keng tarqalgan veb-zaiflik sinfi qaysi?"
+    options: ["Zaif kriptografiya", "Buzilgan kirish nazorati — foydalanuvchilar ruxsat etilmagan maʼlumot yoki harakatlarga yetib borishi", "Bufer toʻlishi", "DNS soxtalashtirish"]
+  - q: "Review sharh matni dangerouslySetInnerHTML bilan chiqarilishini koʻrsatadi. Bu qaysi hujumga yoʻl ochadi?"
+    options: ["SQL inyeksiya", "Saqlanadigan saytlararo skripting (XSS)", "CSRF", "SSRF"]
+  - q: "Ilova serverda foydalanuvchi bergan rasm URL ini yuklaydi. Hujumchi http://169.254.169.254/latest/meta-data/ ni yuboradi. Bu nima?"
+    options: ["XSS", "Server tomonida soʻrovni soxtalashtirish (SSRF)", "Klikjeking", "Toʻliq tanlash (brute force)"]
+cards:
+  - q: "Eng keng tarqalgan veb-zaiflik sinfi qaysi?"
+    a: "Buzilgan kirish nazorati — foydalanuvchilar ruxsat etilmagan maʼlumot yoki harakatlarga yetib borishi."
+  - q: "IDOR nima?"
+    a: "Xavfsiz boʻlmagan toʻgʻridan-toʻgʻri obyekt havolasi: server egalikni tekshirmagani uchun shunchaki id ni oʻzgartirib boshqa foydalanuvchining obyektiga kirish."
+---
+
+OWASP Top 10 — minglab ilovalar maʼlumotlari asosida tuzilgan, muntazam yangilanadigan eng muhim veb-ilova xavfsizlik xavflari roʻyxati. Bu veb-xavfsizlikning umumiy lugʻati — kod review da, auditlarda va ish suhbatlarida.
+
+<Analogy title="kafening odatiy gumondorlari">
+
+Kafe xavfsizlik qoʻllanmasi har bir mumkin boʻlgan jinoyatni sanamaydi; u haqiqatan sodir boʻladigan oʻntasini sanaydi: kimdir orqa xonaga kirib ketadi, kassa ochiq qoladi, soxta yetkazib berish yozuvlari, xodimlar eshik kodlarini boʻlishadi. OWASP Top 10 ham shunday — notoʻgʻri ketishi mumkin boʻlgan hamma narsa emas, eng koʻp notoʻgʻri ketadigan narsa.
+
+</Analogy>
+
+## Roʻyxat (2021 nashri, hali ham asos)
+
+| # | Xavf | Bir qatorli misol |
+|---|---|---|
+| A01 | Buzilgan kirish nazorati | `/api/orders/42` boshqa foydalanuvchi buyurtmasini qaytaradi |
+| A02 | Kriptografik nosozliklar | MD5 bilan saqlangan parollar, HTTPS oʻrniga HTTP |
+| A03 | Inyeksiya (XSS bilan) | `"... WHERE id = '" + id + "'"` |
+| A04 | Xavfsiz boʻlmagan dizayn | “maxfiy savol” orqali parolni tiklash |
+| A05 | Xavfsizlik konfiguratsiyasi xatolari | prodakshnda `DEBUG=True`, ochiq S3 bucket |
+| A06 | Zaif va eskirgan komponentlar | maʼlum CVE ga ega kutubxona |
+| A07 | Identifikatsiya va autentifikatsiya nosozliklari | kirishda limit yoʻq, zaif sessiya boshqaruvi |
+| A08 | Dasturiy taʼminot va maʼlumotlar yaxlitligi buzilishlari | imzosiz yangilanishlar, xavfli deserializatsiya, buzilgan CI |
+| A09 | Xavfsizlik loglash va monitoring nosozliklari | buzilish oylar oʻtib sezilgan |
+| A10 | Server tomonida soʻrovni soxtalashtirish | server hujumchi tanlagan URL ni soʻraydi |
+
+## Buzilgan kirish nazorati va IDOR
+
+```ts
+// vulnerable: trusts the id, never checks ownership
+app.get('/api/orders/:id', auth, async (req, res) => {
+  res.json(await db.order.findUnique({ where: { id: req.params.id } }));
+});
+
+// fixed: scope by the current user (or check role)
+app.get('/api/orders/:id', auth, async (req, res) => {
+  const order = await db.order.findFirst({ where: { id: req.params.id, userId: req.user.id } });
+  if (!order) return res.status(404).end();        // 404, not 403: don't confirm it exists
+  res.json(order);
+});
+```
+
+Shuningdek: admin marshrutlarida serverda rol tekshiruvi, ommaviy tayinlash (`{ ...req.body }` orqali `role: 'admin'` oʻrnatilishi) va faqat oʻqishda emas, yangilash va oʻchirishda ham yetishmayotgan tekshiruvlar.
+
+## Inyeksiya
+
+```ts
+// SQL injection
+db.query(`select * from users where email = '${email}'`);          // email = "' or '1'='1"
+db.query('select * from users where email = $1', [email]);          // safe
+
+// command injection
+exec(`convert ${filename} thumb.png`);                               // filename = "x.png; cat /etc/passwd"
+execFile('convert', [filename, 'thumb.png']);                        // no shell, args passed as data
+```
+
+ORM lar standart holatda xavfsiz; xavf satr ulash bilan ishlatiladigan xom soʻrov “zaxira eshiklari”da (`$queryRawUnsafe`, `.raw()`, `extra()`).
+
+## Saytlararo skripting (XSS)
+
+```tsx
+<p>{review.text}</p>                                                 // React escapes: safe
+<p dangerouslySetInnerHTML={{ __html: review.text }} />              // stored XSS if text contains a script or onerror=
+<p dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(review.html) }} />   // if you truly need HTML
+```
+
+Boshqa manbalar: `javascript:` URL lari bilan `href={userUrl}`, oddiy JS dagi `innerHTML`, ekranlash oʻchirilgan server shablonlari. Ikkinchi qatlam sifatida ichki skriptlarni taqiqlaydigan **Content-Security-Policy** sarlavhasini qoʻshing va skript ularni oʻqiy olmasligi uchun sessiya cookieʼlarini `HttpOnly` qiling.
+
+## CSRF
+
+Zararli sahifa qurbonning brauzerini sizning saytingizga uning cookieʼlari biriktirilgan soʻrov yuborishga majbur qiladi:
+
+```html
+<form action="https://cafe.example/api/account/email" method="POST">
+  <input name="email" value="attacker@evil.example">
+</form><script>document.forms[0].submit()</script>
+```
+
+Himoya: `SameSite=Lax` yoki `Strict` sessiya cookieʼlari (zamonaviy standart), cookie bilan autentifikatsiya qilinadigan formalar uchun CSRF tokenlar, holatni oʻzgartiruvchi soʻrovlarda `Origin` sarlavhasini tekshirish va hech qachon `GET` da holatni oʻzgartirmaslik. Cookie oʻrniga `Authorization: Bearer` sarlavhasidan foydalanadigan API lar klassik CSRF ga duch kelmaydi.
+
+## Server tomonida soʻrovni soxtalashtirish (SSRF)
+
+```ts
+// "import menu image from URL"
+const img = await fetch(req.body.imageUrl);      // attacker: http://169.254.169.254/… or http://localhost:6379
+```
+
+Tuzatishlar: xostlarning ruxsat roʻyxati, xost nomini aniqlab, xususiy/link-local IP larni rad etish (va yoʻnaltirishlardan keyin qayta tekshirish), yoʻnaltirishlarni oʻchirish, soʻrovlarni izolyatsiya qilingan tarmoqdan bajarish va bulut metamaʼlumotlari himoyasidan (IMDSv2) foydalanish.
+
+## Konfiguratsiya xatolari va qolganlari
+
+- **Konfiguratsiya xatolari** — debug sahifalari, javoblardagi stek izlari, standart admin parollari, ruxsat beruvchi CORS (hisob maʼlumotlari bilan `origin: *`), katalog roʻyxatlari, ochiq bucketlar. Kodda koʻrib chiqilgan va skanerlar tekshirgan prodakshn konfiguratsiyalaridan foydalaning.
+- **Zaif komponentlar** — taʼminot zanjiri darsi mavzusi: auditlar, Dependabot, lockfayllar.
+- **Autentifikatsiya nosozliklari** — takroriy muvaffaqiyatsizliklarda limit va bloklash, MFA, kirishda sessiya id sini almashtirish, qisqa muddatli tokenlar, xavfsiz parol tiklash.
+- **Yaxlitlik buzilishlari** — vebhuk imzolarini tekshiring, ishonchsiz maʼlumotlarga hech qachon `pickle.loads` yoki `eval` qilmang, CI va relizlarni himoya qiling.
+- **Loglash nosozliklari** — kirishlar, rad etilgan ruxsatlar, admin harakatlari va toʻlov hodisalarini (sirlarsiz) loglang va keskin oʻsishlarda ogohlantiring.
+
+<Warning>UI da biror narsani yashirish — kirish nazorati emas. Har bir API endpoint curl bor har kim uchun ochiq — har bir soʻrovda, jumladan “faqat admin sahifasi chaqiradigan”larida ham, autentifikatsiya, egalik va rolni serverda tekshiring.</Warning>
