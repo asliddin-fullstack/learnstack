@@ -1,17 +1,97 @@
 ---
 title: "Fine-tuning"
-summary: "prompting vs RAG vs fine-tuning"
-stub: true
-minutes: 8
-xp: 20
+summary: "Know when to fine-tune and how to do it well: the ladder from prompting to RAG to fine-tuning and what each one changes, the cases where fine-tuning pays off (consistent format or style, narrow high-volume tasks, distilling a big model into a small one), preparing a clean dataset, LoRA and hosted fine-tuning, and evaluating the tuned model against your prompt baseline before it ships."
+minutes: 15
+xp: 50
+takeaways:
+  - "Climb the ladder in order: better prompts and examples first, RAG when the model lacks knowledge, fine-tuning only for a consistent style/format or narrow task that prompting and RAG cannot reach. Fine-tuning teaches behaviour, not fresh facts — knowledge that changes belongs in retrieval."
+  - "The dataset is the work: hundreds to thousands of high-quality, consistent input → ideal output examples that look like real traffic, deduplicated, with a held-out eval split. Ten great examples beat a hundred sloppy ones; the model will faithfully learn your mistakes."
+  - "LoRA trains small adapter matrices instead of all weights, making fine-tuning of open models cheap enough for one GPU; hosted fine-tuning does the same behind an API. Either way, compare the tuned model with your best prompt on the same eval set — and keep the ability to roll back."
+quiz:
+  - q: "When is fine-tuning worth it?"
+    options: ["Whenever the model gets a fact wrong", "For a consistent style/format or narrow task that prompting and RAG cannot reach", "Before writing any prompts", "To add this week's menu"]
+    answer: 1
+  - q: "The assistant doesn't know today's specials. Best fix?"
+    options: ["Fine-tune on the specials every morning", "Put the specials in the prompt or retrieve them (RAG / a tool)", "Train a model from scratch", "Raise max_tokens"]
+    answer: 1
+  - q: "What does LoRA change during training?"
+    options: ["All model weights", "Small low-rank adapter matrices added to some layers, leaving the base weights frozen", "Only the tokenizer", "The context window"]
+    answer: 1
 cards:
   - q: "When is fine-tuning worth it?"
     a: "For a consistent style/format or narrow task that prompting and RAG cannot reach."
+  - q: "What is distillation?"
+    a: "Fine-tuning a smaller, cheaper model on outputs from a larger model so it handles one task nearly as well at a fraction of the cost and latency."
 ---
-<Draft />
 
-## What you'll learn
+Fine-tuning sounds like the "real" way to customise AI, so teams reach for it too early. Used at the right moment, though, it can make a feature cheaper, faster and more consistent than any prompt.
 
-- prompting vs RAG vs fine-tuning
-- preparing a dataset
-- LoRA and hosted fine-tuning
+<Analogy title="menu card vs barista training">
+
+To tell staff about today's special, you write it on the board (prompt) or in the recipe folder (RAG) — you don't send everyone on a training course. But if you want every barista to greet guests the café's way and plate desserts identically, a week of hands-on training (fine-tuning) builds the habit so nobody needs to read instructions each time.
+
+</Analogy>
+
+## The ladder
+
+| Step | Changes | Good for | Cost to change |
+|---|---|---|---|
+| prompting + examples | instructions per request | most tasks | minutes |
+| RAG / tools | knowledge per request | facts, live data, private docs | hours |
+| fine-tuning | the model's weights | style, format, narrow skills, speed/cost | days, and re-tuning on changes |
+
+## When fine-tuning pays off
+
+- **Consistent output** the model keeps drifting from: a strict house style, a domain-specific format, a classification scheme with subtle labels.
+- **Narrow, high-volume tasks** where a small tuned model matches a big general model at 10× lower cost and latency (**distillation**).
+- **Long prompts you send every time**: tuning bakes the instructions in, shortening requests.
+
+When it doesn't: missing or changing facts (use RAG), tasks you haven't measured yet, problems a better prompt solves.
+
+## Preparing the dataset
+
+```jsonl
+{"messages": [{"role": "system", "content": "Classify café reviews."}, {"role": "user", "content": "Latte was lukewarm, staff lovely."}, {"role": "assistant", "content": "{\"sentiment\":\"mixed\",\"topics\":[\"temperature\",\"service\"]}"}]}
+{"messages": [{"role": "system", "content": "Classify café reviews."}, {"role": "user", "content": "Best croissant in Tashkent!"}, {"role": "assistant", "content": "{\"sentiment\":\"positive\",\"topics\":[\"food\"]}"}]}
+```
+
+- **Source**: real inputs, with ideal outputs written or corrected by people (or by a strong model, then reviewed).
+- **Consistency**: one labelling guide; disagreements fixed before training.
+- **Coverage**: languages, edge cases, "none of the above".
+- **Clean-up**: deduplicate, remove PII, balance rare classes.
+- **Split**: 80–90% train, the rest held out for evaluation.
+
+## LoRA and hosted fine-tuning
+
+```python
+from peft import LoraConfig, get_peft_model
+
+config = LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05, target_modules=["q_proj", "v_proj"])
+model = get_peft_model(base_model, config)
+model.print_trainable_parameters()     # e.g. 0.1% of the weights are trainable
+# then train with your usual trainer on the JSONL dataset
+```
+
+| Option | Pros | Cons |
+|---|---|---|
+| hosted fine-tuning (provider API) | no GPUs, simple upload → train → endpoint | limited models and settings, data leaves you |
+| LoRA / QLoRA on open models | cheap, private, swap adapters per task | you run training and serving |
+| full fine-tuning | maximum change | expensive, easy to damage general skills |
+
+Watch training and validation loss together: validation going up while training goes down means overfitting — stop earlier or add data.
+
+## Evaluate before you ship
+
+```
+                       accuracy   format errors   p95 latency   cost / 1k requests
+best prompt (large)      91%          0.4%           2.8 s            $4.10
+tuned small model        92%          0.1%           0.6 s            $0.35
+```
+
+- Same held-out eval set for every candidate.
+- Check for regressions outside the task (tone, refusals, other languages).
+- Version datasets, adapters and eval results; keep the old model ready for rollback.
+
+<Warning>Fine-tuning on customer data can make the model repeat it. Remove personal data and secrets from training examples, check your provider's data terms, and never fine-tune on data users didn't agree to share.</Warning>
+
+<Note>A useful rule: you're ready to fine-tune only when you already have an eval set, a strong prompt baseline and a few hundred clean examples. If you lack any of those, the next step is to build it — not to train.</Note>

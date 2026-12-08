@@ -1,17 +1,103 @@
 ---
 title: "Embeddings in depth"
-summary: "how embedding models are trained"
-stub: true
-minutes: 8
-xp: 20
+summary: "Go beyond calling an embedding API: how embedding models are trained with contrastive learning so related texts land close together, what cosine similarity really measures, choosing a model (quality on your data, languages, dimensions, cost), shrinking vectors with truncation and quantisation, chunking and metadata choices that decide retrieval quality, and measuring it all with recall@k on your own queries."
+minutes: 15
+xp: 50
+takeaways:
+  - "Embedding models are trained with contrastive learning: pairs that belong together (a question and its answer, a title and its article) are pulled close, unrelated texts are pushed apart. The model learns whatever 'similar' meant in its training pairs — which may or may not match what 'relevant' means for your users."
+  - "Cosine similarity measures the angle between vectors, ignoring length; with normalised vectors it equals the dot product. Absolute scores aren't comparable across models, so tune thresholds per model. Pick models by recall on your own queries and languages, then trade quality against dimensions, cost and latency."
+  - "Smaller pieces match questions more precisely and fit the context, but lose surrounding meaning. Chunk by structure, add contextual headers, store metadata for filtering and citations, and measure recall@k on a labelled set whenever you change the model, chunking or index."
+quiz:
+  - q: "Why chunk documents before embedding?"
+    options: ["Embedding APIs only accept one sentence", "Smaller pieces match questions more precisely and fit the context", "Chunking makes vectors shorter", "To avoid paying for storage"]
+    answer: 1
+  - q: "Model A gives your best match a cosine of 0.82; model B gives 0.45 for the same match. What does this tell you?"
+    options: ["Model A is better", "Nothing on its own — score scales differ by model; compare recall on labelled queries", "Model B is broken", "You should average the scores"]
+    answer: 1
+  - q: "You must cut vector storage by 4× with minimal quality loss. A good first try?"
+    options: ["Embed only every fourth document", "Use a model that supports shorter (Matryoshka) dimensions or int8 quantisation, then re-measure recall", "Delete metadata", "Switch to keyword search only"]
+    answer: 1
 cards:
   - q: "Why chunk documents before embedding?"
     a: "Smaller pieces match questions more precisely and fit the context."
+  - q: "What is contrastive training?"
+    a: "Training an embedding model so matching pairs end up close together and non-matching texts end up far apart in vector space."
 ---
-<Draft />
 
-## What you'll learn
+In AI engineering you used embeddings as a black box. Production retrieval problems — "why does it find the wrong policy?", "can we afford 50 million vectors?" — need you to know what's inside the box.
 
-- how embedding models are trained
-- cosine similarity
-- chunking and metadata
+<Analogy title="arranging the pantry">
+
+A new pantry manager arranges ingredients so that things used together sit together: espresso beans near the grinder, oat milk near other plant milks. Where things end up depends on what they were taught "goes together". If they learned from a bakery, flour sits near sugar; if from a bar, near nothing at all. Embedding models arrange text the same way — by the pairs they were trained on.
+
+</Analogy>
+
+## How embedding models are trained
+
+```
+anchor:    "Is the honey cake gluten-free?"
+positive:  "Honey cake contains wheat flour and is not gluten-free."
+negatives: "Our terrace is dog-friendly." "Opening hours: 8–22."
+loss: pull anchor·positive up, push anchor·negatives down
+```
+
+- Training data: question–answer pairs, title–body, duplicate questions, click logs, translations.
+- **Hard negatives** (texts that look similar but are wrong) teach fine distinctions.
+- Result: a model whose notion of "similar" reflects its training pairs — great for general Q&A, weaker for niche jargon, codes or local languages.
+
+## Cosine similarity, precisely
+
+```
+cos(a, b) = (a · b) / (|a| |b|)       range −1 … 1
+```
+
+- Measures direction, not length; with normalised vectors, cosine = dot product (faster).
+- Scores are **model-specific**: 0.45 can be a strong match in one model and noise in another.
+- Distribution matters more than single values — plot scores for relevant vs irrelevant pairs to pick a threshold.
+
+## Choosing a model
+
+| Criterion | What to check |
+|---|---|
+| quality | recall@k on 50–200 of your real queries with known answers |
+| languages | Uzbek, Russian and mixed queries if your users write them |
+| input type | some models take `query` vs `document` hints |
+| max input | tokens per chunk the model accepts |
+| dimensions | storage and search cost per vector |
+| cost & hosting | API price, or self-host for privacy and volume |
+
+Public leaderboards are a shortlist, not a decision.
+
+## Making vectors smaller
+
+| Technique | Effect |
+|---|---|
+| shorter dimensions (Matryoshka-trained models) | keep the first 256 of 1024 values; small quality drop |
+| int8 / binary quantisation | 4–32× less memory; rescore top results with full vectors |
+| fewer, better chunks | remove boilerplate and duplicates before embedding |
+
+```
+1M chunks × 1024 dims × 4 bytes ≈ 4 GB      → int8: ≈ 1 GB     → 256 dims int8: ≈ 256 MB
+```
+
+## Chunking and metadata, revisited
+
+- Chunk size is a trade-off: precise matching vs enough context to answer.
+- **Contextual headers** ("Policies › Refunds › Cakes") fix chunks that say "it" and "this".
+- **Parent–child retrieval**: match small chunks, but send the larger parent section to the model.
+- **Metadata** (tenant, language, date, permissions, source URL) enables filters and citations.
+
+## Measure it
+
+```python
+def recall_at_k(queries, k=5):
+    hits = 0
+    for q in queries:
+        results = search(q["text"], k=k)
+        hits += any(r.id in q["relevant_ids"] for r in results)
+    return hits / len(queries)
+```
+
+Re-run whenever you change the model, chunking, dimensions, quantisation or index settings. Re-embed everything when you switch models — vectors from different models can't be mixed.
+
+<Note>If retrieval fails on domain words (menu item names, order codes, Uzbek slang), don't jump to fine-tuning the embedding model. Hybrid search with keywords, better chunk text and a reranker usually fix it faster and cheaper.</Note>

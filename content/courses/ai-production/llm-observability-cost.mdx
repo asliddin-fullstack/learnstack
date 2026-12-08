@@ -1,17 +1,117 @@
 ---
 title: "Observability, cost & latency"
-summary: "tracing every call"
-stub: true
-minutes: 8
-xp: 20
+summary: "Run AI features with your eyes open: trace every model call and tool step with a request ID, record tokens, latency, stop reasons and model versions, attribute cost to each feature and user, build a dashboard and alerts for the numbers that matter, and use the data to cut latency with streaming, caching and smaller models — without flying blind on quality."
+minutes: 15
+xp: 50
+takeaways:
+  - "Trace every call: one trace per user request, with spans for retrieval, each model call and each tool call. Record model, prompt version, input/output/cached tokens, time to first token, total latency, stop reason and errors — and store prompts and outputs only as your privacy rules allow."
+  - "Cost (tokens) and latency are the two numbers to track per AI feature, alongside quality. Tag every call with feature, user and tenant so you can answer 'what does a conversation cost?', 'who uses the most?' and 'what changed when the bill doubled?'."
+  - "Alert on changes, not just thresholds: spend per hour, p95 latency, error and refusal rates, and cache hit ratio. Then use the traces to fix latency — stream, cache stable prefixes, parallelise steps, trim context, and route easy requests to smaller models where evals hold."
+quiz:
+  - q: "Two numbers to track per AI feature?"
+    options: ["Lines of code and test count", "Cost (tokens) and latency", "Prompt length and model name", "Number of users and sessions"]
+    answer: 1
+  - q: "Yesterday's AI bill doubled but traffic didn't. What do traces help you find first?"
+    options: ["Nothing — check the invoice", "Which feature, prompt version or user drove the extra tokens (e.g. a context bug or a cache that stopped hitting)", "Which GPU was used", "Who wrote the prompt"]
+    answer: 1
+  - q: "p95 time to first token jumped from 0.9 s to 3 s after a prompt change that put the current time at the top of the system prompt. Likely cause?"
+    options: ["The model got slower", "The changing prefix broke prompt caching, so every request reprocesses the full prompt", "Streaming stopped working", "Network latency"]
+    answer: 1
 cards:
   - q: "Two numbers to track per AI feature?"
     a: "Cost (tokens) and latency."
+  - q: "What is a trace?"
+    a: "A record of one request's journey — retrieval, model calls, tool calls — as timed spans linked by one ID, so you can see where time, tokens and errors came from."
 ---
-<Draft />
 
-## What you'll learn
+A traditional endpoint either works or throws. An AI endpoint can be slow, expensive or quietly wrong while returning 200. Observability is how you notice before your users — or your finance team — do.
 
-- tracing every call
-- token cost per feature and per user
-- latency: streaming, caching, smaller models
+<Analogy title="the café's till roll">
+
+At closing time the manager reads the till roll: what sold, when, who served it, how long the queue was, and which items were wasted. Without it, "we had a bad day" is all you know. Traces are the till roll for AI: every call, its cost, its time, and what happened.
+
+</Analogy>
+
+## What to record per call
+
+| Field | Why |
+|---|---|
+| request ID, trace ID | join model calls, tool calls and logs for one user action |
+| feature, user, tenant | cost attribution and abuse detection |
+| model, prompt version | explain behaviour changes |
+| input, output, cached tokens | cost and cache effectiveness |
+| time to first token, total latency | perceived and real speed |
+| stop reason, errors, retries | truncation, refusals, rate limits |
+| retrieved chunk IDs, tool names | debug wrong answers |
+| prompt and output text | only if allowed — redact, sample, set retention |
+
+## Tracing with spans
+
+```ts
+import { trace } from '@opentelemetry/api';
+const tracer = trace.getTracer('cafe-assistant');
+
+export async function answerWithTrace(question: string, user: User) {
+  return tracer.startActiveSpan('assistant.answer', async (span) => {
+    span.setAttributes({ 'app.feature': 'assistant', 'app.user_id': user.id, 'app.prompt_version': 'p8' });
+    const chunks = await tracer.startActiveSpan('retrieve', async (s) => {
+      const r = await retrieve(question, user.cafeId);
+      s.setAttribute('retrieval.count', r.length);
+      s.end();
+      return r;
+    });
+    const res = await client.messages.create({ model: 'claude-opus-5-5', max_tokens: 800, system: buildSystem(chunks), messages: [{ role: 'user', content: question }] });
+    span.setAttributes({
+      'gen_ai.request.model': 'claude-opus-5-5',
+      'gen_ai.usage.input_tokens': res.usage.input_tokens,
+      'gen_ai.usage.output_tokens': res.usage.output_tokens,
+      'app.cache_read_tokens': res.usage.cache_read_input_tokens ?? 0,
+      'app.stop_reason': res.stop_reason ?? 'unknown',
+    });
+    span.end();
+    return res;
+  });
+}
+```
+
+Send traces to any OpenTelemetry backend, or use an LLM-observability tool (Langfuse, Helicone, Braintrust, Arize Phoenix and others) that adds prompt and eval views.
+
+## Cost attribution
+
+```sql
+select feature,
+       count(*)                                   as calls,
+       sum(input_tokens) / 1e6 * 4.0
+     + sum(output_tokens) / 1e6 * 20.0            as usd,
+       sum(cache_read_tokens)::float / nullif(sum(input_tokens + cache_read_tokens), 0) as cache_hit
+from llm_calls
+where created_at > now() - interval '1 day'
+group by feature
+order by usd desc;
+```
+
+Useful views: cost per feature per day, cost per conversation, top 20 users by spend, cost per successful task (not per call).
+
+## Dashboard and alerts
+
+| Panel | Alert when |
+|---|---|
+| spend per hour | 2× the same hour last week |
+| p50 / p95 time to first token and total latency | p95 over budget for 15 min |
+| error rate, rate-limit rate | above 2% |
+| refusal and "I don't know" rate | sudden jump |
+| cache hit ratio | drops after a deploy |
+| eval pass rate (nightly) | below release threshold |
+
+## Using the data to cut latency
+
+1. Find the slow span: retrieval, a tool, or the model?
+2. **Stream** so users see text in about a second.
+3. **Cache** stable prefixes — keep timestamps and user data after them.
+4. **Parallelise** independent steps (retrieve and load user profile at once).
+5. **Trim** context: fewer, better chunks; summarised history.
+6. **Route** simple requests to a smaller model or lower effort — only where evals hold.
+
+<Warning>Prompts and outputs often contain personal data. Log text only where you need it, redact phone numbers and emails, restrict access, and set a retention period — observability data is still user data.</Warning>
+
+<Note>Put quality next to cost and latency on the same dashboard. A change that halves cost but drops the eval pass rate by 5 points isn't a win you want to discover a month later.</Note>

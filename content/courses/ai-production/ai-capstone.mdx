@@ -1,17 +1,97 @@
 ---
 title: "Capstone: a measured AI feature"
-summary: "ship an AI feature"
-stub: true
-minutes: 8
-xp: 20
+summary: "Practice: ship one AI feature the way a production team would — a clear problem and success metrics, a golden dataset and evals in CI, a baseline and at least two measured improvements, guardrails tested by red-teaming, tracing with a cost and latency dashboard, a staged rollout, and a short write-up of what you measured and decided."
+minutes: 40
+xp: 100
+takeaways:
+  - "Start from a measurable goal: who the feature helps, what 'good' means, and target numbers for quality, cost per task and latency. Build the golden dataset and CI evals before the feature, then record a baseline so every later change is judged against it."
+  - "Improve in measured steps — prompt, retrieval, model routing, caching, maybe a small fine-tune — keeping only changes that move the numbers. Add guardrails, red-team the feature, and turn each successful attack into an eval case."
+  - "Ship behind a flag with tracing and a dashboard for quality, cost and latency, roll out gradually, and finish with a write-up: what you built, what you measured, what you changed because of it and what you'd do next. Eval scores and real usage metrics, not demos, prove the feature works."
+quiz:
+  - q: "What proves an AI feature works?"
+    options: ["A great live demo", "Eval scores and real usage metrics, not demos", "The size of the model", "The number of prompt lines"]
+    answer: 1
+  - q: "A change raises eval pass rate by 1 point but doubles cost per task, and the target was 'under $0.02 per task'. What do you do?"
+    options: ["Ship — quality went up", "Reject or rework it, and record the trade-off in the write-up; it breaks an agreed target", "Hide the cost panel", "Remove the cost target"]
+    answer: 1
+  - q: "Why roll out to staff first, then 10% of users?"
+    options: ["It's required by the API", "Real traffic finds problems evals missed while the blast radius is small; you compare metrics before going wider", "To save tokens", "To avoid writing evals"]
+    answer: 1
 cards:
   - q: "What proves an AI feature works?"
     a: "Eval scores and real usage metrics, not demos."
+  - q: "What belongs in the capstone write-up?"
+    a: "The problem and targets, the eval setup, a table of iterations with quality/cost/latency, guardrail and red-team results, rollout metrics, and next steps."
 ---
-<Draft />
 
-## What you'll learn
+This capstone closes the AI track. You'll take one feature — new, or the one you built in the AI engineering practice — and run it like a production team: targets, evals in CI, guardrails, observability, rollout and a write-up with numbers.
 
-- ship an AI feature
-- evals, cost and latency dashboard
-- write up what you measured
+<Analogy title="opening a second café">
+
+Opening a second branch isn't about one perfect coffee on opening day. The owner sets targets (cups per hour, waste, ratings), trains staff with a checklist, opens softly to friends first, watches the till roll every night, fixes what the numbers show, and after a month writes down what worked before opening a third.
+
+</Analogy>
+
+## 1. Define the feature and targets
+
+```
+Feature:   Café Nur assistant answers menu, allergen and policy questions in en/ru/uz.
+Users:     customers on the website and Telegram.
+Targets:   eval pass ≥ 90% (uz ≥ 85%), faithfulness ≥ 95%,
+           p95 time to first token < 1.5 s, cost < $0.02 per conversation,
+           thumbs-down < 10% after launch.
+Out of scope: orders and payments.
+```
+
+## 2. Golden dataset and CI evals
+
+- [ ] 150+ cases from real questions: normal, multilingual, "should say I don't know", injection attempts.
+- [ ] Exact checks, a judge rubric, and a smoke subset.
+- [ ] CI job on prompt/AI code changes with baseline comparison and a spend cap.
+
+## 3. Baseline, then measured iterations
+
+```
+iter  change                                   pass   uz     faithful  p95 TTFT  $/conv
+0     single call, full menu in prompt         84%    76%    93%       1.9 s     $0.031
+1     prompt caching + clearer rules           87%    79%    95%       0.9 s     $0.012
+2     hybrid retrieval for policies            90%    84%    96%       1.1 s     $0.010
+3     uz examples in prompt                    91%    88%    96%       1.1 s     $0.011
+4     small model for greetings/small talk     91%    88%    96%       0.8 s     $0.008
+```
+
+Keep a change only if it moves the target metrics without breaking another. Log rejected experiments too — they're useful evidence.
+
+## 4. Guardrails and red-team
+
+- [ ] Untrusted content labelled; tools (if any) scoped to the current user.
+- [ ] Output schema/link checks; refusals and `max_tokens` handled gracefully.
+- [ ] Rate limits and per-user daily token caps.
+- [ ] 20+ red-team attempts (jailbreak, indirect injection via reviews, data exfiltration, cost abuse); every success fixed and added to the eval set.
+
+## 5. Observability and rollout
+
+- [ ] Traces with feature, user, prompt version, tokens, latency, stop reason.
+- [ ] Dashboard: pass rate (nightly), thumbs-down, p95 latency, spend per day, cache hit ratio.
+- [ ] Alerts on spend spikes, latency and error rates.
+- [ ] Feature flag: staff → 10% → 50% → 100%, comparing metrics at each step.
+
+## 6. The write-up
+
+One to two pages:
+
+1. Problem, users and targets.
+2. Eval setup: dataset, checks, CI gating.
+3. Iteration table and what you learned from it.
+4. Guardrails and red-team results.
+5. Rollout metrics vs targets after one week.
+6. What you'd do next (and what you decided not to do, with numbers).
+
+## Deliverables
+
+- [ ] Repository with the feature, prompts, golden dataset and eval runner.
+- [ ] CI workflow that blocks regressions, with an example PR comment.
+- [ ] Dashboard screenshot or link with real numbers.
+- [ ] The write-up.
+
+<Note>This is the project to show in interviews. Lead with the iteration table and the dashboard: "pass rate 84% → 91%, cost per conversation down 74%, p95 under a second" tells an employer far more than any demo.</Note>

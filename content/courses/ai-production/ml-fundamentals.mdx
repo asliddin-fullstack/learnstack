@@ -1,17 +1,115 @@
 ---
 title: "ML fundamentals"
-summary: "training, loss and gradient descent"
-stub: true
-minutes: 8
-xp: 20
+summary: "The machine-learning ideas behind every model you call: learning from examples instead of rules, a model as a function with parameters, the loss that measures how wrong it is, gradient descent that nudges parameters to reduce it, train/validation/test splits that tell you whether it generalises, and overfitting, underfitting and data leakage — the mistakes that make a model look great in testing and fail in production."
+minutes: 15
+xp: 50
+takeaways:
+  - "Machine learning fits a function to examples instead of writing rules by hand. A model has parameters (weights); a loss function scores how wrong its predictions are on training data; gradient descent repeatedly nudges every parameter in the direction that lowers the loss. LLMs are the same idea at enormous scale."
+  - "Split your data: train on one part, tune choices (features, model size, prompt) on a validation set, and report the final number once on a test set the model never influenced. Splits must match reality — split by time or by customer when that's how new data will arrive."
+  - "Overfitting means the model memorised training data and does worse on new data (training score high, validation score low); underfitting means it's too simple to fit even the training data. Data leakage — information from the answer sneaking into the inputs — produces scores that are too good to be true."
+quiz:
+  - q: "What is overfitting?"
+    options: ["The model is too small to learn anything", "The model memorises training data and does worse on new data", "Training takes too long", "The learning rate is too low"]
+    answer: 1
+  - q: "You predict tomorrow's croissant sales. Which split is correct?"
+    options: ["Shuffle all days randomly into train and test", "Train on earlier dates, validate and test on later dates", "Test on the training data", "Use only weekends"]
+    answer: 1
+  - q: "A churn model scores 99% accuracy. One input is 'days since account was closed'. What's wrong?"
+    options: ["Nothing — great model", "Data leakage: the input reveals the answer and won't exist at prediction time", "The model is underfitting", "Accuracy can't be above 95%"]
+    answer: 1
 cards:
   - q: "What is overfitting?"
     a: "The model memorises training data and does worse on new data."
+  - q: "What does gradient descent do?"
+    a: "Repeatedly adjusts each parameter a small step in the direction that reduces the loss, using the gradient (slope) of the loss."
 ---
-<Draft />
 
-## What you'll learn
+You can build AI features without training models — but you'll make better decisions (fine-tune or not, which metric, why evals overfit) if you know what training actually does. This is the whole idea in one lesson.
 
-- training, loss and gradient descent
-- train/validation/test splits
-- overfitting
+<Analogy title="a new barista learning latte art">
+
+Nobody gives a new barista a rulebook of exact wrist angles. They pour, the trainer says how far off the heart is (loss), they adjust a little (gradient step), and pour again — hundreds of times. If they only ever practise on one jug and one cup, they'll pour perfect hearts there and fail on a different cup (overfitting). The real test is a busy Saturday with cups they've never used (test set).
+
+</Analogy>
+
+## Rules vs learning
+
+| Approach | Example |
+|---|---|
+| hand-written rules | `if (review.includes('cold')) sentiment = 'negative'` |
+| machine learning | show 10 000 labelled reviews, let the model find the pattern |
+
+ML wins when the pattern is too fuzzy to write down but you have examples.
+
+## A model is a function with parameters
+
+```python
+# the simplest model: predict croissant sales from temperature
+def predict(temp_c, w, b):
+    return w * temp_c + b          # w and b are the parameters
+```
+
+An LLM is the same in spirit: a function from tokens to next-token probabilities, with hundreds of billions of parameters instead of two.
+
+## Loss and gradient descent
+
+```python
+import numpy as np
+
+temps = np.array([5, 10, 15, 20, 25])
+sales = np.array([120, 105, 90, 70, 60])
+w, b, lr = 0.0, 0.0, 0.001
+
+for step in range(5000):
+    pred = w * temps + b
+    error = pred - sales
+    loss = (error ** 2).mean()                 # mean squared error
+    w -= lr * 2 * (error * temps).mean()       # gradient of loss w.r.t. w
+    b -= lr * 2 * error.mean()                 # gradient of loss w.r.t. b
+
+print(round(w, 2), round(b, 1), round(loss, 1))   # w ≈ -3.1, b ≈ 135
+```
+
+- **Loss**: one number for how wrong the model is (squared error for numbers, cross-entropy for classes and next tokens).
+- **Gradient**: which direction each parameter should move to reduce the loss.
+- **Learning rate**: step size — too big and training diverges, too small and it crawls.
+- **Epoch**: one pass over the training data; real training uses mini-batches.
+
+## Train / validation / test
+
+| Split | Used for | Typical share |
+|---|---|---|
+| train | fitting parameters | 70–80% |
+| validation | choosing settings (model size, features, prompt, threshold) | 10–15% |
+| test | the final honest number, used once | 10–15% |
+
+Split the way the real world works:
+
+- **Time series** (sales, demand): train on the past, test on the future — never shuffle.
+- **Per customer or per document**: keep all rows from one customer in the same split, or the model "recognises" them.
+
+## Overfitting and underfitting
+
+| | Training score | Validation score | Fix |
+|---|---|---|---|
+| underfitting | low | low | bigger model, better features, train longer |
+| good fit | high | close to training | ship it |
+| overfitting | very high | much lower | more data, simpler model, regularisation, early stopping |
+
+## Data leakage
+
+Leakage is when inputs contain information that won't exist at prediction time or that encodes the answer:
+
+- "refund issued" used to predict "will the customer complain".
+- Normalising with statistics computed on the whole dataset, including the test set.
+- Duplicate rows landing in both train and test.
+
+<Warning>If a model's score looks too good to be true, assume leakage until you prove otherwise. Check which inputs carry the most weight and ask: "would I actually know this at the moment I make the prediction?"</Warning>
+
+## Why this matters for LLM work
+
+- Your **eval set** is a test set: tune prompts on a dev set and keep a held-out set, or your scores will overfit.
+- **Fine-tuning** is gradient descent on your examples — the same overfitting rules apply.
+- **Embedding models** are trained with a loss that pulls related texts together — next lesson.
+
+<Note>You don't need calculus to use these ideas. Three questions catch most mistakes: what's the loss (what are we optimising)? Is the test data truly unseen and realistic? Would every input exist at prediction time?</Note>

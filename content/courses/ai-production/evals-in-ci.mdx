@@ -1,17 +1,118 @@
 ---
 title: "Evals in CI"
-summary: "a golden dataset"
-stub: true
-minutes: 8
-xp: 20
+summary: "Turn evals into a safety net that runs on every change: build and version a golden dataset, combine exact checks with LLM-as-judge grading, compare each run against the main-branch baseline, block pull requests that regress, keep runs fast, cheap and stable, and report results right in the pull request."
+minutes: 15
+xp: 50
+takeaways:
+  - "A golden dataset is a versioned set of real inputs with expected outputs or rubrics, covering normal cases, languages, edge cases and past failures. It lives in the repo next to the prompts, and every production failure you fix adds a case."
+  - "Run evals in CI so a prompt or model change cannot silently make answers worse: exact and code checks first, LLM-as-judge for open-ended quality, then compare against the main-branch baseline and fail the job when key metrics drop beyond a set tolerance."
+  - "Keep CI evals practical: trigger them when prompts, models, retrieval or AI code change; use a fast smoke subset on every PR and the full set nightly; pin model versions and judge prompts; repeat flaky cases; cap spend; and post a results table on the pull request."
+quiz:
+  - q: "Why run evals in CI?"
+    options: ["To make the build slower", "A prompt or model change cannot silently make answers worse", "Because unit tests don't work for AI", "To train the model"]
+    answer: 1
+  - q: "An LLM judge gives slightly different scores each run, so PRs fail randomly. A good fix?"
+    options: ["Remove the evals", "Use binary rubric questions, run borderline cases several times, and fail only beyond a tolerance from the baseline", "Lower the threshold to 0%", "Only run evals on Fridays"]
+    answer: 1
+  - q: "Running all 800 cases with a judge on every PR costs too much. Reasonable setup?"
+    options: ["Run nothing", "A 60-case smoke set on PRs that touch AI code, the full set nightly and before release", "Run on every commit to every branch", "Only run cases that passed last time"]
+    answer: 1
 cards:
   - q: "Why run evals in CI?"
     a: "A prompt or model change cannot silently make answers worse."
+  - q: "What is a golden dataset?"
+    a: "A versioned, curated set of real inputs with expected outputs or grading rubrics that every version of the feature is measured against."
 ---
-<Draft />
 
-## What you'll learn
+In the AI engineering course you learned to write evals. This lesson makes them automatic — the same way unit tests stopped "it worked on my machine" for regular code.
 
-- a golden dataset
-- LLM-as-judge and exact checks
-- blocking regressions on prompt changes
+<Analogy title="the morning taste check">
+
+Before the café opens, the head barista pulls one shot from every grinder and tastes it against the reference. If the espresso is off, the grinder gets adjusted before customers arrive — not after a day of complaints. Evals in CI are that check for every change to your AI feature.
+
+</Analogy>
+
+## The golden dataset
+
+```
+evals/
+  assistant/
+    cases.jsonl          # 240 cases: input, expected facts, language, tags
+    rubric.md            # what "good" means, used by the judge
+    smoke.txt            # ids of 60 fast, representative cases
+  extractor/
+    cases.jsonl          # inputs + exact expected JSON
+```
+
+- Tag cases (`lang:uz`, `edge`, `injection`, `regression:#412`) to slice results.
+- Review changes to the dataset like code — a changed expectation changes what "passing" means.
+- Never tune prompts on the held-out slice used for release decisions.
+
+## Checks: cheapest first
+
+```ts
+async function grade(c: Case, output: string) {
+  const exact = {
+    schema: c.schema ? schemas[c.schema].safeParse(JSON.parse(output)).success : true,
+    contains: (c.mustContain ?? []).every((s) => output.toLowerCase().includes(s.toLowerCase())),
+    language: detectLang(output) === c.lang,
+  };
+  const judged = c.rubric ? await judge(c, output) : null;     // LLM-as-judge, binary criteria
+  return { ...exact, ...judged, pass: Object.values({ ...exact, ...judged }).every(Boolean) };
+}
+```
+
+## The CI job
+
+```yaml
+# .github/workflows/evals.yml
+name: evals
+on:
+  pull_request:
+    paths: ["prompts/**", "src/ai/**", "evals/**"]
+  schedule:
+    - cron: "0 2 * * *"
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm run evals -- --set ${{ github.event_name == 'schedule' && 'full' || 'smoke' }} --compare-to main --max-cost-usd 3
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - uses: actions/upload-artifact@v4
+        with: { name: eval-results, path: eval-results/ }
+```
+
+## Compare to the baseline
+
+```
+metric              main     this PR   change   tolerance   result
+pass rate           91.2%    89.0%     −2.2     −1.0        FAIL
+faithful            96.0%    96.5%     +0.5     −1.0        ok
+uz pass rate        84.0%    88.0%     +4.0     −2.0        ok
+p95 latency         2.9 s    3.0 s     +0.1     +0.5        ok
+cost / 100 cases    $0.41    $0.43     +5%      +20%        ok
+newly failing: q17, q88, regression:#412
+```
+
+- Gate on the few metrics that matter; show the rest as information.
+- List **newly failing cases** — that's what reviewers actually read.
+- Allow an explicit override label for intentional trade-offs, with a note.
+
+## Keeping it stable and cheap
+
+| Problem | Fix |
+|---|---|
+| flaky judge scores | binary rubric questions, fixed judge prompt and model, repeat borderline cases 3× |
+| model updates change results | pin exact model versions; upgrade in a dedicated PR |
+| cost | smoke set on PRs, full set nightly, cache unchanged outputs, spend cap |
+| slow runs | run cases concurrently within rate limits |
+| secrets | API key as a CI secret; never run evals with secrets on PRs from forks |
+
+<Warning>An eval suite that always passes is as useless as one that always fails. Check regularly that it still catches real problems: when a bug reaches production, confirm a case now fails without the fix.</Warning>
+
+<Note>Post the comparison table as a PR comment. When reviewers see "uz pass rate +4, 3 newly failing cases" next to the prompt diff, AI changes get reviewed with the same rigour as code.</Note>
