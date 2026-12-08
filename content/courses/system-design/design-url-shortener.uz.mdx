@@ -1,0 +1,163 @@
+---
+title: "Dizayn: havola qisqartirgich"
+summary: "Amaliyot: kafe marketing jamoasi uchun ishlab chiqarishga tayyor havola qisqartirgichni boshidan oxirigacha loyihalang — talablarni aniqlashtiring, trafik va xotirani baholang, API va maʼlumotlar modelini belgilang, qisqa kodlarni (hisoblagich + base62, tasodifiy yoki xeshlash) toʻqnashuvsiz yarating, yoʻnaltirishlarni kesh va CDN bilan tez bering, maxsus taxalluslar, amal qilish muddati va suisteʼmoldan himoyani qoʻshing, bosishlar tahlilini asinxron yigʻing va masshtablash hamda nosozliklarni muhokama qiling."
+takeaways:
+  - "Suhbat usuliga amal qiling: talablar → baholashlar → API → maʼlumotlar modeli → yuqori darajadagi dizayn → chuqurlashish → murosalar. Qisqartirgichda oʻqishlar (yoʻnaltirishlar) yozuvlardan taxminan 100 barobar koʻp, shuning uchun dizayn yoʻnaltirishlarni tez va keshlanadigan qilish atrofida quriladi."
+  - "Kodlarni base62 da kodlangan noyob hisoblagich bilan (qisqa, toʻqnashuvsiz, lekin taxmin qilinadigan) yoki noyoblik tekshiruvli tasodifiy 7 belgili base62 satrlar bilan (taxmin qilib boʻlmaydi, kamdan-kam toʻqnashuvda qayta urinish) yarating. Kod → URL ni noyob indeksli, kalit boʻyicha kirishga qulay jadvalda saqlang."
+  - "Yoʻnaltirishlarni keshdan (Redis va CDN) bering, 301/302 ni ongli tanlang, bosishlarni navbat orqali asinxron tahliliy omborga yozing va servisni URL tekshiruvi, chastota limitlari, zararli dastur tekshiruvlari va amal qilish muddati bilan himoyalang."
+quiz:
+  - q: "Dizayn suhbatidagi birinchi qadam?"
+    options: ["Baza sxemasini chizish", "Talablarni aniqlashtirish va masshtabni baholash", "Kubernetesʼni tanlash", "Yoʻnaltirish kodini yozish"]
+  - q: "7 ta base62 belgi nechta turli kodga imkon beradi?"
+    options: ["Taxminan 62 ming", "Taxminan 3,5 trillion (62⁷)", "Aynan 1 million", "Taxminan 7 milliard"]
+  - q: "Nega bosishlar tahlili yoʻnaltirish ichida bazaga yozilmay, navbat orqali yoziladi?"
+    options: ["HTTP navbatlarni talab qiladi", "Yoʻnaltirishlar tez qoladi va sekin tahliliy ombor ularni buza olmaydi", "Kodlar qisqaroq boʻladi", "Keshdan foydalanmaslik uchun"]
+cards:
+  - q: "Dizayn suhbatidagi birinchi qadam?"
+    a: "Talablarni aniqlashtirish va masshtabni baholash."
+  - q: "Qisqa havolalar uchun 301 yoki 302?"
+    a: "301 (doimiy) brauzerlarga yoʻnaltirishni keshlash imkonini beradi — soʻrovlar kamroq, lekin bosishlarni kuzatish yoʻqoladi va manzilni oʻzgartirib boʻlmaydi; 302/307 (vaqtinchalik) har safar serveringizga keladi."
+---
+
+Havola qisqartirgich — klassik birinchi dizayn masalasi: 45 daqiqada tugatish uchun yetarlicha oddiy, baholash, maʼlumotlarni modellashtirish, keshlash va masshtablashni koʻrsatish uchun yetarlicha boy. Namunaviy javobni oʻqishdan oldin har bir qadamni oʻzingiz bajaring.
+
+<Analogy title="kiyim ilgichxonasi chiptasi">
+
+Siz uzun, katta paltoni (uzun URL) topshirib, kichkina chipta (qisqa kod) olasiz. Chiptasi bor har kim paltoni darhol qaytarib oladi. Ilgichxona hech qachon bitta chiptani ikki marta bermasligi, uzun navbatda paltolarni tez topishi va har bir palto qanchalik tez-tez olinishini hisoblab borishi kerak.
+
+</Analogy>
+
+## 1. Talablar (5 daq)
+
+Funksional:
+
+- Uzun URL uchun qisqa havola yaratish; ixtiyoriy maxsus taxallus (`caf.e/winter-menu`).
+- `GET /{code}` ni uzun URL ga yoʻnaltirish.
+- Ixtiyoriy amal qilish muddati; egalar havolani oʻchira oladi.
+- Havola boʻyicha bosishlar tahlili (kunlar, mamlakatlar, manbalar boʻyicha sanoq).
+
+Nofunksional:
+
+- Yoʻnaltirishlar p99 < 50 ms; yuqori mavjudlik (99,99%).
+- Kodlar qisqa va taxmin qilish qiyin; toʻqnashuvsiz.
+- Suisteʼmolga chidamli (spam/zararli havolalar).
+
+## 2. Baholashlar (5 daq)
+
+```
+new links:   1M / day        ≈ 12 writes/s (peak ~50)
+redirects:   100 : 1         ≈ 1,200 reads/s (peak ~5,000)
+storage:     1M × 500 B/day  ≈ 0.5 GB/day ≈ 180 GB/year (+ indexes)
+codes:       62^7 ≈ 3.5 × 10^12 → 7 characters last for centuries at this rate
+```
+
+Oʻqish koʻp, yozuvlar kichik, xotira oʻrtacha — boshlash uchun bitta asosiy baza va keshlash bemalol yetadi.
+
+## 3. API (5 daq)
+
+```http
+POST /api/links
+{ "url": "https://cafe.example/menu/winter?utm=email", "alias": "winter-menu", "expiresAt": "2027-03-01" }
+→ 201 { "code": "winter-menu", "shortUrl": "https://caf.e/winter-menu" }
+
+GET /{code}         → 302 Location: https://cafe.example/...
+GET /api/links/{code}/stats?from=2026-12-01
+```
+
+## 4. Maʼlumotlar modeli
+
+```sql
+CREATE TABLE links (
+  code        varchar(16) PRIMARY KEY,
+  url         text NOT NULL,
+  owner_id    uuid NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  expires_at  timestamptz,
+  disabled    boolean NOT NULL DEFAULT false
+);
+
+CREATE TABLE click_daily (
+  code    varchar(16),
+  day     date,
+  country char(2),
+  clicks  bigint NOT NULL DEFAULT 0,
+  PRIMARY KEY (code, day, country)
+);
+```
+
+## 5. Kodlarni yaratish
+
+| Yondashuv | Qanday | Afzalliklar | Kamchiliklar |
+|---|---|---|---|
+| hisoblagich + base62 | baza ketma-ketligi/ID oraliqlari → base62 | toʻqnashuvsiz, qisqa | taxmin qilinadi, ketma-ket |
+| tasodifiy | 7 ta tasodifiy base62 belgi, qoʻshish, ziddiyatda qayta urinish | taxmin qilib boʻlmaydi | kamdan-kam qayta urinishlar |
+| xesh | hash(url) ning qisqartirilgan base62 i | bir URL → bir kod | toʻqnashuvlarni hal qilish kerak |
+
+```python
+import secrets, string
+ALPHABET = string.digits + string.ascii_letters      # 62 chars
+
+def new_code(n=7):
+    return "".join(secrets.choice(ALPHABET) for _ in range(n))
+
+def create_link(url, owner):
+    for _ in range(5):
+        code = new_code()
+        if db.insert_if_absent("links", code=code, url=url, owner_id=owner):
+            return code
+    raise RuntimeError("could not allocate code")
+```
+
+3,5 trillion kod va millionlab ishlatilganida toʻqnashuvlar juda kam; noyob asosiy kalit — xavfsizlik toʻri.
+
+## 6. Yuqori darajadagi dizayn
+
+```
+browser ──► CDN/edge ──► LB ──► redirect service ──► Redis (code → url)
+                                     │                     │ miss
+                                     │                     ▼
+                                     │                 Postgres (links)
+                                     └──► queue ──► analytics workers ──► click_daily / warehouse
+API clients ──► LB ──► link API ──► Postgres
+```
+
+## 7. Chuqurlashish
+
+**Tez yoʻnaltirishlar**
+
+- TTL bilan Redis keshi `link:{code}` → URL; eng mashhur havolalar issiq qoladi.
+- Ixtiyoriy ravishda yoʻnaltirishlarni CDN chekkasida qisqa muddat keshlash.
+- **302 yoki 301**: 302 har bir bosishni sizga koʻrinadigan qoldiradi; 301 brauzerlar tomonidan keshlanadi (arzonroq, lekin tahlil yoʻqoladi va manzilni oʻzgartirib boʻlmaydi).
+
+**Yoʻnaltirishlarni sekinlashtirmaydigan tahlil**
+
+- Yoʻnaltirish ishlovchisi `{code, ts, country, referrer}` ni navbatga nashr qiladi va darhol javob beradi.
+- Ishchilar `click_daily` ga (upsert orqali oshirish) yoki ustunli omborga (ClickHouse/BigQuery) jamlaydi.
+
+**Amal qilish muddati va oʻchirish**
+
+- Keshni toʻldirishda `expires_at`/`disabled` ni tekshiring; havola oʻchirilganda kesh kalitini oʻchiring yoki qayta yozing.
+
+**Suisteʼmol**
+
+- URL sxemasini tekshiring (faqat `http`/`https`), xususiy IP va maʼlum zararli domenlarni bloklang (Safe Browsing API).
+- Havola yaratishni foydalanuvchi va IP boʻyicha cheklang; maxsus taxalluslar uchun kirishni talab qiling.
+
+## 8. Masshtablash va nosozliklar
+
+- Baza tor joyga aylansa, oʻqish replikalari yoki key-value ombor (DynamoDB); kerak boʻlsa, kod xeshi boʻyicha shardlang.
+- Redis ishdan chiqsa, bazaga qayting (uni himoya qilish uchun saqlagich bilan).
+- Tahlil orqada qolsa, navbat bufer boʻladi — yoʻnaltirishlarga taʼsir qilmaydi.
+- Koʻp region: havolalarni replikatsiya qiling (yaratilgandan keyin ular oʻzgarmas, shuning uchun yakuniy izchillik yetarli).
+
+## Sizning navbatingiz
+
+45 daqiqa vaqt belgilab, bu dizaynni ovoz chiqarib taqdim eting, keyin kengaytiring:
+
+- [ ] Kafening bosma menyulari uchun QR kod yaratishni qoʻshing.
+- [ ] Havolalarni tahrirlashni qoʻllab-quvvatlang — bu 301 yoki 302 tanloviga va keshlashga qanday taʼsir qiladi?
+- [ ] Havolalarning top 20% ini keshlash uchun Redis xotirasini baholang.
+- [ ] 50 million bosishli havola uchun statistika endpointini loyihalang.
+- [ ] Asosiy baza ishdan chiqqanda nima boʻlishini qadamma-qadam tushuntiring.
+
+<Note>Suhbatdoshlarni mukammal javobdan koʻra aniq tuzilma koʻproq qiziqtiradi: talablarni ayting, har bir tanlovni raqamlar bilan asoslang, murosalarni (301 yoki 302, taxmin qilinadigan yoki tasodifiy kodlar) aytib oʻting va nimani monitoring qilishingizni ayting.</Note>

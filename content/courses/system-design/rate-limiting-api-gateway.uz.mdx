@@ -1,0 +1,110 @@
+---
+title: "Chastotani cheklash va API shlyuzlari"
+summary: "Servislarni ortiqcha yuk va suisteʼmoldan himoya qiling: nega soʻrovlar chastotasini cheklash kerak, asosiy algoritmlar (qatʼiy oyna, sirpanuvchi oyna, token bucket, leaky bucket), Redisʼda taqsimlangan cheklagich, kalitlar va limitlarni tanlash, 429 va Retry-After bilan javob berish, shuningdek API shlyuzi nima qoʻshishi — yoʻnaltirish, autentifikatsiya, kvotalar, soʻrovlarni oʻzgartirish, keshlash va kuzatuvchanlik — hamda taymautlar, saqlagichlar (circuit breaker) va yukni tashlab yuborish kabi himoyalar."
+takeaways:
+  - "Chastotani cheklash mijoz maʼlum davrda nechta soʻrov qila olishini belgilaydi: mavjudlik, xarajat va adolatni himoya qiladi, parol tanlash va skreypingni sekinlashtiradi. Muhim identifikator boʻyicha cheklang — API kalit, foydalanuvchi, IP yoki yoʻnalish — va Retry-After bilan 429 Too Many Requests qaytaring."
+  - "Token bucket — keng tarqalgan tanlov: tokenlar sigʻimgacha doimiy tezlikda toʻldiriladi, har bir soʻrov bittasini sarflaydi, shuning uchun qisqa keskin oʻsishlarga ruxsat beriladi, uzoq muddatli tezlik esa cheklanadi. Sirpanuvchi oynalar qatʼiy oynalardan silliqroq; koʻp serverli tizimda hisoblagichlarni Redisʼda atomar amallar bilan saqlang."
+  - "API shlyuzi koʻp servislar uchun asosiy kirish eshigi: yoʻnaltirish, TLS, autentifikatsiya, limitlar va kvotalar, soʻrovlarni tekshirish va oʻzgartirish, keshlash, jurnallar va metrikalar bir joyda. Bitta sekin bogʻliqlik hamma narsani yiqitmasligi uchun uni taymautlar, pauzali qayta urinishlar, saqlagichlar va yukni tashlab yuborish bilan toʻldiring."
+quiz:
+  - q: "Token bucket nimaga ruxsat beradi?"
+    options: ["Cheksiz soʻrovlarga", "Chelak hajmigacha qisqa keskin oʻsishlarga, keyin doimiy tezlikka", "Aynan soniyasiga bitta soʻrovga, keskin oʻsishlarsiz", "Faqat ish vaqtidagi soʻrovlarga"]
+  - q: "Mijoz limitdan oshganda API nima qaytarishi kerak?"
+    options: ["500 Internal Server Error", "Retry-After sarlavhasi bilan 429 Too Many Requests", "Boʻsh tanali 200 OK", "301 yoʻnaltirish"]
+  - q: "Toʻlov provayderi juda sekinlashdi va kafe API sining barcha oqimlari uni kutmoqda. Qaysi andoza yordam beradi?"
+    options: ["Kattaroq kesh TTL", "Taymautli saqlagich — bogʻliqlik nosogʻlom ekan tez rad etish", "Koʻproq oʻqish replikalari", "“Yopishqoq” sessiyalar"]
+cards:
+  - q: "Token bucket nimaga ruxsat beradi?"
+    a: "Chelak hajmigacha qisqa keskin oʻsishlarga, keyin doimiy tezlikka."
+  - q: "Qatʼiy oyna va sirpanuvchi oyna limitlari?"
+    a: "Qatʼiy oynalar chegaralarda nolga tushadi va ular atrofida 2× gacha keskin oʻsishga yoʻl qoʻyadi; sirpanuvchi oynalar oxirgi N soniyani uzluksiz sanaydi va silliqroq limit beradi."
+---
+
+Har bir ochiq API ertami-kechmi siklda qotib qolgan xatoli mijozga, skreyperga yoki trafikni oʻn barobar oshiradigan aksiya kuniga duch keladi. Chastota limitlari va yaxshi sozlangan shlyuz bitta mijozning xatti-harakati hammaning nosozligiga aylanishiga yoʻl qoʻymaydi.
+
+<Analogy title="sodiqlik kartasi va eshik qoʻriqchisi">
+
+Har bir mijoz 10 belgili karta oladi, u har bir necha daqiqada bittaga toʻldiriladi (token bucket): bir yoʻla bir nechta qahva olish mumkin, lekin soatiga yuzlab emas. Eshik qoʻriqchisi (API shlyuzi) aʼzolik kartalarini tekshiradi, odamlarni kerakli peshtaxtaga yoʻnaltiradi, karta qoidasiga rioya qildiradi va kim kirganini jurnalga yozadi.
+
+</Analogy>
+
+## Nega cheklash kerak
+
+- **Mavjudlik**: bitta mijoz serverlar yoki bazani tugatib qoʻya olmaydi.
+- **Xarajat**: pullik APIʼlar (LLM, SMS, xaritalar) har bir chaqiruv uchun haq oladi.
+- **Xavfsizlik**: parol tanlash, credential stuffing, skreypingni sekinlashtiradi.
+- **Adolat va tariflar**: bepul tarif daqiqasiga 100 soʻrov, pro — 1000.
+
+## Algoritmlar
+
+| Algoritm | Qanday | Afzallik / kamchilik |
+|---|---|---|
+| qatʼiy oyna | daqiqa boʻyicha sanash, :00 da nolga tushirish | oddiy; chegaralarda 2× keskin oʻsish |
+| sirpanuvchi oyna jurnali | vaqt belgilarini saqlash, oxirgi 60 s ni sanash | aniq; koʻproq xotira |
+| sirpanuvchi oyna hisoblagichi | joriy va oldingi oynaning vaznli aralashmasi | silliq, arzon — mashhur |
+| token bucket | tokenlar r tezlikda b sigʻimgacha toʻladi | keskin oʻsishlarga ruxsat, oʻrtachani cheklaydi |
+| leaky bucket | navbat doimiy tezlikda boʻshaydi | juda tekis chiqish; kechikish qoʻshadi |
+
+## Redisʼda token bucket
+
+```lua
+-- KEYS[1] = bucket key, ARGV = capacity, refill_per_sec, now (seconds)
+local b = redis.call('HMGET', KEYS[1], 'tokens', 'ts')
+local cap, rate, now = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
+local tokens = tonumber(b[1]) or cap
+local ts = tonumber(b[2]) or now
+tokens = math.min(cap, tokens + (now - ts) * rate)
+local allowed = tokens >= 1
+if allowed then tokens = tokens - 1 end
+redis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', now)
+redis.call('EXPIRE', KEYS[1], math.ceil(cap / rate) * 2)
+return allowed and 1 or 0
+```
+
+Lua skripti atomar bajariladi, shuning uchun turli ilova serverlaridagi bir vaqtdagi soʻrovlar ortiqcha sarflay olmaydi. Koʻp steklar uchun kutubxonalar bor (`@upstash/ratelimit`, `slowapi`, `django-ratelimit`, nginx `limit_req`).
+
+## Kalitlar va limitlarni tanlash
+
+- Avtorizatsiyali trafik uchun **API kalit yoki foydalanuvchi IDʼsi** boʻyicha kalit; anonim trafik uchun **IP** boʻyicha (umumiy IP va NAT dan ehtiyot boʻling).
+- Sezgir yoʻnalishlar uchun alohida, qatʼiyroq limitlar: `/login` (akkaunt boʻyicha + IP boʻyicha daqiqasiga 5), `/password-reset`, qimmat qidiruv yoki AI endpointlari.
+- Limitlarni zaxira bilan oʻlchangan odatiy foydalanishga asoslang; limitga yaqinlashgan mijozlarni jurnalga yozing.
+
+## Yaxshi javob berish
+
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 30
+RateLimit-Limit: 100
+RateLimit-Remaining: 0
+RateLimit-Reset: 30
+```
+
+Mijozlar `Retry-After` va tasodifiy tarqoqlikli eksponensial pauza yordamida orqaga chekinishi kerak.
+
+## API shlyuzlari
+
+```
+clients ──► API gateway ──► /orders   → order service
+            (TLS, auth,    ├► /menu   → menu service (cached)
+             limits, logs) └► /pay    → payment service
+```
+
+| Masʼuliyat | Misol |
+|---|---|
+| yoʻnaltirish | yoʻl/xost → servis, `/v1`, `/v2` versiyalari |
+| autentifikatsiya | JWT yoki API kalitni chekkada bir marta tekshirish |
+| limitlar va kvotalar | kalit, tarif, yoʻnalish boʻyicha |
+| tekshirish va oʻzgartirish | juda katta tanalarni rad etish, sarlavha qoʻshish, yoʻllarni qayta yozish |
+| keshlash | ochiq GET larni qisqa keshlash |
+| kuzatuvchanlik | soʻrov jurnallari, kechikish metrikalari, trassirovka sarlavhalari |
+
+Variantlar: AWS API Gateway, Kong, Tyk, Apigee, Envoy/Istio, nginx, Cloudflare yoki bitta ilova uchun freymvork middlewareʼi. Biznes mantiqni shlyuzga qoʻymang.
+
+## Sekin bogʻliqliklardan himoya
+
+- Har bir tashqi chaqiruvda **taymautlar** (standart “abadiy kutish” yoʻq).
+- **Qayta urinishlar** faqat xavfsiz/idempotent amallar uchun, pauza va byudjet bilan.
+- **Saqlagich**: koʻp nosozlikdan keyin bogʻliqlikni bir muddat chaqirishni toʻxtatib, tez rad eting yoki zaxira variantdan foydalaning; zanjirni yopish uchun vaqti-vaqti bilan sinab koʻring.
+- **Toʻsiqlar (bulkheads)**: bitta sekin bogʻliqlik barcha ishchilarni egallamasligi uchun alohida ulanish pullari.
+- **Yukni tashlab yuborish**: ortiqcha yuklanganda past ustuvorlikdagi ishni (masalan, tahlilni) erta rad eting, toki buyurtma rasmiylashtirish ishlashda davom etsin.
+
+<Note>Chastota limitlari API shartnomangizning bir qismi. Ularni hujjatlashtiring, RateLimit sarlavhalarini yuboring va qonuniy faol foydalanuvchilarga yuqoriroq limit olish yoʻlini bering — aks holda ular koʻproq kalit va IP bilan sizni aylanib oʻtadi.</Note>

@@ -1,0 +1,112 @@
+---
+title: "Yuk balansirovkasi va CDN"
+summary: "Trafikni serverlar orasida taqsimlang va kontentni foydalanuvchilarga yaqinlashtiring: yuk balansirovkachilari nima qiladi, 4-daraja va 7-daraja, algoritmlar (round robin, eng kam ulanishlar, izchil xeshlash), sogʻliq tekshiruvlari va nosozlikda almashtirish, “yopishqoq” sessiyalar va nega holatsiz serverlar yaxshiroq, TLS ni tugatish, DNS va global balansirovka hamda CDN lar kesh sarlavhalari va bekor qilish orqali statik va dinamik kontentni chekkada qanday keshlashi."
+takeaways:
+  - "Yuk balansirovkachisi mijozlarga bitta manzil beradi va soʻrovlarni sogʻlom serverlar orasida taqsimlaydi, sogʻliq tekshiruvlari orqali ishdan chiqqanlarini chetlatadi. 7-daraja (HTTP) balansirovkachilari yoʻl yoki sarlavha boʻyicha yoʻnaltira oladi, TLS ni tugatadi va qayta urinadi; 4-daraja balansirovkachilari esa TCP ulanishlarini juda tez uzatadi xolos."
+  - "Gorizontal masshtablash faqat istalgan server istalgan soʻrovni qayta ishlay olganda ishlaydi: ilova serverlarini holatsiz saqlang, sessiyalarni Redis yoki imzolangan cookieʼlarda. “Yopishqoq” sessiyalar balansirovka va almashtirishga zarar yetkazadigan aylanma yoʻl."
+  - "CDN javoblarni foydalanuvchilarga yaqin chekka nuqtalarda keshlaydi, kechikishni kamaytiradi va manbani yengillatadi. Uni Cache-Control sarlavhalari, uzoq keshlash uchun izli fayl nomlari, sahifalar uchun s-maxage/stale-while-revalidate va kontent oʻzgarganda URL yoki teg boʻyicha tozalash bilan boshqaring."
+quiz:
+  - q: "Nega gorizontal masshtablash uchun serverlar holatsiz boʻlishi kerak?"
+    options: ["Holatsiz serverlar kamroq CPU ishlatadi", "Shunda istalgan server istalgan soʻrovni qayta ishlay oladi", "Balansirovkachilar cookie yubora olmaydi", "Kod qisqaroq boʻladi"]
+  - q: "Toʻrtta ilova serveridan biri qulab tushdi. Balansirovkachi nima qilishi kerak?"
+    options: ["Unga 25% trafik yuborishda davom etish", "Muvaffaqiyatsiz sogʻliq tekshiruvlari orqali buni aniqlab, unga yoʻnaltirishni toʻxtatish", "Bazani qayta ishga tushirish", "Round robinʼga oʻtish"]
+  - q: "Qaysi sarlavha CDN ga app.3f9a1c.js ni bir yilga xavfsiz keshlash imkonini beradi?"
+    options: ["Cache-Control: no-store", "Cache-Control: public, max-age=31536000, immutable — xavfsiz, chunki tarkib oʻzgarganda fayl nomi oʻzgaradi", "Expires: 0", "Vary: *"]
+cards:
+  - q: "Nega gorizontal masshtablash uchun serverlar holatsiz boʻlishi kerak?"
+    a: "Shunda istalgan server istalgan soʻrovni qayta ishlay oladi."
+  - q: "4-daraja va 7-daraja balansirovka?"
+    a: "L4 TCP/UDP ulanishlarini IP va port boʻyicha uzatadi (tez, protokolga bogʻliq emas); L7 HTTP ni tushunadi va yoʻl, xost yoki sarlavhalar boʻyicha yoʻnaltira oladi, TLS ni tugatadi va qayta urinadi."
+---
+
+Bittadan koʻp serveringiz boʻlishi bilan har bir soʻrovni qaysi biri qayta ishlashini nimadir hal qilishi kerak — foydalanuvchilar dunyo boʻylab tarqalishi bilan esa nimadir ularga yaqin joydan xizmat qilishi kerak. Bu yuk balansirovkachisi va CDN.
+
+<Analogy title="kutib oluvchi va kiosklar">
+
+Gavjum kafeda eshik oldidagi kutib oluvchi har bir mijozni boʻsh peshtaxtaga yuboradi va baristasi tanaffusdagi peshtaxtani oʻtkazib yuboradi (sogʻliq tekshiruvlari bilan balansirovka). Eng mashhur mahsulotlar uchun tarmoq har bir mahallada tayyor mahsulotli kiosklar ochadi (CDN chekka nuqtalari) — mijozlar ularni asosiy kafega bormasdan soniyalarda oladi.
+
+</Analogy>
+
+## Yuk balansirovkachisi nima qiladi
+
+```
+             ┌──► app-1 ✓
+client ──► LB ├──► app-2 ✓
+             └──► app-3 ✗ (failed health check, skipped)
+```
+
+- Mijozlar uchun bitta barqaror manzil.
+- Yukni taqsimlaydi; nosogʻlom serverlarni olib tashlaydi; avtomasshtablashda yangilarini qoʻshadi.
+- Koʻpincha TLS ni tugatadi, siqadi va `X-Forwarded-For` kabi sarlavhalarni qoʻshadi.
+
+Misollar: AWS ALB/NLB, Google Cloud Load Balancing, nginx, HAProxy, Envoy hamda Vercel, Render va Kubernetes Services/Ingress ning oʻrnatilgan balansirovkachilari.
+
+## 4-daraja va 7-daraja
+
+| | 4-daraja | 7-daraja |
+|---|---|---|
+| koʻradi | IP, port, TCP | HTTP usuli, yoʻl, sarlavhalar, cookieʼlar |
+| tezlik | juda tez | biroz sekinroq |
+| `/api` va `/static` ni ajrata oladi | yoʻq | ha |
+| TLS ni tugatish, qayta urinish, WebSocket ga oʻtish | cheklangan | ha |
+
+## Algoritmlar
+
+| Algoritm | Nimaga yaxshi |
+|---|---|
+| round robin | bir xil serverlar, bir xil soʻrovlar |
+| vaznli round robin | turli oʻlchamdagi serverlar, kanareyka relizlari |
+| eng kam ulanishlar | uzoq yoki notekis soʻrovlar |
+| kalit boʻyicha izchil xeshlash | bitta foydalanuvchi/kalitni bitta kesh tuguniga yuborish |
+
+## Sogʻliq tekshiruvlari va almashtirish
+
+```
+GET /healthz  → 200 OK      (process is alive)
+GET /readyz   → 200 OK      (DB and Redis reachable — ready for traffic)
+```
+
+Balansirovkachi har bir necha soniyada tekshiradi va N marta muvaffaqiyatsizlikdan keyin yoʻnaltirishni toʻxtatadi. Deploylar bundan toʻxtashsiz chiqarish uchun foydalanadi: yangi nusxalarni ishga tushirish, tayyor boʻlishini kutish, eskilarini asta-sekin chiqarish.
+
+## Sessiyalar va holat
+
+- **“Yopishqoq” sessiyalar** (bir foydalanuvchi → bir server) — tayoqcha: notekis yuk, server ishdan chiqqanda sessiyalar yoʻqoladi.
+- **Holatsiz** serverlarni afzal koʻring: sessiya Redis yoki imzolangan cookieʼda (JWT/iron-session), fayllar obyekt xotirasida.
+
+## Global trafik
+
+- **DNS asosida** yoʻnaltirish (Route 53 kechikish/geo yoʻnaltirish) foydalanuvchilarni eng yaqin regionga yuboradi.
+- **Anycast** (Cloudflare, Google): bitta IP koʻp joydan eʼlon qilinadi; tarmoq eng yaqiniga yetkazadi.
+- Biri ishdan chiqqanda regionlar oʻrtasida **almashtirish**.
+
+## CDN lar
+
+```
+user in Tashkent ──► edge in nearby city ──(miss)──► origin in Frankfurt
+                         │ (hit) ◄── cached copy
+```
+
+| Kontent | Strategiya |
+|---|---|
+| xeshli fayllar `app.3f9a1c.js` | `public, max-age=31536000, immutable` |
+| rasmlar | uzoq kesh + chekkada rasmlarni optimallashtirish |
+| ochiq HTML sahifalar | `s-maxage=60, stale-while-revalidate=600` |
+| shaxsiy/avtorizatsiyali sahifalar | `private, no-store` (yoki ehtiyotkorlik bilan chekkada keshlash) |
+| API javoblari | odatda yoʻq, yoki ochiq maʼlumotlar uchun qisqa `s-maxage` |
+
+```http
+Cache-Control: public, s-maxage=60, stale-while-revalidate=600
+Vary: Accept-Encoding
+```
+
+- **Bekor qilish**: kontent oʻzgarganda URL yoki teg/kalit (`menu-cafe-42`) boʻyicha tozalang; yoki fayllarni hech qachon tozalamaslik uchun versiyalangan fayl nomlaridan foydalaning.
+- **Keshlashdan tashqari**: foydalanuvchilarga yaqin TLS, DDoS himoyasi, WAF, chekka funksiyalar (yoʻnaltirishlar, A/B testlar, avtorizatsiya tekshiruvlari).
+
+## Keng tarqalgan xatolar
+
+- Cookie oʻrnatadigan yoki foydalanuvchiga bogʻliq javoblarni keshlash → foydalanuvchilar orasida maʼlumot sizishi.
+- Javoblar sarlavha (til, kodlash) boʻyicha farq qilganda `Vary` ni unutish.
+- Xeshsiz fayl nomlarida uzun TTL → deploydan keyin foydalanuvchilar eski JS da qolib ketadi.
+- Ilova bazaga ulana olmasa ham doim 200 qaytaradigan sogʻliq tekshiruvlari.
+
+<Note>Har bir javob uchun soʻrang: uni kim koʻra oladi (ochiq yoki shaxsiy) va u qanchalik eskirgan boʻlishi mumkin? Bu ikki javob sizga `Cache-Control` sarlavhasini beradi — va CDN bu yukni serverlaringizdan ola oladimi, hal qiladi.</Note>

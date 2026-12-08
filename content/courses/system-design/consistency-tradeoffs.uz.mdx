@@ -1,0 +1,111 @@
+---
+title: "Izchillik va murosalar"
+summary: "Maʼlumotlar bir nechta joyda yashaganda foydalanuvchilar nimani koʻrishini tahlil qiling: qatʼiy va yakuniy izchillik, oʻz yozuvlaringizni oʻqish va monoton oʻqish, CAP teoremasi va PACELC oddiy soʻzlar bilan, replikatsiya (yetakchi–izdosh, koʻp yetakchi, kvorumlar), ziddiyatlar va ularni hal qilish, idempotentlik va tartib hamda mahsulotning har bir qismi uchun toʻgʻri izchillik darajasini tanlash."
+takeaways:
+  - "Qatʼiy izchillik har bir oʻqish eng soʻnggi yozuvni koʻrishini bildiradi; yakuniy izchillik replikalar qisqa vaqt farq qilishi, lekin yozuvlar toʻxtasa bir xilga kelishini bildiradi. Kuchliroq kafolatlar kechikish va mavjudlik hisobiga keladi, shuning uchun har bir funksiya uchun tanlang: toʻlovlar va qoldiqlarga qatʼiy kerak; layklar, koʻrishlar soni va lentalar yakuniy boʻlishi mumkin."
+  - "CAP: tarmoq boʻlinishi paytida taqsimlangan tizim izchil qolish (baʼzi soʻrovlarni rad etish) va mavjud qolish (ehtimol eskirgan maʼlumot berish) orasida tanlashi kerak. PACELC qoʻshadi: boʻlinishlarsiz ham kechikishni izchillikka almashtirasiz."
+  - "Amaliy vositalar: oʻz yozuvlaringizni oʻqish (foydalanuvchi yozgandan keyin uning oʻqishlarini asosiy bazaga yoʻnaltirish), kvorumlar (W + R > N), qayta urinishlar uchun idempotentlik kalitlari, bir vaqtdagi tahrirlar uchun versiya raqamlari yoki optimistik qulflash va bir nechta yetakchi yozuv qabul qilganda aniq ziddiyat hal qilish (oxirgi yozuv yutadi, birlashtirish, CRDT)."
+quiz:
+  - q: "Yakuniy izchillik nimani anglatadi?"
+    options: ["Maʼlumotlar hech qachon izchil emas", "Replikalar qisqa vaqt farq qilishi mumkin, lekin yozuvlar toʻxtasa bir xilga keladi", "Har bir oʻqish eng soʻnggi yozuvni koʻradi", "Yozuvlar aniq bir soatga kechiktiriladi"]
+  - q: "Kafening qaysi funksiyasiga qatʼiy izchillik eng koʻp kerak?"
+    options: ["Latte rasmidagi layklar soni", "Kartadan pul yechish va oxirgi kruassan qoldigʻini kamaytirish", "Yaqinda koʻrilgan ichimliklar", "Tahliliy dashbord"]
+  - q: "Ikki barista bir vaqtda bitta buyurtma izohini tahrirlaydi va bitta tahrir jimgina yoʻqoladi. Buning oldini nima oladi?"
+    options: ["Kattaroq kesh", "Optimistik qulflash: versiya oʻzgarmagan boʻlsagina saqlash, aks holda qayta yuklab qayta urinish", "CDN", "Koʻproq replika"]
+cards:
+  - q: "Yakuniy izchillik nimani anglatadi?"
+    a: "Replikalar qisqa vaqt farq qilishi mumkin, lekin yozuvlar toʻxtasa bir xilga keladi."
+  - q: "“Oʻz yozuvlaringizni oʻqish” izchilligi nima?"
+    a: "Foydalanuvchi nimanidir yozgandan keyin uning keyingi oʻqishlari doim buni koʻradi — boshqa foydalanuvchilar qisqa vaqt eski maʼlumotni koʻrsa ham."
+---
+
+Maʼlumotlar nusxalanishi bilan — replikalar, keshlar, CDN lar, boshqa servislar — foydalanuvchilar haqiqatning turli versiyalarini koʻrishi mumkin. Izchillik modellari aynan nima notoʻgʻri ketishi mumkinligini tasvirlaydi va nima maqbulligini hal qilishga yordam beradi.
+
+<Analogy title="kun taomlari doskasi">
+
+Kafeda ichkarida kun taomlari doskasi va saytda uning nusxasi bor. Oshpaz shoʻrvani almashtirganda xodimlar doskani darhol yangilaydi; sayt esa bir necha daqiqadan keyin yangilanadi. Bir necha daqiqa mijozlar turli shoʻrvalarni koʻrishi mumkin (yakuniy izchillik). Kassadagi narxni esa hamma bir vaqtning oʻzida aynan bir xil koʻrishi kerak (qatʼiy izchillik).
+
+</Analogy>
+
+## Izchillik modellari
+
+| Model | Kafolat | Misol |
+|---|---|---|
+| qatʼiy (linearizable) | har bir oʻqish eng soʻnggi yozuvni koʻradi | hisob balansi, mahsulot qoldigʻi |
+| oʻz yozuvlaringizni oʻqish | oʻz oʻzgarishlaringizni doim koʻrasiz | profilni tahrirlagandan keyin |
+| monoton oʻqish | maʼlumot hech qachon ortga qaytmaydi | buyurtma holatini yangilash |
+| sababiy | oqibatlar sabablaridan keyin chiqadi | javob xabardan oldin koʻrinmaydi |
+| yakuniy | replikalar oxir-oqibat bir xilga keladi | layklar, koʻrishlar, qidiruv indeksi |
+
+## CAP oddiy soʻzlar bilan
+
+Taqsimlangan tizimda tarmoq boʻlinishlari sodir boʻladi. Ular sodir boʻlganda siz tanlaysiz:
+
+- **CP**: izchilligini tasdiqlab boʻlmaydigan soʻrovlarni rad etish yoki kechiktirish (masalan, bank).
+- **AP**: ehtimol eskirgan maʼlumot bilan javob berishda davom etish va keyinroq moslashtirish (masalan, savat, ijtimoiy lenta).
+
+**PACELC** kundalik holatni qoʻshadi: **E**lse (boʻlinish yoʻq) — **L**atency (kechikish) va **C**onsistency (izchillik) oʻrtasida murosa: replikalar tasdigʻini kutish yozuvlarni sekinlashtiradi.
+
+## Replikatsiya uslublari
+
+| Uslub | Yozuvlar boradi | Murosa |
+|---|---|---|
+| bitta yetakchi (Postgres + replikalar) | bitta asosiy bazaga | oddiy; replikalar kechikadi; almashtirish kerak |
+| koʻp yetakchi (koʻp region) | bir nechta yetakchiga | hamma joyda tez yozuv; ziddiyatlar |
+| yetakchisiz (Dynamo, Cassandra) | istalgan N replikaga | sozlanadigan kvorumlar; ziddiyatlarni hal qilish |
+
+Kvorumlar: N replika bilan W tasiga yozing va R tasidan oʻqing; agar **W + R > N** boʻlsa, har bir oʻqish eng soʻnggi yozuvli kamida bitta replika bilan kesishadi.
+
+## Parallel kirish va ziddiyatlar
+
+### Optimistik qulflash
+
+```sql
+UPDATE orders
+SET notes = 'oat milk, extra hot', version = version + 1
+WHERE id = 42 AND version = 7;
+-- 0 rows updated → someone else changed it; reload and retry or show a conflict
+```
+
+### Qoldiqlar uchun shartli yozuvlar
+
+```sql
+UPDATE products SET stock = stock - 1
+WHERE id = 'croissant' AND stock > 0;     -- never goes negative
+```
+
+### Ziddiyatlarni hal qilish
+
+- **Oxirgi yozuv yutadi**: oddiy, maʼlumot yoʻqolishi mumkin.
+- **Birlashtirish**: toʻplamlarni birlashtirish (ikki qurilmadan savatga qoʻshilgan ikki mahsulot → ikkalasi qoladi).
+- **CRDT**: avtomatik birlashadigan maʼlumot turlari (hisoblagichlar, toʻplamlar, birgalikdagi matn).
+- **Foydalanuvchidan soʻrash**: ikkala versiyani koʻrsatish.
+
+## Idempotentlik va tartib
+
+Tarmoqlar qayta urinadi. Yozuvlarni idempotent qiling:
+
+```http
+POST /payments
+Idempotency-Key: 6f1c-…-order-42
+```
+
+Server kalitni natija bilan birga saqlaydi va qayta urinishda ikki marta pul yechish oʻrniga oʻsha natijani qaytaradi. Tartib uchun kalit boʻyicha tartiblash (buyurtma IDʼsi boʻyicha Kafka boʻlimlari) yoki versiya raqamlaridan foydalaning va eskiroq yangilanishlarni eʼtiborsiz qoldiring.
+
+## Funksiyalar boʻyicha tanlash
+
+| Funksiya | Tanlov |
+|---|---|
+| toʻlovlar, qoldiqlar, noyob foydalanuvchi nomlari | qatʼiy (bitta asosiy baza, tranzaksiyalar, cheklovlar) |
+| mijoz uchun buyurtma holati | oʻz yozuvlaringizni oʻqish + monoton oʻqish |
+| saytdagi menyu, narxlar | yakuniy (kesh/CDN, qisqa TTL) |
+| layklar, koʻrishlar, tavsiyalar | yakuniy, taxminiy boʻlsa ham boʻladi |
+| qidiruv indeksi, tahlil | yakuniy (hodisalar orqali yangilanadi) |
+
+## UX ni shunga moslab loyihalash
+
+- Optimistik interfeys: oʻzgarishni darhol koʻrsatish, server javobi bilan moslashtirish.
+- Eskirish muhim joyda “yangilanmoqda…” yoki vaqtni koʻrsatish (“narxlar 10:05 holatiga”).
+- Yozuvdan keyin asosiy bazadan oʻqish yoki yangi holatni javobda qaytarish.
+
+<Note>Izchillik “hammasi yoki hech narsa” emas. Koʻp mahsulotlarga bir nechta muhim harakat (pul, qoldiq, shaxs) uchun qatʼiy kafolatlar kerak, qolgan hamma narsani tezlik va mavjudlik uchun yumshatish mumkin. Har bir funksiyaga kerakli kafolatni nomlang va shunga qarab loyihalang.</Note>

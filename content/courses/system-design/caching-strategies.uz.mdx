@@ -1,0 +1,105 @@
+---
+title: "Keshlash strategiyalari"
+summary: "Keshlar bilan oʻqishni tez va arzon qiling: keshlar qayerda turadi (brauzer, CDN, ilova, Redis, baza), cache-aside, read-through, write-through va write-behind andozalari, kalitlar va TTL tanlash, LRU kabi chiqarish siyosatlari, bekor qilish strategiyalari va klassik nosozliklar — eskirgan maʼlumotlar, kesh toʻfoni, issiq kalitlar va keshni teshib oʻtish — amaliy yechimlar bilan."
+takeaways:
+  - "Kesh qimmat natijalar nusxalarini ular kerak boʻlgan joyga yaqinroq saqlaydi. Cache-aside standart variant: keshdan oʻqing, topilmasa bazadan yuklang va TTL bilan saqlang; yozishda bazani yangilang va kesh kalitini oʻchiring."
+  - "Keshlash faqat oʻzgarishidan ancha koʻp oʻqiladigan va qisqa muddat eskirishga chidaydigan maʼlumotlarga yordam beradi. Natija bogʻliq boʻlgan hamma narsani (foydalanuvchi, til, versiya) oʻz ichiga olgan kalitlarni tanlang, TTL qoʻying va topilish ulushini oʻlchang."
+  - "Eng qiyini — bekor qilish, yaʼni maʼlumot qachon eskirganini bilish. Qisqa TTLʼlarni yozishda aniq oʻchirish bilan birlashtiring va toʻfonlardan (qulf yoki erta yangilash), issiq kalitlardan (mahalliy keshlar, replikatsiya) va teshib oʻtishdan (mavjud boʻlmagan kalitlar uchun keshda topilmaslik) himoyalaning."
+quiz:
+  - q: "Keshlashning eng qiyin qismi?"
+    options: ["Redis yoki Memcachedʼni tanlash", "Bekor qilish: maʼlumot qachon eskirganini bilish", "GET chaqiruvini yozish", "RAM uchun toʻlash"]
+  - q: "Cache-asideʼda buyurtma narxi yangilanganda nima boʻlishi kerak?"
+    options: ["Hech narsa — TTL doim oxir-oqibat hal qiladi", "Bazani yangilash, soʻng kesh kalitini oʻchirish (yoki yangilash)", "Faqat keshni yangilash", "Butun keshni tozalash"]
+  - q: "Mashhur menyu kaliti muddati tugaydi va 5000 soʻrov bir vaqtda bazaga uriladi. Bu nima deb ataladi?"
+    options: ["Keshni teshib oʻtish", "Kesh toʻfoni (thundering herd)", "Write-behind", "Shardlash"]
+cards:
+  - q: "Keshlashning eng qiyin qismi?"
+    a: "Bekor qilish: maʼlumot qachon eskirganini bilish."
+  - q: "Kesh toʻfonining oldini qanday olasiz?"
+    a: "Qiymatni bitta soʻrov qayta qursin (qulf yoki single-flight), qolganlari kutsin yoki eskirgan qiymatni olsin; yoki mashhur kalitlarni muddati tugashidan oldin yangilang."
+---
+
+Eng tez baza soʻrovi — siz bajarmagan soʻrov. Keshlar qimmat, takroriy ishni xotiradan tez qidirishga aylantiradi — lekin har qanday kesh nusxa, nusxalar esa xato boʻlishi mumkin.
+
+<Analogy title="pishiriqlar vitrinasi">
+
+Har bir mijoz uchun kruassan pishirish oʻrniga kafe ertalab bir patnis pishiradi va vitrinada saqlaydi (kesh). Bu tez, lekin vitrina boʻshab qolishi (topilmaslik) yoki kechagi pishiriqlarni saqlashi (eskirgan maʼlumot) mumkin. Kimdir ularni qachon tashlashni (TTL) va retsept oʻzgarganda qayta toʻldirishni (bekor qilish) hal qilishi kerak.
+
+</Analogy>
+
+## Keshlar qayerda turadi
+
+| Qatlam | Misol | Nimaga yaxshi |
+|---|---|---|
+| brauzer | `Cache-Control` sarlavhalari | statik fayllar, foydalanuvchiga xos GET javoblari |
+| CDN | Cloudflare, Vercel edge | ochiq sahifalar, rasmlar, JS/CSS |
+| ilova xotirasi | jarayon ichidagi LRU lugʻat | kichik, issiq, kam oʻzgaradigan maʼlumotlar |
+| umumiy kesh | Redis, Memcached | sessiyalar, soʻrov natijalari, limitlar |
+| baza | bufer puli, materiallashtirilgan koʻrinishlar | takroriy soʻrovlar, agregatlar |
+
+## Cache-aside (dangasa yuklash)
+
+```python
+def get_menu(cafe_id):
+    key = f"menu:v2:{cafe_id}"
+    cached = redis.get(key)
+    if cached:
+        return json.loads(cached)                 # hit
+    menu = db.load_menu(cafe_id)                  # miss
+    redis.set(key, json.dumps(menu), ex=300)      # TTL 5 minutes
+    return menu
+
+def update_price(cafe_id, drink_id, price):
+    db.update_price(drink_id, price)
+    redis.delete(f"menu:v2:{cafe_id}")            # invalidate after the write
+```
+
+Yozishda kalitni yangilash emas, oʻchirish ikki yozuvchi keshda eskiroq qiymatni qoldiradigan poygalardan saqlaydi.
+
+## Boshqa andozalar
+
+| Andoza | Qanday | Murosa |
+|---|---|---|
+| read-through | kesh kutubxonasi topilmaganda bazadan yuklaydi | kod soddaroq, kesh bazani bilishi kerak |
+| write-through | keshga va bazaga birga yozish | kesh doim yangi, yozish sekinroq |
+| write-behind | keshga yozish, bazaga keyinroq tushirish | tez yozish, maʼlumot yoʻqolish xavfi |
+| refresh-ahead | issiq kalitlarni TTL tugashidan oldin yangilash | topilmaslik toʻlqinlari yoʻq, qoʻshimcha ish |
+
+## Kalitlar va TTL
+
+- Natija bogʻliq boʻlgan hamma narsani qoʻshing: `menu:v2:{cafe}:{locale}`.
+- Versiya prefiksi (`v2`) format oʻzgargandan keyin hammasini bekor qilish imkonini beradi.
+- Oʻzgaradigan maʼlumotlar uchun qisqa TTL (soniyalar–daqiqalar); kam oʻzgaradiganlari uchun uzun TTL va aniq bekor qilish.
+- Koʻp kalitlar bir vaqtda tugamasligi uchun tarqoqlik qoʻshing (`300 ± 30 s`).
+
+## Chiqarib tashlash
+
+Xotira toʻlganda kesh nimanidir chiqarib tashlaydi: **LRU** (eng uzoq vaqt ishlatilmagan, odatiy standart), **LFU** (eng kam ishlatilgan) yoki faqat TTL. Redisʼda `maxmemory` va `allkeys-lru` kabi siyosatni qoʻying.
+
+## Nosozlik turlari
+
+- **Eskirgan maʼlumot**: foydalanuvchilar eski narxlarni koʻradi. Yechim: yozishda oʻchirish, qisqaroq TTL, versiyalangan kalitlar.
+- **Toʻfon**: issiq kalit tugaydi va minglab soʻrovlar uni bir vaqtda qayta quradi. Yechim: bitta soʻrov qayta qurishi uchun qulf, yangilanayotganda eskisini berish, erta yangilash.
+- **Issiq kalit**: bitta kalitga shunchalik koʻp trafik keladiki, bitta Redis tuguni qiynaladi. Yechim: oldida kichik jarayon ichidagi kesh, kalitni replikatsiya qilish.
+- **Teshib oʻtish**: mavjud boʻlmagan IDʼlarga soʻrovlar doim topilmay bazaga uriladi. Yechim: “topilmadi”ni qisqa keshlash, kirishni tekshirish, Bloom filtri.
+- **Kesh haqiqat manbai sifatida**: hech qachon — Redis tozalansa ham baza toʻgʻri boʻlib qolishi kerak.
+
+```python
+def get_with_lock(key, loader, ttl=300):
+    value = redis.get(key)
+    if value is not None:
+        return json.loads(value)
+    if redis.set(f"lock:{key}", 1, nx=True, ex=10):   # only one rebuilder
+        value = loader()
+        redis.set(key, json.dumps(value), ex=ttl)
+        redis.delete(f"lock:{key}")
+        return value
+    time.sleep(0.05)
+    return get_with_lock(key, loader, ttl)
+```
+
+## Oʻlchang
+
+**Topilish ulushini** (topilganlar / jami), kesh bilan va keshsiz kechikishni, xotira sarfini va chiqarib tashlashlarni kuzating. 20% topilish ulushli kesh deyarli foydasiz murakkablik qoʻshadi.
+
+<Note>Koʻp oʻqiladigan, hisoblash qimmat va biroz eski boʻlsa ham xavfsiz narsalarni keshlang: menyular, mahsulot sahifalari, hisoblangan hisobotlar. Foydalanuvchiga yoki ruxsatlarga bogʻliq maʼlumotlarni keshlashda juda ehtiyot boʻling — notoʻgʻri kalit bir mijozga boshqasining buyurtmalarini koʻrsatib qoʻyishi mumkin.</Note>

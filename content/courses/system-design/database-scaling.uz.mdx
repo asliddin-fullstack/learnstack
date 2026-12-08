@@ -1,0 +1,115 @@
+---
+title: "Bazalarni masshtablash"
+summary: "Maʼlumotlaringizni yoki aqlingizni yoʻqotmasdan bazani bitta mashinadan oshirib oʻstiring: avval optimallashtirish (indekslar, soʻrovlar, ulanishlar puli), kuchliroq mashina, oʻqish replikalari va replikatsiya kechikishi bilan ishlash, katta jadvallarni boʻlaklash, yaxshi tanlangan kalit boʻyicha shardlash, shardlararo soʻrovlardan qochish, denormalizatsiya va maxsus omborlar hamda zaxira nusxalar va nosozlikda almashtirish."
+takeaways:
+  - "Baza muammolarining koʻpi gorizontal masshtablashdan oldin hal qilinadi: toʻgʻri indekslar, N+1 soʻrovlarni olib tashlash, ulanishlar puli (PgBouncer) va kuchliroq nusxa. Qayta loyihalashdan oldin EXPLAIN ANALYZE va sekin soʻrovlar jurnali bilan oʻlchang."
+  - "Oʻqish replikalari asosiy bazani asinxron nusxalaydi va oʻqish trafigini taqsimlaydi; yozuvlar baribir asosiy bazaga boradi. Replikatsiya kechikishi sababli foydalanuvchi oʻz yozuvini replikada koʻrmasligi mumkin — bunday oqimlarda oʻz yozuvlaringizni asosiy bazadan oʻqing."
+  - "Shardlash maʼlumotlarni kalit (customer_id, cafe_id) boʻyicha bazalar orasida boʻladi. Yukni teng taqsimlaydigan va bogʻliq maʼlumotlarni birga saqlaydigan kalitni tanlang; shardlararo birlashtirishlar, tranzaksiyalar va qayta shardlash qimmat, shuning uchun bitta asosiy baza yozuvlar yoki hajmga bardosh bera olmay qolgandagina shardlang."
+quiz:
+  - q: "Oʻqish replikalari nimaga yordam beradi?"
+    options: ["Yozish trafigini taqsimlashga", "Oʻqish trafigini taqsimlashga; yozuvlar baribir asosiy bazaga boradi", "Zaxira nusxalar zaruratini yoʻq qilishga", "Asosiy bazada birlashtirishlarni tezlashtirishga"]
+  - q: "Mijoz buyurtma beradi va darhol “Buyurtmalarim”ni yangilaydi, lekin buyurtma yoʻq. Ilova replikadan oʻqiydi. Nega?"
+    options: ["Buyurtma muvaffaqiyatsiz boʻldi", "Replikatsiya kechikishi — replika hali yozuvni olmagan", "Kesh juda katta", "Indekslar yetishmaydi"]
+  - q: "Koʻp kafeli buyurtma tizimi uchun odatda qaysi shard kaliti eng yaxshi?"
+    options: ["created_at (vaqt)", "cafe_id — har bir kafe maʼlumotlari birga turadi va yuk kafelar boʻylab taqsimlanadi", "Har bir qator uchun tasodifiy son", "Buyurtma holati"]
+cards:
+  - q: "Oʻqish replikalari nimaga yordam beradi?"
+    a: "Oʻqish trafigini taqsimlashga; yozuvlar baribir asosiy bazaga boradi."
+  - q: "Boʻlaklash va shardlash farqi nima?"
+    a: "Boʻlaklash jadvalni bitta baza serveri ichida qismlarga ajratadi; shardlash maʼlumotlarni bir nechta baza serveri boʻylab tarqatadi."
+---
+
+Yaxshi mashinadagi bitta Postgres soniyasiga minglab soʻrovlarni va terabaytlab maʼlumotlarni koʻtaradi. Koʻpchilik jamoalar undan hech qachon oʻsib chiqmaydi — chiqqanlar esa qadamma-qadam harakat qilishi kerak, chunki har bir qadam murakkablik qoʻshadi.
+
+<Analogy title="buyurtmalar daftari">
+
+Avvaliga peshtaxtadagi bitta buyurtmalar daftari yetarli. Hamma buyurtmalarni qidirmoqchi boʻlganda ofitsiantlar uchun nusxa koʻchirasiz (oʻqish replikalari) — lekin nusxalar bir necha daqiqa orqada. Yangi buyurtmalarni yozish ham bitta daftarga sigʻmay qolganda ularni boʻlasiz: A–M mijozlar bir daftarda, N–Z boshqasida (shardlash) — endi “$50 dan qimmat barcha buyurtmalar”ni topish uchun ikkala daftarni ham tekshirish kerak.
+
+</Analogy>
+
+## 1-qadam: optimallashtirish
+
+```sql
+EXPLAIN ANALYZE
+SELECT * FROM orders WHERE cafe_id = 42 AND status = 'new' ORDER BY created_at DESC LIMIT 20;
+
+CREATE INDEX CONCURRENTLY orders_cafe_status_created
+  ON orders (cafe_id, status, created_at DESC);
+```
+
+- Filtrlaydigan va saralaydigan ustunlarni indekslang; ishlatilmaydigan indekslarni olib tashlang (ular yozishni sekinlashtiradi).
+- N+1 soʻrovlarni tuzating (bogʻliq qatorlarni bitta soʻrovda yuklang).
+- Faqat kerakli ustunlarni tanlang; kalit boʻyicha sahifalang (`WHERE created_at < $1`).
+- **Ulanishlar puli**: Postgres minglab emas, yuzlab ulanishni koʻtaradi. Serverless funksiyalar va baza orasiga PgBouncer (yoki provayder pulerini) qoʻying.
+
+## 2-qadam: kuchliroq mashina
+
+Kattaroq nusxa (koʻproq CPU, keshlash uchun RAM, tezroq disklar) muhandislik vaqti boʻyicha eng arzon masshtablash. Boshqariladigan bazalar qisqa almashtirish bilan oʻlchamni oʻzgartirish imkonini beradi.
+
+## 3-qadam: oʻqish replikalari
+
+```
+writes ──► primary ──(async replication)──► replica 1 ◄── reads
+                                         └► replica 2 ◄── reads
+```
+
+```python
+def get_order_history(user_id, just_wrote=False):
+    db = primary if just_wrote else replica     # read-your-writes
+    return db.query("SELECT ... WHERE user_id = %s", user_id)
+```
+
+- Oʻqish koʻp boʻlgan ilovalar uchun yaxshi (menyular, hisobotlar, qidiruv).
+- **Replikatsiya kechikishi** odatda millisekundlar, lekin yuk ostida soniyalargacha oʻsishi mumkin.
+- Replikalar bir vaqtda nosozlikda almashtirish nishonlari boʻlib xizmat qiladi.
+
+## 4-qadam: boʻlaklash
+
+Ulkan jadvalni bitta server ichida qismlarga boʻling — masalan, buyurtmalarni oylar boʻyicha:
+
+```sql
+CREATE TABLE orders (... created_at timestamptz NOT NULL) PARTITION BY RANGE (created_at);
+CREATE TABLE orders_2026_12 PARTITION OF orders
+  FOR VALUES FROM ('2026-12-01') TO ('2027-01-01');
+```
+
+Sana boʻyicha filtrlaydigan soʻrovlar faqat tegishli boʻlaklarga tegadi, butun eski oyni olib tashlash esa sekin qatorma-qator oʻchirish oʻrniga boʻlakni tez ajratib olishdir.
+
+## 5-qadam: shardlash
+
+```python
+def shard_for(cafe_id, shard_count=8):
+    return shards[hash(cafe_id) % shard_count]
+
+db = shard_for(order.cafe_id)
+db.insert("orders", order)
+```
+
+| Strategiya | Qanday | Ehtiyot boʻling |
+|---|---|---|
+| xesh | `hash(key) % N` | qayta shardlash maʼlumotlarning koʻpini koʻchiradi — izchil xeshlashdan foydalaning |
+| oraliq | har shardga kalit oraliqlari | issiq nuqtalar (barcha yangi maʼlumot bitta shardda) |
+| maʼlumotnoma | kalit → shard jadvali | maʼlumotnoma — muhim infratuzilma |
+
+Kalitni tanlash:
+
+- **Teng yuk**: hech bir kafe yoki mijoz shardda ustun boʻlmasligi kerak.
+- **Mahalliylik**: bitta kafe boʻyicha soʻrovlar bitta shardga boradi.
+- **Qoching**: vaqtga asoslangan kalitlardan (barcha yozuvlar eng yangi shardga ketadi).
+
+Narxi: shardlararo soʻrovlar va birlashtirishlar, shardlararo tranzaksiyalar yoʻq (sagalardan foydalaning), global noyob IDʼlar (UUID, Snowflake ID) va qayta shardlash amallari. Boshqariladigan variantlar (Citus, Vitess, PlanetScale, CockroachDB) buning koʻp qismini oʻz zimmasiga oladi.
+
+## Boshqa vositalar
+
+- Issiq oʻqish yoʻllarini **denormalizatsiya qiling** (`order.total` va `drink_name` ni buyurtma pozitsiyasida saqlang).
+- Hisobotlar uchun **materiallashtirilgan koʻrinishlar** yoki yigʻma jadvallar.
+- **Maxsus omborlar**: hisoblagichlar uchun Redis, qidiruv uchun Elasticsearch/OpenSearch, tahlil uchun maʼlumotlar ombori (BigQuery, ClickHouse) — ogʻir tahlilni asosiy bazadan uzoq tuting.
+- **CQRS**: yozish va oʻqish modellarini ajratish, hodisalar orqali sinxronlash.
+
+## Unutmang
+
+- Avtomatik zaxira nusxalar va vaqt nuqtasiga tiklash — va tiklashni sinab koʻring.
+- Nosozlikda almashtirish: boshqa zonadagi zaxira nusxa, avtomatik koʻtariladi.
+- Toʻxtashsiz migratsiyalar: ustunlarni NULL ruxsat bilan qoʻshing, partiyalab toʻldiring, keyin cheklovlarni qoʻshing.
+
+<Note>Tartib shunday: oʻlchash → indekslar va soʻrovlarni tuzatish → ulanishlar puli → kuchliroq mashina → oʻqish replikalari → boʻlaklash → shardlash. Koʻp muvaffaqiyatli kompaniyalar yillab oʻqish replikalarida toʻxtaydi.</Note>

@@ -1,0 +1,127 @@
+---
+title: "Navbatlar va hodisalarga asoslangan dizayn"
+summary: "Sekin va ishonchsiz ishni soʻrov yoʻlidan chiqaring: xabar navbatlari va fon ishchilari, “kamida bir marta” yetkazish va idempotent isteʼmolchilar, oʻsib boruvchi pauza bilan qayta urinishlar va yetkazilmagan xabarlar navbatlari, pub/sub va hodisalar oqimlari (Kafka), hodisalarni ishonchli nashr qilish uchun outbox andozasi, xoreografiya va orkestratsiya hamda taqsimlangan tranzaksiyalarsiz koʻp bosqichli jarayonlar uchun sagalar."
+takeaways:
+  - "Sekin, keskin oʻsib keladigan yoki ishonchsiz servislarga bogʻliq ishni (xatlar, cheklar, rasmlarni qayta ishlash, toʻlovlar) navbatga qoʻying va ishchilar bilan bajaring. Soʻrovlar tez qoladi, keskin oʻsishlar yutiladi, nosozliklar esa foydalanuvchiga koʻrsatilmay qayta urinib koʻriladi."
+  - "Koʻp navbatlar kamida bir marta yetkazadi, shuning uchun isteʼmolchilar idempotent boʻlishi kerak — bir xabarni ikki marta qayta ishlash bir marta qayta ishlash bilan bir xil natija berishi kerak (idempotentlik kaliti yoki noyoblik cheklovi). Eksponensial pauza bilan qayta urining va “zaharli” xabarlarni yetkazilmaganlar navbatiga oʻtkazing."
+  - "Hodisalar koʻp servislar mustaqil javob bera oladigan faktlarni (OrderPlaced) eʼlon qiladi. Bazaga yozuv va hodisa hech qachon ajralib qolmasligi uchun outbox andozasidan, servislar boʻylab jarayonlar uchun esa kompensatsiya amallari bilan sagalardan foydalaning."
+quiz:
+  - q: "Nega ishni navbatga oʻtkazish kerak?"
+    options: ["Bazani kichraytirish uchun", "Soʻrovlar tez qolishi va nosozliklar qayta urinilishi uchun", "Chunki navbatlar doim serverlardan arzon", "Test yozmaslik uchun"]
+  - q: "“Chek yuborish” xabari ikki marta yetkazildi. Ikki xatning oldini qanday olasiz?"
+    options: ["Bu hech qachon boʻlmasligiga umid qilish", "Isteʼmolchini idempotent qilish — xabar/buyurtma IDʼsini yozib, dublikatlarni oʻtkazib yuborish", "Kattaroq navbat olish", "Qayta urinishlarni butunlay oʻchirish"]
+  - q: "Buyurtma servisi buyurtmani saqlaydi, keyin OrderPlaced ni nashr qiladi, lekin ikkisi orasida qulaydi. Qaysi andoza hodisa yoʻqolishining oldini oladi?"
+    options: ["Cache-aside", "Tranzaksion outbox: hodisani oʻsha tranzaksiyada outbox jadvaliga yozish, soʻng uni uzatish", "Shardlash", "CDN"]
+cards:
+  - q: "Nega ishni navbatga oʻtkazish kerak?"
+    a: "Soʻrovlar tez qolishi va nosozliklar qayta urinilishi uchun."
+  - q: "Yetkazilmagan xabarlar navbati (dead-letter queue) nima?"
+    a: "Juda koʻp marta muvaffaqiyatsiz boʻlgan xabarlar boradigan joy — ular navbatni toʻsmaydi, ularni tekshirib, qayta ishga tushirish mumkin."
+---
+
+Hamma narsa mijoz kutayotganda sodir boʻlishi shart emas. Navbatlar tizimga darhol “qabul qilindi” deyish va ogʻir ishni fonda — qismlari ishdan chiqqanda ham ishonchli — bajarish imkonini beradi.
+
+<Analogy title="cheklar relsi">
+
+Kassir ichimlik tayyorlamaydi: u chekni relsga ilib, keyingi mijozni qabul qiladi (navbatga qoʻyish). Baristalar cheklarni tartib bilan olib tayyorlaydi (ishchilar). Sut tugasa, chek keyinroq uchun relsga qaytadi (qayta urinish); hech kim bajara olmaydigan chek boshqaruvchining patnisiga ketadi (yetkazilmaganlar navbati). “42-buyurtma tayyor!” deb eʼlon qilish bunga qiziqqan hammaga — yetkazuvchiga, ekranga, sodiqlik tizimiga — javob berish imkonini beradi (hodisalar).
+
+</Analogy>
+
+## Navbatlar va ishchilar
+
+```python
+# API: respond fast
+@app.post("/orders")
+def place_order(req):
+    order = db.create_order(req)
+    queue.enqueue("send_receipt", {"order_id": order.id})
+    queue.enqueue("notify_barista", {"order_id": order.id})
+    return {"id": order.id}, 201
+
+# worker: do the slow part
+def send_receipt(msg):
+    order = db.get_order(msg["order_id"])
+    email.send(order.customer_email, render_receipt(order))
+```
+
+Odatiy vositalar: Redis asosidagilar (BullMQ, Celery, RQ, Sidekiq), boshqariladiganlar (SQS, Google Pub/Sub, Cloud Tasks) yoki brokerlar (RabbitMQ).
+
+Afzalliklar: tez javoblar, keskin oʻsishlarni tekislash (navbat oʻsadi, ishchilar quvib yetadi), ishchilarni mustaqil masshtablash va sekin uchinchi tomon servislaridan ajratish.
+
+## Yetkazish kafolatlari
+
+| Kafolat | Maʼnosi |
+|---|---|
+| koʻpi bilan bir marta | yoʻqolishi mumkin, hech qachon takrorlanmaydi |
+| kamida bir marta | hech qachon yoʻqolmaydi, takrorlanishi mumkin (eng keng tarqalgan) |
+| aynan bir marta | faqat ayrim tizimlar ichida; amalda “kamida bir marta + idempotentlik” |
+
+### Idempotent isteʼmolchilar
+
+```python
+def send_receipt(msg):
+    inserted = db.execute(
+        "INSERT INTO processed (key) VALUES (%s) ON CONFLICT DO NOTHING",
+        f"receipt:{msg['order_id']}",
+    )
+    if inserted.rowcount == 0:
+        return                       # already done — skip
+    email.send(...)
+```
+
+Shuningdek toʻlov APIʼlarida idempotentlik kalitlaridan va insert oʻrniga upsertʼdan foydalaning.
+
+## Qayta urinishlar va yetkazilmaganlar
+
+- Vaqtinchalik nosozliklarni **eksponensial pauza va tasodifiy tarqoqlik** bilan qayta urining (1 s, 2 s, 4 s, 8 s … ± tasodifiy).
+- Urinishlarni cheklang (masalan, 5), keyin xabarni **yetkazilmaganlar navbatiga** oʻtkazing va ogohlantiring.
+- Xabarlarni kichik qiling: butun obyektlar emas, IDʼlar — ishchi yangi maʼlumotni yuklaydi.
+- Sekin vazifa ikkinchi ishchiga berilmasligi uchun koʻrinish taymautini vazifa davomiyligidan uzunroq qoʻying.
+
+## Pub/sub va hodisalar oqimlari
+
+```
+order service ──► "OrderPlaced" ──► topic ──► receipt service
+                                         ├──► barista screen
+                                         ├──► loyalty points
+                                         └──► analytics
+```
+
+- **Navbat**: har bir xabarni bitta ishchi qayta ishlaydi (ishni taqsimlash).
+- **Pub/sub mavzusi**: har bir obunachi oʻz nusxasini oladi (yelpigʻichsimon tarqatish).
+- **Hodisalar jurnali (Kafka, Redpanda, Kinesis)**: isteʼmolchilar oʻz surʼatida oʻqiydigan va qayta oʻynata oladigan tartiblangan, ishonchli jurnal; boʻlimlar kalit boʻyicha (masalan, buyurtma IDʼsi boʻyicha) tartibni saqlaydi.
+
+Hodisalar oʻtgan zamondagi faktlar sifatida nomlanadi: `OrderPlaced`, `PaymentCaptured`, `OrderCancelled`.
+
+## Outbox andozasi
+
+Bazaga yozish va brokerga nashr qilish — ikki xil tizim: biri muvaffaqiyatli, ikkinchisi muvaffaqiyatsiz boʻlishi mumkin.
+
+```sql
+BEGIN;
+INSERT INTO orders (...) VALUES (...);
+INSERT INTO outbox (topic, payload) VALUES ('OrderPlaced', '{"order_id": 42}');
+COMMIT;
+```
+
+Uzatuvchi jarayon `outbox` qatorlarini oʻqiydi, nashr qiladi va yuborilgan deb belgilaydi. Hodisa faqat va faqat buyurtma mavjud boʻlganda mavjud (isteʼmolchilar baribir dublikatlarni olib tashlaydi).
+
+## Xoreografiya va orkestratsiya
+
+- **Xoreografiya**: servislar bir-birining hodisalariga javob beradi. Boʻsh bogʻlanish, lekin umumiy jarayonni koʻrish qiyin.
+- **Orkestratsiya**: bitta koordinator (Temporal, Step Functions, Inngest kabi jarayon dvigateli) har bir qadamga nima qilishni aytadi. Aniq jarayon, qayta urinishlar va taymautlar oʻrnatilgan.
+
+## Sagalar
+
+Servislar boʻylab uzun jarayon bitta baza tranzaksiyasidan foydalana olmaydi. Saga qadamlarni bajaradi va biri muvaffaqiyatsiz boʻlsa, **kompensatsiya amallarini** ishga tushiradi:
+
+```
+reserve stock → charge card → schedule delivery
+     ↑ release stock  ↑ refund card     ✗ delivery failed
+```
+
+## Navbat kerak boʻlmaganda
+
+Agar foydalanuvchiga natija darhol kerak boʻlsa (parolni tekshirish, narxni koʻrsatish), buni soʻrov ichida qiling. Navbatlar kechikish, infratuzilma va yakuniy izchillik qoʻshadi.
+
+<Note>Navbat chuqurligini va eng eski xabar yoshini kuzating. Doimiy oʻsayotgan navbat ishchilar ulgurmayotganini bildiradi — mijozlar cheklar kechikayotganini sezishidan oldin ishchilarni koʻpaytiring yoki sekin qadamni toping.</Note>

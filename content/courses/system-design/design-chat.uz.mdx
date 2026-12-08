@@ -1,0 +1,135 @@
+---
+title: "Dizayn: chat va lenta"
+summary: "Amaliyot: kafe hamjamiyati uchun real vaqtdagi chat va ijtimoiy lentani loyihalang — talablar va baholashlar, shlyuzlar va pub/sub bilan masshtabdagi WebSocket ulanishlari, xabarlarni saqlash va tartiblash, yetkazish belgilari, onlayn holat va oflayn foydalanuvchilar uchun push-bildirishnomalar, keyin lenta: yozishda tarqatish va oʻqishda tarqatish, juda koʻp obunachili akkauntlar uchun gibrid yondashuv, reyting, keshlash va sahifalash."
+takeaways:
+  - "Real vaqtdagi chat uzoq yashovchi WebSocket ulanishlarini shlyuzlar parkida ushlab turadi; pub/sub qatlami (Redis, NATS, Kafka) har bir xabarni qabul qiluvchining ulanishi ochiq turgan shlyuzga yoʻnaltiradi. Xabarlar avval ishonchli saqlanadi, suhbat ichida tartiblanadi va yuborildi/yetkazildi/oʻqildi holatlari bilan tasdiqlanadi."
+  - "Lentalar yozishda tarqatish (har bir postni har bir obunachining oldindan yigʻilgan lentasiga qoʻyish — tez oʻqish, qimmat yozish) yoki oʻqishda tarqatish (obunalar postlarini oʻqish paytida birlashtirish — arzon yozish, sekin oʻqish) bilan quriladi. Gibriddan foydalaning: oddiy akkauntlar uchun push, juda koʻp obunachililar uchun pull."
+  - "Oflayn foydalanuvchilar va nosozliklarni hisobga olib loyihalang: qabul qiluvchining ulanishi boʻlmasa push-bildirishnomalar, idempotent yuborish uchun mijoz yaratgan xabar IDʼlari, tarix va lentalar uchun kursorli sahifalash va issiq lentalar uchun keshlar."
+quiz:
+  - q: "Yozishda tarqatish: qachon yomon?"
+    options: ["Obunachilari kam foydalanuvchilar uchun", "Obunachilari juda koʻp foydalanuvchilar uchun — bitta postga juda koʻp yozuv", "Oʻqish sekin boʻlganda", "Hech qachon"]
+  - q: "A foydalanuvchining WebSocketʼi 3-shlyuzda, B niki 7-shlyuzda. A ning xabari B ga qanday yetadi?"
+    options: ["Shlyuzlar umumiy xotiradan foydalanadi", "3-shlyuz B uchun pub/sub kanaliga nashr qiladi (yoki yoʻnalishni qidiradi), 7-shlyuz uni yetkazadi", "B har daqiqada bazani soʻraydi", "Uni balansirovkachi uzatadi"]
+  - q: "Nega mijoz xabar IDʼsini yuborishdan oldin yaratishi kerak?"
+    options: ["IDʼlar qisqaroq boʻlishi uchun", "Ulanish uzilgandan keyingi qayta urinishlar dublikat xabarlar yaratmasligi uchun", "Xabarni shifrlash uchun", "Serverlar ID yarata olmaydi"]
+cards:
+  - q: "Yozishda tarqatish: qachon yomon?"
+    a: "Obunachilari juda koʻp foydalanuvchilar uchun — bitta postga juda koʻp yozuv."
+  - q: "Ochiq ulanishi yoʻq foydalanuvchiga xabarni qanday yetkazasiz?"
+    a: "Uni saqlang, keyin push-bildirishnoma yuboring (APNs/FCM/Web Push); qayta ulanganda mijoz oʻtkazib yuborilgan xabarlarni kursor boʻyicha yuklab oladi."
+---
+
+Chat va lentalar ekranda oddiy koʻrinadi, lekin tizimning har bir qismini sinovdan oʻtkazadi: uzoq yashovchi ulanishlar, tartib, koʻp foydalanuvchiga tarqatish, oflayn yetkazish va issiq akkauntlar. Bu amaliyotda ikkalasini kafe hamjamiyati ilovasi misolida koʻrib chiqamiz.
+
+<Analogy title="kafening eʼlonlar doskasi va ratsiyalar">
+
+Xodimlar bir nechta tayanch stansiya (shlyuzlar) orqali ulangan ratsiyalar olib yuradi; dispetcher har bir odam qaysi stansiya yonida ekanini biladi va xabarni oʻsha yerga uzatadi (pub/sub). Hamjamiyat eʼlonlar doskasi ikki usulda ishlaydi: har bir postning nusxasini har bir doimiy mijozning shaxsiy doskasiga ilish (yozishda tarqatish) yoki har bir mijozga obuna boʻlgan odamlari doskalari yonidan oʻtib, joyida oʻqishga ruxsat berish (oʻqishda tarqatish). 100 000 obunachisi bor mashhur bosh oshpaz uchun har bir postni har bir doskaga koʻchirish imkonsiz — obunachilar oshpaz doskasini toʻgʻridan-toʻgʻri oʻqiydi.
+
+</Analogy>
+
+## 1-qism: chat
+
+### Talablar
+
+- Shaxsiy va guruh chatlari (200 tagacha aʼzo), matn va rasmlar.
+- Onlayn boʻlganda real vaqtda yetkazish; oflaynda push-bildirishnomalar.
+- Xabarlar tarixi, yuborildi/yetkazildi/oʻqildi belgilari, onlayn holat.
+
+### Baholashlar
+
+```
+daily active users:   2M, avg 40 messages sent/day  → 80M messages/day ≈ 1,000/s (peak ~5,000/s)
+concurrent connections at peak: ~500k → ~10 gateways at 50k connections each
+storage: 80M × 300 B ≈ 24 GB/day ≈ 9 TB/year (+ media in object storage)
+```
+
+### Arxitektura
+
+```
+clients ⇄ WebSocket ⇄ gateway 1..N ──► chat service ──► message store (partition by conversation_id)
+                         ▲   │                 │
+                         │   └── presence (Redis: user → gateway, last seen)
+                         └────── pub/sub (Redis / NATS / Kafka) ◄── publish to recipients
+                                               └──► push service (APNs / FCM / Web Push) for offline users
+```
+
+“A B ga yuboradi” oqimi:
+
+1. Mijoz `client_msg_id` yaratadi va WebSocket orqali yuboradi.
+2. Chat servisi xabarni saqlaydi (`client_msg_id` boʻyicha idempotent), suhbat ichidagi tartib raqamini beradi va “yuborildi”ni tasdiqlaydi.
+3. Onlayn holat maʼlumotlarida B ning shlyuz(lar)ini topadi va ularga nashr qiladi. Shlyuz B ga yetkazadi; B “yetkazildi”ni tasdiqlaydi.
+4. B oflayn boʻlsa → push-bildirishnoma; B qayta ulanganda oʻtkazib yuborilganlarni yuklaydi.
+
+### Saqlash va tartib
+
+```sql
+CREATE TABLE messages (
+  conversation_id uuid,
+  seq             bigint,          -- increasing per conversation
+  id              uuid,            -- client_msg_id, unique
+  sender_id       uuid,
+  body            text,
+  created_at      timestamptz,
+  PRIMARY KEY (conversation_id, seq)
+);
+```
+
+- Suhbat ichida `seq` boʻyicha tartib (global tartib kerak emas).
+- Tarix: `WHERE conversation_id = $1 AND seq < $cursor ORDER BY seq DESC LIMIT 50`.
+- Katta masshtabda: suhbat boʻyicha boʻlaklangan keng ustunli ombor (Cassandra/ScyllaDB).
+
+### Masshtabdagi ulanishlar
+
+- WebSocket ga oʻtish uchun balansirovkachida “yopishqoq” yoʻnaltirish; oʻlik ulanishlarni aniqlash uchun heartbeat.
+- Shlyuzlar ochiq soketlaridan tashqari holat saqlamaydi; deployda ular asta-sekin chiqariladi va mijozlar pauza bilan qayta ulanadi.
+- Guruhlar: har bir aʼzo shlyuzi obuna boʻlgan suhbat kanaliga bir marta nashr qilish.
+
+## 2-qism: lenta
+
+### Yozishda tarqatish (push)
+
+```python
+def on_post_created(post):
+    for follower_id in followers_of(post.author_id):     # could be huge
+        redis.zadd(f"timeline:{follower_id}", {post.id: post.created_ts})
+        redis.zremrangebyrank(f"timeline:{follower_id}", 0, -801)   # keep 800
+```
+
+- Oʻqish — saralangan toʻplamdan bitta oraliq soʻrovi, juda tez.
+- Yozish har bir obunachi uchun bitta qoʻshishga tushadi: 1M obunachili akkaunt uchun dahshat.
+
+### Oʻqishda tarqatish (pull)
+
+```python
+def timeline(user_id, limit=20):
+    ids = following(user_id)
+    posts = merge_recent_posts(ids, limit)               # query each author's recent posts
+    return rank(posts)[:limit]
+```
+
+- Arzon yozuvlar, kimdir yuzlab akkauntga obuna boʻlsa, oʻqish sekin.
+
+### Gibrid
+
+- Oddiy mualliflar uchun push; “yulduz” mualliflar uchun (masalan, > 10 ming obunachi) tarqatmang — ularning yangi postlarini oʻqish paytida birlashtiring.
+- Natijani foydalanuvchi uchun qisqa muddat keshlang; kursorlar bilan sahifalang (`before=<score>`).
+- Reyting: teskari xronologik tartibdan boshlang; ballarni (yangilik, faollik, yaqinlik) keyinroq qoʻshing va fon vazifalarida hisoblang.
+
+## Muhokama uchun nosozliklar
+
+- Shlyuz qulashi: mijozlar boshqasiga qayta ulanadi va oxirgi `seq` dan sinxronlanadi.
+- Beqaror ulanishdan keyingi takroriy yuborishlar: idempotent `client_msg_id`.
+- Pub/sub ishdan chiqishi: xabarlar avval saqlanadi, shuning uchun mijozlar qayta ulanganda yuklab olib tiklanadi.
+- Issiq suhbat yoki yulduz posti: chastota limitlari, keshlash, alohida tarqatish navbatlari.
+
+## Sizning navbatingiz
+
+45 daqiqani loyihalash va taqdimotga sarflang, keyin kengaytiring:
+
+- [ ] “Yozmoqda” belgisini qoʻshing — unga qanday izchillik kerak va uni saqlash kerakmi?
+- [ ] Barcha qurilmalarda xabarlarni tahrirlash va oʻchirishni qoʻllab-quvvatlang.
+- [ ] 2M foydalanuvchi × 800 post ID lentalari uchun Redis xotirasini baholang.
+- [ ] Uchidan-uchiga shifrlashni qoʻshing — server endi nimani qila olmaydi?
+- [ ] Oʻqilmaganlar hisoblagichi telefon va noutbukda qanday toʻgʻri qolishini tushuntiring.
+
+<Note>Qaysi qismlar ishonchli va tartiblangan boʻlishi kerakligini (xabarlar), qaysilari imkon qadar ishlashi mumkinligini (yozmoqda, onlayn holat) va qaysilari yakuniy izchil boʻlishi mumkinligini (lentalar, hisoblagichlar) ovoz chiqarib ayting. Aynan shu ajratish real vaqt tizimlarini boshqariladigan qiladi.</Note>

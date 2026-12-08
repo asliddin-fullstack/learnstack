@@ -1,0 +1,114 @@
+---
+title: "Tizim dizayni asoslari"
+summary: "Koʻp foydalanuvchiga xizmat qilishi kerak boʻlgan tizimlar haqida fikrlashni oʻrganing: funksional va nofunksional talablar, trafik, xotira va oʻtkazuvchanlikni taxminiy baholash, har bir muhandis bilishi kerak boʻlgan kechikishlar, vertikal va gorizontal masshtablash, holatsiz servislar, qurilish bloklari (yuk balansirovkachilari, keshlar, bazalar, navbatlar, CDN, obyekt xotirasi), mavjudlik va SLO hamda istalgan dizaynga takrorlanadigan yondashuv."
+takeaways:
+  - "Har bir dizaynni talablardan boshlang: tizim nima qilishi kerak (funksional) va qanchalik yaxshi (nofunksional: kechikish, mavjudlik, izchillik, masshtab, narx). Keyin baholang — soniyadagi soʻrovlar, yillik xotira, oʻtkazuvchanlik — chunki qaysi qismlarni masshtablash kerakligini raqamlar hal qiladi."
+  - "Vertikal masshtablash kuchliroq mashina sotib olish; gorizontal masshtablash yuk balansirovkachisi ortiga koʻproq mashina qoʻshish. Gorizontal masshtablash holatsiz ilova serverlarini talab qiladi — sessiyalar, fayllar va keshlar umumiy omborlarga koʻchadi — va quvvat bilan birga zaxira ham beradi."
+  - "Tizimlar bir nechta qurilish blokidan yigʻiladi: yuk balansirovkachilari, holatsiz ilova serverlari, keshlar, bazalar (replikalar va shardlar bilan), navbatlar, obyekt xotirasi va CDN. Har biri aniq bir tor joyni olib tashlash uchun mavjud; uni faqat raqamlar yoki talablar talab qilganda qoʻshing."
+quiz:
+  - q: "Vertikal yoki gorizontal masshtablash?"
+    options: ["Tezroq kod yoki koʻproq kod", "Kuchliroq mashina yoki koʻproq mashina", "Koʻproq disk yoki koʻproq RAM", "Ular bir xil narsa"]
+  - q: "Kafe ilovasida kuniga 1 million foydalanuvchi bor, har biri menyuni kuniga 10 marta ochadi. Oʻrtacha soniyasiga taxminan nechta menyu soʻrovi?"
+    options: ["Taxminan 12", "Taxminan 120", "Taxminan 12 000", "Taxminan 1 000 000"]
+  - q: "Nega ilova serverlarini koʻpaytirishdan oldin ular holatsiz boʻlishi kerak?"
+    options: ["Holatsiz kod qisqaroq", "Istalgan server istalgan soʻrovni qayta ishlashi uchun — sessiyalar va fayllar umumiy omborlarda turadi", "Balansirovkachilar cookie yubora olmaydi", "Bazalar buni talab qiladi"]
+cards:
+  - q: "Vertikal yoki gorizontal masshtablash?"
+    a: "Kuchliroq mashina yoki koʻproq mashina."
+  - q: "99,9% mavjudlik oyiga qancha toʻxtashga ruxsat beradi?"
+    a: "Taxminan 43 daqiqa (99,99% ≈ 4,3 daqiqa)."
+---
+
+Tizim dizayni — foydalanuvchilar, maʼlumotlar va jamoalar oʻsgani sari dastur ishlashda davom etishi uchun komponentlarni tanlash va bogʻlash mahorati. Yagona toʻgʻri javob kamdan-kam boʻladi — siz ataylab qiladigan va tushuntira oladigan murosalar boʻladi.
+
+<Analogy title="bitta kafedan tarmoqqa">
+
+Kichik kafeda bitta peshtaxta ortidagi bitta barista bemalol ishlaydi. Navbat oʻsganda kuchliroq mashinali tezroq barista yollash mumkin (vertikal masshtablash) — kuchliroq mashina qolmaguncha. Keyin mijozlarni yoʻnaltiruvchi xodim bilan koʻproq peshtaxta ochasiz (gorizontal masshtablash va yuk balansirovkachisi), pishiriqlarni oldindan tayyorlab qoʻyasiz (kesh), katta keytering buyurtmalarini cheklar relsiga ilasiz (navbat) va boshqa mahallalarda kiosklar qoʻyasiz (CDN). Har bir oʻzgarish aniq bir tor joyni tuzatadi.
+
+</Analogy>
+
+## Avval talablar
+
+| Funksional | Nofunksional |
+|---|---|
+| mijozlar menyuni koʻradi | menyu < 200 ms da yuklanadi (p95) |
+| mijozlar buyurtma beradi va toʻlaydi | 99,9% mavjudlik |
+| baristalar yangi buyurtmalarni jonli koʻradi | buyurtmalar hech qachon yoʻqolmaydi va ikki marta yechilmaydi |
+| egalar kunlik hisobotlarni koʻradi | aksiya kunlarida 10× trafikka bardosh beradi |
+
+Soʻrang: foydalanuvchilar kim, asosiy oqimlar qanday, hozir va bir yildan keyin qanday masshtab, nima muhimroq — izchillikmi yoki mavjudlik, kechikishmi yoki narx?
+
+## Taxminiy baholashlar
+
+Foydali konstantalar: bir kun ≈ 86 400 s ≈ 10⁵ s; bir yil ≈ 3×10⁷ s.
+
+```
+1M daily users × 10 menu views     = 10M requests/day
+10M / 10^5 s                       ≈ 100 requests/s average
+peak ≈ 3–5× average                ≈ 300–500 requests/s
+
+orders: 200k/day × 1 KB            = 200 MB/day ≈ 73 GB/year
+photos: 5k/day × 500 KB            = 2.5 GB/day ≈ 1 TB/year → object storage
+```
+
+Baholashlar ataylab taxminiy: sizga kattalik tartibi kerak — 10 rps va 10 000 rps dizaynni oʻzgartiradi, 120 va 140 esa yoʻq.
+
+## Bilish kerak boʻlgan kechikishlar
+
+| Amal | Taxminiy vaqt |
+|---|---|
+| L1 kesh / RAM dan oʻqish | ~1–100 ns |
+| SSD dan tasodifiy oʻqish | ~0,1 ms |
+| shu maʼlumotlar markazida Redis GET | ~0,5 ms |
+| oddiy indeksli baza soʻrovi | ~1–5 ms |
+| region ichida borib-kelish | ~1 ms |
+| qitʼalar oʻrtasida borib-kelish | ~100–150 ms |
+| HDD da qidirish | ~10 ms |
+
+Xotira tarmoqdan ancha tez; okeanlar orqali tarmoq esa eng sekini. Keshlar va CDN shuning uchun mavjud.
+
+## Masshtablash
+
+- **Vertikal**: kuchliroq CPU/RAM. Oddiy, kod oʻzgarmaydi, lekin chegarasi bor va yagona nosozlik nuqtasi.
+- **Gorizontal**: balansirovkachi ortida koʻproq nusxa. Deyarli cheksiz va zaxirali, lekin holatsiz serverlar va umumiy maʼlumotlar omborlari kerak.
+
+Ilova serverlarini **holatsiz** qiling: sessiyalar Redis yoki imzolangan cookieʼlarda, yuklanmalar obyekt xotirasida (S3), izchil qolishi kerak boʻlgan mahalliy keshlar yoʻq.
+
+## Qurilish bloklari
+
+```
+clients → CDN → load balancer → app servers (stateless) → cache (Redis)
+                                        │                  → database (primary + replicas)
+                                        └→ queue → workers → object storage / email / reports
+```
+
+| Blok | Qaysi tor joyni olib tashlaydi |
+|---|---|
+| CDN | foydalanuvchilargacha masofa, statik fayllar yuki |
+| yuk balansirovkachisi | bitta server quvvati; nosozlikda almashtirish |
+| kesh | takroriy qimmat oʻqishlar |
+| oʻqish replikalari | asosiy bazadagi oʻqish yuki |
+| shardlash | bitta bazadan oshgan yozuvlar/maʼlumotlar hajmi |
+| navbat + ishchilar | soʻrovlar ichidagi sekin ish; keskin oʻsishlar |
+| obyekt xotirasi | ilova disklaridagi katta fayllar |
+
+## Mavjudlik
+
+| SLO | Toʻxtash / oy |
+|---|---|
+| 99% | ~7,3 soat |
+| 99,9% | ~43 daqiqa |
+| 99,99% | ~4,3 daqiqa |
+
+Mavjudlik yagona nosozlik nuqtalarini olib tashlash orqali keladi: bir nechta nusxa, replikalar, sogʻliq tekshiruvlari, bir nechta zona. Har bir qoʻshimcha toʻqqizlik ancha qimmatga tushadi.
+
+## Takrorlanadigan yondashuv
+
+1. Talablar va cheklovlarni aniqlashtiring.
+2. Masshtabni baholang (rps, xotira, oʻtkazuvchanlik).
+3. API va maʼlumotlar modelini belgilang.
+4. Ishlaydigan oddiy yuqori darajadagi dizaynni chizing.
+5. Raqamlardan tor joylarni toping va oʻsha qismlarni chuqurlashtiring.
+6. Murosalar, nosozliklar va monitoringni muhokama qiling.
+
+<Note>Oddiydan boshlang. Bitta yaxshi indekslangan Postgres va bir nechta holatsiz ilova serveri koʻpchilik mahsulotlar hech qachon koʻrmaydigan darajada koʻp trafikni koʻtaradi. Kesh, navbat va shardlarni oʻlchangan tor joy talab qilganda qoʻshing — har bir komponentga xizmat koʻrsatish ham kerak.</Note>
