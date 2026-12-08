@@ -1,0 +1,104 @@
+---
+title: "Statistika va A/B testlar"
+summary: "Maʼlumotlardan halol xulosalar chiqaring: yakka sonlar oʻrniga ishonch oraliqlari bilan baholar, gipotezalarni tekshirish va p-value nimani anglatadi va nimani anglatmaydi, statistik va amaliy ahamiyat, A/B testning hajmini qanday hisoblash va uni qanday oʻtkazish hamda klassik tuzoqlar — oldindan qarash, koʻp solishtirishlar, juda kichik tanlanmalar va teng boʻlmagan guruhlar."
+takeaways:
+  - "Tanlanmadan olingan har bir baho noaniqlikka ega. 95% ishonch oraligʻi (taxminan baho ± 2 standart xato) ehtimoliy qiymatlar oraligʻini beradi; uni son yonida keltiring va kuchli kesishgan ikki oraliqni “hozircha ularni ajrata olmaymiz” deb hisoblang."
+  - "Gipotezani tekshirish, agar taʼsir boʻlmaganida maʼlumotlaringiz qanchalik ajablanarli boʻlishini soʻraydi. 0.03 lik p-value taʼsir boʻlmaganda shunchalik keskin natijalar 3% holatda uchrashini bildiradi — oʻzgarish 97% ehtimollik bilan ishlashini emas. Kichik p-value “ehtimol, shovqin emas” deydi; taʼsir hajmi va uning oraligʻi esa bu muhimmi yoki yoʻqligini aytadi."
+  - "A/B testda foydalanuvchilarni tasodifiy ajrating, metrika, minimal taʼsir va tanlanma hajmini oldindan belgilang, oldindan qaramasdan shu hajmga yeting va bir marta tekshiring. Oldindan qarash, koʻp metrikalar yoki segmentlarni tekshirish va yaxshi koʻringanda erta toʻxtatish yolgʻon ijobiy natijalarni koʻpaytiradi — A/B testlar chalgʻitishining eng keng tarqalgan yoʻli."
+quiz:
+  - q: "0.03 ga teng p-value nimani anglatadi?"
+    options: ["Yangi versiya 97% ehtimollik bilan yaxshiroq", "Agar taʼsir boʻlmaganida, shunchalik keskin natijalar 3% holatda uchragan boʻlardi", "Taʼsir 3% ga teng", "Foydalanuvchilarning 3% i taʼsirlangan"]
+  - q: "B versiyasi har birida 10 000 foydalanuvchi bilan A ning 5.0% iga nisbatan 5.6% konversiya beradi va p ≈ 0.06. Halol xulosa qanday?"
+    options: ["B yaxshiroq ekani isbotlandi", "Maʼlumotlar farq yoʻqligi bilan mos keladi; kuzatilgan oʻsish umidli, lekin hali ishonarli emas", "A yaxshiroq", "Test buzilgan"]
+  - q: "Tahlilchi har kuni ertalab A/B dashboardini tekshiradi va p birinchi marta 0.05 dan pastga tushgan kuni testni toʻxtatadi. Nima notoʻgʻri?"
+    options: ["Hech narsa, bu samarali", "Takroriy oldindan qarash yolgʻon ijobiy natijalar ulushini 5% dan ancha yuqoriga koʻtaradi", "Har soatda tekshirish kerak", "p-value ni har kuni hisoblab boʻlmaydi"]
+cards:
+  - q: "0.03 ga teng p-value nimani anglatadi?"
+    a: "Agar taʼsir boʻlmaganida, shunchalik keskin natijalar 3% holatda uchragan boʻlardi."
+  - q: "95% ishonch oraligʻi taxminan nima?"
+    a: "Baho ± taxminan 2 standart xato: takroriy tanlanmalarning 95% ida haqiqiy qiymatni qamrab oladigan usul bilan qurilgan oraliq."
+---
+
+“Yangi menyu sotuvlarni 4% ga oshirdi!” Rostdanmi — yoki shunchaki quyoshli hafta boʻldimi? Statistika haqiqiy taʼsirlarni shovqindan ajratadi, A/B test esa mahsulot jamoalari, jumladan yangi modellarni chiqaradigan ML jamoalari ham nima haqiqatan ishlashini hal qilish usuli.
+
+<Analogy title="yangi aralashmani tatib koʻrish">
+
+Kafe yangi qahva aralashmasini sinaydi. Ikki doimiy mijoz u yaxshiroq deydi — bu kam dalil. Tasodifiy va koʻr-koʻrona eski yoki yangi aralashma berilgan ikki yuz mehmon baho qoʻyadi; yangisi oʻrtacha yuqoriroq baho oladi va farq odatiy kundan-kunga tebranishdan katta. Endi menyuni oʻzgartirsa boʻladi. Statistika — “farq tebranishdan kattami?” savolining rasmiy shakli.
+
+</Analogy>
+
+## Ishonch oraliqlari
+
+Tanlanma oʻrtachasi — baho; **standart xato** `σ / √n` u qanchalik tebranishini aytadi. **95% ishonch oraligʻi** taxminan:
+
+```text
+estimate ± 1.96 × standard error
+```
+
+```python
+import numpy as np
+
+spend = np.array([...])                       # 100 orders
+mean = spend.mean()                           # e.g. 6.20
+se = spend.std(ddof=1) / np.sqrt(len(spend))  # e.g. 2.00 / 10 = 0.20
+ci = (mean - 1.96 * se, mean + 1.96 * se)     # (5.81, 6.59)
+```
+
+Shunchaki “6.20” emas, “oʻrtacha chek 6.20 (95% IO 5.81–6.59)” deb yozing. Tor oraliqlar uchun koʻproq maʼlumot kerak — `√n` ni eslang.
+
+Formulalar noqulay boʻlganda (medianalar, nisbatlar) deyarli hamma narsa uchun **bootstrap** ishlaydi: maʼlumotlarni qaytarish bilan koʻp marta qayta tanlang, statistikani qayta hisoblang va 2.5- hamda 97.5-persentillarni oling.
+
+```python
+rng = np.random.default_rng(0)
+boot = [np.median(rng.choice(spend, len(spend))) for _ in range(10_000)]
+np.percentile(boot, [2.5, 97.5])               # 95% CI for the median
+```
+
+## Gipotezalarni tekshirish va p-value
+
+1. **Nol gipoteza H₀** — taʼsir yoʻq (yangi aralashma xuddi shunday baholanadi).
+2. **Test statistikasi** — maʼlumotlar H₀ dan qanchalik uzoqligini oʻlchaydigan son (oʻrtachalar farqi uning standart xatosiga boʻlingan).
+3. **p-value** — **H₀ toʻgʻri boʻlganida** kamida shunchalik keskin natija olish ehtimolligi.
+4. p oldindan tanlangan chegaradan (odatda 0.05) past boʻlsa, siz **H₀ ni rad etasiz**.
+
+| p-value — bu | p-value — bu emas |
+|---|---|
+| “taʼsir yoʻq” sharoitida maʼlumotlar qanchalik ajablanarli | H₀ toʻgʻri boʻlish ehtimolligi |
+| H₀ ga qarshi dalil oʻlchovi | taʼsirning hajmi yoki muhimligi |
+| tanlanma hajmiga bogʻliq kattalik | taʼsir haqiqiy ekanining isboti |
+
+**Statistik va amaliy ahamiyat:** million foydalanuvchida 0.01% oʻsish “ahamiyatli” va foydasiz boʻlishi mumkin; ellik foydalanuvchida 20% oʻsish “ahamiyatsiz” va oʻrganishga arziydigan boʻlishi mumkin. Har doim **taʼsir hajmini ishonch oraligʻi bilan** keltiring.
+
+## A/B testlar
+
+Foydalanuvchilarni tasodifiy ravishda **A** (nazorat) yoki **B** (variant) ga ajrating, bir xil metrikani oʻlchang, solishtiring.
+
+```python
+from statsmodels.stats.proportion import proportions_ztest, confint_proportions_2indep
+
+conversions = [560, 500]           # B, A — users who ordered via the new app screen
+users       = [10_000, 10_000]
+z, p = proportions_ztest(conversions, users)                  # z ≈ 1.89, p ≈ 0.06
+low, high = confint_proportions_2indep(560, 10_000, 500, 10_000)  # roughly −0.0002 to 0.0122
+```
+
+B 0.6 punkt yaxshiroq koʻrinadi (5.6% ga qarshi 5.0%), lekin p ≈ 0.06 va oraliq nolni oʻz ichiga oladi: maʼlumotlar hali “farq yoʻq”ni istisno qila olmaydi. Bu haqiqiy va tez-tez uchraydigan natija — muvaffaqiyatsizlik emas.
+
+**Boshlashdan oldin** yozib qoʻying:
+
+- **asosiy metrika** (konversiya, foydalanuvchiga daromad) va himoya metrikalari (qaytarishlar, kechikish);
+- harakat qilishga arziydigan **minimal aniqlanadigan taʼsir** (masalan, +0.5 punkt);
+- uni aniqlash uchun **tanlanma hajmi** — α = 0.05 da 80% quvvat uchun taxminiy qoida `guruhga n ≈ 16 · p(1 − p) / δ²`. p = 5% va δ = 0.6 punkt uchun bu guruhga taxminan 21 000 foydalanuvchi, demak yuqoridagi test juda kichik boʻlgan.
+
+## Tuzoqlar
+
+| Tuzoq | Nega chalgʻitadi | Tuzatish |
+|---|---|---|
+| Oldindan qarash va erta toʻxtatish | har bir qarash — yolgʻon ijobiy natija uchun yana bir imkoniyat | tanlanma hajmini qotiring yoki oldindan qarash uchun moʻljallangan ketma-ket usullardan foydalaning |
+| Koʻp metrikalar yoki segmentlar | 0.05 da 20 ta narsani tekshiring — bittasi tasodifan “yutadi” | bitta asosiy metrika; koʻp solishtirishlar uchun tuzatish (Bonferroni, Holm) |
+| Juda kichik tanlanmalar | haqiqiy taʼsirlar aniqlanmaydi; “yutuqlar” boʻrttiriladi | oldindan quvvat tahlili |
+| Teng boʻlmagan guruhlar (sample ratio mismatch) | 52/48 boʻlib kelgan 50/50 boʻlinish buzilgan taqsimlashni bildiradi | natijalarni oʻqishdan oldin boʻlinishni tekshiring |
+| Yangilik effekti | foydalanuvchilar yangi narsani qisqa vaqt bosishadi | kamida bir-ikkita toʻliq haftalik siklni oʻtkazing |
+| Oʻzaro taʼsir qiluvchi birliklar | umumiy navbat, doʻstlar, marketpleyslar | foydalanuvchi emas, doʻkon, shahar yoki vaqt boʻyicha tasodifiylashtiring |
+
+<Warning>Natijalarga qarashdan oldin metrika, tanlanma hajmi va tahlil usulini belgilang. Maʼlumotlarni koʻrgandan keyin ulardan birini oʻzgartirish testni hikoyaga aylantiradi — hikoyani esa “ahamiyatli” qilish oson.</Warning>

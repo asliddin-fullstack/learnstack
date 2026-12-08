@@ -1,0 +1,134 @@
+---
+title: "Gradient tushish"
+summary: "Deyarli har qanday model qanday oʻrganishini koʻring: bashoratlar qanchalik notoʻgʻriligini oʻlchaydigan loss ni belgilang, uni kamaytirish uchun qayta-qayta gradientga qarshi qadam tashlang, juda qoʻrqoq ham, juda yovvoyi ham boʻlmagan oʻrganish tezligini tanlang va katta maʼlumotlarda oʻrgatish uchun stoxastik va mini-batch tushishdan foydalaning — hammasi kafe sotuvlari modeli uchun NumPy da noldan yozilgan."
+takeaways:
+  - "Oʻrgatish — minimallashtirish: loss funksiyasi (masalan, oʻrtacha kvadratik xato) “model qanchalik xato qiladi?” savolini bitta songa aylantiradi, gradient tushish esa loss tushishdan toʻxtaguncha parametrlarni w ← w − learning_rate × gradient qoidasi bilan qayta-qayta yangilaydi."
+  - "Oʻrganish tezligi qadam hajmini boshqaradi. Juda kichik boʻlsa oʻrgatish sudraladi; juda katta boʻlsa minimumdan oshib ketadi, sakraydi yoki cheksizlikka uzoqlashadi. Loss ni qadamlar boʻyicha chizing: silliq pasayish — sogʻlom, zigzag yoki portlash — tezlikni kamaytiring. Belgilarni oʻxshash masshtabga keltirish bitta tezlikni barcha parametrlarga mos qiladi."
+  - "Toʻliq batch har qadamda gradientni barcha maʼlumotlar boʻyicha hisoblaydi — aniq, lekin sekin. Stoxastik gradient tushish (SGD) bitta misoldan, mini-batch esa kichik toʻplamdan (32–512) foydalanadi: qadamlar shovqinliroq, lekin ancha arzon va yomon tekis hududlardan chiqishga yordam beradi. Momentum va Adam kabi optimizatorlar qadamlarni moslashtiradi va chuqur oʻrganishda standart hisoblanadi."
+quiz:
+  - q: "Oʻrganish tezligi juda katta boʻlsa nima boʻladi?"
+    options: ["Oʻrgatish sekinroq, lekin aniqroq", "Oʻrgatish minimumdan oshib ketadi va uzoqlashishi mumkin", "Hech narsa oʻzgarmaydi", "Model darhol ortiqcha moslashadi"]
+  - q: "Loss 50 qadam davomida tez tushadi, keyin tekis qoladi. Ehtimoli eng katta holat qaysi?"
+    options: ["Oʻrganish tezligi juda katta", "Oʻrgatish minimum (yoki plato) yaqinida yaqinlashdi", "Gradient tepaga ishora qilmoqda", "Maʼlumotlar boʻsh"]
+  - q: "Nega har qadamda butun dataset oʻrniga, aytaylik, 64 misollik mini-batchlardan foydalaniladi?"
+    options: ["Ular aniq gradient beradi", "Har bir qadam ancha arzon, shuning uchun bir xil hisoblash bilan koʻproq qadam tashlanadi, shovqin esa yordam berishi mumkin", "Ular oʻrganish tezligini keraksiz qiladi", "Buni NumPy talab qiladi"]
+cards:
+  - q: "Oʻrganish tezligi juda katta boʻlsa nima boʻladi?"
+    a: "Oʻrgatish minimumdan oshib ketadi va uzoqlashishi mumkin."
+  - q: "Gradient tushishning yangilash qoidasi qanday?"
+    a: "w ← w − learning_rate × ∇L(w): har bir parametrni gradientiga qarshi kichik qadamga siljitish."
+---
+
+Oldingi dars sizga gradientni berdi: loss eng tez oʻsadigan yoʻnalishni. Gradient tushish — ML dagi eng oddiy gʻoya: teskari tomonga, oz-ozdan yurish. U chiziqli regressiyadan katta til modellarigacha hamma narsani oʻrgatadi.
+
+<Analogy title="tumanda vodiy tubini topish">
+
+Qalin tumanda vodiy tubidagi kafega qiyalikdan tushayotganingizni tasavvur qiling. Kafe koʻrinmaydi, lekin oyogʻingiz ostidagi qiyalikni sezasiz. Shuning uchun pastga bir qadam tashlaysiz, yana sezasiz, yana qadam tashlaysiz. Mitti qadamlar bilan kechki ovqatgacha yetib borasiz; ulkan sakrashlar bilan vodiydan oshib, qoʻshni tepalikka chiqib qolishingiz mumkin. Bu gradient tushish, qadam hajmi esa oʻrganish tezligi.
+
+</Analogy>
+
+## Loss ni minimallashtirish
+
+Avval “model qanchalik notoʻgʻri?” savolini bitta songa — **loss** ga aylantiring. Sonlarni bashorat qilish uchun odatda **oʻrtacha kvadratik xato** tanlanadi:
+
+```text
+MSE = (1/n) · Σ (prediction_i − actual_i)²
+```
+
+Model: kunlik latte sotuvlari bashorati = `w · temperature + b`. Loss `w` va `b` ga bogʻliq; oʻrgatish — uni eng kichik qiladigan qiymatlarni topish.
+
+## Algoritm
+
+```text
+start with some w, b (e.g. 0)
+repeat:
+    compute the gradient of the loss with respect to w and b
+    w ← w − learning_rate · ∂L/∂w
+    b ← b − learning_rate · ∂L/∂b
+until the loss stops improving
+```
+
+NumPy da noldan:
+
+```python
+import numpy as np
+
+rng = np.random.default_rng(0)
+temp = rng.uniform(0, 30, size=200)                  # °C
+sales = 150 - 3 * temp + rng.normal(0, 8, size=200)  # iced days sell fewer hot lattes
+
+x = (temp - temp.mean()) / temp.std()                # scale the feature
+w, b, lr = 0.0, 0.0, 0.1
+for step in range(200):
+    pred = w * x + b
+    err = pred - sales
+    loss = (err ** 2).mean()
+    dw = 2 * (err * x).mean()                        # ∂L/∂w
+    db = 2 * err.mean()                              # ∂L/∂b
+    w -= lr * dw
+    b -= lr * db
+    if step % 50 == 0:
+        print(step, round(loss, 1))
+# step 0:   loss ≈ 11,800  (predicting 0 sales for every day)
+# step 50:  loss ≈ 64      (already near the minimum)
+# step 150: loss ≈ 64      ← converged: what's left is the noise we added (8² = 64)
+```
+
+## Oʻrganish tezligi
+
+```text
+too small            good                too big
+loss                 loss                loss
+│╲                   │╲                  │    ╱╲  ╱
+│ ╲                  │ ╲                 │╲  ╱  ╲╱
+│  ╲                 │  ╲__              │ ╲╱
+│   ╲___ (slow)      │     ‾‾‾‾‾‾        │       (bouncing / diverging)
+└────── steps        └────── steps       └────── steps
+```
+
+| Alomat | Ehtimoliy sabab | Tuzatish |
+|---|---|---|
+| loss juda sekin tushadi | oʻrganish tezligi juda kichik | uni oshiring (×3 yoki ×10) |
+| loss zigzag qiladi yoki oʻsadi | oʻrganish tezligi juda katta | uni kamaytiring |
+| loss `nan` / `inf` boʻladi | uzoqlashdi | ancha kichik tezlik, belgilar masshtabini tekshiring |
+| bitta parametr harakatlanadi, qolganlari deyarli yoʻq | belgilar juda turli masshtabda | belgilarni standartlashtiring |
+
+0.001, 0.01, 0.1, 1 kabi `lr` qiymatlarini sinab, loss egri chiziqlarini chizing — amaliyotchilar uni shunday tanlaydi.
+
+## Stoxastik va mini-batch tushish
+
+Har qadamda gradientni barcha misollar boʻyicha hisoblash aniq, lekin millionlab qatorlarda qimmat. Muqobillar:
+
+| Variant | Har qadamda misollar | Afzalliklari | Kamchiliklari |
+|---|---|---|---|
+| toʻliq batch | hammasi | silliq, aniq gradient | qadam sekin, xotira koʻp |
+| stoxastik (SGD) | 1 | juda arzon qadamlar | juda shovqinli |
+| mini-batch | 32–512 | arzon, GPU ga qulay, oʻrtacha shovqin | yana bitta sozlama (batch hajmi) |
+
+```python
+batch_size = 32
+for epoch in range(20):                           # one epoch = one pass over the data
+    order = rng.permutation(len(x))               # shuffle every epoch
+    for start in range(0, len(x), batch_size):
+        idx = order[start:start + batch_size]
+        err = w * x[idx] + b - sales[idx]
+        w -= lr * 2 * (err * x[idx]).mean()
+        b -= lr * 2 * err.mean()
+```
+
+Mini-batch shovqini koʻpincha foydali: u parametrlarni sayoz chuqurchalar va tekis hududlardan silkitib chiqaradi.
+
+## Oddiy tushishdan nariga
+
+- **Momentum** — oʻtgan gradientlarning harakatlanuvchi oʻrtachasini saqlaydi, shuning uchun qadamlar barqaror yoʻnalishlarda tezlashadi, zigzaglar esa soʻnadi.
+- **Adam** — har bir parametr uchun moslashuvchan qadam hajmi va momentum; chuqur oʻrganishda standart.
+- **Oʻrganish tezligi jadvallari** — kattaroqdan boshlab, vaqt oʻtishi bilan kamaytirish (pogʻonali, kosinus), koʻpincha qisqa isitish bilan.
+
+```python
+import torch
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)   # you'll use this in the Deep learning course
+```
+
+Chiziqli regressiyaniki kabi qavariq loss larda bitta minimum bor va gradient tushish uni topadi. Neyron tarmoq loss larida chuqurchalar koʻp, lekin yuqori oʻlchamlarda ularning koʻpchiligi yetarlicha yaxshi — shuning uchun bu oddiy algoritm shunchalik yaxshi ishlaydi.
+
+<Note>Har doim loss ni qadamlar (yoki epoxalar) boʻyicha chizing. Shu bitta grafik oʻrganish tezligi oqilonami, oʻrgatish yaqinlashdimi va biror narsa buzilmadimi — buni boshqa har qanday metrikaga qarashdan oldin aytib beradi.</Note>

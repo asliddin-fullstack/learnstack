@@ -1,0 +1,118 @@
+---
+title: "Ehtimollik"
+summary: "Noaniqlik haqida modellar kabi fikr yuriting: 0 dan 1 gacha boʻlgan hodisalar va ehtimolliklar, hodisalarni “va” hamda “yoki” bilan birlashtirish, shartli ehtimollik, mustaqillik va nega u shunchalik koʻp taxmin qilinishi hamda yangi dalil bilan ishonchni yangilash uchun Bayes qoidasi — shu jumladan “90% aniq” firibgarlik signali nega odatda xato qilishi."
+takeaways:
+  - "Ehtimollik — 0 (imkonsiz) dan 1 (aniq) gacha boʻlgan son, koʻpincha chastota sifatida baholanadi: 1000 buyurtmadan 400 tasida latte boʻlsa, P(latte) ≈ 0.4. Toʻldiruvchilar yigʻindisi 1 ga teng, P(A yoki B) = P(A) + P(B) − P(A va B), klassifikatorlar esa qatʼiy javoblar emas, ehtimolliklar qaytaradi."
+  - "Shartli ehtimollik P(A | B) — faqat B sodir boʻlgan holatlar orasida A ning ehtimolligi: P(A | B) = P(A va B) / P(B). Birini bilish ikkinchisini oʻzgartirmasa, hodisalar mustaqil, shuning uchun P(A va B) = P(A) × P(B) — qulay taxmin (naive Bayes, i.i.d. maʼlumotlar), haqiqiy maʼlumotlar esa uni koʻpincha buzadi."
+  - "Bayes qoidasi P(dalil | gipoteza) ni P(gipoteza | dalil) ga aylantiradi: aposterior ∝ haqiqatga oʻxshashlik × aprior. Aprior kichik boʻlsa — kamyob firibgarlik, kamyob kasallik — hatto aniq test ham asosan yolgʻon signallar beradi, shuning uchun har doim bazaviy chastotani soʻrang."
+quiz:
+  - q: "Bayes qoidasi nimani yangilaydi?"
+    options: ["Modelning oʻrganish tezligini", "Aprior ishonchni yangi dalil yordamida aposteriorga", "Datasetning oʻrtachasini", "p-value ni ishonch oraligʻiga"]
+  - q: "Buyurtmalarning 40% ida latte bor va latte buyurtmalarining yarmida kruassan ham bor. Barcha buyurtmalarning qancha qismida ikkalasi ham bor?"
+    options: ["0.9", "0.2", "0.5", "0.4"]
+  - q: "Karta toʻlovlarining 1% i firibgarlik. Tekshiruv firibgarliklarning 90% ini va oddiy toʻlovlarning 5% ini belgilaydi. Belgilangan toʻlovlarning taxminan qancha qismi haqiqatan firibgarlik?"
+    options: ["90%", "Taxminan 15%", "95%", "1%"]
+cards:
+  - q: "Bayes qoidasi nimani yangilaydi?"
+    a: "Aprior ishonchni yangi dalil yordamida aposteriorga."
+  - q: "Ikki hodisa qachon mustaqil?"
+    a: "Biri sodir boʻlganini bilish ikkinchisining ehtimolligini oʻzgartirmasa: P(A | B) = P(A), yoki teng kuchli ravishda P(A va B) = P(A) × P(B)."
+---
+
+Modellar kamdan-kam narsani aniq biladi. Spam filtri “97% spam” deydi, ketish modeli “bu mijozning ketish ehtimoli 30%” deydi. Ehtimollik — bunday gaplar tili va ular sizni aldab qoʻymasligi uchun vosita.
+
+<Analogy title="ertalabki buyurtmalar">
+
+Barista qonuniyatlarni payqaydi: buyurtmalarning taxminan oʻndan toʻrttasi latte, kimdir latte buyurtma qilsa, yarim holatda kruassan ham qoʻshadi. Yomgʻirli kunlarda issiq ichimliklar koʻproq olinadi. U sanoqlardan ehtimolliklarni baholaydi, allaqachon bilgan narsasini (yomgʻir yogʻyapti, latte buyurtma qilindi) hisobga oladi va keyingi buyurtma haqidagi taxminini yangilaydi. Bu butun dars — sezgi bilan bajarilgan.
+
+</Analogy>
+
+## Hodisalar va ehtimolliklar
+
+**Hodisa** — sodir boʻlishi ham, boʻlmasligi ham mumkin boʻlgan narsa: “keyingi buyurtmada latte bor”. Uning **ehtimolligi** — 0 dan 1 gacha son. Maʼlumotlar boʻyicha eng oddiy baho — chastota:
+
+```python
+import pandas as pd
+
+orders = pd.read_csv('orders.csv')          # one row per order, boolean columns per item
+p_latte = orders['latte'].mean()            # share of True values, e.g. 0.4
+```
+
+Asosiy qoidalar:
+
+| Qoida | Formula | Kafe misoli |
+|---|---|---|
+| toʻldiruvchi | `P(not A) = 1 − P(A)` | P(latte siz) = 0.6 |
+| yoki (istalgan hodisalar) | `P(A or B) = P(A) + P(B) − P(A and B)` | latte yoki kruassan, “ikkalasi”ni ikki marta sanamasdan |
+| yoki (birgalikda boʻlmaydigan) | `P(A or B) = P(A) + P(B)` | kichik yoki katta stakan |
+| va | `P(A and B) = P(A) · P(B given A)` | latte va kruassan |
+
+## Shartli ehtimollik
+
+`P(A | B)` — “B sharti ostida A” — faqat B sodir boʻlgan holatlarga qaraganda A ning ehtimolligi:
+
+```text
+P(A | B) = P(A and B) / P(B)
+```
+
+```python
+lattes = orders[orders['latte']]
+p_croissant_given_latte = lattes['croissant'].mean()     # e.g. 0.5
+
+p_both = (orders['latte'] & orders['croissant']).mean()  # e.g. 0.2 = 0.4 × 0.5
+```
+
+Yoʻnalishga eʼtibor bering: `P(croissant | latte)` va `P(latte | croissant)` — turli sonlar. Ularni chalkashtirish — tibbiyotda, sudlarda va dashboardlarda eng keng tarqalgan mulohaza xatolaridan biri.
+
+## Mustaqillik
+
+Birini bilish ikkinchisi haqida hech narsa aytmasa, A va B **mustaqil**:
+
+```text
+P(A | B) = P(A)     ⇔     P(A and B) = P(A) · P(B)
+```
+
+Tanga tashlashlar mustaqil. “Latte” va “kruassan” esa, ehtimol, yoʻq. ML vazifani hal qilinadigan holda saqlash uchun koʻpincha mustaqillikni *taxmin qiladi*:
+
+- **i.i.d. maʼlumotlar** — misollar mustaqil va bir xil taqsimlangan; shuning uchun tasodifiy train/test boʻlinishlari ishlaydi va shuning uchun ular vaqt qatorlari yoki bitta mijozga bir nechta qator boʻlganda buziladi.
+- **Naive Bayes** — belgilar sinf berilganda mustaqil deb taxmin qiladi; tafsilotlarda notoʻgʻri, lekin baribir matn uchun tez va kuchli bazaviy model.
+
+## Bayes qoidasi
+
+Bayes qoidasi shartli ehtimollikni teskari aylantiradi:
+
+```text
+                P(E | H) · P(H)
+P(H | E)  =  ─────────────────────        posterior = likelihood × prior / evidence
+                    P(E)
+```
+
+**Firibgarlik signali.** Karta toʻlovlarining 1% i firibgarlik. Tekshiruv firibgarliklarning 90% ini belgilaydi, lekin oddiy toʻlovlarning ham 5% ini. Toʻlov belgilandi — uning firibgarlik boʻlish ehtimoli qancha?
+
+```text
+Out of 10,000 payments:
+  fraud:     100  → flagged 90
+  normal:  9,900  → flagged 495
+  flagged total: 585
+
+P(fraud | flagged) = 90 / 585 ≈ 0.15
+```
+
+Atigi 15% ga yaqin. Test “90% aniq”, lekin firibgarlik shunchalik kamyobki (**aprior** kichik), yolgʻon signallar haqiqiylarini bosib ketadi. Bu **bazaviy chastotani eʼtiborsiz qoldirish xatosi** va shuning uchun model precision i ijobiy sinf qanchalik keng tarqalganiga bogʻliq.
+
+```python
+def bayes(prior, p_e_given_h, p_e_given_not_h):
+    evidence = p_e_given_h * prior + p_e_given_not_h * (1 - prior)
+    return p_e_given_h * prior / evidence
+
+bayes(0.01, 0.90, 0.05)    # 0.1538…
+```
+
+## ML da ehtimolliklar
+
+- **Klassifikatorlar** ehtimolliklar qaytaradi (`model.predict_proba(X)`); ularni ha/yoʻq ga aylantirish uchun har bir xato narxidan kelib chiqib tanlanadigan chegara kerak.
+- **Kalibrlash** “70%” bashoratlar taxminan 70% holatda toʻgʻri chiqadimi, shuni tekshiradi.
+- **Til modellari** har bir mumkin boʻlgan keyingi token ehtimolligini bashorat qilib matn yaratadi.
+- **Log-ehtimolliklar** ehtimolliklarning oʻrniga ishlatiladi, chunki koʻp kichik sonlarni koʻpaytirish nolga tushib qolishga olib keladi, logarifmlarni qoʻshish esa yoʻq.
+
+<Warning>Hech qachon test, signal yoki klassifikatorni bazaviy chastotasiz baholamang. “99% aniq” u aniqlaydigan narsa qanchalik keng tarqalganini — va uning signallarining qancha qismi haqiqiyligini bilmaguningizcha hech narsani anglatmaydi.</Warning>

@@ -1,0 +1,124 @@
+---
+title: "Hosilalar va gradientlar"
+summary: "Model qaysi tomonga yaxshilanishni qayerdan bilishini tushuning: hosila qiyalik va oʻzgarish tezligi sifatida, koʻp holatlarni qamraydigan bir nechta qoida, koʻp kirishli funksiyalar uchun xususiy hosilalar, tepaga ishora qiladigan gradient vektori va backpropagation ga xatoni tarmoqning har bir qatlamidan oʻtkazishga imkon beradigan zanjir qoidasi — Python da sonli tekshiruvlar bilan."
+takeaways:
+  - "Hosila kirishni biroz siljitganda funksiya chiqishi qanchalik tez oʻzgarishini oʻlchaydi — nuqtadagi egri chiziq qiyaligi. Musbat qiyalik kirishni oshirish chiqishni oshirishini bildiradi; nol qiyalik tekis joyni, koʻpincha minimum yoki maksimumni belgilaydi. Uni har doim (f(x+h) − f(x−h)) / 2h bilan sonli baholash mumkin."
+  - "Kirishlar koʻp boʻlsa, xususiy hosila qolganlarini qotirib, bitta kirishni siljitish taʼsirini oʻlchaydi. Vektorga yigʻilganda ular gradientni hosil qiladi, u eng tez oʻsish yoʻnalishiga ishora qiladi; uning manfiysi pastga — model loss ini eng tez kamaytiradigan yoʻnalishga qaraydi."
+  - "Zanjir qoidasi: kompozitsiyaning hosilasi zanjir boʻylab hosilalar koʻpaytmasiga teng: y u ga, u esa x ga bogʻliq boʻlsa, dy/dx = dy/du × du/dx. Backpropagation — qatlamma-qatlam qoʻllangan zanjir qoidasi, PyTorch kabi freymvorklar uni avtomatik hisoblaydi."
+quiz:
+  - q: "Gradient nimaga ishora qiladi?"
+    options: ["Funksiya minimumiga", "Eng tez oʻsish yoʻnalishiga", "Koordinata boshiga", "Oʻrtacha qiyalikka"]
+  - q: "Kafe foydasi p(x), bu yerda x — latte narxi, va x = 3.5 da hosila −20. Narxni biroz oshirish nima beradi?"
+    options: ["Foyda har bir birlik oshirishga taxminan 20 ga oshadi", "Foyda kamayadi — narxning har bir birligiga taxminan 20, yaʼni 0.10 oshirishda taxminan 2 ga", "Hech narsa", "Foyda ikki baravar oshadi"]
+  - q: "y = (3x + 1)². Zanjir qoidasi boʻyicha dy/dx nimaga teng?"
+    options: ["2(3x + 1)", "6(3x + 1)", "3(3x + 1)²", "6x"]
+cards:
+  - q: "Gradient nimaga ishora qiladi?"
+    a: "Eng tez oʻsish yoʻnalishiga."
+  - q: "Zanjir qoidasi nima?"
+    a: "y = f(g(x)) kompozitsiyasi uchun dy/dx = f′(g(x)) × g′(x): zanjir boʻylab hosilalar koʻpaytiriladi."
+---
+
+Modelni oʻrgatish — xato kamayishi uchun uning sonlarini sozlash demakdir. Buning uchun har bir son haqida bilish kerak: “agar buni biroz oshirsam, xato oshadimi yoki kamayadimi va qanchaga?” Aynan shu savolga hosila javob beradi.
+
+<Analogy title="latte narxini belgilash">
+
+Kafe egasi latte ni 3.40, 3.50 va 3.60 dan sotib koʻradi va kunlik foydani kuzatadi. 3.40 dan 3.50 ga oʻtganda foyda oshadi; 3.50 dan 3.60 ga oʻtganda kamayadi. “Foyda — narxga qarab” qiyaligi qaysi tomonga harakat qilishni aytadi, qiyalik tekislanganda esa eng yaxshi nuqta topilgan boʻladi. Hosila — bitta nuqtada oʻlchangan shunday qiyalik.
+
+</Analogy>
+
+## Qiyalik va oʻzgarish tezligi
+
+`y = 2x + 1` toʻgʻri chizigʻida qiyalik hamma joyda 2: x ni 1 ga oshirsangiz, y 2 ga oshadi. Egri chiziqda qiyalik nuqtadan nuqtaga oʻzgaradi; **hosila** `f′(x)` — x nuqtadagi urinma qiyaligi.
+
+```text
+ f(x) = x²
+   │        ╱ slope at x=2 is 4
+ 4 ┤      ●
+   │    ╱ ·
+   │  ╱ ·
+ 1 ┤ ·●     slope at x=1 is 2
+   │·
+ 0 ┼●──────── x       slope at x=0 is 0 (the minimum)
+   0  1  2
+```
+
+Har qanday hosilani kirishni juda oz siljitib sonli baholash mumkin:
+
+```python
+def f(x):
+    return x ** 2
+
+def numerical_derivative(f, x, h=1e-5):
+    return (f(x + h) - f(x - h)) / (2 * h)    # central difference
+
+numerical_derivative(f, 2.0)    # ≈ 4.0
+numerical_derivative(f, 0.0)    # ≈ 0.0
+```
+
+## Bir nechta qoida
+
+Qoʻlda differensiallash kamdan-kam kerak boʻladi — buni freymvorklar qiladi — lekin bu qoidalar ML formulalarining koʻpini qamraydi:
+
+| Funksiya | Hosila |
+|---|---|
+| oʻzgarmas `c` | 0 |
+| `x^n` | `n · x^(n−1)` |
+| `c · f(x)` | `c · f′(x)` |
+| `f(x) + g(x)` | `f′(x) + g′(x)` |
+| `e^x` | `e^x` |
+| `ln x` | `1 / x` |
+| sigmoida `σ(x) = 1 / (1 + e^(−x))` | `σ(x) · (1 − σ(x))` |
+
+Misol: bitta bashoratning kvadratik xatosi `L(w) = (w·x − y)²` ning w boʻyicha hosilasi `2(w·x − y)·x`. Bashorat juda katta boʻlganda (va x musbat boʻlsa), hosila musbat, shuning uchun w ni kamaytirish xatoni kamaytiradi.
+
+## Xususiy hosilalar
+
+Haqiqiy modellarda parametrlar koʻp. **Xususiy hosila** `∂f/∂a` qolgan hamma narsani qotirib, faqat `a` siljitilganda f qanday oʻzgarishini oʻlchaydi.
+
+```python
+# predicted daily sales = a * temperature + b * is_weekend
+def loss(a, b):
+    # squared error against one observed day: 30°C, weekend, 120 sales
+    return (a * 30 + b * 1 - 120) ** 2
+
+h = 1e-5
+d_da = (loss(2 + h, 50) - loss(2 - h, 50)) / (2 * h)    # ≈ -600: increasing a lowers the loss
+d_db = (loss(2, 50 + h) - loss(2, 50 - h)) / (2 * h)    # ≈ -20
+```
+
+## Gradient
+
+Barcha xususiy hosilalarni vektorga joylang — **gradient** hosil boʻladi:
+
+```text
+∇L = [ ∂L/∂a , ∂L/∂b ] = [ −600, −20 ]
+```
+
+Gradient funksiyaning **eng tez oʻsish** yoʻnalishiga ishora qiladi, uning uzunligi esa qanchalik tikligini aytadi. Demak, `−∇L` eng tik **pastga** — loss eng tez kamayadigan yoʻnalishga qaraydi. Keyingi darsda bu algoritmga aylanadi.
+
+## Zanjir qoidasi
+
+Modellar — funksiya ichidagi funksiyalar: kirish → 1-qatlam → 2-qatlam → loss. **Zanjir qoidasi** kompozitsiyaning hosilasi zanjir boʻylab hosilalar koʻpaytmasi ekanini aytadi:
+
+```text
+y = f(u),  u = g(x)     ⇒     dy/dx = dy/du · du/dx
+
+Example: y = (3x + 1)²
+  u = 3x + 1      du/dx = 3
+  y = u²          dy/du = 2u
+  dy/dx = 2u · 3 = 6(3x + 1)
+```
+
+**Backpropagation** (Chuqur oʻrganish kursi) — har bir qatlam orqali teskari yoʻnalishda qoʻllangan zanjir qoidasi: loss hosilasidan boshlang, har bir qatlamning lokal hosilasiga koʻpaytiring va bitta oʻtishda har bir vazn uchun gradientni olasiz.
+
+```python
+import torch
+
+x = torch.tensor(2.0, requires_grad=True)
+y = (3 * x + 1) ** 2
+y.backward()           # chain rule, automatically
+x.grad                 # tensor(42.) — 6 * (3*2 + 1)
+```
+
+<Note>Gradientni qoʻlda amalga oshirganingizda uni bir nechta nuqtada `(f(x+h) − f(x−h)) / 2h` sonli bahosi bilan solishtiring. Agar ular yaxlitlash xatosidan koʻproq farq qilsa, formula notoʻgʻri — bu “gradient tekshiruvi” koʻp xatolarni soniyalarda ushlaydi.</Note>

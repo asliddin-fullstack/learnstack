@@ -1,0 +1,137 @@
+---
+title: "Matritsa amallari"
+summary: "Modellar milliardlab marta bajaradigan amallarni oʻrganing: skalyar koʻpaytma va u oʻxshashlik haqida nima deydi, matritsalarni koʻpaytirish va uning shakl qoidasi, transponirlash va birlik matritsa, NumPy dagi element boʻyicha amallar va broadcasting hamda bitta matritsa koʻpaytmasi butun datasetni birdaniga bashoratlarga qanday aylantirishi."
+takeaways:
+  - "Skalyar koʻpaytma ikki vektorni element boʻyicha koʻpaytirib, natijalarni qoʻshadi. Vektorlar bir tomonga qaraganda u katta, perpendikulyar boʻlganda nolga teng va qarama-qarshi tomonga qaraganda manfiy — shuning uchun u oʻxshashlikni oʻlchaydi, ikkala uzunlikka boʻlinganda esa qidiruv va tavsiyalarning asosiy vositasi boʻlgan kosinus oʻxshashlikni beradi."
+  - "A @ B matritsa koʻpaytmasi A ning qatorlari bilan B ning ustunlari skalyar koʻpaytmalarini oladi. U faqat ichki oʻlchamlar mos kelganda ishlaydi: (m×n) @ (n×p) natijasi (m×p). Tartib muhim — A @ B odatda B @ A ga teng emas — X @ w esa datasetning har bir qatori uchun bashoratlarni bir yoʻla hisoblaydi."
+  - "Transponirlash qator va ustunlarni almashtiradi ((m×n) → (n×m)), birlik matritsa I vektorlarni oʻzgartirmaydi, element boʻyicha amallar (*, +) va broadcasting esa arifmetikani butun massivlarga sikllarsiz qoʻllaydi. * (element boʻyicha) va @ (matritsa koʻpaytmasi) ni chalkashtirish — klassik xato."
+quiz:
+  - q: "A(m×n) ni B ga qachon koʻpaytirish mumkin?"
+    options: ["B da m ta qator boʻlganda", "B da n ta qator boʻlganda", "B kvadrat boʻlganda", "Har doim"]
+  - q: "Ikki menyu bandining embeddinglari deyarli perpendikulyar. Ularning kosinus oʻxshashligi nimaga yaqin?"
+    options: ["1", "0", "−1", "Ularning uzunligiga"]
+  - q: "X ning shakli (500, 3), w niki (3,). X @ w ning shakli qanday?"
+    options: ["(3,)", "(500,)", "(500, 3)", "Bu xato"]
+cards:
+  - q: "A(m×n) ni B ga qachon koʻpaytirish mumkin?"
+    a: "B da n ta qator boʻlganda."
+  - q: "NumPy da * va @ ning farqi nima?"
+    a: "* element boʻyicha koʻpaytiradi (bir xil yoki broadcasting ga mos shakllar); @ — matritsa koʻpaytmasi (ichki oʻlchamlar mos kelishi kerak)."
+---
+
+Vektor va matritsalarning oʻzi — shunchaki ombor. Kuch bir hovuch amallardan keladi va ulardan biri — matritsalarni koʻpaytirish — zamonaviy ML dagi deyarli butun ishni bajaradi. GPU lar asosan uni tez bajarish uchun mavjud.
+
+<Analogy title="kafening narxlar roʻyxati va buyurtmalari">
+
+Har bir buyurtmani qator qilib yozing: nechta latte, kruassan va pechene. Narxlar roʻyxatini ustun qilib yozing: har bir bandning narxi. Har bir buyurtma summasini olish uchun har bir qatorni narxlar ustuniga koʻpaytirib qoʻshasiz — bu bitta buyurtma uchun **skalyar koʻpaytma**, hamma buyurtmalar uchun birdaniga qilish esa **matritsalarni koʻpaytirish**. Kassir buni qoʻlda qiladi; NumPy esa million buyurtma uchun millisekundlarda.
+
+</Analogy>
+
+## Skalyar koʻpaytma
+
+```python
+import numpy as np
+
+order  = np.array([2, 1, 3])           # lattes, croissants, cookies
+prices = np.array([3.5, 2.8, 1.5])
+order @ prices                          # 2*3.5 + 1*2.8 + 3*1.5 = 14.3
+np.dot(order, prices)                   # same thing
+```
+
+Geometrik jihatdan `a · b = |a| × |b| × cos(angle between them)`. Demak:
+
+| Burchak | cos | Skalyar koʻpaytma | Maʼnosi |
+|---|---|---|---|
+| 0° (bir yoʻnalish) | 1 | eng katta | juda oʻxshash |
+| 90° (perpendikulyar) | 0 | 0 | bogʻliq emas |
+| 180° (qarama-qarshi) | −1 | eng manfiy | qarama-qarshi |
+
+**Kosinus oʻxshashlik** uzunliklarni chiqarib tashlaydi, faqat yoʻnalish hisobga olinadi:
+
+```python
+def cosine(a, b):
+    return a @ b / (np.linalg.norm(a) * np.linalg.norm(b))
+
+latte      = np.array([0.9, 0.1, 0.8])    # toy embeddings: [coffee, sweet, milky]
+flat_white = np.array([0.95, 0.05, 0.7])
+cookie     = np.array([0.0, 0.9, 0.1])
+cosine(latte, flat_white)    # ≈ 0.99 — very similar
+cosine(latte, cookie)        # ≈ 0.16 — not much in common
+```
+
+AI muhandisligi kursida embeddinglar boʻyicha semantik qidiruv uchun aynan shu ishlatilgan.
+
+## Matritsalarni koʻpaytirish
+
+`A @ B` natijaning har bir `(i, j)` katagini **A ning i-qatori** va **B ning j-ustuni** skalyar koʻpaytmasi bilan toʻldiradi:
+
+```text
+   A (2×3)          B (3×2)            A @ B (2×2)
+┌ 1 2 3 ┐       ┌ 7  8 ┐       ┌ 1·7+2·9+3·11   1·8+2·10+3·12 ┐   ┌  58  64 ┐
+└ 4 5 6 ┘   @   │ 9 10 │   =   └ 4·7+5·9+6·11   4·8+5·10+6·12 ┘ = └ 139 154 ┘
+                └11 12 ┘
+```
+
+**Shakl qoidasi:** `(m × n) @ (n × p) → (m × p)`. Ichki sonlar mos kelishi kerak va ular yoʻqoladi; tashqilari natija shaklini beradi.
+
+```python
+orders = np.array([[2, 1, 3],      # 4 orders × 3 items
+                   [1, 0, 0],
+                   [0, 2, 2],
+                   [3, 3, 0]])
+prices = np.array([3.5, 2.8, 1.5])  # 3 prices
+orders @ prices                     # 4 totals: array([14.3,  3.5,  8.6, 18.9])
+```
+
+Oxirgi qator — chiziqli regressiyaning bashorat qadami, `X @ w`: bitta matritsa koʻpaytmasi har bir misol uchun bashorat beradi.
+
+Tartib muhim: `A @ B` va `B @ A` umuman olganda farq qiladi, ulardan biri esa hatto aniqlanmagan boʻlishi mumkin.
+
+## Transponirlash va birlik matritsa
+
+**Transponirlash** `A.T` qatorlarni ustunlarga aylantiradi: `(m, n)` shakli `(n, m)` ga aylanadi.
+
+```python
+A = np.array([[1, 2, 3],
+              [4, 5, 6]])
+A.T            # [[1, 4], [2, 5], [3, 6]] — shape (3, 2)
+A @ A.T        # (2, 3) @ (3, 2) → (2, 2): every row's dot product with every other row
+```
+
+`X.T @ X` ni chiziqli regressiya formulasida, `Q @ K.T` ni esa attention da (Chuqur oʻrganish kursi) koʻrasiz — ikkalasi ham “har bir qatorni har bir qatorga qarshi” hisoblaydi.
+
+**Birlik** matritsa `I` da diagonalda 1, qolgan joyda 0; har qanday vektor uchun `I @ v == v`, xuddi sonni 1 ga koʻpaytirgandek.
+
+```python
+np.eye(3)      # 3×3 identity
+```
+
+## Element boʻyicha amallar va broadcasting
+
+Qolgan arifmetikaning deyarli hammasi element boʻyicha:
+
+```python
+a = np.array([1, 2, 3])
+b = np.array([10, 20, 30])
+a * b          # array([10, 40, 90])  — NOT a dot product
+a + b, a / b, a ** 2, np.exp(a)
+```
+
+**Broadcasting** shakllar mos kelganda (oʻngdan solishtirganda teng yoki 1) kichikroq massivni kattaroq massiv boʻylab choʻzadi:
+
+```python
+X = np.array([[8, 4.5, 25],
+              [2, 9.0, 40],
+              [5, 6.0, 15]])          # (3, 3)
+X - X.mean(axis=0)                     # (3, 3) - (3,) → subtract each column's mean from that column
+(X - X.mean(axis=0)) / X.std(axis=0)   # standardise every feature in one line
+```
+
+| Amal | Belgi | Shakllar |
+|---|---|---|
+| element boʻyicha koʻpaytirish | `a * b` | bir xil yoki broadcasting ga mos |
+| matritsa koʻpaytmasi | `a @ b` | ichki oʻlchamlar mos |
+| vektorlarning skalyar koʻpaytmasi | `a @ b` yoki `np.dot` | bir xil uzunlik |
+| transponirlash | `A.T` | (m, n) → (n, m) |
+
+<Warning>`*` ham, `@` ham “koʻpaytiradi”, lekin ular butunlay boshqa narsalar. Natijaning shakli kutilmagan boʻlsa yoki loss portlasa, matritsa koʻpaytmasini nazarda tutgan joyda element boʻyicha `*` ishlatmadingizmi (yoki aksincha) — tekshiring.</Warning>

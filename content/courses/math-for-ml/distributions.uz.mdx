@@ -1,0 +1,118 @@
+---
+title: "Taqsimotlar"
+summary: "Tasodifiy kattaliklarni taqsimotlar bilan tavsiflang: eng koʻp uchraydigan tekis, binomial, Puasson va normal shakllar, ularning xulosalari sifatida oʻrtacha, dispersiya va standart chetlanish, 68–95–99.7 qoidasi, qiyshiq maʼlumotlar va chetga chiquvchilar hamda tanlanmalar — nega tanlanma oʻrtachalari oldindan aytib boʻladigan tarzda oʻzini tutadi (markaziy limit teoremasi) — hammasi NumPy da modellashtirilgan."
+takeaways:
+  - "Taqsimot tasodifiy kattalik qanday qiymatlar olishi mumkinligini va har biri qanchalik ehtimolligini aytadi. Tekis: hammasi teng ehtimolli. Binomial: n ta ha/yoʻq sinovidagi muvaffaqiyatlar soni (20 mijozdan nechtasi pishiriq oladi). Puasson: vaqt oraligʻidagi hodisalar soni (10 daqiqadagi kelishlar). Normal: koʻp kichik taʼsirlar yigʻindisining qoʻngʻiroqsimon egri chizigʻi."
+  - "Oʻrtacha — markaz, dispersiya — oʻrtachadan masofa kvadratining oʻrtachasi, standart chetlanish (uning ildizi) esa asl birliklardagi odatiy masofa. Normal taqsimotda qiymatlarning taxminan 68% i 1 standart chetlanish, 95% i 2 va 99.7% i 3 standart chetlanish ichida yotadi. Qiyshiq maʼlumotlar (cheklar, kutish vaqtlari) mediana va persentillar bilan yaxshiroq tavsiflanadi."
+  - "Tanlanma — haqiqatda kuzatadigan qism toʻplam. Tanlanma oʻrtachalari alohida qiymatlardan kamroq tarqoq — ularning tarqoqligi σ/√n — va markaziy limit teoremasiga koʻra asl shakl qanday boʻlishidan qatʼi nazar taxminan normal. Ishonch oraliqlari va A/B testlarni aynan shu mumkin qiladi."
+quiz:
+  - q: "Normal taqsimotning qancha qismi 2 standart chetlanish ichida yotadi?"
+    options: ["Taxminan 68%", "Taxminan 95%", "Taxminan 99.7%", "50%"]
+  - q: "20 mijozning har biri mustaqil ravishda 0.3 ehtimollik bilan pishiriq sotib oladi. Sotilgan pishiriqlar sonini qaysi taqsimot tavsiflaydi?"
+    options: ["Normal", "n = 20, p = 0.3 boʻlgan binomial", "Tekis", "Oʻrtachasi 0.3 boʻlgan Puasson"]
+  - q: "Buyurtma summasining uzun oʻng dumi bor (bir nechta ulkan keytering buyurtmalari). Odatiy buyurtmani qaysi xulosa yaxshiroq tavsiflaydi?"
+    options: ["Oʻrtacha", "Mediana", "Maksimum", "Dispersiya"]
+cards:
+  - q: "Normal taqsimotning qancha qismi 2 standart chetlanish ichida yotadi?"
+    a: "Taxminan 95%."
+  - q: "Tanlanma oʻrtachasining tarqoqligi n tanlanma hajmi bilan qanday oʻzgaradi?"
+    a: "Uning standart chetlanishi (standart xato) σ / √n — toʻrt baravar koʻp maʼlumot tarqoqlikni ikki baravar kamaytiradi."
+---
+
+Ehtimolliklar alohida hodisalarni tavsiflaydi. **Taqsimot** esa butun tasodifiy kattalikni tavsiflaydi: keyingi oʻn daqiqada nechta mijoz keladi, keyingi buyurtma qancha turadi, navbat qanchalik uzun boʻladi. Odatiy shakllarni bilish modellarni tanlashga, chetga chiquvchilarni payqashga va chalgʻituvchi oʻrtachalardan qochishga yordam beradi.
+
+<Analogy title="ertalabki tirbandlik, har kuni">
+
+8:00 va 8:10 oraligʻida kafega hech qachon aynan bir xil miqdorda mehmon kelmaydi. Baʼzi kunlari 2, baʼzan 7, odatda 4 atrofida. Bu sonni bir yil davomida har kuni ertalab yozib boring va ustunli diagramma chizing: bu diagramma — ertalabki kelishlarning **taqsimoti**. Uning markazi smenaga nechta barista qoʻyishni aytadi; tarqoqligi esa qanchalik tez-tez tayyorsiz qolishingizni.
+
+</Analogy>
+
+## Keng tarqalgan taqsimotlar
+
+```python
+import numpy as np
+rng = np.random.default_rng(42)
+```
+
+| Taqsimot | Tavsiflaydi | Parametrlar | NumPy |
+|---|---|---|---|
+| Tekis | oraliqdagi har bir qiymat teng ehtimolli | low, high | `rng.uniform(0, 1, size=n)` |
+| Bernulli | bitta ha/yoʻq sinovi | p | `rng.random(n) < p` |
+| Binomial | n ta ha/yoʻq sinovidagi muvaffaqiyatlar | n, p | `rng.binomial(20, 0.3, size=n)` |
+| Puasson | belgilangan oraliqdagi hodisalar soni | oʻrtacha λ | `rng.poisson(4, size=n)` |
+| Normal | koʻp kichik mustaqil taʼsirlar yigʻindisi | oʻrtacha μ, std σ | `rng.normal(6.0, 1.5, size=n)` |
+| Log-normal | musbat, oʻngga qiyshiq qiymatlar (cheklar, narxlar, davomiyliklar) | logarifmning μ, σ | `rng.lognormal(1.7, 0.5, size=n)` |
+
+```python
+arrivals = rng.poisson(4, size=365)          # customers 8:00–8:10, one year
+(arrivals == 0).mean()                        # ≈ 0.018 — a quiet morning about once in 55 days
+(arrivals >= 8).mean()                        # ≈ 0.05  — a rush worth staffing for
+```
+
+## Oʻrtacha, dispersiya, standart chetlanish
+
+```text
+mean      μ  = average of the values
+variance  σ² = average of (value − μ)²
+std       σ  = √variance — a typical distance from the mean, in the original units
+```
+
+```python
+spend = rng.normal(6.0, 1.5, size=10_000)
+spend.mean(), spend.var(), spend.std()       # ≈ 6.0, 2.25, 1.5
+```
+
+n ta sinov va p ehtimollikli binomial uchun: oʻrtacha `n·p`, dispersiya `n·p·(1 − p)`. Pishiriq olish ulushi 30% boʻlgan yigirma mijoz: oʻrtacha 6 ta pishiriq, standart chetlanish taxminan 2.
+
+## Normal taqsimot
+
+```text
+              ▁▃▆█▆▃▁
+           ▁▃▆███████▆▃▁
+        ▁▃▆█████████████▆▃▁
+   ─────┼─────┼─────┼─────┼─────┼─────
+       μ−2σ  μ−σ    μ    μ+σ  μ+2σ
+             └── 68% ──┘
+       └────────── 95% ──────────┘
+```
+
+**68–95–99.7 qoidasi:** qiymatlarning taxminan 68% i oʻrtachadan 1σ, 95% i 2σ va 99.7% i 3σ ichida. Demak, 3σ dan uzoqdagi qiymat kamyob — chetga chiquvchilarni tez tekshirish usuli **z-ball** `(x − μ) / σ`.
+
+```python
+z = (spend - spend.mean()) / spend.std()
+outliers = spend[np.abs(z) > 3]                # ≈ 0.3% of a truly normal sample
+```
+
+## Qiyshiq maʼlumotlar
+
+Koʻp haqiqiy kattaliklar simmetrik emas: buyurtma summalari, yetkazib berish vaqtlari, daromadlar, sahifa koʻrishlari. Bir nechta ulkan qiymat **oʻrtacha**ni odatiy qiymatdan ancha yuqoriga tortadi; **mediana** (oʻrtadagi qiymat) va **persentillar** ularni yaxshiroq tavsiflaydi.
+
+```python
+orders = rng.lognormal(1.7, 0.6, size=10_000)
+orders.mean(), np.median(orders)               # mean ≈ 6.6, median ≈ 5.5
+np.percentile(orders, [50, 90, 99])            # p50, p90, p99 — like latency in the SRE course
+np.log(orders)                                  # log-transform: roughly normal again
+```
+
+Qiyshiq belgilar yoki maqsadni logarifmlash — chiziqli modellarni oʻrgatishdan oldingi standart usul.
+
+## Tanlanmalar va markaziy limit teoremasi
+
+Siz deyarli hech qachon butun **bosh toʻplamni** koʻrmaysiz — faqat **tanlanmani**. Tanlanma statistikalari tanlanmadan tanlanmaga oʻzgaradi, lekin oldindan aytib boʻladigan tarzda:
+
+```python
+population = rng.lognormal(1.7, 0.6, size=1_000_000)       # skewed!
+sample_means = [rng.choice(population, 100).mean() for _ in range(5_000)]
+
+np.std(population)          # σ ≈ 4.3
+np.std(sample_means)        # ≈ 0.43 = σ / √100
+```
+
+Statistikaning katta qismi ikki faktga tayanadi:
+
+1. **Standart xato** — tanlanma oʻrtachasining tarqoqligi — `σ / √n` ga teng. Toʻrt baravar koʻp maʼlumot noaniqlikni ikki baravar kamaytiradi.
+2. **Markaziy limit teoremasi** — yetarlicha katta tanlanmalarning oʻrtachalari asl maʼlumotlar shakli *qanday boʻlishidan qatʼi nazar* taxminan normal. `sample_means` ni chizing — `population` qiyshiq boʻlsa ham qoʻngʻiroqni koʻrasiz.
+
+Shuning uchun keyingi darsda ishonch oraliqlari va testlar normal taqsimot asosida quriladi.
+
+<Note>Ustunni modellashtirishdan oldin uning gistogrammasini chizing (`df['col'].hist(bins=50)`). Shakl — simmetrik, qiyshiq, ikki dumbali, nolda choʻqqili — qaysi xulosani keltirishni, logarifmlash kerakmi va qaysi chetga chiquvchilar kamyob haqiqat emas, xato ekanini aytadi.</Note>

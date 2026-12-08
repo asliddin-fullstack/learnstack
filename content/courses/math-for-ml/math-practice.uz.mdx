@@ -1,0 +1,148 @@
+---
+title: "Python da matematika amaliyoti"
+summary: "Amaliyot: kurs matematikasini notebookda aniq qiling — skalyar koʻpaytma, matritsa koʻpaytmasi va sonli gradientni noldan yozib, NumPy bilan solishtiring, kafe sotuvlari modelini oʻz gradient tushishingiz bilan oʻrgating va aniq yechim bilan solishtiring, taqsimotlar va markaziy limit teoremasini modellashtiring, Bayes qoidasini simulyatsiya bilan tekshiring va A/B testni permutatsiya testi bilan tahlil qiling."
+takeaways:
+  - "Bir marta qoʻlda yozing, keyin kutubxonadan foydalaning: sikllar bilan skalyar koʻpaytma, matritsa koʻpaytmasi va gradient tushishni yozish NumPy va PyTorch aynan nima qilishini koʻrsatadi, np.allclose bilan np.dot, @ va np.linalg.lstsq ga solishtirish esa versiyangiz toʻgʻriligini isbotlaydi."
+  - "Har bir hosilani markaziy ayirma (f(x+h) − f(x−h)) / 2h bilan sonli tekshiring, ehtimollik haqidagi har bir daʼvoni esa simulyatsiya bilan: formula va million tasodifiy sinov mos kelmasa, ulardan biri notoʻgʻri."
+  - "Simulyatsiya — statistikning super kuchi: markaziy limit teoremasi, Bayes qoidasi va permutatsiya testlarini tasodifiy maʼlumotlar yaratib bevosita koʻrish mumkin — bu sezgini formulalardan tezroq rivojlantiradi va formulalar ishlamaydigan joyda ham ishlaydi."
+quiz:
+  - q: "Hosilani sonli qanday tekshirasiz?"
+    options: ["Funksiya grafigini chizib qarash", "Uni kichik h da (f(x+h) − f(x−h)) / 2h bilan solishtirish", "Hosilani nolga tenglashtirish", "Kattaroq oʻrganish tezligidan foydalanish"]
+  - q: "Oʻzingiz yozgan matmul va NumPy ning @ har bir katakda taxminan 1e-15 ga farq qiladi. Bu nimani anglatadi?"
+    options: ["Amalga oshirishingiz notoʻgʻri", "Bu suzuvchi nuqta yaxlitlash xatosi; np.allclose ularni teng deb hisoblaydi", "NumPy xato qiladi", "Shakllar mos emas"]
+  - q: "A/B natijasi uchun permutatsiya testida nimani aralashtirasiz?"
+    options: ["Har bir guruh ichidagi metrika qiymatlarini", "“Farq yoʻq”ni modellashtirish uchun barcha foydalanuvchilar boʻyicha guruh belgilarini (A/B)", "Kunlar tartibini", "Hech narsani — shovqin qoʻshasiz"]
+cards:
+  - q: "Hosilani sonli qanday tekshirasiz?"
+    a: "Uni kichik h da (f(x+h) − f(x−h)) / 2h bilan solishtirib."
+  - q: "Permutatsiya testi qanday ishlaydi?"
+    a: "Guruh belgilarini koʻp marta aralashtiring, har safar farqni qayta hisoblang va aralashtirilgan farq haqiqiysidan kam boʻlmagan holatlar qanchalik tez-tez uchrashini koʻring — bu ulush p-value."
+---
+
+Gʻoyalarni koʻrdingiz; endi ularni ishga tushiramiz. NumPy, Matplotlib va SciPy oʻrnatilgan Jupyter notebookda (yoki `# %%` kataklari bor `.py` faylda) ishlang. Har bir mashq tekshiruv — assert yoki grafik bilan tugaydi, shunda hech kim baholamasa ham toʻgʻriligini bilasiz.
+
+<Analogy title="kassani ikki marta sanash">
+
+Yopilishda boshqaruvchi naqd pulni qoʻlda sanaydi, keyin kassa chop etgan jami bilan solishtiradi. Mos kelsa, ikkalasiga ham ishonish mumkin; kelmasa, kimdir xato qilgan va endi qayerdan qidirishni bilasiz. Bu amaliyotda har bir hisobni ikki marta bajarasiz — bir marta oddiy Python da qoʻlda, bir marta kutubxona bilan — va ularni moslashtirasiz.
+
+</Analogy>
+
+## Tayyorgarlik
+
+```bash
+uv init math-practice && cd math-practice
+uv add numpy matplotlib scipy jupyter
+uv run jupyter lab
+```
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+rng = np.random.default_rng(42)
+```
+
+## 1. Vektor va matritsalar qoʻlda
+
+```python
+def dot(a, b):
+    assert len(a) == len(b), "vectors must have the same length"
+    return sum(x * y for x, y in zip(a, b))
+
+def matmul(A, B):
+    n, m, p = len(A), len(B), len(B[0])
+    assert len(A[0]) == m, "inner sizes must match"
+    return [[dot(A[i], [B[k][j] for k in range(m)]) for j in range(p)] for i in range(n)]
+
+A = rng.normal(size=(4, 3))
+B = rng.normal(size=(3, 2))
+assert np.isclose(dot(A[0], B[:, 0]), A[0] @ B[:, 0])
+assert np.allclose(matmul(A.tolist(), B.tolist()), A @ B)
+```
+
+Keyin `cosine(a, b)` ni yozing va beshta oʻyinchoq ichimlik embeddingidan qaysi biri “latte” ga eng yaqin ekanini toping.
+
+## 2. Sonli gradientlar
+
+```python
+def numerical_grad(f, w, h=1e-5):
+    g = np.zeros_like(w)
+    for i in range(len(w)):
+        e = np.zeros_like(w); e[i] = h
+        g[i] = (f(w + e) - f(w - e)) / (2 * h)
+    return g
+
+X = rng.normal(size=(100, 2))
+y = X @ np.array([3.0, -2.0]) + 1 + rng.normal(0, 0.1, size=100)
+
+def mse(w):                                  # w = [w1, w2, b]
+    return ((X @ w[:2] + w[2] - y) ** 2).mean()
+
+def mse_grad(w):                             # your hand-derived gradient
+    err = X @ w[:2] + w[2] - y
+    return np.array([2 * (err * X[:, 0]).mean(), 2 * (err * X[:, 1]).mean(), 2 * err.mean()])
+
+w0 = rng.normal(size=3)
+assert np.allclose(mse_grad(w0), numerical_grad(mse, w0), atol=1e-4)
+```
+
+## 3. Gradient tushish va aniq javob
+
+- `w` ni oʻz gradient tushish siklingiz bilan toping (nollardan boshlang, 0.001, 0.01, 0.1, 1.5 oʻrganish tezliklarini sinang) va har biri uchun loss egri chizigʻini bitta grafikda chizing.
+- Eng kichik kvadratlar usulining aniq yechimi bilan solishtiring:
+
+```python
+Xb = np.column_stack([X, np.ones(len(X))])
+w_exact, *_ = np.linalg.lstsq(Xb, y, rcond=None)     # ≈ [3, -2, 1]
+```
+
+- Gradient tushish natijasi `w_exact` dan 1e-3 dan koʻp farq qilmasligini assert bilan tekshiring va qaysi oʻrganish tezligi uzoqlashganini va nega ekanini bir gapda yozing.
+- Bonus: 16 talik mini-batchlarga oʻting va loss egri chiziqlarini solishtiring.
+
+## 4. Taqsimotlar va markaziy limit teoremasi
+
+- `rng.poisson(4, 365)` bilan bir yillik ertalabki kelishlarni modellashtiring; gistogrammani chizing va P(0 kelish) hamda P(8 yoki undan koʻp) ni baholang. `scipy.stats.poisson(4).pmf(0)` va `.sf(7)` bilan solishtiring.
+- 10 000 ta normal qiymat yarating va 68–95–99.7 qoidasini empirik tekshiring.
+- Qiyshiq toʻplamni oling (`rng.lognormal(1.7, 0.6, 1_000_000)`), 5, 30 va 200 hajmli 5000 tadan tanlanma oling va ularning oʻrtachalari gistogrammalarini chizing. Ularning standart chetlanishi `σ / √n` ga yaqinligini tekshiring.
+
+## 5. Bayes simulyatsiya orqali
+
+```python
+n = 1_000_000
+fraud = rng.random(n) < 0.01
+flagged = np.where(fraud, rng.random(n) < 0.90, rng.random(n) < 0.05)
+p_sim = fraud[flagged].mean()
+p_formula = 0.9 * 0.01 / (0.9 * 0.01 + 0.05 * 0.99)
+assert abs(p_sim - p_formula) < 0.01                 # both ≈ 0.15
+```
+
+Keyin: belgilarning yarmi haqiqiy firibgarlik boʻlishi uchun tekshiruvning yolgʻon ijobiy ulushi qanchalik past boʻlishi kerak? Qiymatlarni sinab koʻrib toping.
+
+## 6. A/B test, uch usulda
+
+B haqiqatda 5.6%, A esa 5.0% konversiya beradigan, har birida 10 000 foydalanuvchili testni modellashtiring:
+
+```python
+a = rng.random(10_000) < 0.050
+b = rng.random(10_000) < 0.056
+observed = b.mean() - a.mean()
+
+both = np.concatenate([a, b])
+diffs = []
+for _ in range(5_000):
+    rng.shuffle(both)                                # break any link between group and outcome
+    diffs.append(both[10_000:].mean() - both[:10_000].mean())
+p_perm = (np.abs(diffs) >= abs(observed)).mean()
+```
+
+- `p_perm` ni `statsmodels` dagi `proportions_ztest` bilan va farq uchun bootstrap ishonch oraligʻi bilan solishtiring.
+- Butun tajribani 500 marta takrorlang: ishga tushirishlarning qancha qismida p 0.05 dan past? Bu testning **quvvati** — keyin uni taxminan 80% ga koʻtaradigan tanlanma hajmini toping.
+- Oldindan qarashni modellashtiring: haqiqiy farq **yoʻq** boʻlganda har 1000 foydalanuvchidan keyin p ni tekshiring va birinchi marta p 0.05 dan past boʻlganda toʻxtang. Qanchalik tez-tez “yutasiz”?
+
+## Ishingizni tekshiring
+
+- [ ] `dot`, `matmul` va gradient funksiyalaringiz `np.allclose` tekshiruvlaridan oʻtadi.
+- [ ] Bitta grafik toʻrtta oʻrganish tezligi uchun loss egri chiziqlarini koʻrsatadi, har biri haqida bir gap bilan.
+- [ ] Gradient tushishingiz `np.linalg.lstsq` bilan 1e-3 gacha mos keladi.
+- [ ] Gistogrammalar n oʻsishi bilan tanlanma oʻrtachalari normal va torroq boʻlishini koʻrsatadi.
+- [ ] Simulyatsiya va formula boʻyicha Bayes natijalari mos keladi.
+- [ ] A/B sxemasining quvvatini va oldindan qarash yolgʻon ijobiy natijalarni qanchalik oshirganini ayta olasiz.
