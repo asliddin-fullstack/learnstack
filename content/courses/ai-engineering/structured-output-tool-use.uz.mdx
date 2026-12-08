@@ -1,0 +1,160 @@
+---
+title: "Tuzilmali chiqish va vositalar"
+summary: "Model javobini kod uchun xavfsiz qiling va modelga harakat qilish imkonini bering: tuzilmali chiqish orqali sxemaga mos JSON oling, uni Zod bilan tekshiring, vositalarni nom, tavsif va kirish sxemasi bilan taʼriflang, vosita chaqirish siklini ishga tushiring (model soʻraydi, kodingiz bajaradi, siz natijani qaytarasiz), xatolar va parallel chaqiruvlarni qayta ishlang va qaysi harakatlar inson tasdigʻini talab qilishini hal qiling."
+takeaways:
+  - "Javobni kod oʻqiydigan boʻlsa, “iltimos, JSON” deb umid qilmang — tuzilmali chiqishdan foydalaning: sxema bering (masalan, Zod bilan) va javob unga cheklanadi. Baribir maʼlumotlarni oʻz chegarangizda tekshiring hamda rad etish va kesilishni qayta ishlang."
+  - "Vositalardan foydalanish: model kodingizdan funksiyani bajarishni soʻraydi va natijadan foydalanadi. Siz har bir vositani tasvirlaysiz (nom, aniq tavsif, JSON-sxema kirish); javob tool_use bilan toʻxtaganda kodingiz funksiyani bajaradi va tool_result yuboradi; sikl model yakuniy javob berguncha davom etadi."
+  - "Nazorat kodingizda qoladi: har bir vosita kirishini va joriy foydalanuvchi huquqlarini tekshiring, xatolarni qulash oʻrniga vosita natijasi sifatida qaytaring, sikl iteratsiyalari sonini cheklang va real oqibatli harakatlar (toʻlovlar, qaytarishlar, xabar yuborish) uchun inson tasdigʻini talab qiling."
+quiz:
+  - q: "Vositalardan foydalanish (tool use) nima?"
+    options: ["Model serveringizda kodni oʻzi ishga tushiradi", "Model kodingizdan funksiyani bajarishni soʻraydi va natijadan foydalanadi", "IDE uchun plagin", "Modelni vositalarda qoʻshimcha oʻqitish"]
+  - q: "Buyurtma xabarlaridan {name, phone, items[]} ni ajratib, bazaga saqlash kerak. Eng ishonchli yondashuv qaysi?"
+    options: ["Promptda JSON soʻrab, kelganini JSON.parse qilish", "Sxemali tuzilmali chiqishdan foydalanib, natijani tekshirish", "Model matniga regulyar ifoda qoʻllash", "Modeldan ehtiyot boʻlishni soʻrash"]
+  - q: "Model refund_order vositasini joriy foydalanuvchiga tegishli boʻlmagan buyurtma IDʼsi bilan chaqiradi. Nima boʻlishi kerak?"
+    options: ["Bajarish — model shunday qaror qildi", "Kodingiz huquqlarni tekshiradi, rad etadi va xatoli tool_result qaytaradi", "Soʻrovni qulatish", "Modeldan qayta tekshirishni soʻrash"]
+cards:
+  - q: "Vositalardan foydalanish (tool use) nima?"
+    a: "Model kodingizdan funksiyani bajarishni soʻraydi va natijadan foydalanadi."
+  - q: "Vosita taʼrifida nima boʻladi?"
+    a: "Nom, uni qachon va qanday ishlatish haqida aniq tavsif va argumentlar uchun kirish sxemasi (JSON Schema)."
+---
+
+Oddiy matn odamlar uchun ajoyib, dasturlar uchun esa dahshatli. Bu dars modelni kodingiz tayana oladigan komponentga aylantiradi: u aniq shakldagi maʼlumot qaytaradi va kodingizdan biror narsani qidirish yoki bajarishni soʻray oladi.
+
+<Analogy title="buyurtma blankalari va oshxona telefoni">
+
+Ofitsiantlar buyurtmalarni xohlaganicha yozishi oʻrniga kafe bosma blankadan foydalanadi: ichimlik, oʻlcham, sut, miqdor — oshxona uni har safar oʻqiy oladi (tuzilmali chiqish). Mijoz “chizkeyk hali bormi?” deb soʻrasa, ofitsiant oshxonaga qoʻngʻiroq qiladi (vosita), javob oladi va keyin javob beradi. Qachon qoʻngʻiroq qilishni ofitsiant hal qiladi; nima haqiqat ekanini oshxona hal qiladi.
+
+</Analogy>
+
+## Tuzilmali chiqish
+
+```ts
+import Anthropic from '@anthropic-ai/sdk';
+import { z } from 'zod';
+import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
+
+const Order = z.object({
+  customerName: z.string(),
+  phone: z.string().nullable(),
+  items: z.array(z.object({ drink: z.string(), size: z.enum(['S', 'M', 'L']), qty: z.number().int() })),
+  pickupTime: z.string().nullable(),
+});
+
+const client = new Anthropic();
+
+const response = await client.messages.parse({
+  model: 'claude-opus-5-5',
+  max_tokens: 2000,
+  system: 'Extract the order from the customer message. Use null when a field is not mentioned.',
+  messages: [{ role: 'user', content: 'Hi, Aziz here, 2 large lattes and a small cappuccino at 9:30, +998901234567' }],
+  output_config: { format: zodOutputFormat(Order) },
+});
+
+const order = response.parsed_output;   // typed as z.infer<typeof Order>
+```
+
+- Javob sxema bilan cheklangan — ortiqcha nasr yoʻq, tushib qolgan qavslar yoʻq.
+- Baribir `stop_reason` ni tekshiring (`max_tokens` bilan kesilish yoki rad etish yaroqli maʼlumot yoʻqligini bildiradi) va biznes qoidalarini tekshiring (“latte” menyuda bormi?).
+- Boʻlmasligi mumkin boʻlgan maʼlumot uchun `null`/ixtiyoriy maydonlardan foydalaning, toki model uni oʻylab topmasin.
+
+## Vositalarni taʼriflash
+
+```ts
+const tools: Anthropic.Tool[] = [
+  {
+    name: 'get_order_status',
+    description: 'Look up the current status of one of the customer\'s orders by order number. Use when the customer asks where their order is.',
+    input_schema: {
+      type: 'object',
+      properties: { orderId: { type: 'string', description: 'Order number, e.g. "A-1042"' } },
+      required: ['orderId'],
+      additionalProperties: false,
+    },
+    strict: true,
+  },
+  {
+    name: 'check_stock',
+    description: 'Check whether a menu item is available right now.',
+    input_schema: {
+      type: 'object',
+      properties: { item: { type: 'string' } },
+      required: ['item'],
+      additionalProperties: false,
+    },
+    strict: true,
+  },
+];
+```
+
+Tavsiflar promptlar kabi muhim: vosita nima qilishini, qachon ishlatilishini va argumentlar nimani anglatishini ayting. `strict: true` argumentlar sxemaga mos kelishini kafolatlaydi.
+
+## Vosita chaqirish sikli
+
+```ts
+const messages: Anthropic.MessageParam[] = [{ role: 'user', content: userText }];
+
+for (let step = 0; step < 5; step++) {                  // cap the loop
+  const response = await client.messages.create({
+    model: 'claude-opus-5-5',
+    max_tokens: 2000,
+    system: SYSTEM_PROMPT,
+    tools,
+    messages,
+  });
+  messages.push({ role: 'assistant', content: response.content });
+
+  if (response.stop_reason !== 'tool_use') {
+    return response.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+  }
+
+  const results: Anthropic.ToolResultBlockParam[] = [];
+  for (const block of response.content) {
+    if (block.type !== 'tool_use') continue;
+    try {
+      const output = await runTool(block.name, block.input, currentUser);   // validates + checks permissions
+      results.push({ type: 'tool_result', tool_use_id: block.id, content: JSON.stringify(output) });
+    } catch (e) {
+      results.push({ type: 'tool_result', tool_use_id: block.id, content: String(e), is_error: true });
+    }
+  }
+  messages.push({ role: 'user', content: results });    // all results in one message
+}
+throw new Error('Too many tool steps');
+```
+
+Asosiy qoidalar:
+
+- Natijalarni qoʻshishdan oldin assistentning butun `content` ini (faqat matnini emas) qoʻshing.
+- Bitta navbatdagi **barcha** vosita natijalarini **bitta** foydalanuvchi xabarida qaytaring; model bir nechta vositani parallel chaqirishi mumkin.
+- Xatolarni `is_error: true` bilan `tool_result` sifatida qaytaring — model koʻpincha tiklana oladi (“bunday buyurtma raqami yoʻq, tekshirib koʻra olasizmi?”).
+- SDK da bu siklni siz uchun boshqaradigan tool runner yordamchisi ham bor; uni bir marta qoʻlda yozsangiz, ichida nima boʻlishini tushunasiz.
+
+## Boshqaruv kodingizda
+
+```ts
+async function runTool(name: string, input: unknown, user: User) {
+  switch (name) {
+    case 'get_order_status': {
+      const { orderId } = z.object({ orderId: z.string() }).parse(input);
+      const order = await db.order.findFirst({ where: { id: orderId, customerId: user.id } });   // ownership check
+      if (!order) throw new Error('No such order for this customer');
+      return { status: order.status, readyAt: order.readyAt };
+    }
+    case 'check_stock':
+      return { available: await stock.isAvailable(z.object({ item: z.string() }).parse(input).item) };
+    default:
+      throw new Error(`Unknown tool ${name}`);
+  }
+}
+```
+
+| Vosita turi | Tasdiq |
+|---|---|
+| faqat oʻqish uchun qidiruv (menyu, buyurtma holati) | avtomatik |
+| qaytariladigan oʻzgarishlar (savatga qoʻshish) | avtomatik, jurnallangan |
+| real oqibatlar (qaytarish, pul yechish, barcha mijozlarga SMS) | foydalanuvchiga nima boʻlishini koʻrsatib, tasdiq soʻrash |
+
+<Warning>Model vosita chaqiruvlarini oʻqigan matni asosida tanlaydi — jumladan, zararli boʻlishi mumkin boʻlgan foydalanuvchilar va hujjatlar matni asosida. Vosita kirishlariga har qanday ishonchsiz soʻrov kabi munosabatda boʻling: tekshiring, joriy foydalanuvchi uchun avtorizatsiya qiling va har bir vosita imkoniyatlarini cheklang.</Warning>
+
+<Note>Faqat oʻqish uchun vositalardan boshlang. Buyurtmalar va menyuni qidira oladigan qoʻllab-quvvatlash boti allaqachon juda foydali — va kimdir uni yomon ishga koʻndirsa ham, zarar yetkaza olmaydi.</Note>

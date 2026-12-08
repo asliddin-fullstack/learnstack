@@ -1,0 +1,109 @@
+---
+title: "Vektor maʼlumotlar bazalari"
+summary: "Millionlab embeddinglarni saqlang va tez qidiring: qachon mavjud Postgresdagi pgvector yetarli va qachon alohida vektor baza (Pinecone, Qdrant, Weaviate) maʼqul, taxminiy eng yaqin qoʻshni indekslari (HNSW, IVF) toʻliqlikni tezlikka qanday almashtiradi, metamaʼlumotlar boʻyicha filtrlash, kalit soʻzli va vektor natijalarni birlashtiradigan gibrid qidiruv va yaxshiroq relevantlik uchun eng yaxshi natijalarni qayta saralash."
+takeaways:
+  - "Allaqachon ishlatayotgan Postgresdagi pgvectordan boshlang: bitta baza, tranzaksiyalar, joinlar va SQL filtrlar. Juda katta toʻplamlar, yuqori yuklama yoki u yaxshiroq bajaradigan funksiyalar kerak boʻlganda alohida vektor bazaga oʻting — standart holda emas."
+  - "Aniq qidiruv soʻrovni har bir vektor bilan solishtiradi, bu katta hajmda sekin. ANN indekslari (HNSW, IVF) taxminan eng yaqin qoʻshnilarni ancha tezroq topadi, biroz toʻliqlikni tezlikka almashtiradi; ef_search va lists/probes kabi parametrlarni oʻlchangan toʻliqlik boʻyicha sozlang."
+  - "Gibrid qidiruv kalit soʻzli qidiruvni vektor qidiruv bilan birlashtiradi, soʻng natijalarni qoʻshadi (masalan, reciprocal rank fusion bilan) — u aniq atamalarni ham, maʼnoni ham qamrab oladi. Keyin reranker modeli eng yaxshi 20–50 nomzodni koʻrsatish yoki LLMga berishdan oldin haqiqiy relevantlik boʻyicha qayta tartiblaydi."
+quiz:
+  - q: "Gibrid qidiruv nima?"
+    options: ["Bir vaqtda ikkita bazada qidirish", "Kalit soʻzli qidiruvni vektor qidiruv bilan birlashtirib, natijalarni qoʻshish", "CPU va GPU ni birga ishlatish", "Ikki tilda qidirish"]
+  - q: "Kafe ilovasida 3000 ta menyu elementi va FAQ yozuvlari bor va Postgres allaqachon ishlatiladi. Oqilona tanlov qaysi?"
+    options: ["Alohida taqsimlangan vektor baza klasteri", "Mavjud Postgresdagi pgvector", "Vektorlarni localStorageʼda saqlash", "JavaScriptda oʻz ANN indeksingizni qurish"]
+  - q: "HNSW indeksi qoʻshilgandan keyin baʼzi relevant natijalar chiqmay qoldi. Nima boʻlyapti?"
+    options: ["Maʼlumotlar oʻchirilgan", "ANN indekslari taxminiy; toʻliqlik pasaygan — ef_search (yoki shunga oʻxshash) ni sozlang va oʻlchang", "HNSW faqat ingliz tilini qoʻllaydi", "Kosinus masofa ishlamay qoldi"]
+cards:
+  - q: "Gibrid qidiruv nima?"
+    a: "Kalit soʻzli qidiruvni vektor qidiruv bilan birlashtirib, natijalarni qoʻshish."
+  - q: "Reranker nima qiladi?"
+    a: "Soʻrov va qisqa nomzod hujjatlar roʻyxatini olib, har bir juftlikni kuchliroq model bilan relevantlik boʻyicha baholaydi va ishlatishdan oldin qayta tartiblaydi."
+---
+
+Embeddinglar faqat ularni tez qidirish, biznes qoidalaringiz boʻyicha filtrlash va haqiqatan relevant natijalarni yuqoriga chiqarish mumkin boʻlsagina foydali. Bu vektorlarni saqlash qatlamining ishi.
+
+<Analogy title="katta kutubxonada kitob topish">
+
+Har bir javondagi har bir kitobni tekshirish (aniq qidiruv) doim eng yaxshisini topadi, lekin butun kun ketadi. Yaxshi kutubxona kitoblarni mavzu boʻyicha guruhlaydi va koʻrsatkichlar qoʻyadi (ANN indeksi): siz kerakli boʻlimga borib, yaqin javonlarni tekshirasiz — deyarli doim eng yaxshi kitobni, ancha tezroq topasiz. Kutubxonachidan eng yaxshi oʻnta nomzodni savolingiz bilan solishtirishni soʻrash (qayta saralash) eng yaxshisini tepaga chiqaradi.
+
+</Analogy>
+
+## Variantlar
+
+| Variant | Kimga mos | Murosalar |
+|---|---|---|
+| pgvector (Postgres) | koʻp ilovalar, millionlab vektorgacha, maʼlumot allaqachon Postgresda | juda katta hajmda sozlash kerak |
+| bulutli vektor bazalar (Pinecone, Qdrant Cloud, Weaviate Cloud) | juda katta toʻplamlar, yuqori QPS, boshqariladigan masshtablash | sinxronlash kerak boʻlgan yana bir tizim, qoʻshimcha xarajat |
+| oʻzingiz joylagan Qdrant/Weaviate/Milvus | nazorat, on-premise | ekspluatatsiya ishi |
+| vektorli qidiruv dvigatellari (Elasticsearch, OpenSearch) | ulardan kalit soʻzli qidiruv uchun foydalanayotganlar | ishlatish ogʻirroq |
+
+**Haqiqat manbai**ni asosiy bazangizda saqlang; alohida vektor omborini qayta qurish mumkin boʻlgan indeks deb hisoblang.
+
+## ANN indekslari
+
+```sql
+-- HNSW: graph-based, great recall and speed, more memory, slower to build
+create index on menu_items using hnsw (embedding vector_cosine_ops) with (m = 16, ef_construction = 64);
+set hnsw.ef_search = 80;       -- higher = better recall, slower queries
+
+-- IVFFlat: clusters vectors into lists; faster to build, needs data before creating
+create index on docs using ivfflat (embedding vector_cosine_ops) with (lists = 100);
+set ivfflat.probes = 10;       -- more probes = better recall, slower
+```
+
+| | HNSW | IVF |
+|---|---|---|
+| qurish vaqti | sekinroq | tezroq |
+| xotira | koʻproq | kamroq |
+| toʻliqlik/tezlik | odatda eng yaxshi | sozlansa yaxshi |
+| qoʻshishlar | yaxshi ishlaydi | maʼlumot siljiganda qayta qurish kerak boʻlishi mumkin |
+
+**recall@k** ni oʻlchang: test soʻrovlar toʻplami uchun ANN natijalarini aniq qidiruv natijalari bilan solishtiring.
+
+## Metamaʼlumotlar boʻyicha filtrlash
+
+```sql
+select id, title
+from docs
+where cafe_id = $2 and lang = 'uz' and published
+order by embedding <=> $1
+limit 10;
+```
+
+- Ijarachi, til, ruxsatlar va yangilik boʻyicha filtrlang — bir kafening qidiruvi hech qachon boshqa kafe hujjatlarini qaytarmasligi kerak.
+- Juda tanlovchan filtrlar ANN toʻliqligini pasaytirishi mumkin; pgvectorning iterativ indeks skanlari yoki kattaroq `ef_search` yordam beradi.
+
+## Gibrid qidiruv
+
+```sql
+with semantic as (
+  select id, row_number() over (order by embedding <=> $1) as rank
+  from docs order by embedding <=> $1 limit 50
+),
+keyword as (
+  select id, row_number() over (order by ts_rank(tsv, query) desc) as rank
+  from docs, websearch_to_tsquery('simple', $2) query
+  where tsv @@ query
+  order by ts_rank(tsv, query) desc limit 50
+)
+select id, sum(1.0 / (60 + rank)) as score       -- reciprocal rank fusion
+from (select * from semantic union all select * from keyword) r
+group by id
+order by score desc
+limit 20;
+```
+
+Kalit soʻzli qidiruv aniq kodlar va nomlarni ushlaydi; vektor qidiruv qayta ifodalashlarni. RRF darajalar boʻyicha birlashtiradi, shuning uchun mos kelmaydigan ballarni solishtirish shart emas.
+
+## Qayta saralash
+
+```ts
+const candidates = await hybridSearch(query, 30);
+const ranked = await rerank(query, candidates.map((c) => c.text));   // a reranker model or API
+const top = ranked.slice(0, 5);
+```
+
+- Rerankerlar (cross-encoders) soʻrov va hujjatni birga oʻqiydi — sekinroq, lekin vektor oʻxshashligidan ancha aniqroq.
+- Ularni butun toʻplamga emas, qisqa roʻyxatga (20–50) qoʻllang.
+- LLM ham relevantlikni baholay oladi, lekin maxsus rerankerlar arzonroq va tezroq.
+
+<Note>Optimallashtirishdan oldin oʻlchang. Topilishi kerak boʻlgan hujjatlari bilan kichik haqiqiy savollar toʻplamini tuzing va boʻlaklash, indekslar, gibrid vaznlar va qayta saralashni oʻzgartirganda recall@5 ni kuzating. Bu raqamsiz qidiruvni sozlash — taxmin.</Note>

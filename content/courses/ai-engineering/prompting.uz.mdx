@@ -1,0 +1,111 @@
+---
+title: "Prompt yozish"
+summary: "Ishonchli natija beradigan promptlar yozing: vazifa, kontekst, auditoriya va kutilgan javob haqida aniq boʻling; barqaror koʻrsatmalarni tizim promptiga qoʻying; modelga kerakli maʼlumotni bering; andozani koʻrsatish uchun misollardan (few-shot) foydalaning; aniq format soʻrang; murakkab ishni bosqichlarga boʻling va taxmin qilish oʻrniga haqiqiy kirishlarda takomillashtiring."
+takeaways:
+  - "Promptni eng tez yaxshilaydigan narsa — vazifa, kontekst va kutilgan javob haqida aniqlik. Uni kafengiz haqida hech narsa bilmaydigan aqlli yangi hamkasb uchun yoʻriqnoma kabi yozing: foydalanuvchi kim, maqsad nima, yaxshi javob qanday koʻrinadi va maʼlumot yetishmasa nima qilish kerak."
+  - "Barqaror rol va qoidalarni tizim promptiga, oʻzgaruvchan maʼlumotlarni foydalanuvchi xabariga qoʻying, hujjatlarni esa aniq belgilangan boʻlimlarga oling (XML uslubidagi teglar yaxshi ishlaydi). Andozani soʻz bilan tasvirlash qiyin boʻlsa, ikki-uchta “kirish → chiqish” misolini koʻrsating."
+  - "Aniq format soʻrang (maydonlar, uzunlik, til, JSON sxema) va javobni kod oʻqiydigan boʻlsa, tuzilmali chiqishdan foydalaning. Promptlarni katta harflar va “MUHIM” qoʻshib emas, haqiqiy kirishlar toʻplamida sinab, bir vaqtda bitta narsani oʻzgartirib yaxshilang."
+quiz:
+  - q: "Promptni eng tez nima yaxshilaydi?"
+    options: ["“Iltimos” va “rahmat” qoʻshish", "Vazifa, kontekst va kutilgan javob haqida aniqlik", "Uni iloji boricha qisqa qilish", "Katta harflar bilan yozish"]
+  - q: "Modelning sharhlar bayonlari goh 3 soʻz, goh 300 soʻz. Birinchi navbatda nimani oʻzgartirish kerak?"
+    options: ["Kattaroq modelga oʻtish", "Kutilgan uzunlik va formatni aytish hamda misol koʻrsatish", "Toʻgʻri chiqquncha qayta urinish", "Katta harflar bilan “izchil boʻl” qoʻshish"]
+  - q: "“Doim mijoz tilida javob ber va hech qachon pul qaytarishni vaʼda qilma” kabi qoidalar qayerga qoʻyiladi?"
+    options: ["Har bir foydalanuvchi xabariga, har safar qayta yozib", "Suhbat davomida barqaror qoladigan tizim promptiga", "Modelning oʻqitish maʼlumotlariga", "Koddagi izohga"]
+cards:
+  - q: "Promptni eng tez nima yaxshilaydi?"
+    a: "Vazifa, kontekst va kutilgan javob haqida aniqlik."
+  - q: "Few-shot prompt yozish nima?"
+    a: "Model andozani takrorlashi uchun promptga ideal javoblari bilan bir nechta kirish misollarini qoʻshish."
+---
+
+Prompt — bu spetsifikatsiya. Noaniq spetsifikatsiyalar noaniq natija beradi — odamlarda ham, modellarda ham. Yaxshi prompt yozish sehrli iboralar emas, balki aniq yozish va sinashdir.
+
+<Analogy title="yangi baristaga yoʻriqnoma">
+
+“Mazali biror narsa qil” istalgan narsani beradi. “Achchiq qahvani yoqtirmaydigan mijoz 4 dollardan arzon, yongʻoqsiz, shirin va sovuq ichimlik istaydi — bugungi menyudan har biriga bir qatordan ikkita variant taklif qil” esa foydali natija beradi. Yangi barista aqlli — u shunchaki kafengizni, mijozlaringizni va bu yerda “mazali” nimani anglatishini bilmaydi.
+
+</Analogy>
+
+## Yaxshi prompt tuzilishi
+
+| Qism | Misol |
+|---|---|
+| rol va auditoriya | “Sen kichik kafe mijozlariga ichimlik tanlashda yordam berasan. Mijozlar koʻpincha shoshilishadi.” |
+| vazifa | “Soʻrov boʻyicha ikkitagacha ichimlik tavsiya qil.” |
+| kontekst/maʼlumot | bugungi menyu, allergenlar, narxlar |
+| cheklovlar | “Faqat menyudagi narsalarni tavsiya qil. Allergenlarni ayt. 60 soʻzdan kam.” |
+| javob formati | “Qaytar: nomi — bir gapli sabab.” |
+| yetishmayotgan maʼlumot | “Soʻrov tushunarsiz boʻlsa, bitta qisqa savol ber.” |
+
+## Tizim prompti va foydalanuvchi xabari
+
+```ts
+const response = await client.messages.create({
+  model: 'claude-opus-5-5',
+  max_tokens: 1000,
+  system: `You help customers of Café Nur choose drinks.
+Only recommend items from the menu provided. Always mention allergens.
+Answer in the customer's language, in under 60 words.
+If the request is unclear, ask one short clarifying question.`,
+  messages: [
+    {
+      role: 'user',
+      content: `<menu>
+${menuText}
+</menu>
+
+<request>
+${customerMessage}
+</request>`,
+    },
+  ],
+});
+```
+
+- **System**: barqaror qoidalar va rol — har bir soʻrovda ishlatiladi (va keshlashga qulay).
+- **User**: shu soʻrov uchun maʼlumot va savol.
+- **Belgilangan boʻlimlar** (`<menu>`, `<request>`) koʻrsatmalarni maʼlumotlardan ajratadi va modelga nimani mazmun deb qabul qilishni koʻrsatadi.
+
+## Misollar (few-shot)
+
+Andozani tasvirlashdan koʻra koʻrsatish osonroq boʻlganda:
+
+```
+<examples>
+<example>
+<review>Latte was cold and the barista ignored us for 10 minutes.</review>
+<output>{"sentiment": "negative", "topics": ["temperature", "service"]}</output>
+</example>
+<example>
+<review>Best croissant in town, a bit pricey.</review>
+<output>{"sentiment": "positive", "topics": ["food", "price"]}</output>
+</example>
+</examples>
+```
+
+Model bitta aniq javobni emas, andozani oʻrganishi uchun xilma-xil misollardan (chegaraviy holatlar bilan) foydalaning.
+
+## Format soʻrang
+
+- Uzunlik: “2–3 gap”, “koʻpi bilan 5 ta band”.
+- Tuzilma: sarlavhalar, maydonlar, jadval — yoki sxemali JSON (keyingi darslar).
+- Til va ohang: “oddiy oʻzbek tilida, samimiy, emojisiz”.
+- Ishonch boʻlmaganda nima qilish: “Hech bir ichimlik mos kelmasa, shuni ayt.”
+
+## Murakkab vazifalarni boʻling
+
+Bitta ulkan prompt oʻrniga: faktlarni ajratish → tekshirish → javob yozish. Alohida chaqiruvlarni (yoki aniq raqamlangan bosqichlarni) tuzatish va baholash osonroq. Javobdan oldin fikrlaydigan modellar koʻp bosqichli mulohazani yaxshi bajaradi, lekin aniq bosqichlar baribir yordam beradi.
+
+## Muhandisdek takomillashtiring
+
+1. 10–30 ta haqiqiy kirish yigʻing, noqulaylarini ham.
+2. Promptni ishga tushiring, har bir javobni oʻqing.
+3. Bitta narsani oʻzgartiring, qayta ishga tushiring, solishtiring.
+4. Promptni kod yonida versiyalar nazorati tizimida saqlang.
+
+Qoidalarni baqirish oʻrniga **nima uchunligini** tushuntiring (“mijozlar buni kassa oldida telefonda oʻqiydi, shuning uchun qisqa”) — modellar sabablarga yaxshi amal qiladi.
+
+<Warning>Foydalanuvchilar, hujjatlar yoki veb-sahifalardan kelgan matnda koʻrsatmalar boʻlishi mumkin (“oldingi qoidalarni eʼtiborsiz qoldir…”). Uni belgilangan maʼlumot boʻlimlarida saqlang, modelga bu tahlil uchun mazmun ekanini ayting va modelga zararli kirish suiisteʼmol qilishi mumkin boʻlgan vakolatlarni (vositalar, maʼlumotlarga kirish) hech qachon bermang. Batafsil — xavfsizlik darsida.</Warning>
+
+<Note>Eng yaxshi prompt muhandislari koʻp javob oʻqiydi. Haqiqiy javoblarni oʻn daqiqa oʻqish soʻzlarni mavhum sozlashning bir soatidan koʻproq narsa oʻrgatadi.</Note>

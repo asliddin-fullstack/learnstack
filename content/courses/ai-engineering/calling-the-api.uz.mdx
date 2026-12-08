@@ -1,0 +1,156 @@
+---
+title: "Model API ni chaqirish"
+summary: "Claudeʼni rasmiy SDK orqali oʻz serveringizdan chaqiring: oʻrnatish va autentifikatsiya, tizim prompti va suhbat tarixi bilan Messages API soʻrovi, javob bloklari va toʻxtash sababini oʻqish, tez his qilinadigan interfeys uchun tokenlarni brauzerga oqim bilan uzatish, xatolar, qayta urinishlar va taymautlarni qayta ishlash hamda API kalitlarini foydalanuvchilar oʻgʻirlay olmaydigan serverda saqlash."
+takeaways:
+  - "API kaliti sir qolishi uchun modelni brauzerdan emas, serverdan chaqiring. Brauzer oʻz API yoʻnalishingizga murojaat qiladi, u foydalanuvchini tekshiradi, limitlarni qoʻllaydi, modelni chaqiradi va natijani qaytaradi yoki oqim bilan uzatadi."
+  - "Messages API holat saqlamaydi: har bir soʻrov tizim promptini va xabarlarning toʻliq roʻyxatini (user/assistant navbatlari) yuboradi. Javobda kontent bloklari va stop_reason bor — matndan foydalanishdan oldin uni tekshiring (end_turn, max_tokens, tool_use, refusal)."
+  - "Foydalanuvchilar matnni darhol koʻrishi uchun uzun javoblarni oqim bilan uzating, oqilona max_tokens va taymautlar qoʻying, limit va ortiqcha yuklamada SDK ning oʻrnatilgan qayta urinishlariga tayaning, tiplangan xatolarni ushlang va narxni kuzatish uchun har bir chaqiruvning token sarfini jurnallang."
+quiz:
+  - q: "Nega modelni brauzerdan emas, serverdan chaqirish kerak?"
+    options: ["Brauzerlar HTTP soʻrov yubora olmaydi", "API kaliti sir qolishi uchun", "Serverlarda internet tezroq", "Model faqat server IP larini qabul qiladi"]
+  - q: "Chat ilovangiz har safar faqat foydalanuvchining oxirgi xabarini yuboradi. Nima boʻladi?"
+    options: ["Hammasi zoʻr — API suhbatni eslaydi", "Model oldin nima deyilganini bilmaydi, chunki API holat saqlamaydi", "API xato qaytaradi", "Model tarixni foydalanuvchi IDʼsidan taxmin qiladi"]
+  - q: "Javob stop_reason 'max_tokens' bilan keldi. Bu nimani bildiradi?"
+    options: ["Javob toʻliq", "Chiqish token limitida kesilgan — max_tokens ni oshiring yoki qisqaroq soʻrang", "Foydalanuvchining krediti tugagan", "Model rad etdi"]
+cards:
+  - q: "Nega modelni brauzerdan emas, serverdan chaqirish kerak?"
+    a: "API kaliti sir qolishi uchun."
+  - q: "Nega javoblarni oqim bilan uzatish kerak?"
+    a: "Foydalanuvchilar butun javobni kutish oʻrniga birinchi soʻzlarni taxminan bir soniyada koʻradi — umumiy vaqt bir xil boʻlsa ham ancha tezroq tuyuladi."
+---
+
+Har bir AI funksiyasi bitta HTTP chaqiruvdan boshlanadi. Bu qatlamni toʻgʻri qurish — xavfsizlik, oqim, xatolar, jurnallash — ustiga quriladigan hamma narsani osonlashtiradi.
+
+<Analogy title="oshxona tuynugi">
+
+Mijozlar oshxonaga kirib, oshpaz bilan toʻgʻridan-toʻgʻri gaplashmaydi. Ular peshtaxtada buyurtma beradi; peshtaxta xodimlari buyurtmani tekshiradi, tuynukka uzatadi va likopchani olib keladi. Serveringiz — bu peshtaxta: u oshxona kalitlarini (API kaliti) saqlaydi, kim va qancha buyurtma berayotganini tekshiradi va soʻrovlarni modelga uzatadi.
+
+</Analogy>
+
+## Sozlash
+
+```bash
+npm install @anthropic-ai/sdk
+```
+
+```bash
+# .env.local — never commit this file
+ANTHROPIC_API_KEY=sk-ant-...
+```
+
+SDK `ANTHROPIC_API_KEY` ni muhitdan avtomatik oʻqiydi. Oʻz kompyuteringizda kalit yaratish oʻrniga `ant auth login` bilan kirishingiz ham mumkin. Productionda kalitni hostingning muhit oʻzgaruvchilarida (Vercel, Render) belgilang — hech qachon mijoz kodida emas.
+
+## Oddiy soʻrov
+
+```ts
+import Anthropic from '@anthropic-ai/sdk';
+
+const client = new Anthropic();
+
+const response = await client.messages.create({
+  model: 'claude-opus-5-5',
+  max_tokens: 1000,
+  system: 'You are a friendly assistant for Café Nur. Keep answers short.',
+  messages: [{ role: 'user', content: 'Do you have oat milk?' }],
+});
+
+for (const block of response.content) {
+  if (block.type === 'text') console.log(block.text);
+}
+console.log(response.stop_reason, response.usage);   // e.g. end_turn { input_tokens: 31, output_tokens: 18, … }
+```
+
+| `stop_reason` | Maʼnosi |
+|---|---|
+| `end_turn` | normal tugadi |
+| `max_tokens` | kesilgan — matn toʻliq emas |
+| `tool_use` | model vositani chaqirmoqchi (keyingi dars) |
+| `refusal` | model xavfsizlik sababli rad etdi |
+
+## Suhbat tarixi
+
+API hech narsani eslamaydi. Har safar butun suhbatni yuboring:
+
+```ts
+const messages: Anthropic.MessageParam[] = [
+  { role: 'user', content: 'Do you have oat milk?' },
+  { role: 'assistant', content: 'Yes! Oat milk is 50 cents extra.' },
+  { role: 'user', content: 'Then a large oat latte, please. How much?' },
+];
+```
+
+Tarixni har bir suhbat uchun bazada saqlang. Uzun chatlarda narxni nazorat qilish uchun eski navbatlarni qisqartiring yoki umumlashtiring.
+
+## Oqimli server yoʻnalishi
+
+```ts
+// app/api/chat/route.ts (Next.js)
+import Anthropic from '@anthropic-ai/sdk';
+const client = new Anthropic();
+
+export async function POST(req: Request) {
+  const user = await requireUser(req);                 // your auth
+  await checkRateLimit(user.id);                       // your limits
+  const { messages } = await req.json();               // validate with zod in real code
+
+  const stream = client.messages.stream({
+    model: 'claude-opus-5-5',
+    max_tokens: 2000,
+    system: SYSTEM_PROMPT,
+    messages,
+  });
+
+  const encoder = new TextEncoder();
+  const body = new ReadableStream({
+    async start(controller) {
+      for await (const event of stream) {
+        if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+          controller.enqueue(encoder.encode(event.delta.text));
+        }
+      }
+      const final = await stream.finalMessage();
+      await logUsage(user.id, final.usage);            // track cost per user
+      controller.close();
+    },
+  });
+
+  return new Response(body, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+}
+```
+
+Mijozda javob tanasini oqim sifatida oʻqing va matnni kelishi bilan qoʻshib boring.
+
+## Xatolar, qayta urinishlar va taymautlar
+
+```ts
+try {
+  const res = await client.messages.create({ /* … */ });
+} catch (err) {
+  if (err instanceof Anthropic.RateLimitError) {
+    // 429: the SDK already retried; tell the user to try again shortly
+  } else if (err instanceof Anthropic.BadRequestError) {
+    // 400: your request is wrong — log it, don't retry
+  } else if (err instanceof Anthropic.APIError) {
+    console.error(err.status, err.message);
+  } else {
+    throw err;
+  }
+}
+```
+
+- SDK limitlar, ortiqcha yuklama va tarmoq xatolarida ortib boruvchi pauza bilan qayta urinadi (standart holda 2 marta) — ustiga oʻz qayta urinish siklingizni qoʻshmang.
+- UX ga mos soʻrov taymautini belgilang; uzun narsalarni oqim bilan uzating.
+- Samimiy zaxira xabar koʻrsating; foydalanuvchilarga hech qachon xom xatolarni koʻrsatmang.
+
+## Model tanlash
+
+| Ehtiyoj | Tanlov |
+|---|---|
+| standart, eng yaxshi sifat | `claude-opus-5-5` |
+| katta hajm, oddiy vazifalar | kichikroq, arzonroq model, masalan `claude-haiku-5-5` |
+
+Nima mumkinligini koʻrish uchun eng kuchli modeldan boshlang, baholash quring, keyin har bir yoʻnalishda arzonroq model sifatni ushlab turadimi, tekshiring.
+
+<Warning>API kalitini hech qachon frontend kodga, mobil ilovaga yoki ochiq repozitoriyga qoʻymang — har kim uni ajratib olib, pulingizni sarflay oladi. Kalit oshkor boʻlsa, uni darhol konsolda bekor qiling va yangisini yarating.</Warning>
+
+<Note>Har bir chaqiruvni jurnallang: model, kirish va chiqish tokenlari, kechikish, toʻxtash sababi va soʻrov IDʼsi. Bu jurnallar orqali gʻalati javoblarni tekshirasiz, hisobni tushuntirasiz va keyinroq baholash quraysiz.</Note>

@@ -1,0 +1,121 @@
+---
+title: "Agentlar"
+summary: "AI agentlarini tushuning va quring: agent sikli (model mulohaza qiladi, vositalarni chaqiradi, natijalarni oʻqiydi va vazifa hal boʻlguncha takrorlaydi), agent qachon oʻzini oqlaydi va qachon qatʼiy jarayon yaxshiroq, kichik yaxshi vositalar toʻplamini loyihalash, aniq maqsad va toʻxtash shartlari, xavfli harakatlar uchun konturdagi inson va qadamlar, narx va huquqlar boʻyicha cheklovlar."
+takeaways:
+  - "Agent sikli — vazifa hal boʻlguncha vositalarni qayta-qayta chaqiradigan model: keyingi qadamni u koʻrganiga qarab tanlaydi. Bu moslashuvchanlik bosqichlari oldindan aytib boʻlmaydigan ochiq vazifalarga mos; qatʼiy jarayonlar (qadamlarni kodingiz hal qiladi) bosqichlar maʼlum boʻlganda arzonroq, tezroq va ishonchliroq."
+  - "Agent sifati avvalo vositalar va kontekstga bogʻliq: tushunarli kirishli va foydali xato xabarlari bor bir nechta yaxshi tasvirlangan vosita, muvaffaqiyat mezonlari bilan aniq maqsad va kontekstga sigʻadigan darajada ixcham natijalar. Agentga yakunlashdan oldin oʻz ishini tekshirishga imkon bering (testlarni ishga tushirish, maʼlumotni qayta soʻrash)."
+  - "Sikl atrofida cheklovlar qoʻying: qadamlar va byudjet maksimumi, joriy foydalanuvchi doirasida minimal huquqli vositalar, qaytarib boʻlmaydigan yoki tashqi harakatlar uchun inson tasdigʻi va har bir qadamni toʻliq jurnallash. Oʻqishdan boshlang va vakolatlarni asta-sekin qoʻshing."
+quiz:
+  - q: "Agent sikli nima?"
+    options: ["Muvaffaqiyatsiz soʻrovlarni takrorlaydigan while sikli", "Model vazifa hal boʻlguncha vositalarni qayta-qayta chaqiradi", "Uzun tizim promptli chat-bot", "Vositalarda qoʻshimcha oʻqitilgan model"]
+  - q: "Har bir yangi buyurtma xatini tahlil qilish, saqlash va SMS bilan tasdiqlash kerak — doim shu uch qadam. Nima qurasiz?"
+    options: ["Keng vositali avtonom agent", "Qatʼiy jarayon: tuzilmali chiqishli bitta chaqiruv, keyin kodingiz saqlaydi va yuboradi", "Bir nechta agentdan iborat jamoa", "Ovozli agent"]
+  - q: "Agentingiz pulni qaytarishni rasmiylashtira oladi. Qaysi sxema eng xavfsiz?"
+    options: ["Erkin qaytarsin — model aqlli", "U qaytarishni taklif qiladi; kodingiz bajarishidan oldin inson tasdiqlaydi, summa limitlari va jurnallar bilan", "Unga baza administratori parolini berish", "Qaytarishlarni tizim promptida yashirish"]
+cards:
+  - q: "Agent sikli nima?"
+    a: "Model vazifa hal boʻlguncha vositalarni qayta-qayta chaqiradi."
+  - q: "Jarayon yoki agent?"
+    a: "Jarayonda qadamlarni kodingiz hal qiladi; agentda model har navbatda keyingi qadamni hal qiladi. Qadamlar maʼlum boʻlsa — jarayon, boʻlmasa — agent."
+---
+
+“Agent” — AIʼdagi eng koʻp reklama qilingan soʻz va shu bilan birga oddiy, foydali andoza: vositalar bilan sikldagi model. Uni qachon qoʻllash va qanday xavfsiz qilishni tushunish — AI muhandisining asosiy koʻnikmasi.
+
+<Analogy title="smena menejeri va chek-list">
+
+Kafeni ochish chek-list boʻyicha boradi: chiroq, mashina, maydalagich, kassa — har kuni bir xil, oʻylash shart emas (jarayon). Lekin yetkazib berish kelmasa, smena menejeri vaziyatni hal qiladi: yetkazib beruvchiga qoʻngʻiroq qiladi, zaxirani tekshiradi, menyuni oʻzgartiradi, xodimlarni ogohlantiradi (agent). Siz hech qachon menejerga seyf kalitlarini cheklovsiz bermaysiz va uning harakatlari jurnalini koʻrishni xohlaysiz.
+
+</Analogy>
+
+## Sikl
+
+```
+goal → model thinks → calls a tool → reads result → thinks → calls another tool → … → final answer
+```
+
+```ts
+async function runAgent(goal: string, user: User) {
+  const messages: Anthropic.MessageParam[] = [{ role: 'user', content: goal }];
+  for (let step = 1; step <= 15; step++) {
+    const res = await client.messages.create({
+      model: 'claude-opus-5-5',
+      max_tokens: 4000,
+      system: AGENT_SYSTEM_PROMPT,
+      tools: AGENT_TOOLS,
+      messages,
+    });
+    messages.push({ role: 'assistant', content: res.content });
+    await logStep(user.id, step, res);
+
+    if (res.stop_reason !== 'tool_use') return finalText(res);
+
+    const results = await Promise.all(
+      res.content.filter((b) => b.type === 'tool_use').map((call) => executeWithPolicy(call, user)),
+    );
+    messages.push({ role: 'user', content: results });
+  }
+  return 'Stopped: step limit reached. Here is what I found so far…';
+}
+```
+
+SDK dagi tool runner yordamchisi bu siklni siz uchun boshqarishi mumkin, bulutli agent platformalari (masalan, Claude Managed Agents) esa sikl va vositalar uchun qumdonni provayder tomonida ishga tushiradi — buni oʻzingiz joylashtirishni xohlamasangiz qulay.
+
+## Jarayon yoki agent?
+
+| Jarayon, qachonki | Agent, qachonki |
+|---|---|
+| qadamlar maʼlum va qatʼiy | qadamlar nima topilishiga bogʻliq |
+| katta hajm, past narx kerak | vazifalar xilma-xil va qimmatli |
+| xatolar juda kam boʻlishi kerak | xatolarni ushlash va tuzatish mumkin (testlar, tekshiruv) |
+| masalan, buyurtmani tahlil qilish → saqlash → tasdiqlash | masalan, “kecha tushum nega tushib ketganini aniqla” |
+
+Keng tarqalgan oraliq jarayon andozalari: **zanjir** (A qadam chiqishi B qadamga kiradi), **yoʻnaltirish** (tasniflash, keyin ixtisoslashgan promptga yuborish), **parallellashtirish** (bir vaqtda bir nechta chaqiruv, keyin birlashtirish), **baholovchi–optimallashtiruvchi** (bir chaqiruv qoralama qiladi, boshqasi tanqid qiladi).
+
+## Agentlar uchun vositalar
+
+- **Kam va tushunarli**: turli vazifali 3–10 vosita bir-birini qoplaydigan 40 tadan yaxshiroq.
+- **Tavsiflar** vositani qachon ishlatishni, nima qaytarishini va cheklovlarini aytadi.
+- **Foydali xatolar**: “Bu mijozda A-1042 buyurtmasi yoʻq. Oxirgi buyurtmalar: A-1039, A-1040” agentga tiklanish imkonini beradi.
+- **Ixcham natijalar**: kerakli maydonlarni qaytaring, sahifalang, umumlashtiring — katta chiqindilar kontekstni toʻldiradi.
+- Iloji boricha **idempotent harakatlar**, shunda takrorlashlar xavfsiz boʻladi.
+
+## Aniq maqsad va toʻxtash
+
+```
+Goal: Find out why Tuesday's revenue was 30% below a normal Tuesday.
+Use the sales, staff_schedule and weather tools.
+Done when you can name the most likely causes with numbers that support them.
+If the data can't explain it, say so and list what extra data would help.
+Do not change any data.
+```
+
+Agentga **tekshirish** imkonini bering: raqamlarni qayta hisoblash, kod oʻzgarganidan keyin testlarni ishga tushirish, boshqa manba bilan solishtirish.
+
+## Konturdagi inson
+
+| Harakat | Siyosat |
+|---|---|
+| maʼlumot oʻqish, qidirish, hisoblash | avtomatik |
+| xat qoralamalari, qaytarishlarni tayyorlash | avtomatik qoralama → inson yuboradi/tasdiqlaydi |
+| mijozlarga xabarlar, qaytarishlar, oʻchirish, toʻlov | interfeysda aniq tasdiq |
+
+```ts
+async function executeWithPolicy(call: Anthropic.ToolUseBlock, user: User) {
+  if (NEEDS_APPROVAL.has(call.name)) {
+    const approved = await requestApproval(user, call);         // shows the exact action
+    if (!approved) return { type: 'tool_result', tool_use_id: call.id, content: 'User declined this action.', is_error: true } as const;
+  }
+  return runTool(call, user);
+}
+```
+
+## Cheklovlar
+
+- **Qadamlar va byudjet**: iteratsiyalar maksimumi, vazifa boshiga tokenlar yoki narx maksimumi, taymautlar.
+- **Minimal huquqlar**: vositalar faqat joriy foydalanuvchi maʼlumotlari bilan ishlaydi; qumdonsiz xom SQL yoki shell yoʻq.
+- **Prompt injection**: agent oʻqiydigan veb-sahifalar, xatlar va hujjatlarda koʻrsatmalar boʻlishi mumkin — jiddiy oqibatli harakatlarni hech qachon faqat mazmun ishga tushirmasin.
+- **Kuzatuvchanlik**: har bir qadamni jurnallang (kirish, vosita chaqiruvlari, natijalar, tokenlar), shunda qayta tiklash va tuzatish mumkin boʻladi.
+
+<Warning>Keng vositali va tasdiqsiz agent — samimiy interfeysli xavfsizlik teshigi. Oʻqishdan boshlang, tasdiq ortida bittadan yozish harakatini qoʻshing va biror himoyani olib tashlashdan oldin haqiqiy jurnallarni oʻrganing.</Warning>
+
+<Note>Koʻp “agentli” mahsulotlar asosan bir-ikki agentli qadami bor yaxshi jarayonlardir. Ishlaydigan eng oddiy narsani quring, oʻlchang va avtonomiyani faqat u aniq oʻzini oqlaydigan joyda qoʻshing.</Note>

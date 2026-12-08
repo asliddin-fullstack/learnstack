@@ -1,0 +1,118 @@
+---
+title: "Embeddinglar va vektor qidiruv"
+summary: "Aniq soʻzlar boʻyicha emas, maʼno boʻyicha qidiring: embedding nima (matnni “maʼnolar fazosi”ga joylashtiradigan sonlar roʻyxati), nega oʻxshash matnlar yonma-yon tushadi, oʻxshashlikni kosinus masofa bilan oʻlchash, embedding modeli bilan embedding olish, ularni pgvector bilan Postgresda saqlash va qidirish hamda semantik qidiruvning amaliy chegaralari."
+takeaways:
+  - "Embedding — embedding modeli yaratadigan, yuzlab yoki minglab sonlardan iborat vektor; oʻxshash maʼnoli matnlar oʻxshash vektorlarga ega boʻladi. Embeddinglar aniq soʻzlar emas, maʼno boʻyicha qidirish imkonini beradi: “sutsiz ichimliklar” “suli sutli latte”ni topadi."
+  - "Oʻxshashlik qidiruvi soʻrovni xuddi shu model bilan kodlaydi, soʻng unga eng yaqin saqlangan vektorlarni topadi (odatda kosinus masofa boʻyicha). Hujjatlar va soʻrovlar uchun doim bir xil model va sozlamalardan foydalaning hamda har bir vektorni qaysi model yaratganini saqlang."
+  - "pgvector Postgresga vektor ustun turi, masofa operatorlari va indekslar qoʻshadi, shuning uchun embeddinglar oddiy maʼlumotlar yonida yashaydi va SQL bilan filtrlanadi. Semantik qidiruv noaniq — u aniq kodlar va nomlarni oʻtkazib yuboradi, shuning uchun ular muhim boʻlsa, uni kalit soʻzli qidiruv bilan birlashtiring."
+quiz:
+  - q: "Embeddinglar nima boʻyicha qidirish imkonini beradi?"
+    options: ["Aniq yozilishi boʻyicha", "Aniq soʻzlar emas, maʼno boʻyicha", "Fayl hajmi boʻyicha", "Yuklangan sana boʻyicha"]
+  - q: "Menyuni A model bilan, foydalanuvchi soʻrovlarini B model bilan kodladingiz. Natijalar tasodifiy. Nega?"
+    options: ["pgvector buzilgan", "Turli modellarning vektorlari turli fazolarda yashaydi va solishtirib boʻlmaydi", "Menyu juda qisqa", "Kosinus masofa faqat ingliz tilida ishlaydi"]
+  - q: "Mijoz buyurtmani “A-1042” kodi bilan qidiradi. Qaysi qidiruv uni eng ishonchli topadi?"
+    options: ["Faqat vektor qidiruv", "Kalit soʻzli / aniq qidiruv (yoki kalit soʻzlarni oʻz ichiga olgan gibrid qidiruv)", "LLMdan taxmin qilishni soʻrash", "Sana boʻyicha saralash"]
+cards:
+  - q: "Embeddinglar nima boʻyicha qidirish imkonini beradi?"
+    a: "Aniq soʻzlar emas, maʼno boʻyicha."
+  - q: "Kosinus oʻxshashlik nima?"
+    a: "Ikki vektor qanchalik bir yoʻnalishga qaraganini oʻlchovchi kattalik (1 = bir xil maʼno, ~0 = bogʻliq emas); kosinus masofa = 1 − oʻxshashlik."
+---
+
+Foydalanuvchilar hujjatlaringizdagidan boshqa soʻzlarni ishlatishi bilanoq kalit soʻzli qidiruv ishlamay qoladi. Embeddinglar matnni maʼnoni ifodalovchi sonlarga aylantirib, buni hal qiladi — bu semantik qidiruv, tavsiyalar va RAG ning asosi.
+
+<Analogy title="menyu xaritasi">
+
+Menyudagi har bir taomni oʻxshashlari yonma-yon turadigan katta xaritaga joylashtirganingizni tasavvur qiling: barcha sovuq ichimliklar bir burchakda, shokoladli desertlar boshqasida, suli sutli ichimliklar sutsiz pishiriqlar yonida. Mijozning istagi (“sovuq va unchalik shirin boʻlmagan narsa”) xuddi shu xaritaga qoʻyiladi va siz shunchaki yaqinida nima borligini koʻrasiz. Embeddinglar — shu xaritadagi koordinatalar, faqat ikki emas, yuzlab oʻlchamli.
+
+</Analogy>
+
+## Embedding qanday koʻrinadi
+
+```
+"iced oat latte"        → [ 0.021, -0.113,  0.087, …  ]   (e.g. 1024 numbers)
+"cold dairy-free coffee" → [ 0.019, -0.108,  0.091, …  ]   ← close
+"chocolate cake"        → [-0.140,  0.052, -0.033, …  ]   ← far
+```
+
+- **Embedding modeli** (chat modelidan boshqa, arzonroq model) tomonidan yaratiladi — Voyage AI yoki OpenAI kabi provayderlarda yoki oʻzingiz ishga tushiradigan ochiq modellarda.
+- Bir xil model kirishda → solishtirsa boʻladigan vektorlar chiqishda. Turli modellar → solishtirib boʻlmaydi.
+- Odatiy oʻlchamlar: 256–3072 oʻlcham.
+
+## Oʻxshashlik
+
+```ts
+function cosine(a: number[], b: number[]) {
+  let dot = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] ** 2; nb += b[i] ** 2; }
+  return dot / (Math.sqrt(na) * Math.sqrt(nb));   // 1 = same direction
+}
+```
+
+Koʻp provayderlar normallashtirilgan vektorlarni (uzunligi 1) qaytaradi, shunda kosinus oʻxshashlik skalyar koʻpaytmaga teng.
+
+## Embedding olish
+
+```ts
+// embed() wraps your embedding provider's SDK
+const docs = menu.map((d) => `${d.name}. ${d.description}. Allergens: ${d.allergens.join(', ') || 'none'}`);
+const vectors = await embed(docs, { inputType: 'document' });
+const [queryVector] = await embed(['something cold without milk'], { inputType: 'query' });
+```
+
+- Maʼnoli matnni kodlang: faqat ID emas, nom, tavsif va asosiy xususiyatlar.
+- Soʻrovlarni toʻplab yuboring (har chaqiruvda oʻnlab–yuzlab matn).
+- Baʼzi modellar `document` va `query` kirishlarini farqlaydi — toʻgʻrisini ishlating.
+- Matn oʻzgarganda qayta kodlang; oʻzgarmagan satrlarni oʻtkazib yuborish uchun mazmun xeshini saqlang.
+
+## pgvector
+
+```sql
+create extension if not exists vector;
+
+create table menu_items (
+  id          serial primary key,
+  name        text not null,
+  description text not null,
+  active      boolean not null default true,
+  embedding   vector(1024),          -- must match the model's dimension
+  embed_model text not null
+);
+
+-- nearest neighbours by cosine distance (<=>)
+select id, name, 1 - (embedding <=> $1) as similarity
+from menu_items
+where active
+order by embedding <=> $1
+limit 5;
+```
+
+| Operator | Masofa |
+|---|---|
+| `<=>` | kosinus masofa |
+| `<->` | Evklid (L2) masofasi |
+| `<#>` | manfiy skalyar koʻpaytma |
+
+Bu Postgres boʻlgani uchun bitta soʻrovda filtrlash (`where active`, `where cafe_id = …`) va join qilish mumkin.
+
+## Node dan
+
+```ts
+import { toSql } from 'pgvector';     // helper that formats arrays as vectors
+
+const rows = await sql`
+  select id, name, 1 - (embedding <=> ${toSql(queryVector)}) as similarity
+  from menu_items
+  where active
+  order by embedding <=> ${toSql(queryVector)}
+  limit 5`;
+```
+
+## Semantik qidiruv chegaralari
+
+- **Aniq tokenlar**: buyurtma kodlari, artikullar, telefon raqamlari, kam uchraydigan nomlar — kalit soʻzli qidiruv yaxshiroq.
+- **Inkor**: “kofeinsiz ichimliklar” kofeinli ichimliklarni ham topishi mumkin; filtrlar qoʻshing.
+- **Chegarani sozlash**: “eng yaqin” natija doim bor, hatto u ahamiyatsiz boʻlsa ham — minimal oʻxshashlik qoʻying yoki relevantlikni LLM baholasin.
+- **Soha soʻzlari**: mahalliy yoki juda yangi atamalar yomon kodlanishi mumkin; haqiqiy soʻrovlarda sinang.
+
+<Note>Katta narsa qurishdan oldin 50 ta haqiqiy elementni kodlang va 20 ta haqiqiy soʻrovni qoʻlda sinab koʻring. Nima topilayotgani va nima topilmayotganini koʻrib, semantik qidiruv masalangizga mos kelishini va qaysi matnni kodlash kerakligini tez tushunasiz.</Note>

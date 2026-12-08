@@ -1,0 +1,156 @@
+---
+title: "AI freymvorklari va MCP"
+summary: "Freymvorklar qachon yordam berishini va AI ilovalarini xizmatlaringizga qanday ulashni tushuning: Next.jsʼda oqimli chatlar va vositalarni chaqirish uchun Vercel AI SDK, holatli, nazorat nuqtali va inson tasdigʻili agentlar uchun LangGraph va Model Context Protocol (MCP) — AI ilovalariga xizmatlaringizdan vositalar va maʼlumotlar berishning standart usuli — jumladan, kafe uchun kichik MCP serverini yaratish."
+takeaways:
+  - "Freymvorklar shablon kodni tejaydi, lekin abstraksiya qoʻshadi. Oddiy chaqiruvlar uchun provayder SDKʼsidan foydalaning; TypeScript veb-ilovalarida oqimli chatlar, vositalar va provayderlarni almashtirish uchun Vercel AI SDK; agentga aniq holat, tarmoqlanish, nazorat nuqtalari va inson tasdigʻi bosqichlari kerak boʻlganda LangGraph."
+  - "MCP — AI ilovalariga xizmatlaringizdan vositalar va maʼlumotlar berishning standart usuli. Siz vositalar (harakatlar), resurslar (maʼlumotlar) va promptlarni taqdim etadigan bitta MCP server qurasiz; har qanday MCP mijoz — Claude ilovalari, IDE lar, agent freymvorklari — undan alohida integratsiyasiz foydalana oladi."
+  - "MCP serverlariga API kabi munosabatda boʻling: foydalanuvchilarni autentifikatsiya qiling (masofaviy serverlar uchun OAuth), tushunarli tavsif va sxemali tor vositalar bering, kirishlarni tekshiring, maʼlumotlarni foydalanuvchi bilan cheklang va faqat ishonchli uchinchi tomon serverlarini oʻrnating — ular maʼlumotlarni koʻradi va harakatlarni bajaradi."
+quiz:
+  - q: "MCP nima uchun kerak?"
+    options: ["Model vaznlarini siqish uchun", "AI ilovalariga xizmatlaringizdan vositalar va maʼlumotlar berishning standart usuli", "Model narxini oʻlchash uchun", "Oʻz modellaringizni oʻqitish uchun"]
+  - q: "Next.jsʼda javoblarni oqim bilan uzatadigan va ikkita vositani chaqiradigan chat sahifasi qilyapsiz. Nima mos?"
+    options: ["Taqsimlangan nazorat nuqtalari ombori bilan LangGraph", "Vercel AI SDK (yoki toʻgʻridan-toʻgʻri provayder SDKʼsi)", "Oʻz HTTP/2 freymvorkingiz", "Faqat MCP server"]
+  - q: "Kafe buyurtmalarini qidirish Claude Desktop, IDEʼdagi yordamchi va oʻz agentingizda ishlashini xohlaysiz. Qaysi yondashuv eng yaxshi qayta ishlatiladi?"
+    options: ["Integratsiyani har bir ilovaga nusxalash", "get_order_status vositasi bilan bitta MCP server qurish", "Buyurtma maʼlumotlarini har bir chatga qoʻyish", "Modelni buyurtmalarda qoʻshimcha oʻqitish"]
+cards:
+  - q: "MCP nima uchun kerak?"
+    a: "AI ilovalariga xizmatlaringizdan vositalar va maʼlumotlar berishning standart usuli."
+  - q: "MCPning uchta asosiy qurilish bloki?"
+    a: "Vositalar (model chaqira oladigan harakatlar), resurslar (ilova kontekstga qoʻsha oladigan maʼlumotlar) va promptlar (qayta ishlatiladigan prompt shablonlari)."
+---
+
+Bu kursdagi hamma narsani oddiy SDK bilan qurish mumkin. Freymvorklar va protokollar bir xil “quvurlar”ni — oqimli interfeyslar, agent holati, integratsiyalar — koʻp funksiya va ilovalarda takrorlaganingizda qimmatli boʻladi.
+
+<Analogy title="standart stakanlar va qopqoqlar">
+
+Kafe har bir ichimlik uchun oʻz stakanini loyihalashi mumkin edi — yoki barcha qopqoqlar, muftalar va ushlagichlar mos keladigan standart oʻlchamlardan foydalanishi mumkin. MCP — AI integratsiyalari uchun standart stakan oʻlchami: xizmatingiz “stakan”ini bir marta yasang, har qanday mos ilova uni ushlay oladi. Freymvorklar — yigʻilgan qahva stansiyasi: ishga tushirish tezroq, lekin siz u moʻljallangandek ishlaysiz.
+
+</Analogy>
+
+## Freymvork kerakmi?
+
+| Vaziyat | Tanlov |
+|---|---|
+| bir-ikki model chaqiruvi, skriptlar, backendlar | provayder SDKʼsi |
+| React/Next.jsʼda oqimli chat, vositalar, provayderlarni almashtirish | Vercel AI SDK |
+| holat, tarmoqlanish, qayta urinishlar, inson tasdigʻi, davom ettiriladigan ishga tushirishlarga ega murakkab agent | LangGraph (yoki bulutli agent platformasi) |
+| xizmatingizni koʻp AI ilovalariga taqdim etish | MCP server |
+
+## Vercel AI SDK
+
+```ts
+// app/api/chat/route.ts
+import { streamText, tool, convertToModelMessages } from 'ai';
+import { anthropic } from '@ai-sdk/anthropic';
+import { z } from 'zod';
+
+export async function POST(req: Request) {
+  const { messages } = await req.json();
+  const result = streamText({
+    model: anthropic('claude-opus-5-5'),
+    system: 'You help customers of Café Nur. Keep answers short.',
+    messages: convertToModelMessages(messages),
+    tools: {
+      checkStock: tool({
+        description: 'Check whether a menu item is available now',
+        inputSchema: z.object({ item: z.string() }),
+        execute: async ({ item }) => ({ available: await stock.isAvailable(item) }),
+      }),
+    },
+  });
+  return result.toUIMessageStreamResponse();
+}
+```
+
+```tsx
+// app/chat/page.tsx
+'use client';
+import { useChat } from '@ai-sdk/react';
+
+export default function Chat() {
+  const { messages, sendMessage, status } = useChat();
+  // render messages, an input that calls sendMessage({ text }), and a spinner while status === 'streaming'
+}
+```
+
+U oqim protokoli, xabarlar holati va vositalar siklini oʻz zimmasiga oladi; avtorizatsiya, limitlar va tekshiruvlar yoʻnalishingizda qoladi.
+
+## Holatli agentlar uchun LangGraph
+
+```python
+from langgraph.graph import StateGraph, END
+
+graph = StateGraph(RefundState)
+graph.add_node("investigate", investigate_order)     # model + read-only tools
+graph.add_node("propose", propose_refund)
+graph.add_node("approve", wait_for_human)            # interrupt: pauses until a person decides
+graph.add_node("execute", issue_refund)
+
+graph.set_entry_point("investigate")
+graph.add_edge("investigate", "propose")
+graph.add_conditional_edges("propose", lambda s: "approve" if s.amount > 0 else END)
+graph.add_edge("approve", "execute")
+graph.add_edge("execute", END)
+
+app = graph.compile(checkpointer=postgres_checkpointer)   # resumable, auditable runs
+```
+
+Jarayonda aniq holatlar boʻlsa, tasdiqni kunlab kutish yoki nosozlikdan keyin davom ettirish kerak boʻlsa foydali.
+
+## MCP: Model Context Protocol
+
+```
+AI app (MCP client: Claude, IDE, agent)  ⇄  MCP server (your service)  ⇄  your DB/API
+```
+
+| Qurilish bloki | Misol |
+|---|---|
+| vositalar | `get_order_status`, `check_stock`, `create_reservation` |
+| resurslar | `menu://today`, `policy://refunds` |
+| promptlar | “kechagi savdolarni umumlashtir” shabloni |
+
+Transportlar: lokal serverlar uchun **stdio** (ilova serveringizni jarayon sifatida ishga tushiradi) va masofaviylar uchun **streamable HTTP**.
+
+## Kafe uchun MCP server
+
+```ts
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
+
+const server = new McpServer({ name: 'cafe-nur', version: '1.0.0' });
+
+server.registerTool(
+  'check_stock',
+  {
+    title: 'Check stock',
+    description: 'Check whether a menu item is available right now at Café Nur.',
+    inputSchema: { item: z.string().describe('Menu item name, e.g. "honey cake"') },
+  },
+  async ({ item }) => {
+    const available = await stock.isAvailable(item);
+    return { content: [{ type: 'text', text: available ? `${item} is available.` : `${item} is sold out.` }] };
+  },
+);
+
+server.registerResource(
+  'menu',
+  'menu://today',
+  { title: "Today's menu", mimeType: 'text/markdown' },
+  async (uri) => ({ contents: [{ uri: uri.href, text: await renderMenuMarkdown() }] }),
+);
+
+await server.connect(new StdioServerTransport());
+```
+
+Uni MCP Inspectorʼda sinang, keyin MCPni qoʻllaydigan ilova konfiguratsiyasiga qoʻshing.
+
+## Xavfsizlik
+
+- Masofaviy serverlar: foydalanuvchilarni autentifikatsiya qiling (OAuth) va har bir vositani shu foydalanuvchi maʼlumotlari bilan cheklang.
+- Sxemali tor vositalar universal `run_sql` dan yaxshiroq.
+- Har qanday API kabi kirishlarni tekshiring va chastotani cheklang.
+- Vosita tavsiflari va resurs mazmunini model oʻqiydi — ularni aniq saqlang va u yerga hech qachon sir qoʻymang.
+- Faqat ishonchli MCP serverlarini oʻrnating; zararli server unga berilgan narsani oʻqiy oladi va harakatlarni ishga tushira oladi.
+
+<Note>Freymvorklar tez oʻzgaradi, tushunchalar — yoʻq. Agar xom siklni — xabarlar, vositalar, natijalar, oqim — tushunsangiz, istalgan freymvorkni bir kechada oʻzlashtirasiz va abstraksiya “teshilganda” uni tuzata olasiz.</Note>

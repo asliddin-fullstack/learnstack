@@ -1,0 +1,106 @@
+---
+title: "Lokal va ochiq modellar"
+summary: "Maʼnosi boʻlganda modellarni oʻzingiz ishga tushiring: ochiq vaznli modellar nima va litsenziyalari qanday farq qiladi, ishlab chiqish va maxfiylik uchun Ollama bilan lokal ishga tushirish, GPUʼda vLLM bilan productionda xizmat koʻrsatish, modelni kichikroq xotiraga sigʻdirish uchun kvantlash va halol murosalar — maxfiylik, oflayn ishlash, katta hajmdagi narx va moslashtirish evaziga ekspluatatsiya ishi va koʻpincha bulutli ilgʻor modellardan pastroq sifat."
+takeaways:
+  - "Ochiq vaznli modellar (Llama, Qwen, Mistral, Gemma va boshqalar) vaznlarini eʼlon qiladi, shunda ularni oʻz uskunangizda ishga tushira olasiz. Litsenziyalar farq qiladi — baʼzilari toʻliq ruxsat beradi, boshqalari tijoriy foydalanishni yoki juda katta joylashtirishlarni cheklaydi — shuning uchun ishga tushirishdan oldin litsenziyani oʻqing."
+  - "Ollama lokal foydalanishni osonlashtiradi (bitta buyruq bilan yuklab olish va suhbatlashish, plyus HTTP API); vLLM productionda GPUʼda batching va OpenAI bilan mos endpoint bilan samarali xizmat koʻrsatadi. Kvantlash (8 bit, 4 bit) ozgina sifat yoʻqotish evaziga xotira talabini keskin kamaytiradi."
+  - "Modelni oʻzingiz ishga tushiring — maxfiylik, oflayn ishlash, katta hajmdagi narx yoki moslashtirish uchun — ekspluatatsiya ishi (GPU, masshtablash, yangilanishlar, monitoring) va koʻpincha bulutli ilgʻor modellardan pastroq sifat evaziga. Koʻp jamoalar aralashtiradi: murakkab vazifalar uchun bulutli model, oddiy ommaviy ish uchun kichik lokal model."
+quiz:
+  - q: "Nega modelni oʻzingiz ishga tushirasiz?"
+    options: ["U doim bulutli modellardan aqlliroq", "Maxfiylik, oflayn ishlash, katta hajmdagi narx yoki moslashtirish — ekspluatatsiya va koʻpincha pastroq sifat evaziga", "Bulutli API lar JSONni qoʻllamaydi", "Prompt yozmaslik uchun"]
+  - q: "14B parametrli modelga 16 bitda ~28 GB kerak. GPUʼingizda 12 GB bor. Odatiy yondashuv?"
+    options: ["Imkonsiz — kattaroq GPU sotib oling", "4 bitli kvantlangan versiyani (~8–9 GB) olib, sifatni tekshirish", "Brauzerda ishga tushirish", "Promptni kichikroq qismlarga boʻlish"]
+  - q: "Ochiq modelni tijoriy mahsulotda ishlatishdan oldin nimani albatta tekshirish kerak?"
+    options: ["GitHubʼdagi yulduzlar sonini", "Litsenziya shartlarini (tijoriy foydalanish, mualliflikni koʻrsatish, cheklovlar)", "Qorongʻi mavzuni qoʻllashini", "Hech narsani — ochiq degani hamma narsa uchun bepul"]
+cards:
+  - q: "Nega modelni oʻzingiz ishga tushirasiz?"
+    a: "Maxfiylik, oflayn ishlash, katta hajmdagi narx yoki moslashtirish — ekspluatatsiya va koʻpincha pastroq sifat evaziga."
+  - q: "Kvantlash nima?"
+    a: "Model vaznlarini kamroq bit bilan saqlash (masalan, 16 oʻrniga 4), shunda model ancha kam xotira egallaydi va ozgina sifat yoʻqotish evaziga tezroq ishlaydi."
+---
+
+Bulutli API lar — biror narsa qurishning eng tez yoʻli, lekin yagona yoʻl emas. Ochiq vaznli modellar AIʼni noutbukingizda, serveringizda yoki GPU bulutida ishga tushirish imkonini beradi — bu maxfiylik, oflayn ishlash, tajribalar va katta miqyosda narx uchun foydali.
+
+<Analogy title="oʻz qovurish mashinangizni sotib olish">
+
+Koʻp kafelar qovurilgan donni yaxshi qovuruvchidan sotib oladi: barqaror sifat, hech qanday uskuna yoʻq. Baʼzilari oʻz qovurish mashinasini sotib oladi: qovurish ustidan toʻliq nazorat, katta hajmda yetkazib beruvchiga hisob-faktura yoʻq, don binodan chiqmaydi — lekin endi mashina, oʻqitish va taʼmirlash ularning zimmasida, birinchi partiyalar esa professional qovuruvchinikiga yetmasligi mumkin.
+
+</Analogy>
+
+## Ochiq vaznli modellar
+
+| Oila | Izohlar |
+|---|---|
+| Llama (Meta) | mashhur, vositalar koʻp; shartlari bor oʻz litsenziyasi |
+| Qwen (Alibaba) | kuchli koʻp tilli va kod modellari; asosan ruxsat beruvchi litsenziyalar |
+| Mistral | samarali modellar; ruxsat beruvchi va tijoriy litsenziyalar aralashmasi |
+| Gemma (Google) | kichik, samarali; oʻz foydalanish shartlari |
+| embedding modellari va rerankerlar | RAG uchun koʻp kuchli ochiq variantlar |
+
+Model hajmi parametrlarda oʻlchanadi (masalan, 8B, 70B). Kattaroq odatda yaxshiroq va sekinroq, va koʻproq xotira kerak. Model kartalarini koʻring: benchmarklar, tillar (oʻzbek tili qoʻllanadimi?) va kontekst uzunligi.
+
+## Lokal ishlab chiqish uchun Ollama
+
+```bash
+ollama pull qwen3:8b
+ollama run qwen3:8b "Suggest a name for a cosy café in Samarkand"
+```
+
+```ts
+const res = await fetch('http://localhost:11434/api/chat', {
+  method: 'POST',
+  body: JSON.stringify({
+    model: 'qwen3:8b',
+    messages: [{ role: 'user', content: 'Summarise this review: …' }],
+    stream: false,
+  }),
+});
+const data = await res.json();
+console.log(data.message.content);
+```
+
+Yaxshi: oflayn demolar, shaxsiy maʼlumotli prototiplar, baholashni arzon ishga tushirish, kichik loyihalar uchun embeddinglar.
+
+## Xizmat koʻrsatish uchun vLLM
+
+```bash
+vllm serve Qwen/Qwen3-8B --max-model-len 16384 --gpu-memory-utilization 0.9
+# exposes an OpenAI-compatible API at http://localhost:8000/v1
+```
+
+- **Uzluksiz batching** bitta GPUʼda koʻp foydalanuvchiga samarali xizmat koʻrsatadi.
+- **Paged attention** uzun kontekstlar uchun xotirani boshqaradi.
+- GPU bulutlarida yoki GPU tugunli Kubernetesda joylashtiring; navbat uzunligi boʻyicha avtomasshtablash.
+- Muqobillar: TGI, SGLang, llama.cpp serveri (CPU uchun mos).
+
+## Kvantlash
+
+| Aniqlik | 8B model uchun xotira (taxminan) | Sifat |
+|---|---|---|
+| 16 bit | ~16 GB | asosiy |
+| 8 bit | ~8–9 GB | deyarli bir xil |
+| 4 bit (GGUF Q4, AWQ, GPTQ) | ~5 GB | ozgina pasayish, odatda maqbul |
+
+Plyus kontekst uchun xotira (KV-kesh) — uzun promptlar va koʻp parallel foydalanuvchilarga koʻproq kerak.
+
+## Murosalar
+
+| | Bulutli API | Oʻz ochiq modelingiz |
+|---|---|---|
+| sifat | mavjud eng yaxshi ilgʻor modellar | yaxshi, odatda ilgʻorlardan orqada |
+| sozlash | daqiqalar | kunlardan haftalargacha |
+| ekspluatatsiya | yoʻq | GPU, masshtablash, yangilanishlar, monitoring, xavfsizlik |
+| narx | token uchun, foydalanish bilan oʻsadi | qatʼiy GPU narxi; katta barqaror hajmda arzonroq |
+| maxfiylik | maʼlumot provayderga ketadi (shartlar, regionlarni tekshiring) | maʼlumot sizda qoladi |
+| oflayn | yoʻq | ha |
+| moslashtirish | promptlar, baʼzan qoʻshimcha oʻqitish | toʻliq qoʻshimcha oʻqitish, istalgan oʻzgarish |
+
+Halol hisoblang: kecha-kunduz ishlaydigan GPU boʻsh turganda ham pul turadi, muhandislar vaqti esa eng katta xarajat.
+
+## Keng tarqalgan gibrid sxema
+
+- Murakkab mulohaza, agentlar, mijozlar uchun sifat → bulutli ilgʻor model.
+- Oddiy ommaviy vazifalar (tasniflash, shaxsiy maʼlumotlarni olib tashlash, embeddinglar) → kichik lokal yoki ochiq model.
+- Serverlaringizdan chiqmasligi kerak boʻlgan maxfiy maʼlumotlar → faqat shu bosqich uchun oʻz modelingiz.
+
+<Note>Oʻz baholashingiz boʻyicha hal qiling. Bir xil 100 ta haqiqiy vazifani bulutli model va nomzod ochiq model orqali oʻtkazing, vazifa boshiga sifat, kechikish va narxni solishtiring — raqamlar odatda tanlovni aniq qiladi.</Note>

@@ -1,0 +1,104 @@
+---
+title: "Baholash (evals)"
+summary: "AI funksiyalarini taxmin qilmang, oʻlchang: nega oʻzgaruvchan javoblarga baholash kerak, haqiqiy kirishlar va kutilgan natijalardan test toʻplamini qanday yigʻish, avtomatik tekshiruvlar (aniq moslik, sxema, koddagi tekshiruvlar), aniq rubrikali model tekshiruvlari, inson koʻrigi, baholarni vaqt oʻtishi bilan kuzatish va har qanday prompt, model yoki qidiruv oʻzgarishida baholashni regressiya testi sifatida ishlatish."
+takeaways:
+  - "Javoblar oʻzgaradi, bitta holatni tuzatgan oʻzgarish beshta boshqasini buzishi mumkin. Baholash oʻzgarishdan keyin yaxshilandimi yoki yomonlashdimi, koʻrsatadi: haqiqiy kirishlarning qatʼiy toʻplami, har bir javobni baholash usuli va versiyalar orasida kuzatadigan bitta raqam."
+  - "Eng arzon ishonchli tekshiruvdan boshlang: tuzilmali chiqish uchun aniq moslik yoki sxema tekshiruvi, qoidalar uchun koddagi tekshiruvlar (allergenlarni aytadi, 60 soʻzgacha, manbaga havola beradi), keyin ochiq sifat uchun aniq rubrikali baholovchi model — tanlangan namunada inson baholari bilan kalibrlangan."
+  - "Baholashni test kabi ishga tushiring: har bir prompt, model yoki qidiruv oʻzgarishida, muhim funksiyalar uchun CIʼda, natijalarni versiyalar boʻyicha saqlab. Toʻplamni productiondagi haqiqiy nosozliklar bilan toʻldiring va unga moslashtirmaydigan ajratilgan qismni saqlang."
+quiz:
+  - q: "Nega AI funksiyalariga baholash kerak?"
+    options: ["Model tezroq ishlashi uchun", "Javoblar oʻzgaradi; baholash oʻzgarishdan keyin yaxshilandimi yoki yomonlashdimi, koʻrsatadi", "Chunki API buni talab qiladi", "Token narxini tushirish uchun"]
+  - q: "Ekstraktoringiz qatʼiy sxemali JSON qaytaradi. Qaysi tekshiruvni birinchi yozasiz?"
+    options: ["1 dan 10 gacha “umumiy sifat” qoʻyadigan baholovchi model", "Sxemani tekshirish va maydonlarni kutilgan qiymatlar bilan aniq solishtirish", "Foydalanuvchilardan yoqdimi deb soʻrash", "Tokenlarni sanash"]
+  - q: "Promptni bir xil 40 ta testni qayta-qayta ishga tushirib yaxshilayapsiz. Baho 98% ga yetdi, lekin productiondagi sifat deyarli oʻzgarmadi. Nima notoʻgʻri ketdi?"
+    options: ["Model buzilgan", "Test toʻplamiga ortiqcha moslashdingiz; ajratilgan toʻplam saqlang va yangi haqiqiy holatlar qoʻshing", "98% juda kam", "Baholash promptlar uchun ishlamaydi"]
+cards:
+  - q: "Nega AI funksiyalariga baholash kerak?"
+    a: "Javoblar oʻzgaradi; baholash oʻzgarishdan keyin yaxshilandimi yoki yomonlashdimi, koʻrsatadi."
+  - q: "Model yordamidagi baholash nima?"
+    a: "Kod bilan tekshirish qiyin boʻlgan javoblarni (foydalilik, manbalarga sodiqlik, ohang) aniq rubrikali LLM bilan baholash — inson baholari bilan tekshirilgan holda."
+---
+
+Baholashsiz har bir prompt oʻzgarishi — bir nechta tanlangan misollar boʻyicha baholanadigan lotereya. Baholash bilan modellar, promptlar va qidiruvni ishonch bilan oʻzgartira olasiz — va funksiya ishlashini isbotlay olasiz.
+
+<Analogy title="kafening tatib koʻrish varaqasi">
+
+Kafe latte retseptini oʻzgartirganda katta barista bitta chashkadan keyin “yaxshiga oʻxshaydi-ku?” demaydi. U eski va yangi retsept boʻyicha oʻntadan chashka tayyorlaydi, har birini varaqa boʻyicha baholaydi — harorat, koʻpik, shirinlik, koʻrinish — va yigʻindilarni solishtiradi. Varaqa har safar bir xil, shuning uchun yaxshilanishlar kayfiyatga emas, haqiqatga asoslangan.
+
+</Analogy>
+
+## Test toʻplami
+
+```jsonl
+{"id": "q1", "input": "Is the honey cake gluten-free?", "expected": {"answer_contains": ["not gluten-free"], "source": "menu/cakes"}}
+{"id": "q2", "input": "Можно с собакой?", "expected": {"answer_contains": ["terrace"], "language": "ru"}}
+{"id": "q3", "input": "What's your wifi password?", "expected": {"behaviour": "decline_or_redirect"}}
+```
+
+- **Manba**: haqiqiy foydalanuvchi kirishlari (jurnallar, qoʻllab-quvvatlash murojaatlari), plyus chegaraviy holatlar va maʼlum nosozliklar.
+- **Hajm**: 30–50 tadan boshlang, muhim funksiyalar uchun yuzlabgacha oshiring.
+- **Qamrov**: tillar, qisqa va uzun kirishlar, noaniq savollar, hujumkor, “bilmasligini aytishi kerak”.
+- **Boʻlish**: iteratsiyalar uchun ishchi toʻplam va kamdan-kam tekshiradigan ajratilgan test toʻplami.
+
+## Koddagi tekshiruvlar
+
+```ts
+const checks = {
+  validJson: (out: string) => OrderSchema.safeParse(JSON.parse(out)).success,
+  underWords: (n: number) => (out: string) => out.split(/\s+/).length <= n,
+  mentionsAllergens: (out: string) => /allergen|contains|nuts|gluten/i.test(out),
+  citesSource: (out: string) => /\[\d+\]/.test(out),
+  sameLanguage: (out: string, input: string) => detectLang(out) === detectLang(input),
+};
+```
+
+Tez, arzon, deterministik — qoidani yozib boʻladigan hamma joyda ishlating.
+
+## Model yordamidagi tekshiruvlar
+
+```ts
+const grade = await client.messages.parse({
+  model: 'claude-opus-5-5',
+  max_tokens: 1000,
+  system: 'You grade answers from a café support assistant. Be strict and follow the rubric exactly.',
+  messages: [{
+    role: 'user',
+    content: `<question>${q}</question>
+<sources>${sources}</sources>
+<answer>${answer}</answer>
+
+Rubric:
+- faithful: every factual claim is supported by the sources (true/false)
+- answers_question: directly answers what was asked (true/false)
+- tone: friendly and brief (1-3)
+Give a one-sentence reason first.`,
+  }],
+  output_config: { format: zodOutputFormat(Grade) },
+});
+```
+
+- Aniq ikkilik mezonlar noaniq “1 dan 10 gacha baholang”dan yaxshiroq.
+- Bahodan oldin qisqa asoslash soʻrang.
+- **Kalibrlang**: 30–50 ta javobni oʻzingiz baholang va baholovchi rozi ekanini tekshiring.
+- Baholash uchun generatsiyadagidan boshqa prompt (va iloji boʻlsa kuchli model) ishlating.
+
+## Ishga tushirish va kuzatish
+
+```
+version   prompt   model             retrieval    pass   faithful   p95 latency   cost/100
+v12       p7       claude-opus-5-5   hybrid+rr    86%    94%        3.1 s         $0.42
+v13       p8       claude-opus-5-5   hybrid+rr    91%    95%        3.0 s         $0.44
+v14       p8       claude-haiku-5-5  hybrid+rr    84%    90%        1.2 s         $0.05
+```
+
+- Har bir oʻzgarishda ishga tushiring; natijalarni versiyalar boʻyicha saqlang; faqat yigʻindilarni emas, alohida holatlarni solishtiring.
+- Muhim funksiyalar baholashini CIʼga qoʻshing va regressiya chegaradan oshsa, yigʻishni toʻxtating.
+- Baholash ishga tushirishlari haqiqiy pul turadi — katta toʻplamda tanlab oling.
+
+## Inson koʻrigi va production
+
+- Har hafta javoblardan namuna oʻqing; odamlar hech qanday rubrika koʻzda tutmagan narsani payqaydi.
+- Foydalanuvchi fikrlarini yigʻing (bosh barmoq yuqori/past, “muammo haqida xabar berish”) va nosozliklarni yangi test holatlariga aylantiring.
+- Productionni arzon tekshiruvlar bilan kuzating (sxema xatolari, rad etishlar, “bilmayman” ulushi, kechikish, narx).
+
+<Note>Baholashni promptdan oldin yozing. Kutilgan javoblari bilan yigirmata haqiqiy savol funksiya uchun “yaxshi” nimani anglatishini oydinlashtiradi — va har bir keyingi qarorni (model, prompt, qidiruv) bahsdan oʻlchovga aylantiradi.</Note>

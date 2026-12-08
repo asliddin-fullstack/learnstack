@@ -1,0 +1,103 @@
+---
+title: "AI funksiyasini ishga tushiramiz"
+summary: "Amaliyot: bitta haqiqiy stsenariyni gʻoyadan productiongacha olib boring — AI aniq yordam beradigan vazifani tanlang, avval baholash toʻplamini yozing, eng oddiy versiyani quring (bitta chaqiruv, RAG yoki vositalar), baholash boʻyicha yaxshilang, himoyalar qoʻshing, oqim, jurnallash va limitlar bilan server yoʻnalishi ortida joylashtiring, ishga tushirgandan keyin esa sifat, kechikish, narx va foydalanuvchi fikrlarini kuzating."
+takeaways:
+  - "AI aniq yordam beradigan va xatolar toqat qilinadigan yoki tekshiriladigan tor haqiqiy stsenariyni tanlang — masalan, kafe menyusi va qoidalari boʻyicha yordamchi. Ishlab chiqishdan oldin haqiqiy savollardan kutilgan javoblar yoki xatti-harakatlar bilan 30–50 ta test holatini yozing."
+  - "Ishlashi mumkin boʻlgan eng oddiy versiyani quring (promptda maʼlumotli bitta chaqiruv, keyin RAG yoki vositalar — faqat kerak boʻlsa), uni baholash boʻyicha bir vaqtda bitta tuzatish bilan yaxshilang va himoyalar qoʻshing: foydalanuvchi doirasidagi maʼlumotlar, tekshiruvlar, rad etish va “bilmayman” javobini qayta ishlash, chastota limitlari."
+  - "Har qanday production funksiyasi kabi ishga tushiring — API kaliti serverda, oqim, jurnallash, xatolarni qayta ishlash, feature flag — ishga tushirgandan keyin sifat, kechikish, narx va fikrlarni oʻlchang, haqiqiy nosozliklarni yangi test holatlariga aylantiring."
+quiz:
+  - q: "Ishga tushirgandan keyin nimani oʻlchash kerak?"
+    options: ["Faqat foydalanuvchilar sonini", "Sifat, kechikish, narx va foydalanuvchi fikrlarini", "Faqat model benchmarklarini", "Hech narsani — baholash oʻtdi"]
+  - q: "Kafe menyusi va qoidalari 6000 tokenga sigʻadi. Yordamchining eng oddiy birinchi versiyasi qaysi?"
+    options: ["Gibrid qidiruv va qayta saralashli vektor baza", "Menyu va qoidalar keshlanadigan tizim promptida boʻlgan bitta chaqiruv", "Ochiq modelni qoʻshimcha oʻqitish", "Koʻp agentli tizim"]
+  - q: "Ishga tushirgandan keyin foydalanuvchilar bot oʻtgan hafta menyudan olib tashlangan ichimlikni tavsiya qilayotgani haqida xabar beradi. Toʻgʻri javob?"
+    options: ["Katta harflar bilan “olib tashlangan ichimliklarni tavsiya qilma” qoʻshish", "Maʼlumot yangiligini tuzatish (dolzarb menyuni yuklash), holatni baholash toʻplamiga qoʻshish va uni qayta ishga tushirish", "Kattaroq model olish", "Funksiyani oʻchirish"]
+cards:
+  - q: "Ishga tushirgandan keyin nimani oʻlchash kerak?"
+    a: "Sifat, kechikish, narx va foydalanuvchi fikrlarini."
+  - q: "Nega baholash toʻplamini ishlab chiqishdan oldin yozish kerak?"
+    a: "U “yaxshi” nimani anglatishini belgilaydi, boshlangʻich nuqta beradi va har bir keyingi oʻzgarishni taassurot emas, raqamlar bilan baholash imkonini beradi."
+---
+
+Bu amaliyot butun kursni birlashtiradi. Siz bitta AI funksiyasini toʻgʻri ishga tushirasiz — demo emas, balki haqiqiy foydalanuvchilar tayanadigan, ishlashini koʻrsatadigan raqamlari bor narsa.
+
+<Analogy title="menyudagi yangi ichimlik">
+
+Yangi ichimlik menyuga kirishidan oldin kafe u kim uchun ekanini hal qiladi, sinov partiyalarini tayyorlaydi, xodimlardan tatib koʻrib baholashni soʻraydi, retsept kartasini yozadi, baristalarni oʻqitadi, uni kichik lavha bilan ishga tushiradi — keyin esa savdoni kuzatadi, fikrlarni tinglaydi va birinchi haftalarda retseptni tuzatadi.
+
+</Analogy>
+
+## 1. Stsenariyni tanlang
+
+Yaxshi birinchi funksiyalar:
+
+- **Menyu va qoidalar boʻyicha yordamchi**: kafening oʻz maʼlumotlari asosida “bu vegan mi?”, “it bilan kirsa boʻladimi?”, “soat nechada yopilasiz?” savollariga javob beradi.
+- **Sharhlar tahlilchisi**: sharhlarni mavzu va kayfiyat boʻyicha tasniflaydi va egasi uchun javob qoralamalarini tayyorlaydi.
+- **Yuk xatlarini oʻqish**: yetkazib beruvchi yuk xatlari fotosuratlaridan pozitsiyalarni zaxira hisobi tizimiga ajratadi.
+
+Bitta xatboshi yozing: foydalanuvchi, muammo, AI nima qiladi, u xato qilganda nima boʻladi.
+
+## 2. Avval baholash
+
+```
+data/evals/assistant.jsonl     40 cases: 25 normal, 5 multilingual (ru/uz), 5 "should say I don't know", 5 adversarial
+scripts/run-evals.ts           runs the feature on every case, applies checks, prints a score table
+```
+
+Tekshiruvlar: toʻgʻri faktlar (kutilgan kalit soʻzlar yoki baholovchi), manbaga havola, foydalanuvchi tilida javob, 80 soʻzgacha, mavzudan tashqari soʻrovlarga xushmuomala rad.
+
+## 3. Eng oddiy versiya
+
+```ts
+// lib/assistant.ts
+export async function answer(question: string, history: Anthropic.MessageParam[]) {
+  const context = await loadMenuAndPolicies();              // live data, ~6k tokens
+  const stream = client.messages.stream({
+    model: 'claude-opus-5-5',
+    max_tokens: 800,
+    cache_control: { type: 'ephemeral' },
+    system: `${ASSISTANT_RULES}\n\n<cafe_data>\n${context}\n</cafe_data>`,
+    messages: [...history, { role: 'user', content: question }],
+  });
+  return stream;
+}
+```
+
+Baholashni ishga tushiring → nosozliklarni oʻqing → bitta narsani oʻzgartiring → qayta ishga tushiring. RAG (maʼlumot juda koʻp) yoki vositalarni (buyurtma holati kabi jonli maʼlumotlar) faqat baholash ular kerakligini koʻrsatganda qoʻshing.
+
+## 4. Himoyalar
+
+- [ ] Faqat berilgan maʼlumotlar boʻyicha javob beradi; aks holda “bilmayman” deydi.
+- [ ] Mavzudan tashqari va haqoratli soʻrovlar xushmuomalalik bilan qayta ishlanadi.
+- [ ] `stop_reason` tekshiriladi (`max_tokens`, `refusal`), samimiy zaxira javoblar bilan.
+- [ ] Foydalanuvchi/IP boʻyicha chastota limitlari; soʻrov boshiga maksimal tokenlar; kunlik byudjet ogohlantirishi.
+- [ ] Vazifa uchun kerak boʻlmagan shaxsiy maʼlumotlar yuborilmaydi.
+
+## 5. Ishga tushirish
+
+- [ ] Avtorizatsiya va limitli server yoʻnalishi; API kaliti faqat server muhit oʻzgaruvchilarida.
+- [ ] Yuklanish va xato holatlari bilan oqimli interfeys; “AI yordamchi” belgisi; fikr bildirish tugmalari.
+- [ ] Har bir soʻrov boʻyicha jurnallar: model, tokenlar, kechikish, toʻxtash sababi, fikr, soʻrov IDʼsi.
+- [ ] Feature flag ortida; avval xodimlar uchun, keyin foydalanuvchilarning bir qismi uchun.
+- [ ] Promptlar, maʼlumot yuklash yoki model oʻzgarganda baholash CIʼda ishga tushadi.
+
+## 6. Monitoring
+
+| Metrika | Maqsad misoli |
+|---|---|
+| oʻtgan baholar ulushi | relizdan oldin ≥ 90%, regressiyasiz |
+| “bosh barmoq past” ulushi | < 10% |
+| birinchi tokengacha vaqt p95 | < 1,5 s |
+| suhbat narxi | < $0,02 |
+| “bilmayman” javoblari ulushi | sakrashlarni kuzatish (yetishmayotgan maʼlumot) |
+
+Har hafta haqiqiy suhbatlardan namuna koʻrib chiqing. Har bir haqiqiy nosozlik yangi test holatiga aylanadi.
+
+## Natijalar
+
+- [ ] Stsenariy haqida bitta xatboshi va muvaffaqiyat metrikalari.
+- [ ] Baholash toʻplami (30–50 holat) va kamida uchta iteratsiya natijalari jadvali bilan ishga tushirish skripti.
+- [ ] Oqim, jurnallash, limitlar va feature flag bilan joylashtirilgan funksiya.
+- [ ] Qisqa hisobot: nimani sinadingiz, raqamlar nimani koʻrsatdi, narx va kechikish, keyin nima qilardingiz.
+
+<Note>Ish beruvchilar API chaqira olishni emas, oʻlchangan, xavfsiz va narxi maqbul AI funksiyalarini ishga tushira olishni izlaydi. Baholash jadvali va monitoring dashboardi bor kichik yordamchi hech kim ishona olmaydigan taʼsirli demodan kuchliroq portfolio loyihasi.</Note>
