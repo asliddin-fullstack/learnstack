@@ -1,0 +1,127 @@
+---
+title: "Transfer learning va Hugging Face"
+summary: "Katta modellar allaqachon oʻrgangan narsadan foydalaning: nega oldindan oʻqitilgan modellarga ancha kam maʼlumot kerak, belgilarni ajratib olish va qayta oʻqitish farqi, Hugging Face Hub, pipeline, tokenizatorlar va AutoModel klasslari, Trainer bilan matn klassifikatorini qayta oʻqitish, tasvir modelini qayta oʻqitish, LoRA kabi parametr-samarali usullar hamda model litsenziyalari va kartochkalarini tekshirish."
+takeaways:
+  - "Oldindan oʻqitilgan model ulkan datasetlarda umumiy belgilarni allaqachon oʻrgangan — tasvirlar uchun chegaralar va teksturalarni, matn uchun grammatika va maʼnoni. Undan qayta foydalanish har bir sinf uchun bir necha yuz belgilangan misol yetarli boʻlishi, oʻqitish haftalar emas, daqiqalar olishi va aniqlik odatda noldan oʻqitishdan ancha yuqori boʻlishini anglatadi."
+  - "Belgilarni ajratib olishda oldindan oʻqitilgan model muzlatiladi va faqat uning chiqishlarida yangi bosh oʻqitiladi; qayta oʻqitishda barcha yoki koʻpchilik vaznlar kichik oʻrganish tezligi bilan yangilanadi. Hugging Face Hub modellar va datasetlarni saqlaydi; pipeline() modelni bir qatorda ishga tushiradi, AutoTokenizer, AutoModelFor… va Trainer esa qayta oʻqitishni qoplaydi."
+  - "LoRA kabi parametr-samarali qayta oʻqitish barcha vaznlar oʻrniga kichik adapter matritsalarini oʻqitib, xotira va disk hajmini qisqartiradi. Har qanday modeldan foydalanishdan oldin uning kartochkasini oʻqing: oʻqitish maʼlumotlari, moʻljallangan foydalanish, cheklovlar, baholash natijalari va litsenziya — baʼzi litsenziyalar tijoriy foydalanishni taqiqlaydi."
+quiz:
+  - q: "Nega oldindan oʻqitilgan modeldan foydalanish kerak?"
+    options: ["Unga umuman maʼlumot kerak emas", "U umumiy belgilarni allaqachon oʻrgangan, shuning uchun ancha kam maʼlumot kerak", "U har doim kichikroq", "Uni qayta oʻqitib boʻlmaydi"]
+  - q: "Sizda kafe haqida 600 ta belgilangan sharh bor. Nimadan boshlagan maʼqul?"
+    options: ["Transformerni noldan oʻqitish", "Kichik oldindan oʻqitilgan enkoderni (masalan, koʻp tilli BERT) kichik oʻrganish tezligi bilan qayta oʻqitish", "Tasvirlar uchun CNN dan foydalanish", "Hech narsani belgilamay taxmin qilish"]
+  - q: "Qayta oʻqitishda LoRA nimani oʻzgartiradi?"
+    options: ["Modelning barcha vaznlarini", "Baʼzi qatlamlarga qoʻshilgan kichik past rangli adapter matritsalarini, asl vaznlar esa muzlatilgan holda qoladi", "Faqat tokenizatorni", "Oʻqitish maʼlumotlarini"]
+cards:
+  - q: "Nega oldindan oʻqitilgan modeldan foydalanish kerak?"
+    a: "U umumiy belgilarni allaqachon oʻrgangan, shuning uchun ancha kam maʼlumot kerak."
+  - q: "Belgilarni ajratib olishmi yoki qayta oʻqitishmi?"
+    a: "Belgilarni ajratib olishda oldindan oʻqitilgan model muzlatiladi va yangi bosh oʻqitiladi; qayta oʻqitishda oldindan oʻqitilgan vaznlar ham, odatda kichik oʻrganish tezligi bilan, yangilanadi."
+---
+
+Zamonaviy tarmoqni noldan oʻqitish millionlab misollar va jiddiy hisoblash quvvatini talab qiladi. Haqiqiy mahsulot uchun deyarli hech kim bunday qilmaydi. Buning oʻrniga siz kimdir allaqachon oldindan oʻqitgan modeldan boshlaysiz va uni oʻzingizning kichik datasetingizda vazifangizga moslaysiz. Bu transfer learning — va bunday modellarning koʻpchiligi Hugging Face da yashaydi.
+
+<Analogy title="tajribali baristani ishga olish">
+
+Boshqa kafelarda ishlagan yangi xodim sut koʻpirtirish, espresso tayyorlash va navbat bilan ishlashni allaqachon biladi. Siz uni noldan qayta oʻqitmaysiz — bir hafta ichida unga menyuingiz va doimiy mehmonlaringizni oʻrgatasiz. Oldindan oʻqitilgan model — shunday tajribali xodim; qayta oʻqitish — kafeingiz bilan tanishish haftasi.
+
+</Analogy>
+
+## Koʻchirishning ikki usuli
+
+| Yondashuv | Nima oʻqitiladi | Qachon |
+|---|---|---|
+| belgilarni ajratib olish | faqat yangi bosh; asos muzlatilgan | juda kam maʼlumot, tezkor tajribalar |
+| toʻliq qayta oʻqitish | hammasi, kichik oʻrganish tezligi bilan | har bir sinf uchun yuzlab+ misol, eng yaxshi aniqlik |
+| parametr-samarali (LoRA) | kichik adapterlar | katta modellar, cheklangan GPU xotirasi |
+
+## Hugging Face Hub va pipeline
+
+```python
+from transformers import pipeline
+
+clf = pipeline('sentiment-analysis', model='cardiffnlp/twitter-xlm-roberta-base-sentiment')
+clf(['The latte was perfect', 'Kofe sovuq edi', 'Очень долго ждали'])
+# [{'label': 'positive', ...}, {'label': 'negative', ...}, {'label': 'negative', ...}]
+```
+
+Hub yuz minglab modellar va datasetlarni saqlaydi. Har birida oʻqitish maʼlumotlari, moʻljallangan foydalanish, baholash va litsenziya tavsiflangan **model kartochkasi** bor.
+
+## Matn klassifikatorini qayta oʻqitish
+
+```python
+from datasets import load_dataset
+from transformers import (AutoTokenizer, AutoModelForSequenceClassification,
+                          TrainingArguments, Trainer)
+import numpy as np, evaluate
+
+ds = load_dataset('csv', data_files={'train': 'reviews_train.csv', 'validation': 'reviews_val.csv'})
+labels = sorted(set(ds['train']['topic']))
+label2id = {l: i for i, l in enumerate(labels)}
+
+name = 'xlm-roberta-base'
+tok = AutoTokenizer.from_pretrained(name)
+
+def prep(batch):
+    enc = tok(batch['text'], truncation=True, max_length=128)
+    enc['labels'] = [label2id[t] for t in batch['topic']]
+    return enc
+
+ds = ds.map(prep, batched=True)
+model = AutoModelForSequenceClassification.from_pretrained(
+    name, num_labels=len(labels), id2label=dict(enumerate(labels)), label2id=label2id)
+
+f1 = evaluate.load('f1')
+def metrics(p):
+    return f1.compute(predictions=np.argmax(p.predictions, -1), references=p.label_ids, average='macro')
+
+args = TrainingArguments('out/reviews', learning_rate=2e-5, num_train_epochs=4,
+                         per_device_train_batch_size=16, eval_strategy='epoch',
+                         save_strategy='epoch', load_best_model_at_end=True,
+                         metric_for_best_model='f1', weight_decay=0.01, warmup_ratio=0.1)
+trainer = Trainer(model=model, args=args, train_dataset=ds['train'], eval_dataset=ds['validation'],
+                  processing_class=tok, compute_metrics=metrics)
+trainer.train()
+```
+
+- Qayta oʻqitishda oʻrganish tezliklari kichik: 1e-5 dan 5e-5 gacha.
+- Odatda bir necha epoxa yetarli; koʻprogʻi koʻpincha haddan tashqari oʻrganishga olib keladi.
+- Tokenizator model oldindan oʻqitilgan tokenizatorning oʻzi boʻlishi kerak.
+
+## Tasvir modelini qayta oʻqitish
+
+```python
+import timm, torch
+model = timm.create_model('convnext_tiny', pretrained=True, num_classes=12)   # new head for 12 drinks
+
+for p in model.parameters():              # stage 1: train only the head
+    p.requires_grad = False
+for p in model.get_classifier().parameters():
+    p.requires_grad = True
+# stage 2: unfreeze everything and continue with a lower learning rate
+```
+
+Model oldindan oʻqitilgandagi normallashtirishning oʻzidan foydalaning (`timm.data.resolve_data_config`).
+
+## LoRA: katta modellarni arzon qayta oʻqitish
+
+```python
+from peft import LoraConfig, get_peft_model
+
+config = LoraConfig(r=8, lora_alpha=16, target_modules=['query', 'value'], lora_dropout=0.1,
+                    task_type='SEQ_CLS')
+model = get_peft_model(model, config)
+model.print_trainable_parameters()     # e.g. "trainable params: 0.3% of all params"
+```
+
+LoRA tanlangan vazn matritsalari yoniga kichik past rangli matritsalar qoʻshadi va faqat ularni oʻqitadi. Saqlangan adapter gigabaytlar emas, megabaytlar hajmida boʻladi va bitta bazaviy model uchun bir nechta adapterni saqlash mumkin.
+
+## Model tanlash
+
+- **Vazifa va til**: oʻzbek va rus matni uchun koʻp tilli modellar (XLM-R, mBERT, koʻp tilli sentence-transformers).
+- **Hajm va kechikish**: 20 ms da javob beradigan kichik model 2 s da javob beradigan kattasidan yaxshiroq boʻlishi mumkin.
+- **Litsenziya**: uni oʻqing — baʼzilari tijoriy foydalanishni taqiqlaydi yoki mualliflikni koʻrsatishni talab qiladi.
+- **Model kartochkasi**: oʻqitish maʼlumotlari, maʼlum xolisliklar, baholash natijalari.
+- **Bazaviy model**: TF-IDF + logistik regressiya va LLM uchun prompt bilan solishtiring.
+
+<Warning>Modellarni faqat ishonchli manbalardan yuklang. safetensors formatini afzal koʻring va oʻzingiz tekshirmagan repozitoriyga hech qachon trust_remote_code=True uzatmang — bu oʻsha repozitoriyning Python kodini kompyuteringizda ishga tushiradi.</Warning>

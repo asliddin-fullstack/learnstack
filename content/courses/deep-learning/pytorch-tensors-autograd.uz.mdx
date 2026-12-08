@@ -1,0 +1,127 @@
+---
+title: "PyTorch: tenzorlar va autograd"
+summary: "Har bir PyTorch modeli quriladigan vositalarni oʻrganing: tenzorlar va ularning shakllari, maʼlumot turlari va qurilmalar, maʼlumotni NumPy va GPU oʻrtasida koʻchirish, loss.backward() barcha gradientlarni toʻldirishi uchun amallarni kuzatadigan autograd hamda PyTorch parametrlarini avtomatik topadigan qatlam va modellarni aniqlash uchun nn.Module."
+takeaways:
+  - "Tenzor — PyTorch massivi: shakl va dtype ga ega NumPy massiviga oʻxshaydi, ustiga qurilma (CPU yoki GPU) va ixtiyoriy gradient kuzatuvi bor. Koʻpchilik xatolar shakl, dtype yoki qurilma mos kelmasligidan, shuning uchun xatoda .shape, .dtype va .device ni chop eting hamda model va maʼlumotni bitta qurilmaga koʻchiring."
+  - "requires_grad=True bilan yaratilgan tenzorlar (va modelning barcha parametrlari) ularga qoʻllangan amallarni yozib boradi. loss.backward() chaqiruvi bu grafni orqaga aylanib chiqadi va har bir gradientni .grad ga saqlaydi. Gradientlar toʻplanadi, shuning uchun ularni har qadamda tozalang, inferensni esa xotirani tejash uchun torch.no_grad() ga oʻrang."
+  - "nn.Module — qatlam va modellar uchun asosiy klass: ichki modullar __init__ da, hisoblash esa forward da aniqlanadi. nn.Linear, nn.ReLU va nn.Sequential kabi tayyor qatlamlar koʻp ehtiyojlarni qoplaydi, model.parameters() esa barcha vaznlarni optimizatorga beradi."
+quiz:
+  - q: "loss.backward() nima qiladi?"
+    options: ["Vaznlarni yangilaydi", "Gradient talab qiladigan barcha tenzorlar uchun gradientlarni hisoblaydi", "Modelni qayta tiklaydi", "Toʻgʻri oʻtishni qayta ishga tushiradi"]
+  - q: "Sizda 'Expected all tensors to be on the same device' xatosi chiqdi. Qanday tuzatiladi?"
+    options: ["PyTorch ni qayta oʻrnatish", "Model va batchni .to(device) bilan bitta qurilmaga koʻchirish", "float64 dan foydalanish", "backward ni ikki marta chaqirish"]
+  - q: "Nega har qadamda optimizer.zero_grad() chaqiriladi (yoki .grad tozalanadi)?"
+    options: ["Toʻgʻri oʻtishni tezlashtiradi", "Gradientlar backward chaqiruvlari orasida toʻplanadi, shuning uchun eskilarini tozalash kerak", "Modelni saqlaydi", "Oʻrganish tezligini oʻzgartiradi"]
+cards:
+  - q: "loss.backward() nima qiladi?"
+    a: "Gradient talab qiladigan barcha tenzorlar uchun gradientlarni hisoblaydi."
+  - q: "nn.Module ning forward metodiga nima yoziladi?"
+    a: "__init__ da aniqlangan qatlamlardan foydalanib, kirishlarni chiqishlarga aylantiradigan hisoblash."
+---
+
+PyTorch — tadqiqotlarda eng keng tarqalgan chuqur oʻrganish freymvorki, sanoatda ham tobora koʻproq ishlatilmoqda. Uning asosiy gʻoyalari kam: GPU da yashay oladigan tenzorlar, avtomatik differensiallash va qatlamlarni saqlovchi modullar. Ularni oʻzlashtirsangiz, kichik klassifikatordan transformergacha har qanday model oʻqiladigan boʻladi.
+
+<Analogy title="hamma narsani eslab qoladigan barista cheki">
+
+Ichimlik tayyorlashning har bir qadami yozilgan chekni tasavvur qiling: “18 g qahva, 200 ml sut, 65 °C gacha isitish”. Mehmon “juda achchiq” desa, har bir qadam qanday hissa qoʻshganini aniq kuzatib, tuzatish mumkin. requires_grad li tenzor — shunday chek: u har bir amalni yozib boradi, backward() esa aybni har bir ingrediyentga taqsimlaydi.
+
+</Analogy>
+
+## Tenzorlar
+
+```python
+import torch
+
+x = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+x.shape, x.dtype, x.device          # (torch.Size([2, 2]), torch.float32, device(type='cpu'))
+
+torch.zeros(3, 4); torch.ones(2, 3); torch.randn(8, 16)       # common constructors
+x @ x.T; x.sum(dim=0); x.mean(); x.reshape(4); x.unsqueeze(0).shape   # (1, 2, 2)
+```
+
+Amallar NumPy ni takrorlaydi, faqat `axis` oʻrniga `dim` ishlatiladi.
+
+```python
+import numpy as np
+a = np.arange(6, dtype=np.float32).reshape(2, 3)
+t = torch.from_numpy(a)        # shares memory with the NumPy array
+back = t.numpy()               # CPU tensors only
+```
+
+## Maʼlumot turlari va qurilmalar
+
+```python
+device = 'cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu'
+x = x.to(device)
+model = model.to(device)
+```
+
+| dtype | Qoʻllanilishi |
+|---|---|
+| `float32` | vaznlar va kirishlar uchun standart |
+| `float16` / `bfloat16` | GPU da aralash aniqlik (9-dars) |
+| `int64` (`long`) | sinf belgilari, token id lari |
+| `bool` | niqoblar |
+
+Koʻpchilik xatolar nima notoʻgʻriligini toʻgʻridan-toʻgʻri aytadi: shakl (`mat1 and mat2 shapes cannot be multiplied`), dtype (`expected scalar type Long`) yoki qurilma (`same device`) mos kelmasligi. `.shape`, `.dtype`, `.device` ni chop eting.
+
+## Autograd
+
+```python
+w = torch.tensor(2.0, requires_grad=True)
+b = torch.tensor(0.5, requires_grad=True)
+x, y = torch.tensor(3.0), torch.tensor(7.0)
+
+y_hat = w * x + b                 # 6.5 — PyTorch records the operations
+loss = (y_hat - y) ** 2           # 0.25
+loss.backward()                   # fills in gradients
+w.grad, b.grad                    # (tensor(-3.), tensor(-1.))  → d(loss)/dw = 2(y_hat−y)·x
+```
+
+- `backward()` skalyar bilan ishlaydi (odatda batch boʻyicha oʻrtacha yoʻqotish).
+- Gradientlar `.grad` da **toʻplanadi** — har qadamda `optimizer.zero_grad()` ni chaqiring.
+- `with torch.no_grad():` inferens va baholash uchun kuzatuvni oʻchiradi, xotira va vaqtni tejaydi.
+- `tensor.detach()` grafdan uzilgan nusxa beradi (masalan, log yozish uchun).
+
+## nn.Module
+
+```python
+from torch import nn
+
+class ChurnNet(nn.Module):
+    def __init__(self, n_features: int):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(n_features, 64), nn.ReLU(),
+            nn.Linear(64, 32), nn.ReLU(),
+            nn.Linear(32, 1),                 # one logit
+        )
+
+    def forward(self, x):
+        return self.net(x).squeeze(-1)
+
+model = ChurnNet(n_features=12)
+sum(p.numel() for p in model.parameters())    # number of weights
+logits = model(torch.randn(8, 12))             # batch of 8 → shape (8,)
+```
+
+- `__init__` da tayinlangan qatlamlar avtomatik roʻyxatga olinadi, shuning uchun `model.parameters()` barcha vaznlarni topadi.
+- `forward` hisoblashni aniqlaydi; `model.forward(x)` emas, `model(x)` ni chaqiring.
+- **Logitlarni** qaytaring va `nn.BCEWithLogitsLoss` yoki `nn.CrossEntropyLoss` dan foydalaning — ular sigmoid/softmax ni ichkarida sonli barqaror usulda qoʻllaydi.
+
+## Oʻqitishning bir qadami
+
+```python
+loss_fn = nn.BCEWithLogitsLoss()
+optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+
+logits = model(X_batch)
+loss = loss_fn(logits, y_batch.float())
+optimizer.zero_grad()
+loss.backward()
+optimizer.step()
+```
+
+Keyingi dars buni toʻliq oʻqitish sikliga oʻraydi.
+
+<Note>Model qurayotganda kichkina batchni qoʻl ostida saqlang: `model(x)` ni 2–4 ta misolda ishga tushiring va har qadamda shakllarni chop eting. Bu koʻpchilik xatolarni haqiqiy epoxani kutishdan oldin soniyalarda ushlaydi.</Note>

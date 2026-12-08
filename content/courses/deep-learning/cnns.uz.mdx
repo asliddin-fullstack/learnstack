@@ -1,0 +1,120 @@
+---
+title: "Konvolyutsion tarmoqlar"
+summary: "Tarmoqlar tasvirlarni qanday tushunishini koʻring: piksel tenzorlari sifatidagi tasvirlar, lokal naqshlarni topish uchun kichik oʻrganiladigan filtrlarni siljitadigan konvolyutsiyalar, qadam, toʻldirish va pulling, qatlamlarni chegaralardan obyektlargacha ierarxiyaga yigʻish, PyTorch da kichik tasvir klassifikatori hamda LeNet dan ResNet gacha boʻlgan klassik arxitekturalar va ularning oʻrnini nima egallagani."
+takeaways:
+  - "Tasvir — kanallar × balandlik × kenglik shaklidagi tenzor. Konvolyutsiya uning ustida kichik filtrni (masalan, 3 × 3) siljitib, har bir pozitsiyada vaznli yigʻindini hisoblaydi; bir xil filtr hamma joyda qayta ishlatiladi, shuning uchun CNN ga toʻliq bogʻlangan qatlamdan ancha kam vazn kerak va u naqshni qayerda paydo boʻlishidan qatʼi nazar taniydi."
+  - "Ustma-ust konvolyutsiyalar ierarxiya quradi: dastlabki qatlamlar chegaralar va ranglarni, oʻrtadagilari teksturalar va qismlarni, chuqurlari esa butun obyektlarni topadi. Qadam va pulling fazoviy oʻlchamni kichraytiradi, kanallar esa koʻpayadi, oxirida global pulling va chiziqli qatlam sinf baholarini chiqaradi."
+  - "Klassik arxitekturalar asosiy gʻoyalarni olib kirgan — LeNet (konvolyutsiya + pulling), AlexNet (GPU, ReLU, dropout), VGG (chuqur 3 × 3 toʻplamlar), ResNet (juda chuqur tarmoqlarni oʻqitsa boʻladigan qiladigan skip-ulanishlar). Bugun odatda noldan oʻqitish oʻrniga oldindan oʻqitilgan ResNet, EfficientNet, ConvNeXt yoki vision transformer qayta oʻqitiladi."
+quiz:
+  - q: "Nega CNN lar tasvirlar uchun yaxshi?"
+    options: ["Ular fazoviy tuzilmani eʼtiborsiz qoldiradi", "Konvolyutsiyalar lokal naqshlarni topish uchun bir xil filtrlarni butun tasvir boʻylab qayta ishlatadi", "Ularga oʻqitish kerak emas", "Ular faqat oq-qora tasvirlarda ishlaydi"]
+  - q: "(3, 32, 32) shaklidagi kirish Conv2d(3, 16, kernel_size=3, padding=1) dan oʻtadi. Chiqish shakli qanday?"
+    options: ["(3, 30, 30)", "(16, 32, 32)", "(16, 30, 30)", "(3, 32, 32)"]
+  - q: "ResNet ning skip-ulanishlari qaysi muammoni hal qildi?"
+    options: ["Tasvirlar juda katta edi", "Gradientlar soʻnib qolgani uchun juda chuqur tarmoqlarni oʻqitish qiyin edi", "Rangli tasvirlar qoʻllab-quvvatlanmasdi", "Oʻqitish uchun juda koʻp maʼlumot kerak edi"]
+cards:
+  - q: "Nega CNN lar tasvirlar uchun yaxshi?"
+    a: "Konvolyutsiyalar lokal naqshlarni topish uchun bir xil filtrlarni butun tasvir boʻylab qayta ishlatadi."
+  - q: "Pulling qatlami nima qiladi?"
+    a: "Fazoviy oʻlchamni kichraytiradi, masalan har bir 2 × 2 blokning maksimumini olib, eng kuchli signallarni saqlaydi va tarmoqni kichik siljishlarga chidamliroq qiladi."
+---
+
+Kafe fotodan ichimlikni taniydigan yoki koʻpikdagi latte-art toʻgʻriligini tekshiradigan ilova xohlaydi deylik. Tasvirlar katta — 224 × 224 rangli fotoda 150 000 dan ortiq son bor — va bir xil obyekt kadrning istalgan joyida paydo boʻlishi mumkin. Konvolyutsion tarmoqlar aynan shu uchun yaratilgan.
+
+<Analogy title="kichik trafaretli inspektor">
+
+Sifat inspektori latte-art ni yurak uchi shaklidagi kichik trafaret bilan tekshiradi. U trafaretni butun finjon boʻylab yurgizib, qayerda mos kelishini belgilaydi. Boshqa trafaret barg tomirlarini, yana biri finjon chetini qidiradi. Unga har bir pozitsiya uchun alohida trafaret kerak emas — bitta trafaret, hamma joyda yurgiziladi. Konvolyutsiya — shunday trafaret, tarmoq esa qaysi trafaretlar foydali ekanini oʻrganadi.
+
+</Analogy>
+
+## Tenzor sifatidagi tasvirlar
+
+```python
+from torchvision.io import read_image
+img = read_image('latte.jpg')          # uint8 tensor, shape (3, H, W): red, green, blue channels
+img.shape                               # e.g. torch.Size([3, 480, 640])
+batch = torch.stack([img_a, img_b])     # (N, C, H, W) — the layout PyTorch expects
+```
+
+## Konvolyutsiyalar
+
+```text
+input patch (3×3)      filter (3×3)        output value
+ 10  10  10            -1  0  1
+ 10  50  90     ×      -1  0  1      →   sum of products = strong "vertical edge"
+ 10  90  90            -1  0  1
+```
+
+Filtr har bir pozitsiya (va barcha kirish kanallari) boʻylab siljib, **belgilar xaritasini** hosil qiladi. Qatlamda koʻp filtrlar bor, har biri oʻz chiqish kanalini beradi.
+
+```python
+from torch import nn
+conv = nn.Conv2d(in_channels=3, out_channels=16, kernel_size=3, stride=1, padding=1)
+conv(torch.randn(8, 3, 32, 32)).shape    # torch.Size([8, 16, 32, 32])
+sum(p.numel() for p in conv.parameters())  # 16·3·3·3 + 16 = 448 weights
+```
+
+| Sozlama | Taʼsiri |
+|---|---|
+| `kernel_size` | filtr oʻlchami; standart — 3 × 3 |
+| `padding` | chiqish kirish oʻlchamini saqlashi uchun hoshiya qoʻshadi (3 × 3 uchun padding=1) |
+| `stride` | pozitsiyalar orasidagi qadam; stride 2 balandlik va kenglikni ikki baravar kamaytiradi |
+
+Chiqish oʻlchami = (kirish + 2·padding − kernel) / stride + 1.
+
+## Pulling va ierarxiya
+
+```python
+nn.MaxPool2d(2)           # (C, 32, 32) → (C, 16, 16): keep the max of each 2×2 block
+nn.AdaptiveAvgPool2d(1)   # (C, H, W) → (C, 1, 1): one number per channel
+```
+
+```text
+image → [conv → ReLU → pool] → [conv → ReLU → pool] → [conv → ReLU] → global pool → linear → classes
+          edges, colours          textures, parts        objects
+  3×224×224   →   64×112×112   →   128×56×56   →   256×28×28   →   256   →   12 drinks
+```
+
+Fazoviy oʻlcham kichrayadi, kanallar koʻpayadi: tarmoq “qayerda” ni “nima” ga almashtiradi.
+
+## Kichik klassifikator
+
+```python
+class DrinkNet(nn.Module):
+    def __init__(self, n_classes=12):
+        super().__init__()
+        def block(cin, cout):
+            return nn.Sequential(nn.Conv2d(cin, cout, 3, padding=1), nn.BatchNorm2d(cout),
+                                 nn.ReLU(), nn.MaxPool2d(2))
+        self.features = nn.Sequential(block(3, 32), block(32, 64), block(64, 128))
+        self.head = nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten(),
+                                  nn.Dropout(0.3), nn.Linear(128, n_classes))
+
+    def forward(self, x):
+        return self.head(self.features(x))
+
+DrinkNet()(torch.randn(4, 3, 128, 128)).shape     # torch.Size([4, 12])
+```
+
+Uni `nn.CrossEntropyLoss` va 3-darsdagi sikl bilan, 4-darsdagi augmentatsiyadan foydalanib oʻqiting.
+
+## Klassik arxitekturalar
+
+| Yil | Model | Olib kirgan gʻoyasi |
+|---|---|---|
+| 1998 | LeNet | raqamlar uchun konvolyutsiya + pulling |
+| 2012 | AlexNet | GPU da chuqur CNN, ReLU, dropout — chuqur oʻrganish bumining boshlanishi |
+| 2014 | VGG | 3 × 3 konvolyutsiyalarning oddiy chuqur toʻplamlari |
+| 2015 | ResNet | **skip-ulanishlar**: output = x + f(x), 100+ qatlamni oʻqitish |
+| 2019 | EfficientNet | chuqurlik, kenglik va oʻlchamni birgalikda masshtablash |
+| 2020+ | Vision Transformer, ConvNeXt | tasvir boʻlaklarida attention; zamonaviylashtirilgan CNN lar |
+
+Skip-ulanishlar gradientlarga koʻp qatlamlar orqali toʻgʻridan-toʻgʻri oʻtish imkonini beradi va “chuqurroq — yomonroq” muammosini hal qiladi — ular transformerlarda ham bor.
+
+## Klassifikatsiyadan tashqari
+
+- **Obyektlarni aniqlash** (finjonlar qayerda?) — YOLO, DETR.
+- **Segmentatsiya** (qaysi piksellar koʻpik?) — U-Net, Mask R-CNN.
+- Tasvir qidiruvi uchun **embeddinglar** (“oʻxshash latte-art ni top”) — global pulling qatlamining chiqishi.
+
+<Note>Agar yuz minglab belgilangan tasviringiz boʻlmasa, CNN ni noldan oʻqitmang. Har bir sinf uchun bir necha yuz fotoda oldindan oʻqitilgan modelni qayta oʻqitish (8-dars) odatda ancha koʻp maʼlumotda noldan oʻqitilgan tarmoqdan yaxshiroq natija beradi.</Note>

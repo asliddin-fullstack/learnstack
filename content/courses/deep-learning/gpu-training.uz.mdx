@@ -1,0 +1,136 @@
+---
+title: "GPU da oʻqitish"
+summary: "Oʻqitishni tez va arzon qiling: nega GPU lar chuqur oʻrganishga mos, PyTorch da CUDA va qurilmalar, yaxshi maʼlumot yuklash bilan GPU ni band ushlash, bfloat16 va float16 bilan aralash aniqlik, gradient toʻplash va checkpointing bilan katta modellarni sigʻdirish, bir nechta GPU da oʻqitish, xotira va tezlikni oʻlchash hamda pulni behuda sarflamay bulutli GPU tanlash."
+takeaways:
+  - "GPU lar minglab oddiy arifmetik amallarni parallel bajaradi — aynan matritsalarni koʻpaytirish uchun kerak boʻlgan narsa. PyTorch da model va har bir batchni bitta qurilmaga koʻchiring; torch.cuda.is_available() ni tekshiring va nvidia-smi da yuklanish va xotirani kuzating. Yuklanish past boʻlsa, tor joy odatda modelda emas, maʼlumot yuklashda."
+  - "Aralash aniqlik koʻpchilik amallarni 16 bitli sonlarda bajaradi (zamonaviy GPU larda bfloat16 yoki gradient skeyleri bilan float16), xavfsiz joylarda xotira va vaqtni tejab, sezgir qismlarni 32 bitda qoldiradi. Gradient toʻplash kichik GPU larda katta batchlarni taqlid qiladi, faollashtirish checkpointingi esa hisoblashni xotiraga almashtiradi."
+  - "DistributedDataParallel yoki Accelerate kabi kutubxonalar bilan bir nechta GPU ga kengaying. Bulutli GPU lar soatbay toʻlanadi, shuning uchun maʼlumotlarning kichik qismidan boshlang, sigʻadigan eng kichik GPU ni tanlang, checkpointlar bilan spot instanslardan foydalaning, boʻsh turgan mashinalarni oʻchiring va byudjet ogohlantirishini sozlang."
+quiz:
+  - q: "Aralash aniqlik nimani tejaydi?"
+    options: ["Hech narsani; u faqat aniqlikni oʻzgartiradi", "Xavfsiz joylarda 16 bitli sonlardan foydalanib, xotira va vaqtni", "Dataset uchun disk joyini", "Validatsiya toʻplamiga ehtiyojni"]
+  - q: "Oʻqitish paytida nvidia-smi GPU yuklanishini 25% koʻrsatyapti. Tor joy ehtimol qayerda?"
+    options: ["GPU juda tez", "Maʼlumot yuklashda — DataLoader ishchilari juda kam yoki oldindan ishlov berish sekin", "Oʻrganish tezligida", "Yoʻqotish funksiyasida"]
+  - q: "64 lik batch GPU xotirasiga sigʻmaydi, 16 lik esa sigʻadi. Samarali 64 lik batchni qanday saqlash mumkin?"
+    options: ["Faqat modelni kichraytirish", "Gradient toʻplash: 16 talik 4 ta batchni oʻtkazib, soʻng bitta optimizator qadamini qoʻyish", "CPU da oʻqitish", "Teskari oʻtishni oʻtkazib yuborish"]
+cards:
+  - q: "Aralash aniqlik nimani tejaydi?"
+    a: "Xavfsiz joylarda 16 bitli sonlardan foydalanib, xotira va vaqtni."
+  - q: "Gradient toʻplash nima?"
+    a: "Xotiraga sigʻadiganidan kattaroq batchni taqlid qilish uchun bitta optimizator qadamidan oldin bir nechta kichik batchlar gradientlarini yigʻish."
+---
+
+Noutbuk CPU sida bir kun oʻqitiladigan model GPU da oʻn daqiqada oʻqitilishi mumkin. Kichik jadval tarmoqlaridan murakkabroq har qanday narsa uchun chuqur oʻrganishni amaliy qiladigan narsa — GPU lar, bulutda esa ular asosiy xarajat ham. Bu dars ulardan toʻgʻri foydalanish haqida.
+
+<Analogy title="bitta usta barista va yordamchilar qatori">
+
+CPU — usta barista: qoʻllari kam, lekin har biri juda mohir, murakkab ichimliklarni birin-ketin zoʻr tayyorlaydi. GPU — har biri faqat oddiy qadamlarni bajara oladigan, lekin minglab bir vaqtda ishlaydigan yordamchilarning uzun qatori — 5000 ta bir xil latte kerak boʻlganda ideal. Neyron tarmoqlar asosan bir xil “koʻpaytir va qoʻsh” qadamlaridan iborat, shuning uchun yordamchilar qatori yutadi. Gap qatorni finjonsiz qoldirmaslikda.
+
+</Analogy>
+
+## Qurilmalar
+
+```python
+import torch
+torch.cuda.is_available(), torch.cuda.device_count(), torch.cuda.get_device_name(0)
+
+device = torch.device('cuda')
+model = model.to(device)
+for X, y in train_dl:
+    X, y = X.to(device, non_blocking=True), y.to(device, non_blocking=True)
+```
+
+```bash
+nvidia-smi                 # utilisation, memory, processes
+watch -n 1 nvidia-smi      # refresh every second while training
+```
+
+Apple Silicon `mps` dan foydalanadi; qurilma nomidan tashqari kod bir xil.
+
+## GPU ni band ushlang
+
+| Belgi | Yechim |
+|---|---|
+| GPU yuklanishi past | koʻproq `num_workers`, `pin_memory=True`, `persistent_workers=True` |
+| tasvirlarni dekodlash sekin | tasvirlarni bir marta kichraytirib keshlang, tezroq formatlardan foydalaning |
+| juda kichik batchlar | xotira imkon bersa, kattaroq `batch_size` |
+| kichik modellarda Python qoʻshimcha xarajatlari | `torch.compile(model)` |
+
+```python
+train_dl = DataLoader(ds, batch_size=128, shuffle=True, num_workers=8,
+                      pin_memory=True, persistent_workers=True)
+model = torch.compile(model)            # fuses operations; first step is slower
+```
+
+## Aralash aniqlik
+
+```python
+use_bf16 = torch.cuda.is_bf16_supported()
+dtype = torch.bfloat16 if use_bf16 else torch.float16
+scaler = torch.amp.GradScaler(enabled=not use_bf16)     # float16 needs loss scaling
+
+for X, y in train_dl:
+    with torch.autocast(device_type='cuda', dtype=dtype):
+        loss = loss_fn(model(X), y)
+    optimizer.zero_grad()
+    scaler.scale(loss).backward()
+    scaler.step(optimizer)
+    scaler.update()
+```
+
+- **bfloat16** float32 diapazonini saqlaydi, shuning uchun kamdan-kam hiyla talab qiladi — zamonaviy GPU larda standart.
+- **float16** ning diapazoni kichikroq; gradient skeyleri kichik gradientlarning nolga aylanishiga yoʻl qoʻymaydi.
+- Odatiy yutuq: faollashtirishlar uchun taxminan ikki baravar kam xotira va tenzor yadroli GPU larda katta tezlanish.
+
+## Katta modellarni sigʻdirish
+
+```python
+accum = 4
+for i, (X, y) in enumerate(train_dl):
+    with torch.autocast('cuda', dtype=torch.bfloat16):
+        loss = loss_fn(model(X), y) / accum
+    loss.backward()
+    if (i + 1) % accum == 0:
+        optimizer.step()
+        optimizer.zero_grad()
+```
+
+| Usul | Tejaydi | Narxi |
+|---|---|---|
+| aralash aniqlik | xotira, vaqt | kam |
+| gradient toʻplash | xotira (kichikroq batchlar) | faqat har qadamga ketadigan vaqt |
+| faollashtirish checkpointingi | faollashtirishlar xotirasi | ~30% koʻproq hisoblash |
+| LoRA / qatlamlarni muzlatish | optimizator xotirasi | moslashuvchanlikning bir qismi |
+| 8 bitli optimizatorlar, kvantlangan bazaviy modellar | xotira | aniqlik uchun kichik xavf |
+
+`torch.cuda.max_memory_allocated() / 1e9` eng yuqori xotirani GB da koʻrsatadi.
+
+## Bir nechta GPU
+
+```bash
+torchrun --nproc_per_node=4 train.py        # one process per GPU
+```
+
+```python
+from torch.nn.parallel import DistributedDataParallel as DDP
+model = DDP(model.to(local_rank), device_ids=[local_rank])
+sampler = torch.utils.data.distributed.DistributedSampler(ds)
+```
+
+Har bir GPU har bir batchning bir qismini oladi va gradientlar oʻrtachalanadi. Hugging Face ning **Accelerate** va **Trainer** i bu sozlashni oʻz zimmasiga oladi; model bitta GPU ga sigʻmasa, FSDP yoki DeepSpeed modelning oʻzini boʻladi.
+
+## Bulutli GPU lar va narx
+
+| Variant | Mos keladi |
+|---|---|
+| Google Colab / Kaggle notebooklari | oʻrganish, kichik tajribalar, bepul tariflar |
+| talab boʻyicha bulutli GPU lar | ishonchli ishga tushirishlar, soatbay toʻlov |
+| spot / toʻxtatiladigan GPU lar | ancha arzon; toʻxtatilishi mumkin — checkpointlardan davom ettiring |
+| GPU bozorlari | tajribalar uchun arzon isteʼmol GPU lari |
+
+- CPU yoki kichik GPU da kichkina namuna bilan nosozliklarni tuzating; katta GPU larni faqat haqiqiy ishga tushirishlar uchun ijaraga oling.
+- Xotirasiga model sigʻadigan eng kichik GPU ni tanlang.
+- Toʻxtatilgan spot instans soatlar emas, daqiqalarga tushishi uchun checkpointlarni muntazam saqlang.
+- Boʻsh turgan mashinalar va xotiralarni toʻxtating; byudjet ogohlantirishini sozlang.
+- Har bir tajribaning GPU soatlarini yozib boring — bu natijaning bir qismi.
+
+<Warning>Bulut API kalitlari yoki tokenlarini hech qachon notebooklarga yoki push qiladigan kodingizga qoʻymang. Muhit oʻzgaruvchilari yoki provayderning maxfiy maʼlumotlar menejeridan foydalaning va keraksiz kalitlarni bekor qiling — oshkor boʻlgan GPU kirish maʼlumotlari bir necha soat ichida kriptovalyuta qazish uchun ishlatiladi.</Warning>

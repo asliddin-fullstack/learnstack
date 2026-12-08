@@ -1,0 +1,128 @@
+---
+title: "Loyiha: chuqur oʻrganish modeli"
+summary: "Amaliyot: tasvir yoki matn modelini boshidan oxirigacha oʻqiting — vazifa va dataset tanlang, bazaviy model quring, oldindan oʻqitilgan modelni toza oʻqitish sikli yoki Trainer bilan qayta oʻqiting, har bir tajribani kuzating, regulyarizatsiya va sozlang, ajratilgan test toʻplamida xatolar tahlili bilan baholang hamda modelni qisqa kartochka va inferens skripti bilan qadoqlang."
+takeaways:
+  - "Aniq baholash mumkin boʻlgan vazifani tanlang — tasvir yoki matn klassifikatsiyasi ideal — va avval bazaviy modellarni belgilang: oddiy klassik model va oʻqitishsiz oldindan oʻqitilgan model (zero-shot yoki muzlatilgan belgilar). Keyingi har bir ishga tushirish ulardan oʻtishi kerak."
+  - "Oldindan oʻqitilgan modelni bir vaqtda bitta narsani oʻzgartirib qayta oʻqiting va natijalarni solishtirish hamda takrorlash uchun har bir ishga tushirishning sozlamalari, metrikalari, grafiklari va checkpointini tajriba kuzatuvchisida kuzating. Regulyarizatsiya qilish, uzoqroq oʻqitish yoki maʼlumotni tuzatishni hal qilish uchun oʻqitish va validatsiya egri chiziqlariga qarang."
+  - "Test toʻplamida bir marta baholang, eng yomon xatolar va xatolar matritsasiga qarang hamda natijani qadoqlang: saqlangan vaznlar, ularni yuklab yangi kirishlarda bashorat qiladigan inferens funksiyasi, bazaviy modellar bilan solishtirilgan metrikali model kartochkasi va cheklovlar haqida qaydlar."
+quiz:
+  - q: "Yangi modelni nima bilan solishtirasiz?"
+    options: ["Hech narsa bilan; metrika oʻzi gapiradi", "Oddiy bazaviy model va oldingi eng yaxshi model bilan", "Faqat oʻqitish yoʻqotishi bilan", "Modelning oʻz bashoratlari bilan"]
+  - q: "Ikkita ishga tushirish oʻrganish tezligi, augmentatsiya va epoxalar soni bilan farq qiladi. B ishga tushirish yaxshiroq. Qanday xulosa qilish mumkin?"
+    options: ["Sababi yangi oʻrganish tezligi", "Faqat kombinatsiya yordam bergani; nega ekanini bilish uchun bittadan oʻzgartiring", "Augmentatsiya har doim yordam beradi", "Epoxalar muhim emas"]
+  - q: "Nega har bir ishga tushirishning sozlamalari va metrikalarini kuzatuvchiga yozish kerak?"
+    options: ["Bu oʻqitishni tezlashtiradi", "Ishga tushirishlarni solishtirish va keyinroq eng yaxshisini takrorlash uchun", "Bu validatsiya toʻplamini almashtiradi", "Buni PyTorch talab qiladi"]
+cards:
+  - q: "Yangi modelni nima bilan solishtirasiz?"
+    a: "Oddiy bazaviy model va oldingi eng yaxshi model bilan."
+  - q: "Model paketida nimalar boʻlishi kerak?"
+    a: "Vaznlar, unga kerakli oldindan ishlov berish, inferens skripti, belgi nomlari, metrikalar va cheklovlar koʻrsatilgan model kartochkasi hamda qatʼiy belgilangan kutubxona versiyalari."
+---
+
+Chuqur oʻrganish modelini oʻzingiz qurish vaqti keldi — maʼlumotdan qadoqlangan natijagacha. “Klassik ML” loyihasidagidek, jarayon yakuniy raqamdan muhimroq: aniq bazaviy modellar, nazorat ostidagi tajribalar, halol baholash va boshqa odam ishga tushira oladigan natija.
+
+<Analogy title="firma ichimligini yaratish">
+
+Firma ichimligi bitta omadli urinish emas. Kafe sinalgan retseptdan boshlaydi, har partiyada bitta narsani oʻzgartiradi — biroz koʻproq sirop, boshqa sut, — har birini joriy eng yaxshi variant bilan tatib solishtiradi, har bir urinishni daftarga yozadi va oxirida ichimlikni tatib koʻrishda qatnashmagan mehmonlarga beradi. Bu loyiha ham xuddi shunday tuzilgan.
+
+</Analogy>
+
+## 1. Vazifa tanlang
+
+Tasvir variantlari:
+
+- Fotodan ichimlik yoki taomni tanish (ochiq taom dataseti yoki har bir sinf uchun oʻzingiz olgan 50–100 foto).
+- Ochiq datasetlardan oʻsimlik, qush yoki mahsulotlarni klassifikatsiya qilish.
+
+Matn variantlari:
+
+- Sharhlar yoki qoʻllab-quvvatlash xabarlarini mavzu yoki kayfiyat boʻyicha klassifikatsiya qilish (iloji boʻlsa, koʻp tilli).
+- Spam yoki haqoratli xabarlarni aniqlash.
+
+Kamida 5 ta sinf va har bir sinf uchun bir necha yuz misolga intiling. Maʼlumotlarni sinchiklab oʻrganishdan **oldin** oʻqitish, validatsiya va test toʻplamlariga ajrating — misollar bogʻliq boʻlsa, foydalanuvchi yoki sana boʻyicha.
+
+## 2. Bazaviy modellar
+
+| Bazaviy model | Tasvir | Matn |
+|---|---|---|
+| oddiy | rang gistogrammalari yoki kichraytirilgan piksellarda logistik regressiya | TF-IDF + logistik regressiya |
+| oldindan oʻqitilgan, oʻqitishsiz | muzlatilgan oldindan oʻqitilgan belgilar + logistik regressiya | gap embeddinglari + logistik regressiya yoki zero-shot |
+
+Ular daqiqalar oladi va qayta oʻqitish aslida qancha qoʻshishini koʻrsatadi.
+
+## 3. Qayta oʻqitish
+
+```python
+config = dict(model='convnext_tiny', lr=3e-4, epochs=10, batch_size=32,
+              augment='crop+flip+jitter', weight_decay=0.05, seed=0)
+```
+
+- Kichik model va qisqa ishga tushirishlardan boshlang; sikl ishlashiga va bitta batchda haddan tashqari oʻrgana olishiga ishonch hosil qiling.
+- 3-darsdagi oʻqitish siklidan yoki Hugging Face Trainer idan foydalaning.
+- Har bir ishga tushirishda **bitta** sozlamani oʻzgartiring: avval oʻrganish tezligini, keyin augmentatsiya va regulyarizatsiyani, soʻng model hajmini.
+
+## 4. Tajribalarni kuzating
+
+```python
+import mlflow
+
+with mlflow.start_run(run_name='convnext-lr3e-4'):
+    mlflow.log_params(config)
+    for epoch in range(config['epochs']):
+        train_loss = train_one_epoch(...)
+        val_loss, val_f1 = evaluate(...)
+        mlflow.log_metrics({'train_loss': train_loss, 'val_loss': val_loss, 'val_f1': val_f1}, step=epoch)
+    mlflow.log_artifact('checkpoints/best.pt')
+```
+
+MLflow, Weights & Biases yoki TensorBoard — hammasi ishlaydi; muhimi — odat. README da qisqa jadval yuriting:
+
+| Ishga tushirish | Oʻzgarish | Val macro-F1 |
+|---|---|---|
+| baseline-tfidf | — | 0.71 |
+| frozen-embeddings | — | 0.78 |
+| ft-1 | toʻliq qayta oʻqitish, lr 2e-5 | 0.84 |
+| ft-2 | + belgilarni silliqlash 0.1 | 0.85 |
+
+## 5. Baholash va xatolar tahlili
+
+```python
+from sklearn.metrics import classification_report, ConfusionMatrixDisplay
+print(classification_report(y_test, preds, target_names=labels))
+ConfusionMatrixDisplay.from_predictions(y_test, preds, display_labels=labels, xticks_rotation=45)
+```
+
+- Eng ishonchli 20 ta xatoga qarang. Belgilar notoʻgʻrimi? Ikki sinf haqiqatan ham noaniqmi (flat white va latte)?
+- Kichik guruhlar boʻyicha sifatni tekshiring: yoritish sharoitlari, telefon turlari, tillar.
+
+## 6. Qadoqlash
+
+```python
+# predict.py
+import torch, timm, json
+from PIL import Image
+
+labels = json.load(open('model/labels.json'))
+model = timm.create_model('convnext_tiny', num_classes=len(labels))
+model.load_state_dict(torch.load('model/best.pt', map_location='cpu', weights_only=True))
+model.eval()
+tf = timm.data.create_transform(**timm.data.resolve_data_config({}, model=model))
+
+@torch.no_grad()
+def predict(path: str) -> dict:
+    x = tf(Image.open(path).convert('RGB')).unsqueeze(0)
+    probs = model(x).softmax(-1)[0]
+    top = probs.topk(3)
+    return {labels[i]: round(p.item(), 3) for p, i in zip(top.values, top.indices)}
+```
+
+Model kartochkasini qoʻshing: vazifa, maʼlumotlar, ikkala bazaviy model bilan solishtirilgan metrikalar, sinflar boʻyicha natijalar, maʼlum xato holatlari, moʻljallangan foydalanish va bazaviy model litsenziyasi. MLOps kursi bu skriptni ishlaydigan API ga aylantiradi.
+
+## Natijani tekshiring
+
+- [ ] Oʻqitish, validatsiya va test toʻplamlari modellashtirishdan oldin, ular orasida oqishlarsiz ajratilgan.
+- [ ] Ikkala bazaviy model koʻrsatilgan.
+- [ ] Har bir ishga tushirish sozlamalari, egri chiziqlari va checkpointi bilan kuzatilgan.
+- [ ] Oʻzgarishlar bittadan kiritilgan va jadval nima yordam berganini koʻrsatadi.
+- [ ] Test toʻplami bir marta ishlatilgan; xatolar va sinflar boʻyicha natijalar tahlil qilingan.
+- [ ] Inferens skripti va model kartochkasi boshqa odamga modeldan foydalanish imkonini beradi.

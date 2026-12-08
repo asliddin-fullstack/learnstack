@@ -1,0 +1,99 @@
+---
+title: "Attention va transformerlar"
+summary: "Zamonaviy sunʼiy intellekt asosidagi arxitekturani tushuning: soʻrovlar, kalitlar va qiymatlar bilan self-attention, bir nechta boshlar, pozitsion maʼlumot, qoldiq ulanishlar va layer norm li transformer bloki, enkoder, dekoder va enkoder–dekoder modellar hamda katta til modellari keyingi tokenni bashorat qilishda oldindan oʻqitilib, soʻng koʻrsatmalarga amal qilishga qanday sozlanishi."
+takeaways:
+  - "Self-attention har bir tokenga ketma-ketlikdagi boshqa barcha tokenlarga qarab, har biri qanchalik muhimligini hal qilish imkonini beradi. Har bir token soʻrov, kalit va qiymat hosil qiladi; attention vaznlari — soʻrov va kalitlar skalyar koʻpaytmalarining softmax i, har bir tokenning chiqishi esa qiymatlarning vaznli oʻrtachasi. Bir nechta boshlar parallel ravishda turli xil bogʻlanishlarni qidiradi."
+  - "Transformer bloki — attention va kichik toʻliq bogʻlangan tarmoq, har biri qoldiq ulanish va qatlam normallashtirishga oʻralgan; modellar oʻnlab shunday bloklarni ustma-ust qoʻyadi. Attention oʻz-oʻzidan tartibni hisobga olmaydi, shuning uchun pozitsion maʼlumot (oʻrganiladigan pozitsiyalar yoki aylanma embeddinglar) qoʻshiladi. Barcha tokenlar parallel qayta ishlangani uchun transformerlar GPU da samarali oʻqitiladi."
+  - "BERT kabi enkoderlar butun matnni ikki tomonga oʻqiydi va klassifikatsiya hamda embeddinglar uchun mos; GPT kabi dekoderlar har bir token faqat oldingilarini koʻrishi uchun kauzal niqobdan foydalanadi va matnni bittadan token generatsiya qiladi; T5 kabi enkoder–dekoderlar tarjima va qisqartirish uchun mos. LLM lar ulkan matn korpuslarida keyingi tokenni bashorat qilishda oldindan oʻqitiladi, soʻng koʻrsatmalarga sozlanadi va odamlarning fikr-mulohazalari bilan moslashtiriladi."
+quiz:
+  - q: "Self-attention har bir tokenga nima qilish imkonini beradi?"
+    options: ["Boshqa tokenlarni eʼtiborsiz qoldirish", "Boshqa har bir tokenga qarab, u qanchalik muhimligini baholash", "Matnni faqat chapdan oʻngga oʻqish", "Soʻzlarni sanash"]
+  - q: "GPT uslubidagi dekoderga kauzal niqob nega kerak?"
+    options: ["Oʻqitishni sekinlashtirish uchun", "Har bir token faqat oldingi tokenlarga qarashi uchun — matn qanday generatsiya qilinsa, xuddi shunday", "Faqat toʻldirishni yashirish uchun", "Tinish belgilarini olib tashlash uchun"]
+  - q: "Kafe sharhlarini klassifikatsiya qilish uchun gap embeddinglari kerak. Qaysi turdagi model eng mos?"
+    options: ["BERT kabi enkoder yoki gap embedding modeli", "Tasvirlar uchun CNN", "Oʻqitilmagan RNN", "Qayta oʻqitish va promptlarsiz dekoder"]
+cards:
+  - q: "Self-attention har bir tokenga nima qilish imkonini beradi?"
+    a: "Boshqa har bir tokenga qarab, u qanchalik muhimligini baholash."
+  - q: "Soʻrovlar, kalitlar va qiymatlar nima?"
+    a: "Har bir tokenning uchta proyeksiyasi: soʻrov “men nimani qidiryapman” deb soʻraydi, kalitlar “menda nima bor” deb javob beradi, qiymatlar esa soʻrov va kalitlarning oʻxshashligiga qarab chiqishga aralashtiriladigan narsa."
+---
+
+Bugungi deyarli har bir mashhur sunʼiy intellekt tizimi — chat-yordamchilar, tarjima, kodni avtotoʻldirish, tasvir generatsiyasi — transformer ustiga qurilgan. Uning asosiy gʻoyasi, attention, hayratlanarli darajada oddiy hisoblash. Uni koʻrganingizdan keyin qolgani — muhandislik va masshtab.
+
+<Analogy title="gavjum buyurtmalar taxtasi">
+
+Buyurtma cheklari taxtada osilib turadi. Bitta chekda “suli suti” ni oʻqib, barista bu nimaga tegishli ekanini bilish uchun taxtaga koʻz yugurtiradi — ikki soʻz oldingi lattega, oxiridagi choyga emas. Har bir soʻz “savol beradi” (soʻrov), taxtadagi har bir soʻz oʻzi nima ekanini eʼlon qiladi (kalit), barista esa eng muhim maʼlumotni tortib oladi (qiymatlar). Hammasini boshida ushlab turadigan RNN-baristadan farqli oʻlaroq, bu barista butun taxtaga bir vaqtda qaray oladi.
+
+</Analogy>
+
+## Self-attention
+
+Har bir token vektori `x` uchun model uchta proyeksiyani oʻrganadi:
+
+```text
+q = x·W_Q   (query: what am I looking for?)
+k = x·W_K   (key: what do I offer?)
+v = x·W_V   (value: what I pass on)
+
+attention(Q, K, V) = softmax(Q·Kᵀ / √d) · V
+```
+
+```python
+import torch, math
+
+def attention(Q, K, V, mask=None):
+    scores = Q @ K.transpose(-2, -1) / math.sqrt(Q.shape[-1])     # (tokens × tokens) similarities
+    if mask is not None:
+        scores = scores.masked_fill(mask == 0, float('-inf'))
+    weights = scores.softmax(dim=-1)                               # each row sums to 1
+    return weights @ V, weights
+```
+
+“the oat latte was cold” uchun “cold” qatori eng koʻp vaznni “latte” ga berishi mumkin — model qaysi bogʻlanishlar muhimligini oʻrganadi. √d ga boʻlish baholarning softmax toʻyinib qoladigan darajada oʻsib ketishiga yoʻl qoʻymaydi.
+
+## Koʻp boshli attention
+
+```python
+mha = torch.nn.MultiheadAttention(embed_dim=512, num_heads=8, batch_first=True)
+out, w = mha(x, x, x)          # self-attention: queries, keys and values all from x
+```
+
+Sakkizta bosh har biri kichikroq 64 oʻlchamli fazoda ishlaydi va turli naqshlarni qidiradi — biri grammatikani kuzatishi, boshqasi sifat qaysi otga tegishli ekanini aniqlashi mumkin. Ularning chiqishlari birlashtirilib, qaytadan proyeksiyalanadi.
+
+## Transformer bloki
+
+```text
+x → LayerNorm → Multi-head attention → + x (residual)
+  → LayerNorm → Feed-forward (Linear → GELU → Linear) → + (residual) → next block
+```
+
+- **Qoldiq ulanishlar** (ResNet dan) gradientlar oqimini oʻnlab bloklar orqali saqlaydi.
+- **Layer norm** oʻqitishni barqarorlashtiradi.
+- **Pozitsion maʼlumot**: attention kirishni toʻplam sifatida qabul qiladi, shuning uchun model pozitsion embeddinglar qoʻshadi yoki soʻrov va kalitlarni pozitsiyaga qarab aylantiradi (RoPE).
+- Narxi: attention har bir token juftini solishtiradi, shuning uchun ketma-ketlik uzunligining kvadrati kabi oʻsadi — kontekst oynalari shuning uchun cheklangan va attention ning samarali variantlari mavjud.
+
+## Uch oila
+
+| Oila | Koʻradi | Mos keladi | Misollar |
+|---|---|---|---|
+| enkoder | butun kirish, ikki tomonga | klassifikatsiya, qidiruv, embeddinglar | BERT, RoBERTa, sentence-transformers |
+| dekoder | faqat oldingi tokenlar (kauzal niqob) | matn generatsiyasi, chat, kod | GPT, Llama, Claude |
+| enkoder–dekoder | kirish toʻliq, chiqish kauzal | tarjima, qisqartirish | T5, BART, Whisper |
+
+```python
+n = 5
+causal = torch.tril(torch.ones(n, n))     # lower triangle: token i sees tokens 0..i
+```
+
+## LLM lar qanday oʻqitiladi
+
+1. **Oldindan oʻqitish**: trillionlab matn va kod tokenlarida keyingi tokenni bashorat qilish. Yoʻqotish — lugʻat boʻyicha kross-entropiya. Bu grammatika, faktlar va mulohaza naqshlarini oʻrgatadi.
+2. **Koʻrsatmalarga sozlash**: koʻrsatmalar va yaxshi javoblar misollarida qayta oʻqitish.
+3. **Afzalliklar boʻyicha sozlash**: foydali, halol va xavfsiz boʻlish uchun javoblarning odamlar (yoki sunʼiy intellekt) tomonidan solishtirilishidan oʻrganish — RLHF, DPO va shunga oʻxshash usullar.
+
+Inferensda model bittadan token generatsiya qiladi: ketma-ketlikni ishga tushirish, keyingi token ehtimolliklarini olish, bittasini tanlash, qoʻshish, takrorlash. **Harorat** tanlashning tasodifiyligini boshqaradi; **KV-kesh** har bir yangi token arzon boʻlishi uchun oʻtgan kalit va qiymatlarni saqlaydi.
+
+AI muhandisligi kursi LLM lardan API orqali foydalanishni oʻrgatadi — promptlar, qidiruv, vositalar va baholash.
+
+<Note>Transformerlar faqat matn uchun emas: vision transformerlar tasvirlarni boʻlaklarga boʻladi, nutq modellari audio kadrlarga attention qoʻllaydi, multimodal modellar esa hammasini bitta ketma-ketlikda aralashtiradi. Attention ni bir marta tushunib oling — bu bilim hamma joyda qoʻl keladi.</Note>

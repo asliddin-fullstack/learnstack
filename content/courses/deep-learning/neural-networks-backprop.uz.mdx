@@ -1,0 +1,114 @@
+---
+title: "Neyron tarmoqlar va teskari tarqalish"
+summary: "Neyron tarmoq nima ekanini tushuning: faollashtirish funksiyali vaznli yigʻindi sifatidagi neyronlar, tarmoqqa yigʻilgan qatlamlar, ReLU kabi nochiziqli faollashtirishlar nega muhim, toʻgʻri oʻtish va yoʻqotish funksiyasi hamda teskari tarqalish — gradient tushish yaxshilay olishi uchun har bir vazn boʻyicha yoʻqotish gradientini hisoblaydigan zanjir qoidasi."
+takeaways:
+  - "Neyron kirishlarning vaznli yigʻindisiga siljishni qoʻshib, uni faollashtirish funksiyasidan oʻtkazadi. Qatlam — yonma-yon turgan koʻp neyronlar, yaʼni matritsaga koʻpaytirish; tarmoq esa qatlamlarni ustma-ust qoʻyadi va har bir qatlam oldingi qatlam chiqishini yangi, foydaliroq belgilarga aylantiradi."
+  - "ReLU kabi faollashtirishlar tarmoqni nochiziqli qiladi; ularsiz har qancha qatlam bitta chiziqli modelga aylanadi. Toʻgʻri oʻtish kirishlarni qatlamlar orqali bashoratgacha olib boradi, yoʻqotish funksiyasi (oʻrtacha kvadratik xato, kross-entropiya) esa u qanchalik notoʻgʻri ekanini oʻlchaydi."
+  - "Teskari tarqalish zanjir qoidasini yoʻqotishdan orqaga, qatlamma-qatlam qoʻllaydi va bitta oʻtishda har bir vazn boʻyicha yoʻqotish gradientini oladi. Soʻng optimizator har bir vaznni gradientiga qarshi siljitadi. Koʻp batchlarda takrorlanib, har qanday neyron tarmoq shunday oʻrganadi — kichik klassifikatordan LLM gacha."
+quiz:
+  - q: "Teskari tarqalish nimani hisoblaydi?"
+    options: ["Tarmoq bashoratlarini", "Har bir vazn boʻyicha yoʻqotish gradientini", "Eng yaxshi oʻrganish tezligini", "Qatlamlar sonini"]
+  - q: "Oʻnta chiziqli qatlamni faollashtirish funksiyalarisiz ustma-ust qoʻysangiz nima boʻladi?"
+    options: ["Juda kuchli nochiziqli model", "Butun tarmoq baribir bitta chiziqli qatlamga teng", "Oʻqitish imkonsiz boʻladi", "Qaror daraxti hosil boʻladi"]
+  - q: "Ichimlik fotolarini 12 toifaga ajratadigan tarmoqqa qaysi yoʻqotish funksiyasi mos?"
+    options: ["Oʻrtacha kvadratik xato", "Kross-entropiya", "Oʻrtacha absolyut xato", "Silhouette"]
+cards:
+  - q: "Teskari tarqalish nimani hisoblaydi?"
+    a: "Har bir vazn boʻyicha yoʻqotish gradientini."
+  - q: "ReLU nima qiladi?"
+    a: "max(0, x) ni chiqaradi: musbat qiymatlarni oʻtkazadi, manfiylarini nolga aylantiradi — arzon nochiziqlilik."
+---
+
+Klassik ML belgilarni siz oʻylab topishingizni talab qiladi. Chuqur oʻrganish belgilarni oʻzi oʻrganadi — toʻgʻridan-toʻgʻri piksellar, tovushlar yoki matndan. Qurilish bloki oddiy — vaznli yigʻindi — lekin qatlamlarga yigʻilib, teskari tarqalish bilan oʻqitilganda u tasvirni tanish, nutq va katta til modellari asosida turadi.
+
+<Analogy title="kafening taʼm komissiyasi">
+
+Yangi qahvani tatib koʻrayotgan komissiyani tasavvur qiling. Birinchi qatordagilar bittadan oddiy narsani sezadi — achchiqlik, nordonlik, shirinlik. Ikkinchi qator birinchisini tinglab, kattaroq gʻoyalar hosil qiladi — “mevali”, “shokoladli”. Yakuniy hakam ularni “mehmonlarga yoqadi” degan xulosaga birlashtiradi. Bashorat xato chiqsa, ayb orqaga ketadi: hakam ikkinchi qatordagi har bir tatuvchiga qanchalik ishonganini oʻzgartiradi, ular esa birinchi qatordagilarga ishonchini. Aybning bu orqaga oqimi — teskari tarqalish.
+
+</Analogy>
+
+## Neyron
+
+```text
+inputs x₁, x₂, x₃  →  z = w₁x₁ + w₂x₂ + w₃x₃ + b  →  a = activation(z)
+```
+
+Faollashtirish sigmoid boʻlsa, bu logistik regressiya. Neyron tarmoq — shunday koʻp neyronlarning birlashmasi.
+
+## Qatlamlar
+
+Har biri bir xil `n` ta kirishga qaraydigan `m` ta neyrondan iborat **qatlam** — bitta matritsaga koʻpaytirish:
+
+```python
+import numpy as np
+
+x = np.array([0.8, 0.1, 0.5])          # 3 inputs (e.g. scaled features of an order)
+W = np.random.randn(4, 3) * 0.1        # 4 neurons × 3 inputs
+b = np.zeros(4)
+h = np.maximum(0, W @ x + b)            # ReLU activation → 4 new features
+```
+
+Tarmoq qatlamlarni ustma-ust qoʻyadi: kirish → yashirin qatlam(lar) → chiqish. Har bir yashirin qatlam oldingisidan yangi belgilar quradi.
+
+```text
+input (3) → hidden (16) → hidden (16) → output (1)
+```
+
+## Faollashtirishlar nega muhim
+
+Faollashtirishlarsiz ikki qatlam `W₂(W₁x)` = `(W₂W₁)x` ni hisoblaydi — baribir bitta chiziqli akslantirish. Faollashtirishlar buni buzadi:
+
+| Faollashtirish | Formula | Qayerda ishlatiladi |
+|---|---|---|
+| ReLU | max(0, z) | yashirin qatlamlar — oddiy, tez, standart |
+| GELU | silliq ReLU | transformerlar |
+| sigmoid | 1 / (1 + e⁻ᶻ) | binar chiqish uchun ehtimollik |
+| softmax | eᶻⁱ / Σ eᶻʲ | koʻp sinfli chiqish uchun ehtimolliklar |
+| tanh | −1 dan 1 gacha | eski RNN lar |
+
+Nochiziqli faollashtirishlar bilan yetarlicha neyronli tarmoq deyarli har qanday funksiyani yaqinlashtira oladi — aynan shu unga egriliklar, chegaralar va maʼnolarni oʻrganish imkonini beradi.
+
+## Toʻgʻri oʻtish va yoʻqotish
+
+```python
+def forward(x, params):
+    W1, b1, W2, b2 = params
+    h = np.maximum(0, W1 @ x + b1)     # hidden layer
+    y_hat = W2 @ h + b2                 # output (regression)
+    return y_hat, h
+
+loss = (y_hat - y) ** 2                 # squared error for one example
+```
+
+| Vazifa | Chiqish qatlami | Yoʻqotish |
+|---|---|---|
+| regressiya | 1 ta chiziqli neyron | oʻrtacha kvadratik xato |
+| binar klassifikatsiya | 1 ta neyron + sigmoid | binar kross-entropiya |
+| koʻp sinfli | k ta neyron + softmax | kross-entropiya |
+
+## Teskari tarqalish
+
+Yaxshilanish uchun **har bir** vazn boʻyicha ∂loss/∂w kerak. Uni zanjir qoidasi (“ML uchun matematika”) orqaga harakatlanib beradi:
+
+```text
+loss ← y_hat ← W2, h ← W1, x
+
+∂loss/∂y_hat = 2(y_hat − y)
+∂loss/∂W2    = ∂loss/∂y_hat · h
+∂loss/∂h     = ∂loss/∂y_hat · W2
+∂loss/∂W1    = (∂loss/∂h · relu'(z1)) · x
+```
+
+Har bir qatlam yuqoridagi qatlamdan gradient oladi, uni oʻzining lokal hosilasiga koʻpaytiradi va pastga uzatadi. Bitta teskari oʻtish taxminan toʻgʻri oʻtish qadar turadi — shu tufayli milliardlab vaznli tarmoqlarni oʻqitish mumkin.
+
+## Yana gradient tushish
+
+```python
+lr = 0.01
+for W, grad in zip(params, grads):
+    W -= lr * grad                      # step against the gradient
+```
+
+Oʻqitish buni maʼlumotlarning koʻp **mini-batchlarida** takrorlaydi. Datasetdan har bir toʻliq oʻtish — **epoxa**. Amalda teskari tarqalishni qoʻlda yozmaysiz — PyTorch buni siz uchun qiladi (keyingi dars), — lekin nima boʻlayotganini tushunish soʻnuvchi gradientlar, oʻrganish tezliklari va koʻpchilik oʻqitish xatolarini tushuntiradi.
+
+<Note>Boshlangʻich vaznlar kichik va tasodifiy boʻlishi kerak. Hammasi nol boʻlsa, qatlamdagi barcha neyronlar abadiy bir xil qoladi; juda katta boʻlsa, faollashtirishlar portlaydi. Freymvorklar standart boʻyicha oqilona sxemalardan (He, Xavier) foydalanadi.</Note>

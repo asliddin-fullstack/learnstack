@@ -1,0 +1,145 @@
+---
+title: "Oʻqitish sikli"
+summary: "Har bir PyTorch loyihasini ishga tushiradigan siklni yozing: batchlar uchun Dataset va DataLoader, oʻqitish qadami (toʻgʻri oʻtish, yoʻqotish, backward, qadam), SGD va AdamW kabi optimizatorlar hamda oʻrganish tezligi jadvallari, model.eval() va torch.no_grad() bilan validatsiya, epoxalar boʻyicha metrikalarni kuzatish, saqlash va davom ettirish uchun checkpointlar hamda bitta batchda haddan tashqari oʻrganish kabi sogʻlom fikr tekshiruvlari."
+takeaways:
+  - "Dataset indeks boʻyicha bitta misol qaytaradi; DataLoader misollarni aralashtirilgan mini-batchlarga yigʻadi va ularni parallel yuklashi mumkin. Har bir oʻqitish qadami toʻgʻri oʻtishni bajaradi, yoʻqotishni hisoblaydi, eski gradientlarni tozalaydi, backward ni chaqiradi va optimizator qadamini qoʻyadi; epoxa — oʻqitish maʼlumotlaridan bir marta oʻtish."
+  - "AdamW — odatiy standart optimizator; oʻrganish tezligi eng muhim sozlama, koʻpincha qizdirish va kosinus yoki bosqichli soʻnish bilan. Har epoxadan keyin validatsiya yoʻqotishi va metrikalarini hisoblash uchun model.eval() va torch.no_grad() ga oʻting — eval rejimi dropout va batch norm ni inferens rejimiga oʻtkazadi."
+  - "Oʻqitishni davom ettirish uchun model, optimizator holati va epoxa raqamini checkpointga saqlang hamda validatsiya boʻyicha eng yaxshisini saqlab qoʻying. Uzoq ishga tushirishlardan oldin model bitta batchda haddan tashqari oʻrgana olishini, boshlangʻich yoʻqotish mantiqiyligini va metrikalar toʻgʻri toʻplamda hisoblanayotganini tekshiring."
+quiz:
+  - q: "Nega model.eval() chaqiriladi?"
+    options: ["U vaznlarni abadiy muzlatadi", "U dropout va batch norm kabi qatlamlarni inferens rejimiga oʻtkazadi", "U validatsiya yoʻqotishini hisoblaydi", "U modelni saqlaydi"]
+  - q: "Model 8 ta misoldan iborat bitta batchda ham haddan tashqari oʻrgana olmayapti. Bu nimani bildiradi?"
+    options: ["Koʻproq maʼlumot kerak", "Xato bor: notoʻgʻri belgilar, yoʻqotish funksiyasi, oʻrganish tezligi yoki uzilgan graf", "Model juda katta", "Hammasi joyida"]
+  - q: "Oʻqitishni aniq davom ettirish uchun checkpointda nima boʻlishi kerak?"
+    options: ["Faqat model vaznlari", "Model, optimizator, rejalashtiruvchi holati va epoxa raqami", "Oʻqitish maʼlumotlari", "Test toʻplamidagi bashoratlar"]
+cards:
+  - q: "Nega model.eval() chaqiriladi?"
+    a: "U dropout va batch norm kabi qatlamlarni inferens rejimiga oʻtkazadi."
+  - q: "DataLoader nima qiladi?"
+    a: "Dataset ni aralashtirilgan mini-batchlarga aylantiradi, kerak boʻlsa ularni parallel jarayonlarda yuklaydi."
+---
+
+scikit-learn da `fit` oʻqitishni yashiradi. PyTorch da uni oʻzingiz yozasiz — taxminan oʻttiz qator boʻlib, bu kursning har bir modeli uchun ozgina oʻzgartirib ishlatasiz. Siklni bilsangiz, hamma narsani koʻrasiz va boshqarasiz.
+
+<Analogy title="kafening kundalik tartibi">
+
+Har kuni ertalab baristalar jamoasi bir xil tartibni bajaradi: buyurtmalar laganini olish (batch), tayyorlash, tatib koʻrib retsept bilan solishtirish (yoʻqotish), nimani oʻzgartirishni belgilash (gradientlar), tuzatish (optimizator qadami). Yopilish vaqtida boshqaruvchi hech narsani oʻzgartirmay bir nechta ichimlikni tatib koʻradi — bu validatsiya — va kun qaydlarini jurnalga yozadi — bu checkpoint.
+
+</Analogy>
+
+## Dataset va DataLoader
+
+```python
+import torch
+from torch.utils.data import Dataset, DataLoader
+
+class OrdersDataset(Dataset):
+    def __init__(self, X, y):
+        self.X = torch.tensor(X, dtype=torch.float32)
+        self.y = torch.tensor(y, dtype=torch.float32)
+
+    def __len__(self):
+        return len(self.y)
+
+    def __getitem__(self, i):
+        return self.X[i], self.y[i]
+
+train_dl = DataLoader(OrdersDataset(X_train, y_train), batch_size=64, shuffle=True, num_workers=2)
+val_dl = DataLoader(OrdersDataset(X_val, y_val), batch_size=256)
+```
+
+- `shuffle=True` — faqat oʻqitish uchun.
+- `num_workers` batchlarni parallel yuklaydi — tasvirlar uchun zarur; Windows da oʻqitish kodini `if __name__ == '__main__':` ostiga qoʻying.
+- Koʻp datasetlar tayyor holda bor: `torchvision.datasets`, Hugging Face ning `datasets` (8-dars).
+
+## Sikl
+
+```python
+from torch import nn
+
+model = ChurnNet(n_features=12).to(device)
+loss_fn = nn.BCEWithLogitsLoss()
+optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-2)
+scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=20)
+
+for epoch in range(20):
+    model.train()
+    total = 0.0
+    for X, y in train_dl:
+        X, y = X.to(device), y.to(device)
+        logits = model(X)
+        loss = loss_fn(logits, y)
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+        total += loss.item() * len(y)
+    scheduler.step()
+
+    val_loss, val_auc = evaluate(model, val_dl)
+    print(f'epoch {epoch}: train {total / len(train_dl.dataset):.4f}  val {val_loss:.4f}  auc {val_auc:.3f}')
+```
+
+## Baholash
+
+```python
+from sklearn.metrics import roc_auc_score
+
+@torch.no_grad()
+def evaluate(model, dl):
+    model.eval()
+    losses, probs, labels = [], [], []
+    for X, y in dl:
+        X, y = X.to(device), y.to(device)
+        logits = model(X)
+        losses.append(loss_fn(logits, y).item() * len(y))
+        probs.append(torch.sigmoid(logits).cpu()); labels.append(y.cpu())
+    probs, labels = torch.cat(probs), torch.cat(labels)
+    return sum(losses) / len(labels), roc_auc_score(labels, probs)
+```
+
+`model.eval()` + `torch.no_grad()` — ikkalasi ham, har safar baholash yoki bashorat qilganingizda.
+
+## Optimizatorlar va oʻrganish tezligi
+
+| Optimizator | Izohlar |
+|---|---|
+| SGD + momentum | kompyuter koʻrish uchun klassika; sozlangan oʻrganish tezligi jadvali kerak |
+| Adam / AdamW | har bir vazn uchun qadamni moslashtiradi; AdamW (ajratilgan weight decay) — standart tanlov |
+
+- Eng muhimi — **oʻrganish tezligi**: juda baland → yoʻqotish sakraydi yoki NaN boʻladi; juda past → azob beradigan darajada sekin.
+- Odatiy boshlangʻich qiymatlar: kichik tarmoqlar uchun AdamW 1e-3, oldindan oʻqitilgan modellarni qayta oʻqitishda 1e-4 dan 5e-5 gacha.
+- Jadvallar: birinchi qadamlarda **qizdirish**, soʻng kosinus yoki bosqichli soʻnish.
+
+## Egri chiziqlarni oʻqish
+
+| Oʻqitish yoʻqotishi | Validatsiya | Maʼnosi |
+|---|---|---|
+| kamaymoqda | kamaymoqda | davom eting |
+| kamaymoqda | oshmoqda | haddan tashqari oʻrganish — regulyarizatsiya, erta toʻxtatish (4-dars) |
+| tekis va baland | tekis va baland | yetarli oʻrganmaslik yoki xato — kattaroq model, balandroq lr, maʼlumotni tekshiring |
+| NaN | — | lr juda baland, yomon maʼlumot yoki noldan logarifm |
+
+## Checkpointlar
+
+```python
+best = float('inf')
+if val_loss < best:
+    best = val_loss
+    torch.save({'model': model.state_dict(), 'optimizer': optimizer.state_dict(),
+                'scheduler': scheduler.state_dict(), 'epoch': epoch, 'val_loss': val_loss},
+               'checkpoints/best.pt')
+
+ckpt = torch.load('checkpoints/best.pt', map_location=device)
+model.load_state_dict(ckpt['model'])
+```
+
+Butun model obyektini emas, `state_dict` ni saqlang — ular kod oʻzgarishlari orasida koʻchiriladi. Faqat ishonchli checkpointlarni yuklang.
+
+## Uzoq ishga tushirishdan oldingi tekshiruvlar
+
+- **Boshlangʻich yoʻqotish**: muvozanatli binar kross-entropiya uchun taxminan 0.69 (ln 2); 10 ta sinf uchun taxminan 2.3 (ln 10). Keskin boshqa qiymat — xato belgisi.
+- **Bitta batchda haddan tashqari oʻrganish**: 8 ta misolda 200 qadam oʻqiting — yoʻqotish nolga yaqinlashishi kerak.
+- **Seed**: takrorlanadigan ishga tushirishlar uchun `torch.manual_seed(0)`.
+- **Shakllar**: boshlashdan oldin bitta batch shakllarini va bitta bashoratni chop eting.
+
+<Note>PyTorch Lightning, Hugging Face Accelerate va Trainer API kabi kutubxonalar bu siklni oʻraydi. Uni tushunganingizdan keyin ulardan foydalaning — biror narsa notoʻgʻri ketsa, qayerdan qidirishni bilasiz.</Note>
