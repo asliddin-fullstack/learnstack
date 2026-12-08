@@ -1,17 +1,116 @@
 ---
 title: "Consistency & trade-offs"
-summary: "CAP theorem in practice"
-stub: true
-minutes: 8
-xp: 20
+summary: "Reason about what users see when data lives in several places: strong vs eventual consistency, read-your-writes and monotonic reads, the CAP theorem and PACELC in plain terms, replication (leader–follower, multi-leader, quorums), conflicts and how to resolve them, idempotency and ordering, and how to choose the right level of consistency for each part of a product."
+minutes: 15
+xp: 50
+takeaways:
+  - "Strong consistency means every read sees the latest write; eventual consistency means replicas may briefly disagree but converge if writes stop. Stronger guarantees cost latency and availability, so pick per feature: payments and stock need strong; likes, view counts and feeds can be eventual."
+  - "CAP: during a network partition a distributed system must choose between staying consistent (refusing some requests) and staying available (serving possibly stale data). PACELC adds: even without partitions, you trade latency against consistency."
+  - "Practical tools: read-your-writes (route a user's reads to the primary after they write), quorums (W + R > N), idempotency keys for retries, version numbers or optimistic locking for concurrent edits, and explicit conflict resolution (last-write-wins, merges, CRDTs) when multiple leaders accept writes."
+quiz:
+  - q: "What does eventual consistency mean?"
+    options: ["Data is never consistent", "Replicas may briefly disagree but converge if writes stop", "Every read sees the latest write", "Writes are delayed by a fixed hour"]
+    answer: 1
+  - q: "Which café feature most needs strong consistency?"
+    options: ["The number of likes on a latte photo", "Charging a card and reducing the last croissant's stock", "Recently viewed drinks", "The analytics dashboard"]
+    answer: 1
+  - q: "Two baristas edit the same order's notes at once; one edit silently disappears. What prevents this?"
+    options: ["A bigger cache", "Optimistic locking: save only if the version hasn't changed, otherwise reload and retry", "A CDN", "More replicas"]
+    answer: 1
 cards:
   - q: "What does eventual consistency mean?"
     a: "Replicas may briefly disagree but converge if writes stop."
+  - q: "What is read-your-writes consistency?"
+    a: "After a user writes something, their own subsequent reads always see it — even if other users may briefly see older data."
 ---
-<Draft />
 
-## What you'll learn
+The moment data is copied — replicas, caches, CDNs, other services — users can see different versions of the truth. Consistency models describe exactly what can go wrong and help you decide what's acceptable.
 
-- CAP theorem in practice
-- strong vs eventual consistency
-- choosing SQL vs NoSQL
+<Analogy title="the specials board">
+
+The café has a specials board inside and a copy on the website. When the chef changes the soup, staff update the board immediately; the website updates a few minutes later. For a few minutes, customers might see different soups (eventual consistency). For the price at the till, though, everyone must see exactly the same number at the same moment (strong consistency).
+
+</Analogy>
+
+## Consistency models
+
+| Model | Guarantee | Example |
+|---|---|---|
+| strong (linearizable) | every read sees the latest write | account balance, stock count |
+| read-your-writes | you always see your own changes | after editing your profile |
+| monotonic reads | you never see data go back in time | refreshing an order status |
+| causal | effects appear after their causes | a reply never shows before its message |
+| eventual | replicas converge eventually | like counts, view counts, search index |
+
+## CAP in plain terms
+
+In a distributed system, network partitions happen. When they do, you choose:
+
+- **CP**: refuse or delay requests that can't be confirmed consistent (e.g. a bank).
+- **AP**: keep answering, possibly with stale data, and reconcile later (e.g. a shopping cart, a social feed).
+
+**PACELC** adds the everyday case: **E**lse (no partition), trade **L**atency vs **C**onsistency — waiting for replicas to confirm makes writes slower.
+
+## Replication styles
+
+| Style | Writes go to | Trade-off |
+|---|---|---|
+| single leader (Postgres + replicas) | one primary | simple; replicas lag; failover needed |
+| multi-leader (multi-region) | several leaders | low-latency writes everywhere; conflicts |
+| leaderless (Dynamo, Cassandra) | any N replicas | tunable quorums; conflict handling |
+
+Quorums: with N replicas, write to W and read from R; if **W + R > N**, every read overlaps at least one replica with the latest write.
+
+## Handling concurrency and conflicts
+
+### Optimistic locking
+
+```sql
+UPDATE orders
+SET notes = 'oat milk, extra hot', version = version + 1
+WHERE id = 42 AND version = 7;
+-- 0 rows updated → someone else changed it; reload and retry or show a conflict
+```
+
+### Conditional writes for stock
+
+```sql
+UPDATE products SET stock = stock - 1
+WHERE id = 'croissant' AND stock > 0;     -- never goes negative
+```
+
+### Conflict resolution
+
+- **Last-write-wins**: simple, can lose data.
+- **Merge**: combine sets (two items added to a cart from two devices → both kept).
+- **CRDTs**: data types that merge automatically (counters, sets, collaborative text).
+- **Ask the user**: show both versions.
+
+## Idempotency and ordering
+
+Networks retry. Make writes idempotent:
+
+```http
+POST /payments
+Idempotency-Key: 6f1c-…-order-42
+```
+
+The server stores the key with the result and returns the same result on a retry instead of charging twice. For ordering, use per-key ordering (Kafka partitions by order ID) or version numbers, and ignore older updates.
+
+## Choosing per feature
+
+| Feature | Choice |
+|---|---|
+| payments, stock, unique usernames | strong (single primary, transactions, constraints) |
+| order status for the customer | read-your-writes + monotonic reads |
+| menu, prices on the website | eventual (cache/CDN, short TTL) |
+| likes, view counts, recommendations | eventual, approximate is fine |
+| search index, analytics | eventual (updated by events) |
+
+## Designing the UX around it
+
+- Optimistic UI: show the change immediately, reconcile with the server response.
+- Show "updating…" or timestamps ("prices as of 10:05") where staleness matters.
+- After a write, read from the primary or return the new state in the response.
+
+<Note>Consistency isn't all-or-nothing. Most products need strong guarantees for a few critical actions (money, inventory, identity) and can relax everything else for speed and availability. Name the guarantee each feature needs, and design for that.</Note>

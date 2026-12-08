@@ -1,19 +1,132 @@
 ---
 title: "Queues & event-driven design"
-summary: "BullMQ or RabbitMQ for emails, images, retries"
-stub: true
-minutes: 6
-xp: 20
+summary: "Move slow and unreliable work out of the request path: message queues and background workers, at-least-once delivery and idempotent consumers, retries with backoff and dead-letter queues, pub/sub and event streams (Kafka), the outbox pattern for publishing events reliably, choreography vs orchestration, and sagas for multi-step workflows without distributed transactions."
+minutes: 16
+xp: 50
+takeaways:
+  - "Put work that's slow, bursty or depends on flaky services (emails, receipts, image resizing, payouts) on a queue and process it with workers. Requests stay fast, spikes are absorbed, and failures are retried instead of shown to users."
+  - "Most queues deliver at least once, so consumers must be idempotent — processing the same message twice must have the same effect as once (use an idempotency key or unique constraint). Retry with exponential backoff and move poison messages to a dead-letter queue."
+  - "Events announce facts (OrderPlaced) that many services can react to independently. Use the outbox pattern so the database write and the event are never out of sync, and sagas with compensating actions for workflows that span services."
+quiz:
+  - q: "Why move work to a queue?"
+    options: ["To make the database smaller", "To keep requests fast and retry failures", "Because queues are always cheaper than servers", "To avoid writing tests"]
+    answer: 1
+  - q: "A 'send receipt' message is delivered twice. How do you prevent two emails?"
+    options: ["Hope it never happens", "Make the consumer idempotent — record the message/order ID and skip duplicates", "Use a bigger queue", "Disable retries entirely"]
+    answer: 1
+  - q: "The order service saves an order and then publishes OrderPlaced, but crashes between the two. What pattern prevents the lost event?"
+    options: ["Cache-aside", "The transactional outbox: write the event to an outbox table in the same transaction, then relay it", "Sharding", "A CDN"]
+    answer: 1
 cards:
   - q: "Why move work to a queue?"
     a: "To keep requests fast and retry failures."
+  - q: "What is a dead-letter queue?"
+    a: "Where messages go after failing too many times, so they stop blocking the queue and can be inspected and replayed."
 ---
-<Draft />
 
-## What you'll learn
+Not everything has to happen while the customer waits. Queues let a system say "got it" immediately and do the heavy lifting in the background — reliably, even when parts of it fail.
 
-- BullMQ or RabbitMQ for emails, images, retries
-- --
-- producers, consumers, retries
-- at-least-once delivery and idempotency
-- pub/sub events
+<Analogy title="the ticket rail">
+
+The cashier doesn't make drinks; they pin a ticket on the rail and take the next customer (enqueue). Baristas take tickets in order and make them (workers). If the milk runs out, the ticket goes back on the rail for later (retry); a ticket nobody can make goes to the manager's tray (dead-letter queue). Announcing "order 42 is ready!" lets anyone who cares react — the runner, the screen, the loyalty system (events).
+
+</Analogy>
+
+## Queues and workers
+
+```python
+# API: respond fast
+@app.post("/orders")
+def place_order(req):
+    order = db.create_order(req)
+    queue.enqueue("send_receipt", {"order_id": order.id})
+    queue.enqueue("notify_barista", {"order_id": order.id})
+    return {"id": order.id}, 201
+
+# worker: do the slow part
+def send_receipt(msg):
+    order = db.get_order(msg["order_id"])
+    email.send(order.customer_email, render_receipt(order))
+```
+
+Typical tools: Redis-based (BullMQ, Celery, RQ, Sidekiq), managed (SQS, Google Pub/Sub, Cloud Tasks), or brokers (RabbitMQ).
+
+Benefits: fast responses, smoothing spikes (the queue grows, workers catch up), independent scaling of workers, and isolation from slow third parties.
+
+## Delivery guarantees
+
+| Guarantee | Meaning |
+|---|---|
+| at most once | may be lost, never duplicated |
+| at least once | never lost, may be duplicated (most common) |
+| exactly once | only within specific systems; in practice "at least once + idempotency" |
+
+### Idempotent consumers
+
+```python
+def send_receipt(msg):
+    inserted = db.execute(
+        "INSERT INTO processed (key) VALUES (%s) ON CONFLICT DO NOTHING",
+        f"receipt:{msg['order_id']}",
+    )
+    if inserted.rowcount == 0:
+        return                       # already done — skip
+    email.send(...)
+```
+
+Also use idempotency keys on payment APIs, and upserts instead of inserts.
+
+## Retries and dead letters
+
+- Retry transient failures with **exponential backoff and jitter** (1 s, 2 s, 4 s, 8 s … ± random).
+- Cap attempts (e.g. 5), then move the message to a **dead-letter queue** and alert.
+- Make messages small: IDs, not whole objects — the worker loads fresh data.
+- Set visibility timeouts longer than the job takes, so a slow job isn't handed to a second worker.
+
+## Pub/sub and event streams
+
+```
+order service ──► "OrderPlaced" ──► topic ──► receipt service
+                                         ├──► barista screen
+                                         ├──► loyalty points
+                                         └──► analytics
+```
+
+- **Queue**: each message handled by one worker (work distribution).
+- **Pub/sub topic**: each subscriber gets its own copy (fan-out).
+- **Event log (Kafka, Redpanda, Kinesis)**: an ordered, durable log consumers read at their own pace and can replay; partitions keep order per key (e.g. per order ID).
+
+Events are named as facts in the past tense: `OrderPlaced`, `PaymentCaptured`, `OrderCancelled`.
+
+## The outbox pattern
+
+Writing to the database and publishing to a broker are two systems — one can succeed while the other fails.
+
+```sql
+BEGIN;
+INSERT INTO orders (...) VALUES (...);
+INSERT INTO outbox (topic, payload) VALUES ('OrderPlaced', '{"order_id": 42}');
+COMMIT;
+```
+
+A relay process reads `outbox` rows, publishes them, and marks them sent. The event exists if and only if the order does (consumers still deduplicate).
+
+## Choreography vs orchestration
+
+- **Choreography**: services react to each other's events. Loose coupling, but the overall flow is hard to see.
+- **Orchestration**: one coordinator (a workflow engine like Temporal, Step Functions, Inngest) tells each step what to do. Clear flow, retries and timeouts built in.
+
+## Sagas
+
+A long workflow across services can't use one database transaction. A saga runs steps and, if one fails, runs **compensating actions**:
+
+```
+reserve stock → charge card → schedule delivery
+     ↑ release stock  ↑ refund card     ✗ delivery failed
+```
+
+## When not to use a queue
+
+If the user needs the result immediately (checking a password, showing the price), do it in the request. Queues add latency, infrastructure and eventual consistency.
+
+<Note>Monitor queue depth and the age of the oldest message. A steadily growing queue means workers can't keep up — scale workers or find the slow step before customers notice delayed receipts.</Note>

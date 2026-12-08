@@ -1,15 +1,119 @@
 ---
 title: "System design fundamentals"
-summary: 'Load balancer, horizontal scaling, replicas, sharding, CDN'
-stub: true
-minutes: 6
-xp: 20
+summary: "Learn how to think about systems that must serve many users: functional vs non-functional requirements, back-of-the-envelope estimates for traffic, storage and bandwidth, latency numbers every engineer should know, vertical vs horizontal scaling, stateless services, the building blocks (load balancers, caches, databases, queues, CDNs, object storage), availability and SLOs, and a repeatable way to approach any design."
+minutes: 15
+xp: 50
+takeaways:
+  - "Start every design from requirements: what the system must do (functional) and how well (non-functional: latency, availability, consistency, scale, cost). Then estimate — requests per second, storage per year, bandwidth — because the numbers decide which parts need scaling."
+  - "Vertical scaling buys a bigger machine; horizontal scaling adds more machines behind a load balancer. Horizontal needs stateless app servers — sessions, files and caches move to shared stores — and gives redundancy as well as capacity."
+  - "Systems are assembled from a handful of building blocks: load balancers, stateless app servers, caches, databases (with replicas and shards), queues, object storage and CDNs. Each one exists to remove a specific bottleneck; add it only when the numbers or requirements call for it."
+quiz:
+  - q: "Vertical vs horizontal scaling?"
+    options: ["Faster code vs more code", "A bigger machine vs more machines", "More disks vs more RAM", "They're the same thing"]
+    answer: 1
+  - q: "The café app has 1 million daily users who each open the menu 10 times a day. Roughly how many menu requests per second on average?"
+    options: ["About 12", "About 120", "About 12,000", "About 1,000,000"]
+    answer: 1
+  - q: "Why do app servers need to be stateless before you add more of them?"
+    options: ["Stateless code is shorter", "So any server can handle any request — sessions and files live in shared stores", "Load balancers can't send cookies", "Databases require it"]
+    answer: 1
 cards:
-  - q: Vertical vs horizontal scaling?
-    a: A bigger machine vs more machines.
+  - q: "Vertical vs horizontal scaling?"
+    a: "A bigger machine vs more machines."
+  - q: "What does 99.9% availability allow per month?"
+    a: "About 43 minutes of downtime (99.99% ≈ 4.3 minutes)."
 ---
-<Draft />
 
-## What you'll learn
+System design is the craft of choosing and connecting components so software keeps working as users, data and teams grow. There's rarely one right answer — there are trade-offs you make on purpose and can explain.
 
-- Load balancer, horizontal scaling, replicas, sharding, CDN
+<Analogy title="from one café to a chain">
+
+One barista behind one counter works fine for a small café. When the queue grows, you can hire a faster barista with a bigger machine (vertical scaling) — until there's no bigger machine. Then you open more counters with a host directing customers (horizontal scaling and a load balancer), keep pastries pre-made (cache), take big catering orders on a ticket rail (queue), and put kiosks in other neighbourhoods (CDN). Each change fixes a specific bottleneck.
+
+</Analogy>
+
+## Requirements first
+
+| Functional | Non-functional |
+|---|---|
+| customers browse the menu | menu loads in < 200 ms (p95) |
+| customers place and pay for orders | 99.9% availability |
+| baristas see new orders live | orders are never lost or double-charged |
+| owners see daily reports | handles 10× traffic on promo days |
+
+Ask: who are the users, what are the core flows, what scale now and in a year, which matters more — consistency or availability, latency or cost?
+
+## Back-of-the-envelope estimates
+
+Useful constants: a day ≈ 86,400 s ≈ 10⁵ s; a year ≈ 3×10⁷ s.
+
+```
+1M daily users × 10 menu views     = 10M requests/day
+10M / 10^5 s                       ≈ 100 requests/s average
+peak ≈ 3–5× average                ≈ 300–500 requests/s
+
+orders: 200k/day × 1 KB            = 200 MB/day ≈ 73 GB/year
+photos: 5k/day × 500 KB            = 2.5 GB/day ≈ 1 TB/year → object storage
+```
+
+Estimates are rough on purpose: you want the order of magnitude — 10 rps vs 10,000 rps changes the design; 120 vs 140 doesn't.
+
+## Latency numbers to know
+
+| Operation | Rough time |
+|---|---|
+| L1 cache / RAM read | ~1–100 ns |
+| SSD random read | ~0.1 ms |
+| Redis GET in the same data centre | ~0.5 ms |
+| simple indexed DB query | ~1–5 ms |
+| round trip within a region | ~1 ms |
+| round trip across continents | ~100–150 ms |
+| disk seek (HDD) | ~10 ms |
+
+Memory is far faster than the network; the network across oceans is the slowest of all. That's why caches and CDNs exist.
+
+## Scaling
+
+- **Vertical**: bigger CPU/RAM. Simple, no code changes, but has a ceiling and a single point of failure.
+- **Horizontal**: more instances behind a load balancer. Near-unlimited and redundant, but needs stateless servers and shared data stores.
+
+Make app servers **stateless**: sessions in Redis or signed cookies, uploads in object storage (S3), no local caches that must stay consistent.
+
+## The building blocks
+
+```
+clients → CDN → load balancer → app servers (stateless) → cache (Redis)
+                                        │                  → database (primary + replicas)
+                                        └→ queue → workers → object storage / email / reports
+```
+
+| Block | Removes this bottleneck |
+|---|---|
+| CDN | distance to users, static file load |
+| load balancer | one server's capacity; failover |
+| cache | repeated expensive reads |
+| read replicas | read load on the primary DB |
+| sharding | write volume/data size beyond one DB |
+| queue + workers | slow work inside requests; spikes |
+| object storage | large files on app disks |
+
+## Availability
+
+| SLO | Downtime / month |
+|---|---|
+| 99% | ~7.3 hours |
+| 99.9% | ~43 minutes |
+| 99.99% | ~4.3 minutes |
+
+Availability comes from removing single points of failure: multiple instances, replicas, health checks, multiple zones. Each extra nine costs much more.
+
+## A repeatable approach
+
+1. Clarify requirements and constraints.
+2. Estimate scale (rps, storage, bandwidth).
+3. Define the API and data model.
+4. Draw a simple high-level design that works.
+5. Find bottlenecks from the numbers and deepen those parts.
+6. Discuss trade-offs, failures and monitoring.
+
+<Note>Start simple. A single well-indexed Postgres and a few stateless app servers handle far more traffic than most products ever see. Add caches, queues and shards when a measured bottleneck demands them — every component is something else to operate.</Note>

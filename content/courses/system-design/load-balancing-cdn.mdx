@@ -1,17 +1,117 @@
 ---
 title: "Load balancing & CDNs"
-summary: "horizontal vs vertical scaling"
-stub: true
-minutes: 8
-xp: 20
+summary: "Spread traffic across servers and bring content closer to users: what load balancers do, layer 4 vs layer 7, algorithms (round robin, least connections, consistent hashing), health checks and failover, sticky sessions and why stateless servers are better, TLS termination, DNS and global load balancing, and how CDNs cache static and dynamic content at the edge with cache headers and invalidation."
+minutes: 15
+xp: 50
+takeaways:
+  - "A load balancer gives clients one address and spreads requests across healthy servers, removing failed ones via health checks. Layer 7 (HTTP) balancers can route by path or header, terminate TLS and retry; layer 4 balancers just forward TCP connections very fast."
+  - "Horizontal scaling only works when any server can handle any request: keep app servers stateless, with sessions in Redis or signed cookies. Sticky sessions are a workaround that hurts balancing and failover."
+  - "A CDN caches responses in edge locations near users, cutting latency and offloading the origin. Control it with Cache-Control headers, fingerprinted asset names for long caching, s-maxage/stale-while-revalidate for pages, and purge or tag invalidation when content changes."
+quiz:
+  - q: "Why must servers be stateless to scale horizontally?"
+    options: ["Stateless servers use less CPU", "Any server can then handle any request", "Load balancers can't send cookies", "It makes the code shorter"]
+    answer: 1
+  - q: "One of four app servers crashes. What should the load balancer do?"
+    options: ["Keep sending it 25% of traffic", "Detect it via failing health checks and stop routing to it", "Restart the database", "Switch to round robin"]
+    answer: 1
+  - q: "Which header lets a CDN cache app.3f9a1c.js for a year safely?"
+    options: ["Cache-Control: no-store", "Cache-Control: public, max-age=31536000, immutable — safe because the file name changes when content changes", "Expires: 0", "Vary: *"]
+    answer: 1
 cards:
   - q: "Why must servers be stateless to scale horizontally?"
     a: "Any server can then handle any request."
+  - q: "Layer 4 vs layer 7 load balancing?"
+    a: "L4 forwards TCP/UDP connections by IP and port (fast, protocol-agnostic); L7 understands HTTP and can route by path, host or headers, terminate TLS and retry."
 ---
-<Draft />
 
-## What you'll learn
+Once you have more than one server, something must decide which one handles each request — and once users are spread around the world, something should serve them from nearby. That's the load balancer and the CDN.
 
-- horizontal vs vertical scaling
-- stateless servers
-- load balancers and CDNs
+<Analogy title="the host and the kiosks">
+
+At a busy café, a host at the door sends each customer to whichever counter is free and skips the counter whose barista is on a break (load balancing with health checks). For the most popular items, the chain sets up kiosks in every neighbourhood stocked with pre-made goods (CDN edge locations) — customers get them in seconds without travelling to the main café.
+
+</Analogy>
+
+## What a load balancer does
+
+```
+             ┌──► app-1 ✓
+client ──► LB ├──► app-2 ✓
+             └──► app-3 ✗ (failed health check, skipped)
+```
+
+- One stable address for clients.
+- Spreads load; removes unhealthy servers; adds new ones during autoscaling.
+- Often terminates TLS, compresses, and adds headers like `X-Forwarded-For`.
+
+Examples: AWS ALB/NLB, Google Cloud Load Balancing, nginx, HAProxy, Envoy, and the built-in balancers of Vercel, Render and Kubernetes Services/Ingress.
+
+## Layer 4 vs layer 7
+
+| | Layer 4 | Layer 7 |
+|---|---|---|
+| sees | IP, port, TCP | HTTP method, path, headers, cookies |
+| speed | very fast | a bit slower |
+| can route `/api` vs `/static` | no | yes |
+| TLS termination, retries, WebSockets upgrade | limited | yes |
+
+## Algorithms
+
+| Algorithm | Good for |
+|---|---|
+| round robin | similar servers, similar requests |
+| weighted round robin | servers of different sizes, canary releases |
+| least connections | long or uneven requests |
+| consistent hashing on a key | sending the same user/key to the same cache node |
+
+## Health checks and failover
+
+```
+GET /healthz  → 200 OK      (process is alive)
+GET /readyz   → 200 OK      (DB and Redis reachable — ready for traffic)
+```
+
+The balancer probes every few seconds and stops routing after N failures. Deploys use this for zero-downtime rollouts: start new instances, wait for ready, drain old ones.
+
+## Sessions and state
+
+- **Sticky sessions** (same user → same server) are a crutch: uneven load, lost sessions when a server dies.
+- Prefer **stateless** servers: session in Redis or a signed cookie (JWT/iron-session), files in object storage.
+
+## Global traffic
+
+- **DNS-based** routing (Route 53 latency/geo routing) sends users to the nearest region.
+- **Anycast** (Cloudflare, Google): one IP announced from many locations; the network delivers to the nearest.
+- **Failover** between regions when one goes down.
+
+## CDNs
+
+```
+user in Tashkent ──► edge in nearby city ──(miss)──► origin in Frankfurt
+                         │ (hit) ◄── cached copy
+```
+
+| Content | Strategy |
+|---|---|
+| hashed assets `app.3f9a1c.js` | `public, max-age=31536000, immutable` |
+| images | long cache + image optimisation at the edge |
+| public HTML pages | `s-maxage=60, stale-while-revalidate=600` |
+| personalised/authenticated pages | `private, no-store` (or cache at the edge with care) |
+| API responses | usually not, or short `s-maxage` for public data |
+
+```http
+Cache-Control: public, s-maxage=60, stale-while-revalidate=600
+Vary: Accept-Encoding
+```
+
+- **Invalidation**: purge by URL or by tag/key (`menu-cafe-42`) when content changes; or use versioned file names so you never need to purge assets.
+- **Beyond caching**: TLS near users, DDoS protection, WAF, edge functions (redirects, A/B tests, auth checks).
+
+## Common mistakes
+
+- Caching responses that set cookies or depend on the user → data leaks between users.
+- Forgetting `Vary` when responses differ by header (language, encoding).
+- Long TTLs on un-hashed file names → users stuck on old JS after a deploy.
+- Health checks that always return 200 even when the app can't reach its database.
+
+<Note>Ask for every response: who can see it (public or private) and how stale can it be? Those two answers give you the `Cache-Control` header — and decide whether a CDN can take that load off your servers.</Note>

@@ -1,18 +1,120 @@
 ---
 title: "Scaling databases"
-summary: "indexes and query plans"
-stub: true
-minutes: 8
-xp: 20
+summary: "Grow a database past one machine without losing your data or your mind: optimise first (indexes, queries, connection pooling), scale up, add read replicas and handle replication lag, partition large tables, shard by a well-chosen key, avoid cross-shard queries, consider denormalisation and specialised stores, and plan backups and failover."
+minutes: 16
+xp: 50
+takeaways:
+  - "Most database problems are fixed before scaling out: add the right indexes, remove N+1 queries, use connection pooling (PgBouncer) and a bigger instance. Measure with EXPLAIN ANALYZE and slow query logs before redesigning."
+  - "Read replicas copy the primary asynchronously and spread read traffic; writes still go to the primary. Replication lag means a user may not see their own write on a replica — read-your-writes from the primary for those flows."
+  - "Sharding splits data across databases by a key (customer_id, cafe_id). Pick a key that spreads load evenly and keeps related data together; cross-shard joins, transactions and resharding are expensive, so shard only when one primary can no longer handle writes or data size."
+quiz:
+  - q: "What do read replicas help with?"
+    options: ["Spreading write traffic", "Spreading read traffic; writes still go to the primary", "Removing the need for backups", "Making joins faster on the primary"]
+    answer: 1
+  - q: "A customer places an order and immediately reloads 'My orders', but it's missing. The app reads from a replica. Why?"
+    options: ["The order failed", "Replication lag — the replica hasn't received the write yet", "The cache is too big", "Indexes are missing"]
+    answer: 1
+  - q: "Which shard key is usually best for a multi-café ordering system?"
+    options: ["created_at (time)", "cafe_id, so each café's data lives together and load spreads across cafés", "A random number per row", "The order status"]
+    answer: 1
 cards:
   - q: "What do read replicas help with?"
     a: "Spreading read traffic; writes still go to the primary."
+  - q: "What's the difference between partitioning and sharding?"
+    a: "Partitioning splits a table into pieces inside one database server; sharding spreads data across multiple database servers."
 ---
-<Draft />
 
-## What you'll learn
+A single Postgres on a decent machine handles thousands of queries per second and terabytes of data. Most teams never outgrow it — and those that do should move step by step, because each step adds complexity.
 
-- indexes and query plans
-- read replicas
-- partitioning and sharding
-- connection pooling
+<Analogy title="the order book">
+
+At first one order book at the counter is enough. When everyone wants to look up orders, you make photocopies for the waiters (read replicas) — but copies are a few minutes behind. When even writing new orders is too much for one book, you split them: A–M customers in one book, N–Z in another (sharding) — and now finding "all orders over $50" means checking both books.
+
+</Analogy>
+
+## Step 1: optimise
+
+```sql
+EXPLAIN ANALYZE
+SELECT * FROM orders WHERE cafe_id = 42 AND status = 'new' ORDER BY created_at DESC LIMIT 20;
+
+CREATE INDEX CONCURRENTLY orders_cafe_status_created
+  ON orders (cafe_id, status, created_at DESC);
+```
+
+- Index the columns you filter and sort by; remove unused indexes (they slow writes).
+- Fix N+1 queries (load related rows in one query).
+- Select only needed columns; paginate with keyset (`WHERE created_at < $1`).
+- **Connection pooling**: Postgres handles hundreds, not thousands, of connections. Put PgBouncer (or the provider's pooler) between serverless functions and the database.
+
+## Step 2: scale up
+
+A larger instance (more CPU, RAM for caching, faster disks) is the cheapest scaling in engineering time. Managed databases let you resize with a short failover.
+
+## Step 3: read replicas
+
+```
+writes ──► primary ──(async replication)──► replica 1 ◄── reads
+                                         └► replica 2 ◄── reads
+```
+
+```python
+def get_order_history(user_id, just_wrote=False):
+    db = primary if just_wrote else replica     # read-your-writes
+    return db.query("SELECT ... WHERE user_id = %s", user_id)
+```
+
+- Good for read-heavy apps (menus, reports, search).
+- **Replication lag** is usually milliseconds but can grow to seconds under load.
+- Replicas double as failover targets.
+
+## Step 4: partitioning
+
+Split a huge table into parts inside one server — for example orders by month:
+
+```sql
+CREATE TABLE orders (... created_at timestamptz NOT NULL) PARTITION BY RANGE (created_at);
+CREATE TABLE orders_2026_12 PARTITION OF orders
+  FOR VALUES FROM ('2026-12-01') TO ('2027-01-01');
+```
+
+Queries that filter by date touch only relevant partitions, and removing a whole old month is a quick detach of its partition instead of a slow row-by-row delete.
+
+## Step 5: sharding
+
+```python
+def shard_for(cafe_id, shard_count=8):
+    return shards[hash(cafe_id) % shard_count]
+
+db = shard_for(order.cafe_id)
+db.insert("orders", order)
+```
+
+| Strategy | How | Watch out |
+|---|---|---|
+| hash | `hash(key) % N` | resharding moves most data — use consistent hashing |
+| range | key ranges per shard | hotspots (all new data on one shard) |
+| directory | lookup table key → shard | the directory is critical infrastructure |
+
+Choosing the key:
+
+- **Even load**: no single café/customer should dominate a shard.
+- **Locality**: queries for one café hit one shard.
+- **Avoid**: time-based keys (all writes go to the newest shard).
+
+Costs: cross-shard queries and joins, no cross-shard transactions (use sagas), global unique IDs (UUIDs, Snowflake IDs), and resharding operations. Managed options (Citus, Vitess, PlanetScale, CockroachDB) handle much of this.
+
+## Other tools
+
+- **Denormalise** hot read paths (store `order.total` and `drink_name` on the order item).
+- **Materialized views** or summary tables for reports.
+- **Specialised stores**: Redis for counters, Elasticsearch/OpenSearch for search, a warehouse (BigQuery, ClickHouse) for analytics — keep heavy analytics off the primary.
+- **CQRS**: separate write model and read model, synced by events.
+
+## Don't forget
+
+- Automated backups plus point-in-time recovery — and test restoring.
+- Failover: a standby in another zone, promoted automatically.
+- Zero-downtime migrations: add columns as nullable, backfill in batches, then add constraints.
+
+<Note>The order is: measure → index and fix queries → pool connections → scale up → read replicas → partition → shard. Many successful companies stop at read replicas for years.</Note>

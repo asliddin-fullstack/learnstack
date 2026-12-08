@@ -1,17 +1,140 @@
 ---
 title: "Design: chat & feed"
-summary: "WebSockets at scale"
-stub: true
-minutes: 8
-xp: 20
+summary: "Practice: design real-time chat and a social feed for the café community — requirements and estimates, WebSocket connections at scale with gateways and pub/sub, message storage and ordering, delivery receipts, presence and offline push notifications, then the feed: fan-out on write vs fan-out on read, the hybrid approach for accounts with huge followings, ranking, caching and pagination."
+minutes: 45
+xp: 100
+takeaways:
+  - "Real-time chat keeps long-lived WebSocket connections on a fleet of gateway servers; a pub/sub layer (Redis, NATS, Kafka) routes each message to whichever gateway holds the recipient's connection. Messages are stored durably first, ordered per conversation, and acknowledged with sent/delivered/read states."
+  - "Feeds can be built by fan-out on write (push each post into every follower's precomputed timeline — fast reads, expensive writes) or fan-out on read (merge followees' posts at read time — cheap writes, slower reads). Use a hybrid: push for normal accounts, pull for accounts with huge followings."
+  - "Design for offline users and failures: push notifications when the recipient has no connection, client-generated IDs for idempotent sends, cursor pagination for history and feeds, and caches for hot timelines."
+quiz:
+  - q: "Fan-out on write: when is it bad?"
+    options: ["For users with few followers", "For users with huge follower counts — too many writes per post", "When reads are slow", "It's never bad"]
+    answer: 1
+  - q: "User A's WebSocket is on gateway 3 and user B's on gateway 7. How does A's message reach B?"
+    options: ["Gateways share memory", "Gateway 3 publishes to a pub/sub channel for B (or a routing lookup), and gateway 7 delivers it", "B polls the database every minute", "The load balancer forwards it"]
+    answer: 1
+  - q: "Why should the client generate a message ID before sending?"
+    options: ["To make IDs shorter", "So retries after a dropped connection don't create duplicate messages", "To encrypt the message", "Servers can't generate IDs"]
+    answer: 1
 cards:
   - q: "Fan-out on write: when is it bad?"
     a: "For users with huge follower counts — too many writes per post."
+  - q: "How do you deliver a message to a user with no open connection?"
+    a: "Store it, then send a push notification (APNs/FCM/Web Push); the client fetches missed messages with a cursor when it reconnects."
 ---
-<Draft />
 
-## What you'll learn
+Chat and feeds look simple on screen but stress every part of a system: long-lived connections, ordering, fan-out to many users, offline delivery and hot accounts. This practice works through both in the café community app.
 
-- WebSockets at scale
-- fan-out on write vs read
-- storing messages
+<Analogy title="the café notice board and the walkie-talkies">
+
+Staff carry walkie-talkies connected through several base stations (gateways); the dispatcher knows which station each person is near and relays the message there (pub/sub). The community notice board works in two ways: pin a copy of every post on each regular's personal board (fan-out on write), or let each regular walk past the boards of the people they follow and read them on the spot (fan-out on read). For the famous head chef with 100,000 followers, copying every post to every board is impossible — followers read the chef's board directly.
+
+</Analogy>
+
+## Part 1: Chat
+
+### Requirements
+
+- 1:1 and group chats (up to 200 members), text and images.
+- Real-time delivery when online; push notifications when offline.
+- Message history, sent/delivered/read receipts, online presence.
+
+### Estimates
+
+```
+daily active users:   2M, avg 40 messages sent/day  → 80M messages/day ≈ 1,000/s (peak ~5,000/s)
+concurrent connections at peak: ~500k → ~10 gateways at 50k connections each
+storage: 80M × 300 B ≈ 24 GB/day ≈ 9 TB/year (+ media in object storage)
+```
+
+### Architecture
+
+```
+clients ⇄ WebSocket ⇄ gateway 1..N ──► chat service ──► message store (partition by conversation_id)
+                         ▲   │                 │
+                         │   └── presence (Redis: user → gateway, last seen)
+                         └────── pub/sub (Redis / NATS / Kafka) ◄── publish to recipients
+                                               └──► push service (APNs / FCM / Web Push) for offline users
+```
+
+Flow for "A sends to B":
+
+1. Client generates `client_msg_id`, sends over WebSocket.
+2. Chat service stores the message (idempotent on `client_msg_id`), assigns a per-conversation sequence number, acks "sent".
+3. Looks up B's gateway(s) in presence; publishes to them. Gateway pushes to B; B acks "delivered".
+4. If B is offline → push notification; B fetches missed messages on reconnect.
+
+### Storage and ordering
+
+```sql
+CREATE TABLE messages (
+  conversation_id uuid,
+  seq             bigint,          -- increasing per conversation
+  id              uuid,            -- client_msg_id, unique
+  sender_id       uuid,
+  body            text,
+  created_at      timestamptz,
+  PRIMARY KEY (conversation_id, seq)
+);
+```
+
+- Order by `seq` within a conversation (global ordering is unnecessary).
+- History: `WHERE conversation_id = $1 AND seq < $cursor ORDER BY seq DESC LIMIT 50`.
+- At large scale: a wide-column store (Cassandra/ScyllaDB) partitioned by conversation.
+
+### Connections at scale
+
+- Sticky routing at the load balancer for the WebSocket upgrade; heartbeats to detect dead connections.
+- Gateways are stateless apart from their open sockets; on deploy, drain and let clients reconnect with backoff.
+- Groups: publish once to a conversation channel that each member's gateway subscribes to.
+
+## Part 2: Feed
+
+### Fan-out on write (push)
+
+```python
+def on_post_created(post):
+    for follower_id in followers_of(post.author_id):     # could be huge
+        redis.zadd(f"timeline:{follower_id}", {post.id: post.created_ts})
+        redis.zremrangebyrank(f"timeline:{follower_id}", 0, -801)   # keep 800
+```
+
+- Reads are a single sorted-set range — very fast.
+- Writes cost one insert per follower: terrible for an account with 1M followers.
+
+### Fan-out on read (pull)
+
+```python
+def timeline(user_id, limit=20):
+    ids = following(user_id)
+    posts = merge_recent_posts(ids, limit)               # query each author's recent posts
+    return rank(posts)[:limit]
+```
+
+- Cheap writes, slow reads when someone follows hundreds of accounts.
+
+### Hybrid
+
+- Push for normal authors; for "celebrity" authors (say > 10k followers), don't fan out — merge their recent posts at read time.
+- Cache the result per user for a short time; paginate with cursors (`before=<score>`).
+- Ranking: start with reverse-chronological; add scores (recency, engagement, affinity) later, computed by background jobs.
+
+## Failure modes to discuss
+
+- Gateway crash: clients reconnect elsewhere and resync from their last `seq`.
+- Duplicate sends after a flaky connection: idempotent `client_msg_id`.
+- Pub/sub outage: messages are stored first, so clients recover by fetching on reconnect.
+- Hot conversation or celebrity post: rate limits, caching, separate fan-out queues.
+
+## Your turn
+
+Spend 45 minutes designing and presenting, then extend:
+
+- [ ] Add typing indicators — what consistency do they need, and should they be stored?
+- [ ] Support message editing and deletion across devices.
+- [ ] Estimate Redis memory for timelines of 2M users × 800 post IDs.
+- [ ] Add end-to-end encryption — what can the server no longer do?
+- [ ] Explain how unread counts stay correct across phone and laptop.
+
+<Note>Say out loud which parts must be durable and ordered (messages), which can be best-effort (typing, presence), and which can be eventually consistent (feeds, counts). That separation is what makes real-time systems manageable.</Note>

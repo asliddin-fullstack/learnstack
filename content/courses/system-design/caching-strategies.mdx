@@ -1,20 +1,110 @@
 ---
 title: "Caching strategies"
-summary: "Cache hot reads with a TTL"
-stub: true
-minutes: 6
-xp: 20
+summary: "Make reads fast and cheap with caches: where caches live (browser, CDN, application, Redis, database), cache-aside, read-through, write-through and write-behind patterns, choosing keys and TTLs, eviction policies like LRU, invalidation strategies, and the classic failure modes — stale data, cache stampedes, hot keys and penetration — with practical fixes."
+minutes: 15
+xp: 50
+takeaways:
+  - "A cache keeps copies of expensive results closer to where they're needed. Cache-aside is the default: read from the cache, on a miss load from the database and store with a TTL; on writes update the database and delete the cache key."
+  - "Caching only helps data that's read much more often than it changes and can tolerate brief staleness. Pick keys that include everything the result depends on (user, locale, version), set TTLs, and measure the hit rate."
+  - "The hardest part is invalidation — knowing when data is stale. Combine short TTLs with explicit deletes on writes, and protect against stampedes (locks or early refresh), hot keys (local caches, replication) and penetration (cache misses for keys that don't exist)."
+quiz:
+  - q: "Hardest part of caching?"
+    options: ["Choosing Redis or Memcached", "Invalidation: knowing when data is stale", "Writing the GET call", "Paying for RAM"]
+    answer: 1
+  - q: "In cache-aside, what should happen when an order's price is updated?"
+    options: ["Nothing — the TTL will handle it eventually, always", "Update the database, then delete (or update) the cache key", "Update only the cache", "Flush the entire cache"]
+    answer: 1
+  - q: "A popular menu key expires and 5,000 requests hit the database at once. What is this called?"
+    options: ["Cache penetration", "A cache stampede (thundering herd)", "Write-behind", "Sharding"]
+    answer: 1
 cards:
   - q: "Hardest part of caching?"
     a: "Invalidation: knowing when data is stale."
+  - q: "How do you prevent a cache stampede?"
+    a: "Let one request rebuild the value (a lock or single-flight) while others wait or get the stale value, or refresh popular keys before they expire."
 ---
-<Draft />
 
-## What you'll learn
+The fastest database query is the one you don't run. Caches turn expensive, repeated work into a quick memory lookup — but every cache is a copy, and copies can be wrong.
 
-- Cache hot reads with a TTL
-- invalidation
-- Redis for sessions and rate limits
-- cache-aside, write-through, TTLs
-- cache invalidation
-- CDN and browser caching
+<Analogy title="the pastry display">
+
+Instead of baking a croissant for each customer, the café bakes a tray in the morning and keeps them in the display (cache). It's fast, but the display can run out (miss) or hold yesterday's pastries (stale data). Someone must decide when to throw them away (TTL) and restock when the recipe changes (invalidation).
+
+</Analogy>
+
+## Where caches live
+
+| Layer | Example | Good for |
+|---|---|---|
+| browser | `Cache-Control` headers | static assets, per-user GET responses |
+| CDN | Cloudflare, Vercel edge | public pages, images, JS/CSS |
+| application memory | an in-process LRU map | tiny, hot, rarely changing data |
+| shared cache | Redis, Memcached | sessions, query results, rate limits |
+| database | buffer pool, materialized views | repeated queries, aggregates |
+
+## Cache-aside (lazy loading)
+
+```python
+def get_menu(cafe_id):
+    key = f"menu:v2:{cafe_id}"
+    cached = redis.get(key)
+    if cached:
+        return json.loads(cached)                 # hit
+    menu = db.load_menu(cafe_id)                  # miss
+    redis.set(key, json.dumps(menu), ex=300)      # TTL 5 minutes
+    return menu
+
+def update_price(cafe_id, drink_id, price):
+    db.update_price(drink_id, price)
+    redis.delete(f"menu:v2:{cafe_id}")            # invalidate after the write
+```
+
+Deleting (not updating) the key on write avoids races where two writers leave the cache with the older value.
+
+## Other patterns
+
+| Pattern | How | Trade-off |
+|---|---|---|
+| read-through | the cache library loads from DB on miss | simpler code, cache must know the DB |
+| write-through | write to cache and DB together | cache always fresh, slower writes |
+| write-behind | write to cache, flush to DB later | fast writes, risk of data loss |
+| refresh-ahead | refresh hot keys before TTL ends | no miss spikes, extra work |
+
+## Keys and TTLs
+
+- Include everything the result depends on: `menu:v2:{cafe}:{locale}`.
+- A version prefix (`v2`) lets you invalidate everything after a format change.
+- Short TTLs (seconds–minutes) for data that changes; long TTLs plus explicit invalidation for data that rarely does.
+- Add jitter (`300 ± 30 s`) so many keys don't expire at the same moment.
+
+## Eviction
+
+When memory fills up, the cache evicts something: **LRU** (least recently used, the common default), **LFU** (least frequently used), or TTL-only. In Redis set `maxmemory` and a policy like `allkeys-lru`.
+
+## Failure modes
+
+- **Stale data**: users see old prices. Fix: delete on write, shorter TTLs, versioned keys.
+- **Stampede**: a hot key expires and thousands of requests rebuild it at once. Fix: a lock so one request rebuilds, serve stale while refreshing, early refresh.
+- **Hot key**: one key gets so much traffic one Redis node struggles. Fix: small in-process cache in front, replicate the key.
+- **Penetration**: requests for IDs that don't exist always miss and hit the DB. Fix: cache "not found" briefly, validate input, a Bloom filter.
+- **Cache as source of truth**: never — the database must still be correct if Redis is flushed.
+
+```python
+def get_with_lock(key, loader, ttl=300):
+    value = redis.get(key)
+    if value is not None:
+        return json.loads(value)
+    if redis.set(f"lock:{key}", 1, nx=True, ex=10):   # only one rebuilder
+        value = loader()
+        redis.set(key, json.dumps(value), ex=ttl)
+        redis.delete(f"lock:{key}")
+        return value
+    time.sleep(0.05)
+    return get_with_lock(key, loader, ttl)
+```
+
+## Measure
+
+Track the **hit rate** (hits / total), latency with and without the cache, memory use and evictions. A cache with a 20% hit rate adds complexity for little gain.
+
+<Note>Cache the things that are read often, expensive to compute and safe to be slightly old: menus, product pages, computed reports. Be very careful caching per-user or permission-dependent data — a wrong key can show one customer another customer's orders.</Note>

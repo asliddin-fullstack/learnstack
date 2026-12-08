@@ -1,17 +1,115 @@
 ---
 title: "Rate limiting & API gateways"
-summary: "token bucket"
-stub: true
-minutes: 8
-xp: 20
+summary: "Protect services from overload and abuse: why rate limiting matters, the main algorithms (fixed window, sliding window, token bucket, leaky bucket), implementing a distributed limiter in Redis, choosing keys and limits, responding with 429 and Retry-After, plus what an API gateway adds — routing, authentication, quotas, request transformation, caching and observability — and related protections like timeouts, circuit breakers and load shedding."
+minutes: 15
+xp: 50
+takeaways:
+  - "Rate limiting caps how many requests a client can make in a period, protecting availability, cost and fairness and slowing brute-force and scraping. Limit by the identity that matters — API key, user, IP, or route — and return 429 Too Many Requests with Retry-After."
+  - "Token bucket is the common choice: tokens refill at a steady rate up to a capacity, each request spends one, so short bursts are allowed but the long-run rate is capped. Sliding windows are smoother than fixed windows; in a multi-server system keep counters in Redis with atomic operations."
+  - "An API gateway is the front door for many services: routing, TLS, authentication, rate limits and quotas, request validation and transformation, caching, and logging/metrics in one place. Pair it with timeouts, retries with backoff, circuit breakers and load shedding so one slow dependency can't take everything down."
+quiz:
+  - q: "What does a token bucket allow?"
+    options: ["Unlimited requests", "Short bursts up to the bucket size, then a steady rate", "Exactly one request per second, never bursts", "Requests only during business hours"]
+    answer: 1
+  - q: "What should an API return when a client exceeds its limit?"
+    options: ["500 Internal Server Error", "429 Too Many Requests with a Retry-After header", "200 OK with an empty body", "301 redirect"]
+    answer: 1
+  - q: "The payment provider becomes very slow, and the café API's threads all wait on it. What pattern helps?"
+    options: ["A larger cache TTL", "A circuit breaker with timeouts — fail fast while the dependency is unhealthy", "More read replicas", "Sticky sessions"]
+    answer: 1
 cards:
   - q: "What does a token bucket allow?"
     a: "Short bursts up to the bucket size, then a steady rate."
+  - q: "Fixed window vs sliding window limits?"
+    a: "Fixed windows reset at boundaries, allowing up to 2× bursts around them; sliding windows count the last N seconds continuously for smoother limits."
 ---
-<Draft />
 
-## What you'll learn
+Every public API eventually meets a buggy client stuck in a loop, a scraper, or a promo day that brings ten times the normal traffic. Rate limits and a well-configured gateway keep one client's behaviour from becoming everyone's outage.
 
-- token bucket
-- per-user and per-IP limits
-- API gateways
+<Analogy title="the coffee punch card and the doorman">
+
+Each customer gets a card with 10 punches that refills by one every few minutes (token bucket): they can grab several coffees at once, but not hundreds an hour. The doorman (API gateway) checks membership cards, points people to the right counter, enforces the punch-card rule, and keeps a log of who came in.
+
+</Analogy>
+
+## Why limit
+
+- **Availability**: one client can't exhaust servers or the database.
+- **Cost**: paid APIs (LLMs, SMS, maps) bill per call.
+- **Security**: slows password guessing, credential stuffing, scraping.
+- **Fairness and plans**: free tier 100 requests/minute, pro tier 1,000.
+
+## Algorithms
+
+| Algorithm | How | Pros / cons |
+|---|---|---|
+| fixed window | count per minute, reset at :00 | simple; bursts of 2× at boundaries |
+| sliding window log | store timestamps, count the last 60 s | exact; more memory |
+| sliding window counter | weighted mix of current and previous window | smooth, cheap — popular |
+| token bucket | tokens refill at rate r up to capacity b | allows bursts, caps average |
+| leaky bucket | queue drains at a fixed rate | very smooth output; adds delay |
+
+## Token bucket in Redis
+
+```lua
+-- KEYS[1] = bucket key, ARGV = capacity, refill_per_sec, now (seconds)
+local b = redis.call('HMGET', KEYS[1], 'tokens', 'ts')
+local cap, rate, now = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
+local tokens = tonumber(b[1]) or cap
+local ts = tonumber(b[2]) or now
+tokens = math.min(cap, tokens + (now - ts) * rate)
+local allowed = tokens >= 1
+if allowed then tokens = tokens - 1 end
+redis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', now)
+redis.call('EXPIRE', KEYS[1], math.ceil(cap / rate) * 2)
+return allowed and 1 or 0
+```
+
+The Lua script runs atomically, so concurrent requests on different app servers can't overspend. Libraries exist for most stacks (`@upstash/ratelimit`, `slowapi`, `django-ratelimit`, nginx `limit_req`).
+
+## Choosing keys and limits
+
+- Key by **API key or user ID** for authenticated traffic; by **IP** for anonymous (beware shared IPs and NAT).
+- Separate, stricter limits for sensitive routes: `/login` (5/min per account + per IP), `/password-reset`, expensive search or AI endpoints.
+- Base limits on measured normal usage with headroom; log near-limit clients.
+
+## Responding well
+
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 30
+RateLimit-Limit: 100
+RateLimit-Remaining: 0
+RateLimit-Reset: 30
+```
+
+Clients should back off using `Retry-After` and exponential backoff with jitter.
+
+## API gateways
+
+```
+clients ──► API gateway ──► /orders   → order service
+            (TLS, auth,    ├► /menu   → menu service (cached)
+             limits, logs) └► /pay    → payment service
+```
+
+| Responsibility | Example |
+|---|---|
+| routing | path/host → service, versioning `/v1`, `/v2` |
+| authentication | validate JWT or API key once at the edge |
+| rate limits and quotas | per key, per plan, per route |
+| validation and transformation | reject oversized bodies, add headers, rewrite paths |
+| caching | short caching of public GETs |
+| observability | request logs, latency metrics, tracing headers |
+
+Options: AWS API Gateway, Kong, Tyk, Apigee, Envoy/Istio, nginx, Cloudflare, or framework middleware for a single app. Keep business logic out of the gateway.
+
+## Protecting against slow dependencies
+
+- **Timeouts** on every outbound call (no default "wait forever").
+- **Retries** only for safe/idempotent operations, with backoff and a budget.
+- **Circuit breaker**: after many failures, stop calling the dependency for a while and fail fast or use a fallback; probe periodically to close the circuit.
+- **Bulkheads**: separate connection pools so one slow dependency can't consume all workers.
+- **Load shedding**: when overloaded, reject low-priority work early (e.g. analytics) to keep checkout working.
+
+<Note>Rate limits are part of your API contract. Document them, send the RateLimit headers, and give legitimate heavy users a way to get higher limits — otherwise they'll work around you with more keys and more IPs.</Note>

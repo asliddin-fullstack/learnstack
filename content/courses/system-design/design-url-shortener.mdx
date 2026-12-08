@@ -1,17 +1,168 @@
 ---
 title: "Design: URL shortener"
-summary: "requirements and estimates"
-stub: true
-minutes: 8
-xp: 20
+summary: "Practice: design a production URL shortener for the café's marketing team end to end — clarify requirements, estimate traffic and storage, define the API and data model, generate short codes (counter + base62, random, or hashing) without collisions, serve redirects fast with caching and a CDN, handle custom aliases, expiry and abuse, collect click analytics asynchronously, and discuss scaling and failure modes."
+minutes: 45
+xp: 100
+takeaways:
+  - "Follow the interview method: requirements → estimates → API → data model → high-level design → deep dives → trade-offs. For a shortener, reads (redirects) outnumber writes by about 100:1, so the design centres on making redirects fast and cacheable."
+  - "Generate codes with a unique counter encoded in base62 (short, collision-free, but guessable), or random 7-character base62 strings with a uniqueness check (unguessable, retry on rare collisions). Store code → URL in a key-value friendly table with a unique index."
+  - "Serve redirects from cache (Redis and CDN) with 301/302 chosen deliberately, record clicks asynchronously through a queue into an analytics store, and protect the service with URL validation, rate limits, malware checks and expiry."
+quiz:
+  - q: "First step in a design interview?"
+    options: ["Draw the database schema", "Clarify requirements and estimate scale", "Choose Kubernetes", "Write the redirect code"]
+    answer: 1
+  - q: "How many distinct codes do 7 base62 characters allow?"
+    options: ["About 62 thousand", "About 3.5 trillion (62⁷)", "Exactly 1 million", "About 7 billion"]
+    answer: 1
+  - q: "Why record click analytics through a queue instead of writing to the database inside the redirect?"
+    options: ["Queues are required by HTTP", "Redirects stay fast and a slow analytics store can't break them", "It makes codes shorter", "To avoid using a cache"]
+    answer: 1
 cards:
   - q: "First step in a design interview?"
     a: "Clarify requirements and estimate scale."
+  - q: "301 vs 302 for short links?"
+    a: "301 (permanent) lets browsers cache the redirect — fewer requests, but you lose click tracking and can't change the target; 302/307 (temporary) hits your server every time."
 ---
-<Draft />
 
-## What you'll learn
+A URL shortener is the classic first design problem: simple enough to finish in 45 minutes, rich enough to show estimation, data modelling, caching and scaling. Work through each step yourself before reading the reference answer.
 
-- requirements and estimates
-- ID generation
-- caching hot links
+<Analogy title="the coat-check ticket">
+
+You hand over a long, bulky coat (the long URL) and get a tiny ticket (the short code). Anyone with the ticket can get the coat back instantly. The counter must never hand out the same ticket twice, must find coats fast when the queue is long, and should keep a tally of how often each coat is collected.
+
+</Analogy>
+
+## 1. Requirements (5 min)
+
+Functional:
+
+- Create a short link for a long URL; optional custom alias (`caf.e/winter-menu`).
+- Redirect `GET /{code}` to the long URL.
+- Optional expiry; owners can disable a link.
+- Click analytics per link (counts by day, country, referrer).
+
+Non-functional:
+
+- Redirects p99 < 50 ms; highly available (99.99%).
+- Codes short and hard to guess; no collisions.
+- Abuse-resistant (spam/malware links).
+
+## 2. Estimates (5 min)
+
+```
+new links:   1M / day        ≈ 12 writes/s (peak ~50)
+redirects:   100 : 1         ≈ 1,200 reads/s (peak ~5,000)
+storage:     1M × 500 B/day  ≈ 0.5 GB/day ≈ 180 GB/year (+ indexes)
+codes:       62^7 ≈ 3.5 × 10^12 → 7 characters last for centuries at this rate
+```
+
+Read-heavy, small records, modest storage — one primary database plus caching is plenty to start.
+
+## 3. API (5 min)
+
+```http
+POST /api/links
+{ "url": "https://cafe.example/menu/winter?utm=email", "alias": "winter-menu", "expiresAt": "2027-03-01" }
+→ 201 { "code": "winter-menu", "shortUrl": "https://caf.e/winter-menu" }
+
+GET /{code}         → 302 Location: https://cafe.example/...
+GET /api/links/{code}/stats?from=2026-12-01
+```
+
+## 4. Data model
+
+```sql
+CREATE TABLE links (
+  code        varchar(16) PRIMARY KEY,
+  url         text NOT NULL,
+  owner_id    uuid NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  expires_at  timestamptz,
+  disabled    boolean NOT NULL DEFAULT false
+);
+
+CREATE TABLE click_daily (
+  code    varchar(16),
+  day     date,
+  country char(2),
+  clicks  bigint NOT NULL DEFAULT 0,
+  PRIMARY KEY (code, day, country)
+);
+```
+
+## 5. Generating codes
+
+| Approach | How | Pros | Cons |
+|---|---|---|---|
+| counter + base62 | DB sequence/ID ranges → base62 | no collisions, short | guessable, sequential |
+| random | 7 random base62 chars, insert, retry on conflict | unguessable | rare retries |
+| hash | base62 of hash(url) truncated | same URL → same code | collisions to handle |
+
+```python
+import secrets, string
+ALPHABET = string.digits + string.ascii_letters      # 62 chars
+
+def new_code(n=7):
+    return "".join(secrets.choice(ALPHABET) for _ in range(n))
+
+def create_link(url, owner):
+    for _ in range(5):
+        code = new_code()
+        if db.insert_if_absent("links", code=code, url=url, owner_id=owner):
+            return code
+    raise RuntimeError("could not allocate code")
+```
+
+With 3.5 trillion codes and millions used, collisions are extremely rare; the unique primary key is the safety net.
+
+## 6. High-level design
+
+```
+browser ──► CDN/edge ──► LB ──► redirect service ──► Redis (code → url)
+                                     │                     │ miss
+                                     │                     ▼
+                                     │                 Postgres (links)
+                                     └──► queue ──► analytics workers ──► click_daily / warehouse
+API clients ──► LB ──► link API ──► Postgres
+```
+
+## 7. Deep dives
+
+**Fast redirects**
+
+- Redis cache `link:{code}` → URL with a TTL; most popular links stay hot.
+- Optionally cache redirects at the CDN edge for a short time.
+- **302 vs 301**: 302 keeps every click visible to you; 301 is cached by browsers (cheaper, but analytics are lost and you can't change the target).
+
+**Analytics without slowing redirects**
+
+- The redirect handler publishes `{code, ts, country, referrer}` to a queue and responds immediately.
+- Workers aggregate into `click_daily` (upsert increments) or a columnar store (ClickHouse/BigQuery).
+
+**Expiry and disabling**
+
+- Check `expires_at`/`disabled` on cache fill; delete or overwrite the cache key when a link is disabled.
+
+**Abuse**
+
+- Validate URL scheme (`http`/`https` only), block private IPs and known-malicious domains (Safe Browsing API).
+- Rate limit link creation per user and IP; require login for custom aliases.
+
+## 8. Scaling and failures
+
+- Read replicas or a key-value store (DynamoDB) if the database becomes the bottleneck; shard by code hash if needed.
+- If Redis fails, fall back to the database (with a circuit breaker to protect it).
+- If analytics fall behind, the queue buffers — redirects are unaffected.
+- Multi-region: replicate links (they're immutable after creation, so eventual consistency is fine).
+
+## Your turn
+
+Time yourself for 45 minutes and present this design out loud, then extend it:
+
+- [ ] Add QR code generation for printed café menus.
+- [ ] Support link editing — how does that affect 301 vs 302 and caching?
+- [ ] Estimate the Redis memory needed to cache the top 20% of links.
+- [ ] Design the stats endpoint for a link with 50 million clicks.
+- [ ] Explain what happens, step by step, when the database primary fails.
+
+<Note>Interviewers care less about a perfect answer than about a clear structure: state requirements, back every choice with the numbers, call out trade-offs (301 vs 302, guessable vs random codes) and say what you'd monitor.</Note>
