@@ -1,17 +1,91 @@
 ---
 title: "Security mindset & threat modelling"
-summary: "assets, attackers and trust boundaries"
-stub: true
-minutes: 8
-xp: 20
+summary: "Think like an attacker before writing a line of defence: identify the assets worth protecting, who might attack them and how, and where trust boundaries sit in your app; run a lightweight STRIDE threat model on a data-flow diagram; rank risks by likelihood and impact; and layer defences so no single mistake is fatal."
+minutes: 15
+xp: 50
+takeaways:
+  - "Security starts with three questions: what are we protecting (assets — customer data, money, accounts, availability), from whom (bored script runners, fraudsters, insiders, competitors) and where can they get in (every input, API, dependency and person with access). Every trust boundary — browser to API, API to database, your code to a third-party — is where checks must happen."
+  - "STRIDE gives a checklist per element of a data-flow diagram: Spoofing (pretending to be someone), Tampering (changing data), Repudiation (denying an action), Information disclosure (leaks), Denial of service and Elevation of privilege. For each threat, decide: mitigate, accept, transfer or avoid — and write it down."
+  - "Defence in depth assumes every layer can fail: validation in the API and constraints in the database, authentication plus authorisation checks on every request, least-privilege credentials, rate limits, logging and alerts. Secure defaults and small attack surfaces beat clever detection."
+quiz:
+  - q: "What is a trust boundary?"
+    options: ["A firewall rule", "A point where data or control passes between parts with different levels of trust", "The edge of the office network", "A password policy"]
+    answer: 1
+  - q: "A user changes /api/orders/41 to /api/orders/42 and sees someone else's order. Which STRIDE category is this mainly?"
+    options: ["Denial of service", "Information disclosure (through missing authorisation)", "Repudiation", "Spoofing"]
+    answer: 1
+  - q: "The frontend hides the 'Refund' button for non-managers. Is that enough?"
+    options: ["Yes, users can't click what they can't see", "No — the API must check the role too, because attackers call the API directly", "Only on mobile", "Yes, if the button is removed from the DOM"]
+    answer: 1
 cards:
   - q: "What is a trust boundary?"
     a: "A point where data or control passes between parts with different levels of trust."
+  - q: "What does STRIDE stand for?"
+    a: "Spoofing, Tampering, Repudiation, Information disclosure, Denial of service, Elevation of privilege."
 ---
-<Draft />
 
-## What you'll learn
+You've added authentication, validation and HTTPS throughout the route. This course turns those habits into a discipline: thinking systematically about how things go wrong on purpose, not just by accident. It starts before any code — with a model of what you're defending.
 
-- assets, attackers and trust boundaries
-- STRIDE threat modelling
-- defence in depth
+<Analogy title="closing up the café">
+
+The night manager doesn't check every brick. They think: what's valuable (the till, the coffee machine, the laptop with supplier accounts), who might want it (passers-by, a disgruntled ex-employee), and where they could get in (front door, back door by the bins, the shared Wi-Fi password on the wall). Then they lock several layers — the doors, the till, the safe — because any one of them might be left open one night.
+
+</Analogy>
+
+## Assets, attackers and entry points
+
+| Question | For the café app |
+|---|---|
+| Assets | customer accounts and emails, order history, payment flow, admin panel, staff credentials, uptime at 8 a.m. |
+| Attackers | automated bots scanning for known bugs, credential stuffers, a customer trying free coffee, a former employee, a compromised npm package |
+| Entry points | login and signup, every API endpoint and parameter, file uploads, webhooks, admin panel, CI secrets, dependencies, staff laptops |
+
+Most attacks are opportunistic and automated: bots try common passwords, known CVEs and exposed `.env` files across the whole internet. You don't need to be a target to be attacked.
+
+## Trust boundaries
+
+```text
+[Browser] ──HTTPS──▶ [API] ──▶ [Postgres]
+   untrusted         │  trusted?    trusted
+                     ├──▶ [Stripe]        third party
+                     ├──◀ [Stripe webhook]  untrusted until signature verified
+                     └──▶ [S3 uploads]    untrusted content
+```
+
+Data crossing a boundary inward is untrusted until checked: the browser can send anything (it's not "your" frontend once it's on someone's machine), webhooks can be forged, uploaded files can be malicious, even rows from a partner's database. Checks belong at the boundary — on the server.
+
+## STRIDE
+
+For each element of the diagram, ask six questions:
+
+| Threat | Violates | Café example | Typical mitigation |
+|---|---|---|---|
+| **S**poofing | authentication | logging in as another customer with a leaked password | strong auth, MFA for staff, rate-limited login |
+| **T**ampering | integrity | changing the price in the order request | server-side prices, signatures, DB constraints |
+| **R**epudiation | accountability | a barista denies issuing a refund | audit log with who/when/what |
+| **I**nformation disclosure | confidentiality | `/api/orders/42` shows anyone's order | authorisation on every object, no secrets in responses or logs |
+| **D**enial of service | availability | 10,000 login attempts per second | rate limits, timeouts, size limits, CDN |
+| **E**levation of privilege | authorisation | a customer calls the admin refund endpoint | role checks server-side, least privilege |
+
+Write the results as a short table: threat, risk (likelihood × impact), decision (mitigate / accept / transfer / avoid), owner. Revisit it when the design changes — a new feature, a new integration.
+
+## Rating and deciding
+
+| | Low impact | High impact |
+|---|---|---|
+| **Likely** | fix soon | fix first |
+| **Unlikely** | accept, document | mitigate or monitor |
+
+"Accept" is a legitimate decision if it's explicit. "Avoid" (don't build the risky feature, don't store the data) is often the cheapest: data you never collect can't leak.
+
+## Defence in depth
+
+No single control is perfect, so layer them:
+
+1. **Edge** — HTTPS everywhere, security headers, a WAF or rate limiting at the CDN.
+2. **Application** — authentication, authorisation on every request, input validation, output encoding.
+3. **Data** — parameterised queries, constraints, row-level security, encryption at rest, least-privilege DB users.
+4. **Operations** — secrets in a manager, patched dependencies, logs and alerts, backups you've restored.
+5. **People** — MFA, least-privilege access, offboarding, review of risky changes.
+
+<Note>Secure defaults beat good intentions. A framework that escapes output by default, an API that denies unless a policy allows, a bucket that's private unless made public — each removes a whole class of "someone forgot" bugs.</Note>

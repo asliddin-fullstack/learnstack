@@ -1,17 +1,112 @@
 ---
 title: "Dependencies & supply chain"
-summary: "vulnerable dependencies and audits"
-stub: true
-minutes: 8
-xp: 20
+summary: "Secure the code you didn't write: why most of your app is dependencies, how known vulnerabilities (CVEs) are found with npm audit, pip-audit and GitHub alerts, how lockfiles, pinning and reproducible installs stop surprise upgrades, how typosquatting, malicious updates and compromised maintainers attack the supply chain, and how Dependabot or Renovate, SBOMs, provenance and protected CI keep it under control."
+minutes: 15
+xp: 50
+takeaways:
+  - "A typical web app is mostly third-party code, so its vulnerabilities are yours. Audit regularly (npm audit, pip-audit, GitHub Dependabot alerts, osv-scanner), fix by upgrading to patched versions, and judge each finding by whether the vulnerable code is actually reachable in your app."
+  - "Commit lockfiles so every install — laptops, CI and production — gets exactly the same reviewed versions, and install with npm ci / uv sync --frozen. Keep dependencies few and healthy: check downloads, maintenance, maintainers and install scripts before adding one, and remove what you don't use."
+  - "Supply-chain attacks target the pipeline itself: typosquatted names, malicious new versions of popular packages, compromised maintainer accounts and leaky CI. Defend with automated small updates (Dependabot or Renovate) that run your tests, a short delay before adopting brand-new releases, least-privilege CI tokens, pinned GitHub Actions, and SBOMs and provenance so you know what you ship."
+quiz:
+  - q: "Why commit lockfiles?"
+    options: ["They make installs slower", "So every install gets the exact same, reviewed dependency versions", "npm refuses to run without them", "To store secrets"]
+    answer: 1
+  - q: "You install 'expresss' (three s) by mistake. What attack might this be?"
+    options: ["SQL injection", "Typosquatting — a malicious package with a name close to a popular one", "CSRF", "A race condition"]
+    answer: 1
+  - q: "npm audit reports a high-severity issue in a package used only by your test runner. What's a sensible response?"
+    options: ["Panic and stop all deploys", "Assess reachability — it doesn't ship to production — then upgrade when convenient", "Ignore all audit output forever", "Delete the lockfile"]
+    answer: 1
 cards:
   - q: "Why commit lockfiles?"
     a: "So every install gets the exact same, reviewed dependency versions."
+  - q: "What is an SBOM?"
+    a: "A software bill of materials: a machine-readable list of every component and version in your build, used to find what's affected by a new vulnerability."
 ---
-<Draft />
 
-## What you'll learn
+Run `npm ls --all | wc -l` on any app on this route and you'll see hundreds or thousands of packages. Each is code running with your app's permissions. Supply-chain security is about knowing what you depend on, keeping it patched, and making it hard for an attacker to slip something in.
 
-- vulnerable dependencies and audits
-- lockfiles, pinning and provenance
-- Dependabot and SBOMs
+<Analogy title="the café's suppliers">
+
+The café doesn't grow its own coffee, bake its own croissants or make its own milk. It relies on suppliers — and a bad batch from one supplier ends up in every cup. So the café keeps a list of approved suppliers, checks deliveries against the order, follows recall notices, and doesn't switch to a new supplier just because a van turned up claiming to be from the usual one.
+
+</Analogy>
+
+## Finding known vulnerabilities
+
+```bash
+npm audit                       # or: pnpm audit, yarn npm audit
+npm audit fix                   # applies semver-compatible patches
+pip-audit                       # Python
+osv-scanner --recursive .       # many ecosystems, using the OSV database
+```
+
+Known vulnerabilities get **CVE** ids and severity scores (CVSS). For each finding ask:
+
+1. Does the vulnerable package ship to production, or is it a dev/test tool?
+2. Is the vulnerable function reachable with attacker-controlled input?
+3. Is there a patched version? Upgrade — directly, or via `overrides` (npm) / constraints (pip) for transitive dependencies.
+
+Severity in the report isn't the same as risk in your app; a critical bug in a build tool is less urgent than a medium one in your request parser.
+
+## Lockfiles and pinning
+
+```bash
+npm ci                    # installs exactly package-lock.json, fails if it's out of sync
+uv sync --frozen          # Python with uv
+pip install -r requirements.txt --require-hashes
+```
+
+- **Commit lockfiles** (`package-lock.json`, `pnpm-lock.yaml`, `uv.lock`, `poetry.lock`) — they pin every transitive version and its integrity hash.
+- Use `npm ci`, not `npm install`, in CI and Docker builds.
+- Ranges like `^4.18.0` in `package.json` are fine **with** a lockfile; updates then happen deliberately, in a reviewed PR.
+- Pin **GitHub Actions** to commit SHAs (`uses: actions/checkout@<sha>`), not moving tags.
+- Pin base images in Dockerfiles by digest for reproducible builds.
+
+## Supply-chain attacks
+
+| Attack | Example | Defence |
+|---|---|---|
+| Typosquatting | `expresss`, `reqeusts` | copy names from official docs, review new dependencies |
+| Malicious update | a popular package publishes a version that steals env vars | lockfiles, a delay before adopting new versions, review diffs of critical deps |
+| Compromised maintainer | stolen npm token publishes malware | provenance checks, minimal dependencies |
+| Install scripts | `postinstall` runs arbitrary code | `npm ci --ignore-scripts` where possible, pnpm's script allow-list |
+| Dependency confusion | a public package shadows your private one | scoped packages (`@cafe/…`), registry configuration |
+| CI compromise | a PR leaks a deploy token | least-privilege tokens, no secrets for fork PRs, OIDC instead of long-lived keys |
+
+## Choosing dependencies
+
+Before `npm install something`, check:
+
+- Do you need it? A 10-line helper may be better than a package with 40 transitive dependencies.
+- Is it maintained (recent releases, issues answered), widely used, and with more than one maintainer?
+- Does it have install scripts or native binaries?
+- What does it pull in (`npm view pkg dependencies`, bundlephobia)?
+
+Remove unused dependencies regularly (`knip`, `depcheck`, `deptry`).
+
+## Automated updates
+
+```yaml
+# .github/dependabot.yml
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      minor-and-patch: { update-types: [minor, patch] }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+```
+
+Small, frequent, tested updates are far less painful than a yearly upgrade. Renovate offers more control (automerge for patch updates that pass CI, a minimum release age before adopting new versions).
+
+## SBOMs and provenance
+
+- **SBOM** — a list of everything in your build (`npm sbom --sbom-format cyclonedx`, Syft for container images). When the next big vulnerability lands, you can answer "are we affected?" in minutes.
+- **Provenance** — signed statements of where and how a package was built. npm shows provenance for packages published from CI (`npm publish --provenance`); `npm audit signatures` verifies registry signatures.
+- **Container scanning** — Trivy or Grype on your images catch vulnerable OS packages too.
+
+<Note>Add three cheap checks to CI: `npm ci` (lockfile in sync), `npm audit --omit=dev --audit-level=high` (production vulnerabilities), and secret scanning. They catch most supply-chain problems before they reach production.</Note>

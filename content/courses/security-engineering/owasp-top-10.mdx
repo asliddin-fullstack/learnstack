@@ -1,17 +1,121 @@
 ---
 title: "OWASP Top 10"
-summary: "injection and broken access control"
-stub: true
-minutes: 8
-xp: 20
+summary: "Tour the most common and dangerous web application risks from the OWASP Top 10 with concrete attacks and fixes in the café app: broken access control and IDOR, injection (SQL, command, template), cross-site scripting, cross-site request forgery, server-side request forgery, security misconfiguration, vulnerable components, authentication failures, integrity failures and missing logging."
+minutes: 15
+xp: 50
+takeaways:
+  - "Broken access control is the most common serious flaw: users reaching objects or actions that aren't theirs (changing an id in a URL, calling an admin endpoint). Check ownership and role on the server for every request, default to deny, and scope queries by the current user instead of trusting ids from the client."
+  - "Injection happens when untrusted input becomes code — SQL, shell commands, templates. Use parameterised queries and ORMs, avoid shells and eval, and validate input against strict schemas. XSS is injection into HTML/JS: rely on framework escaping, avoid dangerouslySetInnerHTML or sanitise with DOMPurify, and add a Content-Security-Policy."
+  - "CSRF abuses the browser's automatic cookies — SameSite cookies, CSRF tokens and checking Origin stop it. SSRF makes your server fetch internal URLs — allow-list destinations and block private IP ranges. Many breaches are plain misconfiguration: debug mode in production, default passwords, open buckets, verbose errors — fix them with secure defaults and automated checks."
+quiz:
+  - q: "What is the most common web vulnerability class?"
+    options: ["Weak cryptography", "Broken access control — users reaching data or actions they should not", "Buffer overflows", "DNS spoofing"]
+    answer: 1
+  - q: "A review shows the comment text rendered with dangerouslySetInnerHTML. Which attack does this enable?"
+    options: ["SQL injection", "Stored cross-site scripting (XSS)", "CSRF", "SSRF"]
+    answer: 1
+  - q: "The app fetches a user-provided image URL on the server. An attacker submits http://169.254.169.254/latest/meta-data/. What is this?"
+    options: ["XSS", "Server-side request forgery (SSRF)", "Clickjacking", "Brute force"]
+    answer: 1
 cards:
   - q: "What is the most common web vulnerability class?"
     a: "Broken access control — users reaching data or actions they should not."
+  - q: "What is IDOR?"
+    a: "Insecure direct object reference: accessing another user's object just by changing its id, because the server doesn't check ownership."
 ---
-<Draft />
 
-## What you'll learn
+The OWASP Top 10 is a regularly updated list of the most critical web application security risks, built from data across thousands of applications. It's the shared vocabulary for web security — in code review, in audits and in job interviews.
 
-- injection and broken access control
-- XSS, CSRF and SSRF
-- security misconfiguration
+<Analogy title="the café's usual suspects">
+
+A café security guide doesn't list every possible crime; it lists the ten that actually happen: someone walking into the back room, the till left open, fake delivery notes, staff sharing door codes. The OWASP Top 10 is the same — not everything that could go wrong, but what goes wrong most often.
+
+</Analogy>
+
+## The list (2021 edition, still the reference)
+
+| # | Risk | One-line example |
+|---|---|---|
+| A01 | Broken access control | `/api/orders/42` returns another user's order |
+| A02 | Cryptographic failures | passwords stored with MD5, HTTP instead of HTTPS |
+| A03 | Injection (incl. XSS) | `"... WHERE id = '" + id + "'"` |
+| A04 | Insecure design | password reset by "security question" |
+| A05 | Security misconfiguration | `DEBUG=True` in production, open S3 bucket |
+| A06 | Vulnerable and outdated components | a library with a known CVE |
+| A07 | Identification and authentication failures | no rate limit on login, weak session handling |
+| A08 | Software and data integrity failures | unsigned updates, unsafe deserialisation, compromised CI |
+| A09 | Security logging and monitoring failures | breach noticed months later |
+| A10 | Server-side request forgery | server fetches a URL the attacker chose |
+
+## Broken access control and IDOR
+
+```ts
+// vulnerable: trusts the id, never checks ownership
+app.get('/api/orders/:id', auth, async (req, res) => {
+  res.json(await db.order.findUnique({ where: { id: req.params.id } }));
+});
+
+// fixed: scope by the current user (or check role)
+app.get('/api/orders/:id', auth, async (req, res) => {
+  const order = await db.order.findFirst({ where: { id: req.params.id, userId: req.user.id } });
+  if (!order) return res.status(404).end();        // 404, not 403: don't confirm it exists
+  res.json(order);
+});
+```
+
+Also: admin routes checking role on the server, mass assignment (`{ ...req.body }` setting `role: 'admin'`), and missing checks on update and delete — not just read.
+
+## Injection
+
+```ts
+// SQL injection
+db.query(`select * from users where email = '${email}'`);          // email = "' or '1'='1"
+db.query('select * from users where email = $1', [email]);          // safe
+
+// command injection
+exec(`convert ${filename} thumb.png`);                               // filename = "x.png; cat /etc/passwd"
+execFile('convert', [filename, 'thumb.png']);                        // no shell, args passed as data
+```
+
+ORMs are safe by default; the danger is raw query escape hatches (`$queryRawUnsafe`, `.raw()`, `extra()`) with string concatenation.
+
+## Cross-site scripting (XSS)
+
+```tsx
+<p>{review.text}</p>                                                 // React escapes: safe
+<p dangerouslySetInnerHTML={{ __html: review.text }} />              // stored XSS if text contains a script or onerror=
+<p dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(review.html) }} />   // if you truly need HTML
+```
+
+Other sources: `href={userUrl}` with `javascript:` URLs, `innerHTML` in plain JS, server templates with escaping turned off. Add a **Content-Security-Policy** header that disallows inline scripts as a second layer, and keep session cookies `HttpOnly` so a script can't read them.
+
+## CSRF
+
+A malicious page makes the victim's browser send a request to your site, with their cookies attached:
+
+```html
+<form action="https://cafe.example/api/account/email" method="POST">
+  <input name="email" value="attacker@evil.example">
+</form><script>document.forms[0].submit()</script>
+```
+
+Defences: `SameSite=Lax` or `Strict` session cookies (modern default), CSRF tokens for cookie-authenticated forms, checking the `Origin` header on state-changing requests, and never changing state on `GET`. APIs using `Authorization: Bearer` headers instead of cookies aren't exposed to classic CSRF.
+
+## Server-side request forgery (SSRF)
+
+```ts
+// "import menu image from URL"
+const img = await fetch(req.body.imageUrl);      // attacker: http://169.254.169.254/… or http://localhost:6379
+```
+
+Fixes: allow-list hosts, resolve the hostname and reject private/link-local IPs (and re-check after redirects), disable redirects, run fetches from an isolated network, and use cloud metadata protections (IMDSv2).
+
+## Misconfiguration and the rest
+
+- **Misconfiguration** — debug pages, stack traces in responses, default admin passwords, permissive CORS (`origin: *` with credentials), directory listings, public buckets. Use production configs reviewed in code and checked by scanners.
+- **Vulnerable components** — the subject of the supply-chain lesson: audits, Dependabot, lockfiles.
+- **Authentication failures** — rate-limit and lock out on repeated failures, MFA, rotate session ids on login, short-lived tokens, secure password reset.
+- **Integrity failures** — verify webhook signatures, never `pickle.loads` or `eval` untrusted data, protect CI and releases.
+- **Logging failures** — log logins, permission denials, admin actions and payment events (without secrets), and alert on spikes.
+
+<Warning>Hiding something in the UI is not access control. Every API endpoint is public to anyone with curl — check authentication, ownership and role on the server for every request, including the ones "only the admin page calls".</Warning>

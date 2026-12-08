@@ -1,17 +1,114 @@
 ---
 title: "Secure coding"
-summary: "validating and encoding data"
-stub: true
-minutes: 8
-xp: 20
+summary: "Build security into everyday code: validate input against strict schemas at every boundary and encode output for its context, store and handle secrets properly (environment variables and secrets managers, never in git, rotation when leaked), apply least privilege to users, services and database roles, choose safe defaults, handle errors without leaking details, and protect uploads, sessions and logs."
+minutes: 15
+xp: 50
+takeaways:
+  - "Validate on the way in, encode on the way out. Parse every request body, query and header with a schema (Zod, Pydantic) that allows only what you expect — types, lengths, ranges, enums — and reject the rest. Encode output for where it goes: HTML escaping, URL encoding, parameterised SQL, JSON serialisation."
+  - "Secrets live in environment variables or a secrets manager, never in code, git history, logs or client bundles. Give each environment its own secrets, scan commits with tools like gitleaks, and when a secret leaks, rotate it immediately — deleting the commit isn't enough."
+  - "Least privilege everywhere: users get the minimum role, services get scoped API keys, the app's database user can't drop tables, CI tokens are read-only unless they need more. Combine it with safe defaults — deny by default, private by default, secure cookies, generic error messages for users with detailed logs for you."
+quiz:
+  - q: "Where should secrets live?"
+    options: ["In a config.ts file committed to git", "In a secrets manager or environment variables — never in code or git", "In the frontend bundle", "In a README"]
+    answer: 1
+  - q: "An API key was committed to a public repo an hour ago and removed in the next commit. What must you do?"
+    options: ["Nothing, it's deleted", "Rotate (revoke and replace) the key immediately, then clean history", "Make the repo private", "Rename the variable"]
+    answer: 1
+  - q: "A login error says 'No user with email ana@cafe.example'. What's the problem?"
+    options: ["None", "It lets attackers enumerate which emails have accounts — use a generic message", "It's too long", "It should be in Russian"]
+    answer: 1
 cards:
   - q: "Where should secrets live?"
     a: "In a secrets manager or environment variables — never in code or git."
+  - q: "What is the principle of least privilege?"
+    a: "Give every user, service and credential only the permissions it needs for its job, nothing more."
 ---
-<Draft />
 
-## What you'll learn
+Most vulnerabilities aren't exotic; they're ordinary code that trusted the wrong thing. Secure coding is a set of habits that make the safe path the easy one — applied at every boundary, every day.
 
-- validating and encoding data
-- secrets management
-- safe defaults and least privilege
+<Analogy title="the café kitchen's habits">
+
+A safe kitchen relies on habits, not heroics: every delivery is checked against the order before it goes in the fridge (**validation**), allergens are labelled on every plate that goes out (**output encoding**), the safe's code is known only to managers and changed when someone leaves (**secrets**), and the dishwasher's key opens the dish room, not the office (**least privilege**).
+
+</Analogy>
+
+## Validate input with schemas
+
+```ts
+import { z } from 'zod';
+
+const CreateOrder = z.object({
+  items: z.array(z.object({
+    drinkId: z.string().regex(/^[a-z0-9-]{1,40}$/),
+    qty: z.number().int().min(1).max(20),
+  })).min(1).max(50),
+  note: z.string().max(200).optional(),
+}).strict();                                     // unknown keys (e.g. "price", "role") are rejected
+
+app.post('/orders', auth, async (req, res) => {
+  const parsed = CreateOrder.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid order' });
+  // prices come from the database, never from the client
+});
+```
+
+```python
+class CreateOrder(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    items: conlist(OrderItem, min_length=1, max_length=50)
+    note: constr(max_length=200) | None = None
+```
+
+Rules of thumb: allow-list over block-list, limit sizes (body size, string length, array length, file size), validate types and ranges, and treat headers, cookies, query strings and webhook bodies as input too.
+
+## Encode output for its context
+
+| Output goes into | Use |
+|---|---|
+| HTML body | framework escaping (React, Jinja, Django templates) |
+| HTML attribute / URL | escaping plus allow-listed schemes (`https:` only for user links) |
+| SQL | parameters, never string building |
+| Shell | no shell: `execFile` / `subprocess.run([...])` with argument lists |
+| JSON | `JSON.stringify` / `json.dumps`, correct `Content-Type` |
+| Logs | strip newlines and control characters to prevent log injection |
+
+## Secrets management
+
+```bash
+# .gitignore
+.env
+.env.*
+!.env.example
+```
+
+- Locally: `.env` files that never get committed; commit `.env.example` with placeholder values.
+- In deployment: the platform's environment variables (Vercel, Render) or a secrets manager (AWS Secrets Manager, Doppler, Vault, 1Password).
+- Never put secrets in frontend code: anything bundled for the browser (`NEXT_PUBLIC_*`, `VITE_*`) is public.
+- Scan for leaks: `gitleaks` or GitHub secret scanning in CI and as a pre-commit hook.
+- When a secret leaks: **rotate first** (revoke and issue a new one), then clean history, then find out how it happened.
+- Don't log secrets: redact `authorization`, `cookie`, `password`, `token` fields in your logger config.
+
+## Least privilege
+
+```sql
+-- the app's DB role: can read and write its tables, cannot change the schema
+CREATE ROLE cafe_app LOGIN PASSWORD '…';
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO cafe_app;
+-- migrations run as a separate, more privileged role in CI
+```
+
+- **Users** — roles like customer, barista, manager, admin; check them on the server.
+- **Services** — API keys scoped to what's needed (Stripe restricted keys, read-only tokens).
+- **Cloud** — IAM policies per service, not one admin key shared by everything.
+- **People** — MFA, access removed on offboarding, production access by request.
+
+## Safe defaults and error handling
+
+- Deny by default: middleware that requires authentication, with explicit opt-outs for public routes.
+- Cookies: `HttpOnly`, `Secure`, `SameSite=Lax`, short lifetimes for sensitive sessions.
+- Security headers: `Content-Security-Policy`, `Strict-Transport-Security`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `frame-ancestors` (Helmet for Express, middleware in Next.js).
+- Errors: generic to users ("Invalid email or password"), detailed in logs with a request id. Never send stack traces to clients.
+- Uploads: check size and type by content (magic bytes), generate your own filenames, store outside the web root or in object storage, serve with `Content-Disposition` and no execution.
+- Rate limits on login, signup, password reset, search and anything expensive.
+
+<Note>Security bugs found by code review are cheapest. Add a short checklist to pull requests that touch auth, payments, uploads or queries: "inputs validated? ownership checked? secrets kept out? errors generic? tests for the forbidden case?"</Note>

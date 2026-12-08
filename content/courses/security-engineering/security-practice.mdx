@@ -1,17 +1,142 @@
 ---
 title: "Practice: audit and fix an app"
-summary: "threat-model a small app"
-stub: true
-minutes: 8
-xp: 20
+summary: "Practice: threat-model the café's small order app, then audit it and fix five planted vulnerabilities — an IDOR on orders, SQL injection in search, stored XSS in reviews, a missing role check on refunds and a leaked secret with weak password hashing — writing a failing test that proves each one before fixing it, and finish by adding security checks (dependency audit, secret scanning, static analysis, headers) to CI."
+minutes: 40
+xp: 100
+takeaways:
+  - "Start with a threat model, not a scanner: a data-flow diagram with trust boundaries and a STRIDE pass tells you where to look, and turns a vague 'audit' into a checklist of concrete questions."
+  - "For every vulnerability: first write a test that demonstrates it (another user's order is returned, the injected query works, the script is rendered), watch it fail for the right reason, fix the root cause, and keep the test so the bug never returns."
+  - "Automate what you can so it stays fixed: dependency audits, secret scanning, Semgrep or CodeQL rules for dangerous patterns, security headers checks — all as required CI steps — while code review covers access control and logic, which tools miss."
+quiz:
+  - q: "What should every security fix come with?"
+    options: ["A blog post", "A test that proves the vulnerability is gone and stays gone", "A new dependency", "A longer password policy"]
+    answer: 1
+  - q: "Which planted bug is a scanner least likely to find on its own?"
+    options: ["A known-vulnerable dependency", "A committed API key", "A missing ownership check on GET /orders/:id", "A string-built SQL query"]
+    answer: 2
+  - q: "The app stores passwords with SHA-256. What's the safe migration?"
+    options: ["Decrypt them and re-hash", "Re-hash with argon2id the next time each user logs in (or wrap the old hash), and force reset for inactive accounts", "Delete all accounts", "Switch to SHA-512"]
+    answer: 1
 cards:
   - q: "What should every security fix come with?"
     a: "A test that proves the vulnerability is gone and stays gone."
+  - q: "Why write the failing security test before the fix?"
+    a: "It proves the vulnerability is real and that the test detects it, so a passing test after the fix actually means something."
 ---
-<Draft />
 
-## What you'll learn
+You've joined a small team that built the café's ordering app in a hurry. Before launch, you're asked for a security review. You'll model the threats, find and prove five vulnerabilities, fix them, and leave the pipeline guarding against their return.
 
-- threat-model a small app
-- find and fix five vulnerabilities
-- add checks to CI
+<Analogy title="the health inspection rehearsal">
+
+Before the real health inspector arrives, a good manager does their own inspection: walks the kitchen with the official checklist, writes down every problem with a photo, fixes each one, and then changes the daily routine so it doesn't come back. You're doing the same for the app — with tests as your photos.
+
+</Analogy>
+
+## The app
+
+- Express + Postgres API: `POST /login`, `GET /orders/:id`, `GET /menu/search?q=`, `POST /reviews`, `GET /reviews`, `POST /orders/:id/refund`.
+- React frontend that renders reviews.
+- Roles: customer, barista, manager.
+- Webhook from the payment provider.
+
+## Step 1 — threat model (30 minutes)
+
+Draw the data flow: browser → API → Postgres, API → payment provider, provider → webhook. Mark trust boundaries. Then fill in a STRIDE table for the API:
+
+| Element | Threat | Risk | Check |
+|---|---|---|---|
+| `GET /orders/:id` | info disclosure — other users' orders | high | ownership check? |
+| `/menu/search` | tampering — injection | high | parameterised? |
+| reviews | tampering/XSS | high | output encoding? |
+| refunds | elevation of privilege | high | role check on server? |
+| login, secrets | spoofing | high | password hashing, secrets in git? |
+| webhook | spoofing | high | signature verified? |
+
+## Step 2 — prove and fix each vulnerability
+
+For each: **test that fails → fix → test passes**.
+
+**1. IDOR on orders**
+
+```ts
+it("doesn't show another customer's order", async () => {
+  const anaOrder = await createOrderAs('ana');
+  const res = await request(app).get(`/orders/${anaOrder.id}`).set(authAs('bo'));
+  expect(res.status).toBe(404);
+});
+```
+
+Fix: `findFirst({ where: { id, userId: req.user.id } })` for customers; staff roles go through an explicit policy.
+
+**2. SQL injection in search**
+
+```ts
+it('treats search input as data', async () => {
+  const res = await request(app).get('/menu/search').query({ q: "x' OR '1'='1" });
+  expect(res.body).toEqual([]);
+});
+```
+
+Fix: `where name ilike $1` with `` [`%${q}%`] ``, plus a length limit on `q`.
+
+**3. Stored XSS in reviews**
+
+Test (React Testing Library): render a review whose text is `<img src=x onerror="window.__xss=1">` and assert that no `img` element is created and `window.__xss` stays undefined. Fix: render `{review.text}` instead of `dangerouslySetInnerHTML`; add a CSP header without `unsafe-inline` scripts.
+
+**4. Missing role check on refunds**
+
+```ts
+it('forbids customers from issuing refunds', async () => {
+  const res = await request(app).post(`/orders/${orderId}/refund`).set(authAs('ana'));
+  expect(res.status).toBe(403);
+});
+```
+
+Fix: `requireRole('manager')` middleware on the route, plus an audit log entry for every refund.
+
+**5. Leaked secret and weak hashing**
+
+- `git log -p | grep -i "sk_live\|secret"` (or run `gitleaks detect`) finds the payment key committed in an early commit. Rotate it in the provider's dashboard **first**, move it to the environment, then add gitleaks to CI.
+- Passwords are SHA-256 hashes. Migrate: on successful login, verify the old hash and replace it with argon2id; mark accounts that haven't logged in for 90 days to reset their password.
+- Test: the stored hash starts with `$argon2id$` after login.
+
+## Step 3 — the quick wins
+
+- Helmet (or equivalent) for security headers; check with `curl -I`.
+- Rate limit on `/login` and `/reviews`.
+- Verify the webhook signature with the provider's SDK; test with a tampered body.
+- Generic login error message; no stack traces in responses.
+- Cookies `HttpOnly`, `Secure`, `SameSite=Lax`.
+
+## Step 4 — security in CI
+
+```yaml
+# .github/workflows/security.yml (excerpt)
+- run: npm ci
+- run: npm audit --omit=dev --audit-level=high
+- uses: gitleaks/gitleaks-action@<pinned-sha>
+- uses: returntocorp/semgrep-action@<pinned-sha>
+  with: { config: p/owasp-top-ten }
+- run: npm test            # includes the five security tests
+```
+
+Turn on Dependabot alerts and security updates, and branch protection that requires these checks.
+
+## Write the report
+
+One page:
+
+| # | Finding | Severity | Evidence (test) | Fix | Status |
+|---|---|---|---|---|---|
+| 1 | IDOR on GET /orders/:id | high | `orders.security.test.ts` | ownership scoping | fixed |
+| … | | | | | |
+
+Plus: accepted risks with reasons, and next steps (MFA for staff, a penetration test before the holiday season).
+
+## Check your result
+
+- [ ] Each of the five vulnerabilities has a test that failed before the fix and passes now.
+- [ ] The leaked key was rotated, not just deleted.
+- [ ] Passwords migrate to argon2id without forcing every user to reset.
+- [ ] CI runs audit, secret scanning and static analysis on every pull request.
+- [ ] The report lists findings, evidence, fixes and accepted risks.

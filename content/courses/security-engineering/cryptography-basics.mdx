@@ -1,17 +1,127 @@
 ---
 title: "Cryptography basics"
-summary: "hashing vs encryption vs signing"
-stub: true
-minutes: 8
-xp: 20
+summary: "Use cryptography correctly without inventing any: the difference between hashing, encryption and signing, why passwords need slow salted hashes (argon2id, bcrypt) and never plain SHA-256, symmetric versus public-key encryption, HMAC for webhook signatures, how TLS and certificates protect traffic, secure random tokens, and the short list of mistakes that break otherwise good crypto."
+minutes: 15
+xp: 50
+takeaways:
+  - "Hashing is one-way (a fingerprint: SHA-256 for integrity checks); encryption is two-way with a key (AES-GCM to protect data you need back); signing proves who sent something and that it wasn't changed (HMAC with a shared secret, or Ed25519/RSA with a private key, verified by the public key)."
+  - "Passwords need a slow, salted, memory-hard hash — argon2id (or bcrypt with cost ≥ 12) — so stolen hashes are expensive to crack. Never store passwords encrypted, never use fast hashes like MD5 or SHA-256 for them, and never write your own scheme: use the library's hash and verify functions."
+  - "Use well-reviewed libraries and protocols: TLS everywhere (HTTPS with valid certificates, HSTS), crypto.randomBytes or secrets.token_urlsafe for tokens, constant-time comparison for secrets, authenticated encryption (AES-GCM, libsodium) with unique nonces, and keys kept in a secrets manager — never hard-coded."
+quiz:
+  - q: "Hashing vs encryption?"
+    options: ["They are the same", "Hashing is one-way; encryption can be reversed with the key", "Encryption is one-way; hashing can be reversed", "Hashing needs a public key"]
+    answer: 1
+  - q: "Which is right for storing user passwords?"
+    options: ["SHA-256 of the password", "AES-encrypted password", "argon2id (or bcrypt) via a library's hash/verify functions", "Base64 encoding"]
+    answer: 2
+  - q: "How does the café verify that a webhook really comes from the payment provider?"
+    options: ["Check the sender's IP only", "Verify the HMAC signature header using the shared webhook secret, with a constant-time comparison", "Trust the JSON 'source' field", "Use HTTP instead of HTTPS"]
+    answer: 1
 cards:
   - q: "Hashing vs encryption?"
     a: "Hashing is one-way; encryption can be reversed with the key."
+  - q: "Why salt password hashes?"
+    a: "A unique random salt per password means identical passwords get different hashes and precomputed tables are useless."
 ---
-<Draft />
 
-## What you'll learn
+You'll rarely implement cryptography, but you'll choose and use it constantly: password storage, tokens, webhooks, HTTPS, encrypted fields. The rule is simple — use proven libraries and protocols — but you need the vocabulary to pick the right one.
 
-- hashing vs encryption vs signing
-- password hashing with bcrypt/argon2
-- TLS and certificates
+<Analogy title="the café's seals, safes and signatures">
+
+A **hash** is like a wax seal pattern on a cash bag: you can check the bag wasn't opened, but you can't reconstruct the contents from the seal. **Encryption** is the safe: anyone with the key gets the contents back. A **signature** is the manager's signature on a refund slip: everyone can check it's theirs, but only they can make it.
+
+</Analogy>
+
+## Hashing, encryption and signing
+
+| Tool | Reversible? | Key | Use for | Examples |
+|---|---|---|---|---|
+| Hash | no | none | integrity, fingerprints, dedup | SHA-256, BLAKE3 |
+| Password hash | no | none (salted, slow) | storing passwords | argon2id, bcrypt, scrypt |
+| Symmetric encryption | yes | one shared key | encrypting data at rest, sessions | AES-256-GCM, ChaCha20-Poly1305 |
+| Public-key encryption | yes | public encrypts, private decrypts | key exchange, TLS | RSA-OAEP, X25519 |
+| MAC | no (verifies) | shared secret | webhook signatures, cookies | HMAC-SHA256 |
+| Digital signature | no (verifies) | private signs, public verifies | JWTs, releases, certificates | Ed25519, ECDSA, RSA-PSS |
+
+## Password hashing
+
+```ts
+import argon2 from 'argon2';
+
+const hash = await argon2.hash(password, { type: argon2.argon2id });   // salt included in the output
+await db.user.create({ data: { email, passwordHash: hash } });
+
+const ok = await argon2.verify(user.passwordHash, attempt);              // constant-time inside
+```
+
+```python
+from argon2 import PasswordHasher
+ph = PasswordHasher()
+hash = ph.hash(password)
+ph.verify(hash, attempt)        # raises VerifyMismatchError on a wrong password
+```
+
+Why slow and salted: attackers who steal a database try billions of guesses per second against fast hashes. argon2id makes each guess cost time and memory; a per-password salt stops precomputed tables and makes identical passwords look different. Django and most frameworks do this for you — keep their defaults.
+
+## Encryption
+
+Use authenticated encryption — it both hides and protects against tampering:
+
+```ts
+import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
+
+const key = Buffer.from(process.env.FIELD_KEY!, 'base64');       // 32 bytes from a secrets manager
+export function encrypt(plain: string) {
+  const iv = randomBytes(12);                                     // unique per message — never reuse with the same key
+  const c = createCipheriv('aes-256-gcm', key, iv);
+  const data = Buffer.concat([c.update(plain, 'utf8'), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), data]).toString('base64');
+}
+```
+
+Prefer higher-level libraries where possible (libsodium `secretbox`, Python `cryptography.fernet`), and consider whether you need application-level encryption at all — managed databases already encrypt at rest; field-level encryption is for especially sensitive data like government ids.
+
+## Signatures and HMAC
+
+```ts
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+function verifyWebhook(rawBody: Buffer, header: string, secret: string) {
+  const expected = createHmac('sha256', secret).update(rawBody).digest('hex');
+  const a = Buffer.from(expected), b = Buffer.from(header);
+  return a.length === b.length && timingSafeEqual(a, b);          // constant time: no timing leaks
+}
+```
+
+Real providers add a timestamp to the signed payload to block replays; use their SDK's verify function when one exists. JWTs are signed (not encrypted) — anyone can read the payload, so never put secrets in them, and always verify the signature and the expected algorithm.
+
+## TLS and certificates
+
+HTTPS = HTTP over TLS. The server proves its identity with a **certificate** (its public key signed by a certificate authority the browser trusts); the two sides then agree on symmetric keys for the session.
+
+- Use HTTPS everywhere — hosting platforms and Let's Encrypt make certificates free and automatic.
+- Send `Strict-Transport-Security` so browsers refuse plain HTTP next time.
+- Use TLS for database and internal connections too (`sslmode=require`).
+- Never disable certificate verification (`rejectUnauthorized: false`, `verify=False`) outside a local test.
+
+## Random tokens and common mistakes
+
+```ts
+const token = randomBytes(32).toString('base64url');   // password reset, API keys, session ids
+```
+
+```python
+token = secrets.token_urlsafe(32)
+```
+
+| Mistake | Instead |
+|---|---|
+| `Math.random()` / `random` for tokens | `crypto.randomBytes` / `secrets` |
+| MD5/SHA-1/SHA-256 for passwords | argon2id / bcrypt |
+| ECB mode, reused IVs/nonces | AES-GCM with a fresh nonce, or libsodium |
+| `==` to compare signatures | constant-time comparison |
+| Keys in code or git | secrets manager, rotation plan |
+| Home-made crypto schemes | standard libraries and protocols |
+| Storing reset tokens in plain text | store a hash of the token, expire it quickly |
+
+<Warning>"Base64" is an encoding, not encryption — anyone can decode it. If you see sensitive data "protected" with base64, ROT13 or XOR with a fixed key, treat it as plain text.</Warning>
