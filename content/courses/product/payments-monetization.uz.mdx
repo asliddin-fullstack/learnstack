@@ -1,0 +1,126 @@
+---
+title: "Toʻlovlar va monetizatsiya"
+summary: "Mahsulotingiz uchun kutilmagan holatlarsiz haq oling: narxlash modellari (obuna, bir martalik, foydalanishga qarab, freemium, sinov davri), qiymat va muqobillardan kelib chiqib narx tanlash, Stripe Checkout va mijoz portali, nega toʻlovlar webhooklar orqali tasdiqlanishi kerak, muvaffaqiyatsiz toʻlovlar va qaytarishlar, soliq va hisob-fakturalar hamda Stripe mavjud boʻlmaganda mahalliy toʻlov usullari."
+takeaways:
+  - "Mijozlar qiymatni qanday olishiga mos narxlash modelini tanlang: doimiy foydalanish uchun obuna, tayyor natija uchun bir martalik toʻlov, qiymat hajm bilan oʻsganda foydalanishga qarab, toʻsiqni pasaytirish uchun freemium yoki sinov davri. Narxni xarajatlaringizdan emas, qiymat va muqobillardan belgilang — va qulay tuyulganidan yuqoriroqdan boshlang."
+  - "Karta maʼlumotlari serveringizga hech qachon tegmasligi uchun tashqi toʻlov sahifasidan (Stripe Checkout, Paddle, Lemon Squeezy) foydalaning. Kirishni faqat provayder toʻlovni tekshirilgan webhook orqali serveringizga tasdiqlaganda bering — brauzerning muvaffaqiyat sahifasiga yoʻnaltirilishi soxtalashtirilishi yoki umuman yetib kelmasligi mumkin."
+  - "Zerikarli qismlarni rejalashtiring: muvaffaqiyatsiz yangilanishlar (qayta urinishlar va eslatma xatlar), bekor qilish va qaytarishlar, mijoz portali, cheklar va soliq. Stripe mavjud boʻlmagan joyda merchant of record yoki mahalliy provayderlardan (Oʻzbekistonda Payme va Click) xuddi shu webhook intizomi bilan foydalaning."
+quiz:
+  - q: "Nega toʻlovlarni webhooklar orqali qayta ishlash kerak?"
+    options: ["Webhooklar yoʻnaltirishlardan tezroq", "Provayder toʻlovni serveringizga tasdiqlaydi, buni brauzer soxtalashtira olmaydi", "Brauzerlar toʻlovlarni bloklaydi", "Buni qonun talab qiladi"]
+  - q: "Kafe egasi sodiqlik ilovangizdan har oy aniq qiymat oladi. Qaysi model eng mos?"
+    options: ["Umrbod kirish uchun bir martalik toʻlov", "Oylik obuna, ehtimol sinov davri bilan", "Har bir sahifa koʻrish uchun toʻlov", "Faqat xayriyalar"]
+  - q: "Webhook ishlovchingiz bitta hodisani ikki marta olishi mumkin. U nima qilishi kerak?"
+    options: ["Kirishni ikki marta berish", "Idempotent qayta ishlash — hodisa IDʼsini yozib, dublikatlarni oʻtkazib yuborish", "Toʻxtashi uchun 500 qaytarish", "Barcha webhooklarni eʼtiborsiz qoldirish"]
+cards:
+  - q: "Nega toʻlovlarni webhooklar orqali qayta ishlash kerak?"
+    a: "Provayder toʻlovni serveringizga tasdiqlaydi, buni brauzer soxtalashtira olmaydi."
+  - q: "Merchant of record nima?"
+    a: "Sizning nomingizdan sotadigan va yuqoriroq komissiya evaziga toʻlovlar, savdo soligʻi/QQS va hisob-fakturalarni butun dunyo boʻylab oʻz zimmasiga oladigan kompaniya (Paddle, Lemon Squeezy)."
+---
+
+Pul — haqiqiy muammoni hal qilayotganingizning eng kuchli signali. Erta haq olish aniqlikka ham majbur qiladi: mijoz aynan nima uchun toʻlaydi va bu unga arziydimi?
+
+<Analogy title="qahva obunasi">
+
+Kafe alohida chashkalar (bir martalik), oylik qahva abonementi (obuna), ofislar uchun vazn boʻyicha qahva (foydalanishga qarab) sotishi yoki birinchi chashkani bepul berishi (sinov davri) mumkin. Har biri turli mijozlarga mos. Va hech bir barista mijoz “boshqa kassada toʻladim” degani uchun abonement bermaydi — u kassaning oʻzidan chekni tekshiradi (webhook).
+
+</Analogy>
+
+## Narxlash modellari
+
+| Model | Qachon yaxshi | Misol |
+|---|---|---|
+| obuna | doimiy qiymat | kafe uchun oyiga $10 |
+| bir martalik | tayyor natija | $49 shablon, bir martalik sozlash |
+| foydalanishga qarab | qiymat hajm bilan oʻsadi | yuborilgan har bir SMS uchun $0,01 |
+| freemium | keng auditoriya, kuchli funksiyalar uchun toʻlov | 100 mijozgacha bepul |
+| sinov davri | qiymat foydalanishdan keyin ayon | 30 kun bepul, karta ixtiyoriy |
+| tariflar | turli oʻlchamdagi mijozlar | Starter / Pro / Multi-branch |
+
+## Narxni tanlash
+
+- **Qiymat**: qaytgan doimiy mijoz qancha turadi? Agar StampBox oyiga har biri $20 sarflaydigan 10 doimiy mijozni qaytarsa, oyiga $10 oson.
+- **Muqobillar**: ular hozir qancha toʻlaydi (kartalarni chop etish, katta platformalar)?
+- **Signallar**: narxdan hech kim shikoyat qilmasa, u ehtimol juda past.
+- Suhbat va pilotlarda narx haqida gapiring; uni landing sahifada sinang.
+
+## Stripe Checkout
+
+```ts
+// app/api/checkout/route.ts
+import Stripe from 'stripe';
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+
+export async function POST(req: Request) {
+  const user = await requireUser(req);
+  const session = await stripe.checkout.sessions.create({
+    mode: 'subscription',
+    line_items: [{ price: process.env.STRIPE_PRICE_PRO!, quantity: 1 }],
+    customer_email: user.email,
+    client_reference_id: user.id,
+    success_url: `${process.env.APP_URL}/billing?status=success`,
+    cancel_url: `${process.env.APP_URL}/pricing`,
+  });
+  return Response.json({ url: session.url });
+}
+```
+
+Foydalanuvchi Stripe sahifasida toʻlaydi; karta maʼlumotlari serveringizga hech qachon tegmaydi.
+
+## Webhooklar — haqiqat manbai
+
+```ts
+// app/api/stripe/webhook/route.ts
+export async function POST(req: Request) {
+  const body = await req.text();
+  const sig = req.headers.get('stripe-signature')!;
+  const event = stripe.webhooks.constructEvent(body, sig, process.env.STRIPE_WEBHOOK_SECRET!);
+
+  if (await db.webhookEvent.findUnique({ where: { id: event.id } })) {
+    return new Response('ok');                        // already processed
+  }
+
+  switch (event.type) {
+    case 'checkout.session.completed':
+      await activatePlan(event.data.object.client_reference_id, 'pro');
+      break;
+    case 'customer.subscription.deleted':
+      await downgrade(event.data.object.customer as string);
+      break;
+    case 'invoice.payment_failed':
+      await notifyPaymentFailed(event.data.object.customer as string);
+      break;
+  }
+  await db.webhookEvent.create({ data: { id: event.id } });
+  return new Response('ok');
+}
+```
+
+- **Imzoni tekshiring** — aks holda endpointingizni istalgan odam chaqira oladi.
+- **Idempotent**: hodisalar ikki marta yoki tartibsiz kelishi mumkin.
+- Muvaffaqiyat sahifasi faqat “rahmat, tasdiqlayapmiz” deydi — kirishni webhook beradi.
+- Mahalliy ravishda `stripe listen --forward-to localhost:3000/api/stripe/webhook` bilan sinang.
+
+## Billingning qolgan qismi
+
+- **Mijoz portali**: foydalanuvchilar kartani oʻzlari yangilashi, hisob-fakturalarni koʻrishi va bekor qilishi mumkin boʻlsin (Stripe Billing Portal).
+- **Muvaffaqiyatsiz toʻlovlar**: avtomatik qayta urinishlar va eslatma xatlar (dunning); tarifni pasaytirishdan oldin imtiyozli davr bering.
+- **Qaytarish va bekor qilish**: narxlar sahifasida aniq siyosat.
+- **Soliq va hisob-fakturalar**: QQS/savdo soligʻi mijozlar qayerda ekaniga bogʻliq; merchant of record (Paddle, Lemon Squeezy) buni yuqoriroq komissiya evaziga oʻz zimmasiga oladi.
+
+## Mahalliy toʻlov usullari
+
+Stripe mamlakatingizni qoʻllab-quvvatlamasa yoki mijozlar mahalliy usullarni afzal koʻrsa:
+
+- **Oʻzbekiston**: Payme, Click, Uzum — ularning toʻlov sahifasiga yoʻnaltirish, server callbackʼini olish, tekshirish, keyin faollashtirish.
+- **Boshqa joylarda**: mahalliy ekvayerlar, hisob raqami bilan bank oʻtkazmalari yoki merchant of record.
+- Hamma joyda bir xil qoidalar: brauzerga ishonmang, callbackʼlarni tekshiring, tranzaksiya IDʼlarini saqlang, dublikatlarni qayta ishlang.
+
+## Pilotlar va birinchi daromad
+
+- Birinchi 10 mijoz uchun qoʻlda hisob-faktura yozish normal.
+- Pilot foydalanuvchilardan sinov davridan keyin toʻlashni soʻrang — ularning javobi eng yaxshi narx tadqiqotingiz.
+- MRR (oylik takroriy daromad), yoʻqotilgan daromad va mijozga oʻrtacha daromadni kuzating.
+
+<Note>Karta raqamlarini hech qachon oʻzingiz saqlamang va pullik kirishni hech qachon mijoz tomonidagi koddan bermang. Tashqi toʻlov sahifasi va tekshirilgan, idempotent webhook sizni PCI talablaridan tashqarida saqlaydi va “toʻladim, lekin hech narsa boʻlmadi” xatolarini kamdan-kam qiladi.</Note>
