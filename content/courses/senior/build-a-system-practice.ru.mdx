@@ -1,0 +1,177 @@
+---
+title: "Собираем систему (практика)"
+summary: "Практика: соберите небольшую, но полную систему из изученных частей — фронтенд на Next.js, API, Postgres, кеш Redis, фоновая очередь и Telegram-бот, — нарисуйте её архитектуру и потоки данных, запишите компромиссы, запустите через Docker Compose, а затем проведите нагрузочный тест, найдите узкое место и исправьте его, опираясь на данные."
+takeaways:
+  - "Начинайте любую систему со схемы: основные компоненты и то, как данные движутся между ними для двух-трёх самых важных запросов. Решите, что синхронно (внутри запроса), а что асинхронно (через очередь), и где живёт источник истины."
+  - "Соединяйте части скучными, хорошо понятными инструментами — Postgres как источник истины, Redis для кеша и очереди задач, воркер для медленных задач, бот как ещё один клиент API — и запускайте всё локально одной командой docker compose up."
+  - "Сначала нагрузочный тест, потом догадки: измерьте пропускную способность, p95-задержку и долю ошибок под реалистичной нагрузкой (k6), найдите узкое место по метрикам и EXPLAIN, измените одну вещь и измерьте снова. Запишите компромиссы и результаты в короткие ADR."
+quiz:
+  - q: "Что рисуют первым при проектировании системы?"
+    options: ["Цветовую палитру", "Основные компоненты и то, как данные движутся между ними", "CI-конвейер", "Иерархию классов"]
+  - q: "Отправка уведомления «заказ готов» через Telegram занимает 1–2 секунды. Где она должна выполняться?"
+    options: ["Внутри HTTP-запроса, который отмечает заказ готовым", "В фоновом воркере, который берёт задачу из очереди", "В браузере", "В триггере базы данных, который вызывает Telegram"]
+  - q: "Под нагрузкой p95-задержка подскакивает с 80 мс до 2 с. Какой следующий шаг лучший?"
+    options: ["Сразу добавить серверов", "Посмотреть метрики и медленные запросы, найти узкое место, изменить одну вещь и перезапустить тест", "Переписать API на другом языке", "Отключить логирование"]
+cards:
+  - q: "Что рисуют первым при проектировании системы?"
+    a: "Основные компоненты и то, как данные движутся между ними."
+  - q: "Что говорит нагрузочный тест?"
+    a: "Как ведут себя пропускная способность, задержка (p95/p99) и доля ошибок с ростом нагрузки — и где система ломается первой."
+---
+
+Сеньорам доверяют целые системы, а не только функции. Эта практика собирает части маршрута в одну работающую систему, а затем просит доказать, как она ведёт себя под нагрузкой.
+
+<Analogy title="кафе, которое ещё и доставляет">
+
+Одно кафе теперь держит стойку, онлайн-меню, ленту кухонных заказов, бота доставки и витрину с выпечкой. Владелец рисует, как движется заказ: сайт → касса → лента заказов → бариста → сообщение бота клиенту. Перед торжественным открытием он приглашает пятьдесят друзей разом, чтобы увидеть, где застревает очередь, — это и есть нагрузочный тест.
+
+</Analogy>
+
+## Система: «Café Orders»
+
+- Клиенты смотрят меню и делают заказы в веб-приложении.
+- Бариста видят новые заказы и отмечают их готовыми.
+- Клиенты получают сообщение в Telegram, когда заказ готов.
+- Владелец видит дневную сводку.
+
+## Архитектура
+
+```
+ browser ──► Next.js (web) ──► API (FastAPI or Node) ──► Postgres  (source of truth)
+                                   │        │
+                                   │        └──► Redis cache  (menu, 60 s TTL)
+                                   └──► Redis queue ──► worker ──► Telegram Bot API
+ Telegram user ──► bot (webhook) ──► API  (link chat to customer, /status)
+```
+
+Опишите поток для трёх ключевых запросов:
+
+| Запрос | Путь | Синхронно / асинхронно |
+|---|---|---|
+| GET /menu | web → API → Redis (попадание) или Postgres (промах) | синхронно |
+| POST /orders | web → API → Postgres (транзакция) → в очередь «уведомить бариста» | синхронная запись, асинхронное уведомление |
+| PATCH /orders/:id ready | API → Postgres → в очередь «уведомить клиента» → воркер → Telegram | синхронное обновление, асинхронное сообщение |
+
+## Запуск через Docker Compose
+
+```yaml
+services:
+  db:
+    image: postgres:16
+    environment: { POSTGRES_PASSWORD: dev, POSTGRES_DB: cafe }
+    volumes: [db:/var/lib/postgresql/data]
+  redis:
+    image: redis:7
+  api:
+    build: ./api
+    environment:
+      DATABASE_URL: postgres://postgres:dev@db:5432/cafe
+      REDIS_URL: redis://redis:6379
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+    depends_on: [db, redis]
+    ports: ["8000:8000"]
+  worker:
+    build: ./api
+    command: python -m app.worker
+    environment:
+      DATABASE_URL: postgres://postgres:dev@db:5432/cafe
+      REDIS_URL: redis://redis:6379
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+    depends_on: [db, redis]
+  web:
+    build: ./web
+    environment: { API_URL: http://api:8000 }
+    ports: ["3000:3000"]
+volumes:
+  db:
+```
+
+Храните токен бота в локальном `.env`, который игнорируется git.
+
+## Ключевые части кода
+
+```python
+# api: cache-aside menu
+@app.get("/menu")
+async def menu():
+    if cached := await redis.get("menu:v1"):
+        return json.loads(cached)
+    rows = await db.fetch("SELECT id, name, price FROM drinks WHERE active ORDER BY name")
+    data = [dict(r) for r in rows]
+    await redis.set("menu:v1", json.dumps(data, default=str), ex=60)
+    return data
+
+# api: mark ready, notify asynchronously
+@app.patch("/orders/{order_id}/ready")
+async def ready(order_id: int):
+    await db.execute("UPDATE orders SET status = 'ready' WHERE id = $1", order_id)
+    await queue.enqueue("notify_ready", {"order_id": order_id})
+    return {"ok": True}
+```
+
+```python
+# worker: idempotent, retries on failure
+async def notify_ready(job):
+    order = await db.fetchrow("SELECT id, chat_id, notified FROM orders WHERE id = $1", job["order_id"])
+    if not order or order["notified"] or not order["chat_id"]:
+        return
+    await telegram.send_message(order["chat_id"], f"Order #{order['id']} is ready ☕")
+    await db.execute("UPDATE orders SET notified = true WHERE id = $1", order["id"])
+```
+
+## Компромиссы (запишите как ADR)
+
+```
+# ADR 003: Use a Redis-backed queue for notifications
+Status: accepted
+Context: Telegram calls take 0.5–2 s and sometimes fail; baristas shouldn't wait.
+Decision: enqueue jobs in Redis, process in a worker with retries and backoff.
+Consequences: + fast API, retries; − another process to run, eventual delivery.
+```
+
+Другие решения, которые стоит записать: почему один Postgres (а не микросервисы), TTL кеша, как бот связывает чат Telegram с клиентом.
+
+## Нагрузочный тест
+
+```js
+// load.js — k6 run load.js
+import http from 'k6/http';
+import { check } from 'k6';
+
+export const options = {
+  stages: [
+    { duration: '30s', target: 50 },
+    { duration: '1m', target: 200 },
+    { duration: '30s', target: 0 },
+  ],
+  thresholds: { http_req_duration: ['p(95)<300'], http_req_failed: ['rate<0.01'] },
+};
+
+export default function () {
+  const res = http.get('http://localhost:8000/menu');
+  check(res, { 'status 200': (r) => r.status === 200 });
+  http.post('http://localhost:8000/orders', JSON.stringify({ items: [{ drinkId: 1, qty: 1 }] }),
+    { headers: { 'Content-Type': 'application/json' } });
+}
+```
+
+Запишите таблицу результатов:
+
+| Прогон | Изменение | Запр/с | p95 | Ошибки |
+|---|---|---|---|---|
+| 1 | базовый, без кеша | 310 | 820 мс | 0,4% |
+| 2 | кеш меню в Redis | 900 | 140 мс | 0% |
+| 3 | индекс на orders(status, created_at) | 950 | 95 мс | 0% |
+
+Чтобы объяснить каждый результат, смотрите на CPU базы данных, логи медленных запросов (`EXPLAIN ANALYZE`), лимиты пула соединений и глубину очереди.
+
+## Результаты
+
+- [ ] Схема архитектуры с потоками данных для трёх ключевых запросов.
+- [ ] Работающая система: `docker compose up` запускает web, API, воркер, Postgres и Redis.
+- [ ] Telegram-бот отправляет сообщения «заказ готов» через очередь.
+- [ ] Минимум три ADR с компромиссами.
+- [ ] Скрипт k6, таблица результатов минимум с двумя улучшениями и абзац, объясняющий узкое место.
+- [ ] README: как запустить, протестировать и провести нагрузочный тест.
+
+<Note>Цель не в самом большом числе в нагрузочном тесте, а в умении объяснить, почему число именно такое и что вы измените дальше. Именно такое объяснение ищут на сеньорских собеседованиях и ревью архитектуры.</Note>
