@@ -1,0 +1,121 @@
+---
+title: "Belgilar muhandisligi"
+summary: "Xom ustunlarni model oʻrgana oladigan kirishlarga aylantiring: kategoriyalar uchun one-hot, tartibli va maqsadli kodlash, sonlarni masshtablash va logarifmlash, binlash, sanalardan (soat, hafta kuni, bayramlar, siklik kodlash) va matndan (uzunlik, kalit soʻzlar, TF-IDF) belgilar, tarixdan agregat va lag belgilar — va ularni kelajakni oʻrgatishga sizdirmasdan qanday qurish."
+takeaways:
+  - "Modellarga sonlar kerak. One-hot kodlash kategoriyani har bir qiymat uchun bitta 0/1 ustunga aylantiradi; tartibli kodlash tartibli kategoriyalarga (small, medium, large) mos; maqsadli yoki chastotali kodlash minglab qiymatli ustunlarni hal qiladi. Bashorat paytida koʻrilmagan kategoriyalar uchun reja kerak (handle_unknown='ignore')."
+  - "Masofa va gradientga asoslangan modellar uchun sonli belgilarni masshtablang (standartlashtirish yoki min-max), xarajat kabi qiyshiq qiymatlarni logarifmlang va bogʻliqlik pogʻonali boʻlsa binlarni koʻrib chiqing. Daraxt modellariga masshtablash kerak emas, chiziqli modellar, k-NN va neyron tarmoqlarga esa kerak."
+  - "Eng qimmatli belgilar odatda soha bilimini kodlaydi: vaqt belgilaridan soat, hafta kuni, bayram va ob-havo; matndan uzunlik, kalit soʻzlar yoki TF-IDF; tarix — masalan, mijozning oxirgi 30 kundagi buyurtmalari yoki kechagi sotuvlar (laglar). Ularni faqat bashorat paytida mavjud boʻlgan maʼlumotdan hisoblang, kodlovchi va skalerlarni esa faqat oʻquv maʼlumotlarida oʻrgating."
+quiz:
+  - q: "One-hot kodlash nima?"
+    options: ["Kategoriyalarni alifbo tartibidagi raqami bilan almashtirish", "Har bir kategoriya uchun bitta 0/1 ustun", "0–1 ga masshtablash", "Kamyob kategoriyalarni olib tashlash"]
+  - q: "Ertangi sotuvlarni bashorat qilish uchun ertani ham oʻz ichiga olgan butun hafta boʻyicha hisoblangan “haftalik jami sotuvlar” belgisini qoʻshdingiz. Nima notoʻgʻri?"
+    options: ["Hech narsa", "U bashorat paytida mavjud boʻlmaydigan kelajak maʼlumotini sizdiradi", "Haftalik belgilar juda qoʻpol", "Uni masshtablash kerak"]
+  - q: "Kun soati 0–23 son, lekin 23:00 va 00:00 yaqin. Buni qanday kodlash mumkin?"
+    options: ["0–23 holida qoldirish", "Uchlar tutashishi uchun 2π·hour/24 ning sin va cos ini qoʻshish", "24 ga boʻlish", "Har bir daqiqaga ustun"]
+cards:
+  - q: "One-hot kodlash nima?"
+    a: "Har bir kategoriya uchun bitta 0/1 ustun."
+  - q: "Nega skaler yoki kodlovchi faqat oʻquv toʻplamida oʻrgatiladi?"
+    a: "Barcha maʼlumotlarda oʻrgatish test toʻplami statistikalarini oʻrgatishga sizdiradi va baholash real ishlashdan yaxshiroq koʻrinadi."
+---
+
+Modellar faqat siz bergan ustunlarni koʻradi. Yaxshi belgi murakkabroq algoritmdan koʻproq ahamiyatga ega boʻlishi mumkin: “bugun bayrammi?” yoki “bu mijoz oʻtgan oy necha marta buyurtma bergan?” koʻpincha bir haftalik sozlashdan ustun keladi. Belgilar muhandisligi — kafe haqidagi tushunchangiz model foydalana oladigan narsaga aylanadigan joy.
+
+<Analogy title="yangi baristaga yoʻl-yoʻriq">
+
+Yangi barista barcha oʻtgan buyurtmalarni yodlashi mumkin edi, lekin bu unchalik yordam bermasdi. Bir nechta siqib olingan fakt yordam beradi: “ertalab gavjum”, “jumada yanada gavjum”, “har kuni keladigan doimiy mijozlar odatiy narsasini xohlaydi”, “sovuq kunlarda issiq shokolad koʻproq olinadi”. Belgilar — model oʻqiy olishi uchun yozilgan shunday siqib olingan faktlar.
+
+</Analogy>
+
+## Kategoriyalarni kodlash
+
+```python
+pd.get_dummies(orders, columns=['drink', 'channel'], drop_first=False)   # quick one-hot in pandas
+```
+
+```python
+from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder
+
+onehot = OneHotEncoder(handle_unknown='ignore', min_frequency=20)     # rare drinks grouped
+size_enc = OrdinalEncoder(categories=[['small', 'medium', 'large']])  # order matters
+```
+
+| Kodlash | Nima uchun | Ehtiyot boʻling |
+|---|---|---|
+| one-hot | nominal kategoriyalar, qiymatlar kam | yuqori kardinallikda koʻp ustunlar |
+| tartibli | tartibli kategoriyalar | chiziqli modellarda tartibsizlari uchun ishlatmang |
+| chastotali | yuqori kardinallikli id lar | turli kategoriyalar bir xil qiymat olishi mumkin |
+| maqsadli (kategoriya boʻyicha y oʻrtachasi) | juda yuqori kardinallik | out-of-fold qilinmasa sizadi (`TargetEncoder`) |
+
+## Sonlarni masshtablash va oʻzgartirish
+
+```python
+from sklearn.preprocessing import StandardScaler, MinMaxScaler, FunctionTransformer
+import numpy as np
+
+StandardScaler()                     # mean 0, std 1 — default for linear models and neural nets
+MinMaxScaler()                       # 0–1 range
+FunctionTransformer(np.log1p)        # log(1 + x) for skewed, non-negative values like spend
+
+orders['spend_band'] = pd.cut(orders['total'], bins=[0, 5, 10, 20, np.inf],
+                              labels=['small', 'medium', 'large', 'catering'])
+```
+
+| Model oilasi | Masshtablash kerakmi? |
+|---|---|
+| chiziqli / logistik regressiya, SVM, k-NN, neyron tarmoqlar | ha |
+| qaror daraxtlari, tasodifiy oʻrmon, gradient boosting | yoʻq |
+
+## Sanalardan belgilar
+
+```python
+t = orders['order_time']
+orders['hour'] = t.dt.hour
+orders['weekday'] = t.dt.dayofweek
+orders['is_weekend'] = orders['weekday'] >= 5
+orders['month'] = t.dt.month
+orders['is_holiday'] = t.dt.date.isin(HOLIDAYS)
+orders['days_since_signup'] = (t - orders['signup_date']).dt.days
+
+orders['hour_sin'] = np.sin(2 * np.pi * orders['hour'] / 24)     # cyclical: 23:00 sits next to 00:00
+orders['hour_cos'] = np.cos(2 * np.pi * orders['hour'] / 24)
+```
+
+## Matndan belgilar
+
+```python
+reviews['length'] = reviews['text'].str.len()
+reviews['mentions_wait'] = reviews['text'].str.contains(r'\bwait|slow|queue\b', case=False)
+reviews['exclamations'] = reviews['text'].str.count('!')
+
+from sklearn.feature_extraction.text import TfidfVectorizer
+tfidf = TfidfVectorizer(min_df=5, ngram_range=(1, 2))    # word and bigram weights (Classical ML course)
+```
+
+Til modelidan olingan embeddinglar (AI muhandisligi kursi) — yana bir kuchli matn belgisi.
+
+## Tarixdan belgilar: agregatlar va laglar
+
+```python
+daily = orders.set_index('order_time').resample('D')['total'].sum().to_frame('sales')
+daily['sales_lag_1'] = daily['sales'].shift(1)              # yesterday
+daily['sales_lag_7'] = daily['sales'].shift(7)              # same day last week
+daily['sales_avg_7'] = daily['sales'].shift(1).rolling(7).mean()   # past week, excluding today
+
+cust = (orders.groupby('customer_id')
+              .agg(orders_count=('order_id', 'count'),
+                   avg_spend=('total', 'mean'),
+                   last_order=('order_time', 'max')))
+```
+
+`rolling` dan oldingi `shift(1)` ga eʼtibor bering: bugungi kunning oʻz sotuvlari bugunni bashorat qilish uchun ishlatiladigan belgiga kirmasligi kerak.
+
+## Sizib chiqishdan qochish
+
+Sizib chiqish — belgi model haqiqiy bashorat qilganda mavjud boʻlmaydigan maʼlumotni oʻz ichiga olishi. Bu oflayn natijalarni ajoyib, prodakshn natijalarini esa umidsiz qilib koʻrsatadi.
+
+- Tarix belgilarini faqat bashorat vaqtidan **oldingi** maʼlumotlardan hisoblang.
+- Skalerlar, kodlovchilar va imputerlarni **oʻquv** toʻplamida oʻrgating, keyin validatsiya va test maʼlumotlariga qoʻllang — scikit-learn pipelinelari buni avtomatik qiladi (Klassik ML kursi).
+- Natijadan *keyin* yoziladigan ustunlardan ehtiyot boʻling: “refund_reason” buyurtma qaytarilishini bashorat qila olmaydi.
+
+<Warning>Agar belgi modelni shubhali darajada aniq qilsa, aksi isbotlanmaguncha buni sizib chiqish deb hisoblang. Har bir belgi haqida soʻrang: “Bashorat kerak boʻlgan paytda bu qiymatni bilgan boʻlarmidim?”</Warning>

@@ -1,0 +1,146 @@
+---
+title: "Tahlil uchun SQL"
+summary: "SQL dan tahlilchi kabi foydalaning: savolni oʻqiladigan qadamlarga boʻladigan CTE lar, qatorlarni siqmasdan jamlanuvchi yigʻindilar, reytinglar, sirpanuvchi oʻrtachalar va davrlarni solishtirish uchun oyna funksiyalari, kogorta va voronka soʻrovlari hamda natijalarni SQLAlchemy yoki DuckDB orqali pandas ga yuklash — ogʻir ishni maʼlumotlar bazasi qiladi."
+takeaways:
+  - "CTE lar (WITH name AS (...)) uzun soʻrovni pandas metodlar zanjiri kabi yuqoridan pastga oʻqiladigan nomli qadamlarga aylantiradi. Ichma-ich subsoʻrovlar oʻrniga filtrlash, agregatsiya qilish va keyin xulosalarni birlashtirish uchun ulardan foydalaning."
+  - "Oyna funksiyalari bogʻliq qatorlar boʻyicha ularni siqmasdan hisoblaydi: SUM() OVER (PARTITION BY store ORDER BY day) jamlanuvchi yigʻindi beradi, ROW_NUMBER()/RANK() guruh ichida tartiblaydi, LAG() oldingi davr bilan solishtiradi, AVG() OVER (... ROWS BETWEEN 6 PRECEDING AND CURRENT ROW) esa 7 kunlik sirpanuvchi oʻrtacha."
+  - "Filtrlash va agregatsiyani maʼlumotlar bazasiga qoldiring, kichikroq natijani esa parametrlangan soʻrov bilan pd.read_sql orqali pandas ga yuklang — hech qachon butun jadvallarni tortib olmang. DuckDB tezkor tahliliy SQL ni toʻgʻridan-toʻgʻri noutbukingizdagi Parquet fayllar va DataFrame lar ustida bajaradi."
+quiz:
+  - q: "Oyna funksiyasi nima qoʻshadi?"
+    options: ["Guruhlashdan oldin qatorlarni filtrlaydi", "Bogʻliq qatorlar boʻyicha ularni siqmasdan hisoblash", "Yangi jadval yaratadi", "Birlashtirishlarni tezlashtiradi"]
+  - q: "Har bir mijozning eng soʻnggi buyurtmasi kerak. Qaysi usul ishlaydi?"
+    options: ["SELECT * bilan GROUP BY customer_id", "ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_time DESC) va 1-qatorni qoldirish", "ORDER BY order_time LIMIT 1", "DISTINCT customer_id"]
+  - q: "orders jadvalida 200 million qator bor. pandas da doʻkonlar boʻyicha oylik tushum kerak. Eng yaxshisi nima?"
+    options: ["pd.read_sql('SELECT * FROM orders'), keyin groupby", "SQL da agregatsiya qilish (GROUP BY store, month) va faqat xulosani oʻqish", "CSV ga eksport qilib, Excel da ochish", "100 qatorlik tanlanma olish"]
+cards:
+  - q: "Oyna funksiyasi nima qoʻshadi?"
+    a: "Bogʻliq qatorlar boʻyicha ularni siqmasdan hisoblash."
+  - q: "CTE nima?"
+    a: "Umumiy jadval ifodasi — WITH bilan eʼlon qilingan nomli subsoʻrov; soʻrovning keyingi qismlari undan jadval kabi foydalanadi."
+---
+
+SQL kursi sizga soʻrov va birlashtirishlarni oʻrgatdi. Tahlil esa qiyinroq savollar beradi — “har bir doʻkon oʻtgan haftaga nisbatan qanday ishladi?”, “sentyabrda roʻyxatdan oʻtganlarning qancha qismi dekabrda ham buyurtma bergan?” — va ikki imkoniyat ularni oʻqiladigan qiladi: CTE lar va oyna funksiyalari.
+
+<Analogy title="stikerli kafe jurnali">
+
+Jurnalda barcha sotuvlar sanab oʻtilgan. GROUP BY — xulosa sahifasini yozib, tafsilotlarni tashlab yuborishga oʻxshaydi. Oyna funksiyasi esa har bir qatorga stiker yopishtirishga oʻxshaydi (“bugungi jamlanuvchi yigʻindi”, “kunning 3-eng katta sotuvi”, “oʻtgan haftaning shu kuniga nisbatan”), barcha qatorlarni joyida qoldirib. CTE lar — jurnalni nomlangan qadamlarga boʻladigan xatchoʻplar.
+
+</Analogy>
+
+## CTE lar
+
+```sql
+WITH daily AS (
+  SELECT store_id, date_trunc('day', order_time) AS day, SUM(total) AS revenue
+  FROM orders
+  WHERE order_time >= now() - interval '90 days'
+  GROUP BY 1, 2
+),
+store_avg AS (
+  SELECT store_id, AVG(revenue) AS avg_revenue
+  FROM daily
+  GROUP BY 1
+)
+SELECT d.store_id, d.day, d.revenue, d.revenue / s.avg_revenue AS vs_typical
+FROM daily d
+JOIN store_avg s USING (store_id)
+ORDER BY d.store_id, d.day;
+```
+
+Har bir CTE — nomli bitta gʻoya; yakuniy `SELECT` ularni birlashtiradi.
+
+## Oyna funksiyalari
+
+```sql
+SELECT
+  store_id,
+  day,
+  revenue,
+  SUM(revenue) OVER (PARTITION BY store_id ORDER BY day)                       AS running_total,
+  AVG(revenue) OVER (PARTITION BY store_id ORDER BY day
+                     ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)                 AS avg_7d,
+  LAG(revenue, 7) OVER (PARTITION BY store_id ORDER BY day)                    AS same_day_last_week,
+  RANK() OVER (PARTITION BY day ORDER BY revenue DESC)                         AS rank_that_day
+FROM daily;
+```
+
+| Qism | Maʼnosi |
+|---|---|
+| `PARTITION BY` | har bir guruh uchun hisobni qaytadan boshlash (groupby kabi) |
+| `ORDER BY` | har bir guruh ichidagi tartib |
+| `ROWS BETWEEN …` | ramka: qaysi qoʻshni qatorlarni qoʻshish |
+| `ROW_NUMBER`, `RANK`, `DENSE_RANK` | guruh ichidagi oʻrin |
+| `LAG`, `LEAD` | oldingi / keyingi qatordagi qiymat |
+| `SUM`, `AVG`, `COUNT` … `OVER` | qatorlarni siqmaydigan agregatlar |
+
+**Har bir mijozning eng soʻnggi buyurtmasi** — doimo ishlatadigan usulingiz:
+
+```sql
+WITH ranked AS (
+  SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_time DESC) AS rn
+  FROM orders
+)
+SELECT * FROM ranked WHERE rn = 1;
+```
+
+## Kogortalar va voronkalar
+
+```sql
+-- monthly signup cohorts: share still ordering N months later
+WITH firsts AS (
+  SELECT customer_id, date_trunc('month', MIN(order_time)) AS cohort
+  FROM orders GROUP BY 1
+),
+activity AS (
+  SELECT DISTINCT o.customer_id, f.cohort,
+         (EXTRACT(year FROM age(date_trunc('month', o.order_time), f.cohort)) * 12
+        + EXTRACT(month FROM age(date_trunc('month', o.order_time), f.cohort)))::int AS months_since
+  FROM orders o JOIN firsts f USING (customer_id)
+)
+SELECT cohort, months_since,
+       COUNT(*)::float / FIRST_VALUE(COUNT(*)) OVER (PARTITION BY cohort ORDER BY months_since) AS retention
+FROM activity
+GROUP BY 1, 2
+ORDER BY 1, 2;
+```
+
+**Voronka** har bir qadamga (menyuni koʻrdi → savatga qoʻshdi → toʻladi) nechta foydalanuvchi yetishini va qadamlar orasidagi konversiyani sanaydi — odatda har bir qadamga bitta CTE, foydalanuvchi id si boʻyicha birlashtirilgan.
+
+## SQL dan pandas ga
+
+```python
+import pandas as pd
+from sqlalchemy import create_engine, text
+import os
+
+engine = create_engine(os.environ['ANALYTICS_DATABASE_URL'])     # read-only replica, credentials from the environment
+query = text("""
+    SELECT store_id, date_trunc('month', order_time) AS month, SUM(total) AS revenue
+    FROM orders
+    WHERE order_time >= :since
+    GROUP BY 1, 2
+""")
+monthly = pd.read_sql(query, engine, params={'since': '2026-01-01'}, parse_dates=['month'])
+```
+
+- SQL da agregatsiya qiling, pandas da tahlil qiling va grafik chizing.
+- Qiymatlar uchun f-satrlar emas, **parametrlar** ishlating (SQL inyeksiya — xavfsizlik kursi).
+- Tahlilni asosiy prodakshn serverga emas, **oʻqish replikasi** yoki omborga yoʻnaltiring.
+
+## DuckDB: fayllar ustida SQL
+
+```python
+import duckdb
+
+duckdb.sql("""
+    SELECT drink, SUM(total) AS revenue
+    FROM 'data/orders_*.parquet'
+    GROUP BY drink ORDER BY revenue DESC
+""").df()
+
+duckdb.sql("SELECT * FROM orders_df WHERE total > 20").df()     # query a pandas DataFrame by name
+```
+
+DuckDB — oʻrnatiladigan tahliliy maʼlumotlar bazasi: serversiz, Parquet da juda tez va maʼlumotlar pandas da qulay ishlash uchun juda katta boʻlganda qoʻl keladi.
+
+<Note>Avval savolni oddiy soʻzlar bilan yozing (“doʻkonlar boʻyicha haftalik tushum, oʻtgan yilning shu haftasiga nisbatan”), keyin har bir iborani CTE ga aylantiring. Bunday soʻrovlarni tekshirish — va keyingi tahlilchiga topshirish osonroq.</Note>

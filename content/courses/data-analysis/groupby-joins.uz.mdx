@@ -1,0 +1,113 @@
+---
+title: "Guruhlash va birlashtirish"
+summary: "pandas da biznes savollariga javob bering: groupby va nomlangan agregatsiyalar bilan ajratish-qoʻllash-birlashtirish, guruh qiymatlarini har bir qatorga qaytarish uchun transform, jadvallarni inner, left va outer birlashtirishlar bilan qoʻshish (va dublikat kalit tuzoqlarini ushlash), pivot jadvallar va crosstab hamda vaqt qatorlarini kun, hafta yoki soat boʻyicha qayta namunalash."
+takeaways:
+  - "groupby qatorlarni guruhlarga ajratadi, har biriga funksiya qoʻllaydi va natijalarni birlashtiradi: orders.groupby('drink').agg(revenue=('total', 'sum'), orders=('order_id', 'count')). Bu SQL GROUP BY ning pandas versiyasi. Guruh qiymati har bir qatorga qaytishi kerak boʻlganda, masalan har bir buyurtmaning oʻz kuni tushumidagi ulushi uchun transform dan foydalaning."
+  - "merge jadvallarni SQL kabi kalitlar boʻyicha birlashtiradi: inner faqat mosliklarni, left chap jadvalning har bir qatorini, outer hammasini saqlaydi. Oldin va keyin qatorlar sonini tekshiring va maʼlumotlarni jimgina koʻpaytiradigan yoki yoʻqotadigan dublikat kalitlar va mos kelmagan qatorlarni ushlash uchun validate='many_to_one' va indicator=True dan foydalaning."
+  - "pivot_table uzun maʼlumotlarni agregatsiya bilan toʻrga aylantiradi (kunlar × soatlar tushumi), crosstab birikmalarni sanaydi, resample esa vaqt indeksli maʼlumotlarni muntazam davrlarga ('D', 'W', 'h') guruhlaydi — bular koʻp dashboardlar va keyingi kurslardagi belgilarning qurilish bloklari."
+quiz:
+  - q: "df.groupby(...).agg(...) ning SQL dagi ekvivalenti?"
+    options: ["WHERE", "Agregat funksiyalar bilan GROUP BY", "JOIN", "ORDER BY"]
+  - q: "10 000 ta buyurtmani mijozlar jadvali bilan left join qilib, 10 450 qator oldingiz. Nima boʻldi?"
+    options: ["Gʻayrioddiy narsa yoʻq", "Baʼzi customer_id lar customers da bir necha marta uchraydi va buyurtmalarni dublikatlaydi", "pandas yetishmayotgan mijozlarni qoʻshdi", "U buyurtmalarni yoʻqotdi"]
+  - q: "Har bir buyurtma qatorida uning doʻkoni kunlik tushumidagi ulushi kerak. Qaysi vosita eng mos?"
+    options: ["groupby().agg()", "groupby().transform('sum') va boʻlish", "order_id boʻyicha oʻzi bilan merge", "pivot_table"]
+cards:
+  - q: "df.groupby(...).agg(...) ning SQL dagi ekvivalenti?"
+    a: "Agregat funksiyalar bilan GROUP BY."
+  - q: "Inner yoki left join?"
+    a: "Inner faqat ikkala jadvalda mosligi bor qatorlarni saqlaydi; left esa chap jadvalning har bir qatorini saqlab, yetishmayotgan mosliklarni NaN bilan toʻldiradi."
+---
+
+Koʻp biznes savollari “nimadir boʻyicha” boʻladi: ichimlik boʻyicha tushum, soat boʻyicha buyurtmalar, doʻkon boʻyicha oʻrtacha chek, roʻyxatdan oʻtish oyi boʻyicha ketish. pandas da javob deyarli har doim `groupby` — koʻpincha bir-ikkita jadvalni birlashtirgandan keyin.
+
+<Analogy title="kun oxiridagi hisob">
+
+Yopilishda boshqaruvchi cheklarni ichimlik boʻyicha uyumlarga ajratadi, har bir uyumni qoʻshadi va xulosa varaqqa har bir ichimlikka bitta qator yozadi. Keyin har bir ichimlik tannarxini koʻrish uchun yetkazib beruvchilar roʻyxatini qoʻshib qoʻyadi. Bu ajratish (uyumlar), qoʻllash (qoʻshish), birlashtirish (xulosa varagʻi) — va join (yetkazib beruvchilar roʻyxati). pandas buni bir yillik cheklar uchun bitta qatorda qiladi.
+
+</Analogy>
+
+## groupby va agregatsiyalar
+
+```python
+by_drink = (orders
+    .groupby('drink', observed=True)
+    .agg(revenue=('total', 'sum'),
+         orders=('order_id', 'count'),
+         avg_ticket=('total', 'mean'),
+         customers=('customer_id', 'nunique'))
+    .sort_values('revenue', ascending=False))
+```
+
+```python
+orders.groupby(['store_id', 'weekday'])['total'].sum()          # several keys → MultiIndex
+orders.groupby('drink')['total'].describe()                      # full summary per group
+orders.groupby('drink').filter(lambda g: len(g) >= 100)          # keep only popular drinks' rows
+```
+
+Grafiklar yoki saqlash uchun guruh kalitlarini ustunlarga qaytarish uchun `.reset_index()` dan foydalaning.
+
+## transform: guruh qiymatlari har bir qatorda
+
+```python
+orders['day_revenue'] = orders.groupby(['store_id', 'date'])['total'].transform('sum')
+orders['share_of_day'] = orders['total'] / orders['day_revenue']
+orders['rank_in_day'] = orders.groupby(['store_id', 'date'])['total'].rank(ascending=False)
+```
+
+`agg` har bir guruhga bitta qator qaytaradi; `transform` esa har bir asl qatorga bitta qiymat.
+
+## Jadvallarni birlashtirish
+
+```python
+customers = pd.read_parquet('customers.parquet')     # customer_id, signup_date, loyalty_tier
+menu = pd.read_parquet('menu.parquet')               # drink, category, cost
+
+enriched = (orders
+    .merge(customers, on='customer_id', how='left', validate='many_to_one', indicator=True)
+    .merge(menu, on='drink', how='left', validate='many_to_one'))
+
+enriched['_merge'].value_counts()      # left_only = orders with no matching customer
+```
+
+| `how` | Saqlaydi | SQL dagi kabi |
+|---|---|---|
+| `inner` | faqat ikkalasida bor kalitlar | `INNER JOIN` |
+| `left` | har bir chap qator | `LEFT JOIN` |
+| `right` | har bir oʻng qator | `RIGHT JOIN` |
+| `outer` | hammasi | `FULL OUTER JOIN` |
+
+Har doim `len(orders)` va `len(enriched)` ni solishtiring. Qator qoʻshgan left join oʻng jadvalda dublikat kalitlar borligini bildiradi; `validate='many_to_one'` buni oʻtkazib yuborish oʻrniga xato chiqaradi.
+
+## Pivot jadvallar va crosstab
+
+```python
+heatmap = orders.pivot_table(index='weekday', columns='hour', values='total',
+                             aggfunc='sum', fill_value=0)
+pd.crosstab(orders['drink'], orders['size'], normalize='index')   # size mix per drink
+```
+
+`pivot_table` klassik “hafta kuni × soat” toʻrini yasaydi; `melt` esa teskarisini — keng jadvallarni yana uzun jadvallarga aylantiradi.
+
+## Vaqt qatorlari: resample
+
+```python
+daily = orders.set_index('order_time').resample('D')['total'].sum()
+weekly = orders.set_index('order_time').resample('W')['total'].agg(['sum', 'count'])
+daily.rolling(7).mean()                  # 7-day moving average
+daily.pct_change(7)                      # change vs the same day last week
+```
+
+## Metodlar zanjiri
+
+```python
+top_hours = (orders
+    .query("drink == 'latte'")
+    .assign(hour=lambda d: d['order_time'].dt.hour)
+    .groupby('hour')['qty'].sum()
+    .nlargest(3))
+```
+
+Zanjirlar retsept kabi yuqoridan pastga oʻqiladi va chala oraliq oʻzgaruvchilardan xalos qiladi.
+
+<Warning>Birlashtirishlar — tahlillar eng koʻp jimgina buziladigan joy. Har bir merge dan oldin va keyin qatorlar sonini tekshiring, `indicator=True` bilan mos kelmagan kalitlarni qidiring va dublikat kalitlar ovozli xato berishi uchun `validate=` dan foydalaning.</Warning>

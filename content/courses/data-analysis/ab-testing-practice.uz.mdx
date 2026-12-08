@@ -1,0 +1,115 @@
+---
+title: "Amaliyotda A/B testlar"
+summary: "A/B testni mahsulot va maʼlumotlar jamoalari kabi boshidan oxirigacha oʻtkazing: gipotezani yozing, asosiy va himoya metrikalarini tanlang, test hajmini hisoblang, toʻgʻri tasodifiylashtiring va koʻrsatishlarni loglang, natijalarni oʻqishdan oldin tanlanma nisbatini tekshiring, pandas da ishonch oraliqlari bilan tahlil qiling va tuzoqlardan — erta qarash, yangilik effekti, koʻp tekshiruvlar va segmentlarni titkilashdan qoching."
+takeaways:
+  - "Ishga tushirishdan oldin reja yozing: gipoteza (“qayta buyurtma tugmasi tashrif buyuruvchiga buyurtmalarni oshiradi”), bitta asosiy metrika, yomonlashmasligi kerak boʻlgan himoya metrikalari (qaytarishlar, kechikish, bekor qilishlar), aniqlashga arziydigan eng kichik effekt va undan kelib chiqadigan tanlanma hajmi va davomiylik."
+  - "Barqaror birlik boʻyicha tasodifiylashtiring (tajriba nomi bilan xeshlangan foydalanuvchi id si), foydalanuvchi variantni haqiqatan koʻrganda koʻrsatish hodisasini loglang va faqat koʻrganlarni tahlil qiling. Har qanday metrikani oʻqishdan oldin tanlanma nisbatini tekshiring: 52/48 boʻlib kelgan 50/50 test buzilgan taqsimot yoki logni bildiradi va natijalarga ishonib boʻlmaydi."
+  - "Bir marta, rejalashtirilgan hajmda tahlil qiling: farqni ishonch oraligʻi bilan hisoblang, himoya metrikalarini tekshiring, keyin qaror qiling. Natija ahamiyatli koʻrinishi bilan toʻxtamang, gʻolib izlab segmentlarni titkilamang, haftalik naqshlar va yangilikni qamrash uchun testni kamida toʻliq bir hafta oʻtkazing va natijani — nol natijani ham — umumiy jurnalga yozing."
+quiz:
+  - q: "Nega test ahamiyatli koʻrinishi bilan uni toʻxtatib boʻlmaydi?"
+    options: ["Erta toʻxtatish mumkin", "Erta qarash soxta ijobiy natijalarni oshiradi; tanlanma hajmini oldindan belgilash kerak", "Testlar aniq 30 kun davom etishi kerak", "Ahamiyatlilikni faqat oxirida hisoblash mumkin"]
+  - q: "50/50 testda A da 10 000, B da 10 800 foydalanuvchi. Avval nima qilish kerak?"
+    options: ["B ni gʻolib deb eʼlon qilish", "Har qanday metrikaga ishonishdan oldin tanlanma nisbati nomuvofiqligini tekshirish", "B dan 800 foydalanuvchini olib tashlash", "Hech narsa; kichik farqlar odatiy"]
+  - q: "Test umumiy effekt koʻrsatmadi, lekin “seshanba kunlari Samarqanddagi iPhone foydalanuvchilarida” 12% oʻsish bor. Toʻgʻri munosabat qanday?"
+    options: ["Shu segment uchun chiqarish", "Buni koʻp solishtirishlardan kelgan ehtimoliy soxta natija deb hisoblash; koʻpi bilan yangi gipoteza sifatida tekshirish", "Buni asosiy xulosa deb eʼlon qilish", "Faqat seshanba kunlari qayta oʻtkazish"]
+cards:
+  - q: "Nega test ahamiyatli koʻrinishi bilan uni toʻxtatib boʻlmaydi?"
+    a: "Erta qarash soxta ijobiy natijalarni oshiradi; tanlanma hajmini oldindan belgilash kerak."
+  - q: "Himoya metrikasi nima?"
+    a: "Asosiy metrika yaxshilansa ham yomonlashmasligi kerak boʻlgan metrika (qaytarishlar, xatolar, kechikish, bekor qilishlar)."
+---
+
+“ML uchun matematika” kursi statistikani koʻrib chiqdi. Bu dars amaliyot haqida: A/B testni ishonchli qiladigan reja, infratuzilma va tahlil. Muvaffaqiyatsiz tajribalarning koʻpi matematikada emas, balki taqsimlash, loglash yoki intizomda yiqiladi.
+
+<Analogy title="yangi menyu doskasining halol sinovi">
+
+Yangi menyu doskasini sinash uchun kafe uni faqat quyoshli dam olish kunlari osa olmaydi — unda yutuq quyoshga yoziladi. Shuning uchun har ertalab qaysi doskani osishni tanga tashlab hal qilishadi, “oʻrtacha chek” nima hisoblanishini va “navbatdagi vaqt” yomonlashmasligi kerakligini oldindan kelishib olishadi hamda toʻrt hafta natijalarga qaramaslikka vaʼda berishadi. Tanga, qoidalar va sabr natijani ishonarli qiladi.
+
+</Analogy>
+
+## 1. Reja yozing
+
+```markdown
+## Experiment: reorder-button-v1
+Hypothesis: showing "Order again" on the home screen increases orders per visitor,
+  because regulars skip browsing.
+Unit: user (logged-in customers)
+Primary metric: orders per exposed user within 7 days
+Guardrails: refund rate, checkout errors, average ticket, p95 page load
+Minimum detectable effect: +3% relative
+Sample size: ~24,000 users per arm (from power analysis) → ~2 weeks at current traffic
+Decision rule: ship if primary CI excludes 0 and no guardrail degrades beyond its threshold
+```
+
+Oldindan yozilgan reja keyinroq darvozani surishingizga yoʻl qoʻymaydi.
+
+## 2. Toʻgʻri taqsimlang va loglang
+
+```python
+import hashlib
+
+def variant(user_id: str, experiment: str, split: float = 0.5) -> str:
+    h = int(hashlib.sha256(f'{experiment}:{user_id}'.encode()).hexdigest(), 16)
+    return 'B' if (h % 10_000) / 10_000 < split else 'A'
+```
+
+- Foydalanuvchi id sini tajriba nomi bilan birga xeshlang: har bir foydalanuvchi uchun barqaror va tajribalar orasida mustaqil.
+- **Koʻrsatish** hodisasini foydalanuvchi variantni haqiqatan koʻrganda loglang — taqsimlanganda emas. Taqsimlangan, lekin variantni hech qachon koʻrmagan foydalanuvchilarni tahlil qilish effektni suyultiradi.
+- Qolgan hamma narsani bir xil saqlang: bir xil narxlar, bir xil reliz, bir xil nishonlash.
+
+## 3. Avval tanlanma nisbatini tekshiring
+
+```python
+from scipy.stats import chisquare
+
+counts = exposures['variant'].value_counts().reindex(['A', 'B'])
+stat, p = chisquare(counts, f_exp=[counts.sum() / 2] * 2)
+assert p > 0.001, f'Sample ratio mismatch: {counts.to_dict()}'
+```
+
+**Tanlanma nisbati nomuvofiqligi (SRM)** — masalan, 50/50 testda 10 000 ga qarshi 10 800 — biror narsa foydalanuvchilarni notekis filtrlaganini bildiradi: bitta variantda nosozlik, yoʻnaltirish, bot filtri. Sababini tuzating; buzilgan maʼlumotlarni tahlil qilmang.
+
+## 4. Tahlil
+
+```python
+import numpy as np
+
+per_user = (exposures
+    .merge(orders_7d, on='user_id', how='left')
+    .fillna({'orders': 0})
+    .groupby(['variant', 'user_id'])['orders'].sum()
+    .reset_index())
+
+summary = per_user.groupby('variant')['orders'].agg(['mean', 'std', 'count'])
+a, b = summary.loc['A'], summary.loc['B']
+diff = b['mean'] - a['mean']
+se = np.sqrt(a['std']**2 / a['count'] + b['std']**2 / b['count'])
+ci = (diff - 1.96 * se, diff + 1.96 * se)
+lift = diff / a['mean']
+```
+
+**Oʻsishni ishonch oraligʻi bilan** xabar qiling (“foydalanuvchiga buyurtmalar +4.1%, 95% IO +1.2% dan +7.0% gacha”), keyin har bir himoya metrikasini ham xuddi shunday. Tushum kabi ogʻir dumli metrikalarga butstrep oraligʻi yoki ekstremal qiymatlarni kesish yordam beradi.
+
+**Dispersiyani kamaytirish (CUPED):** har bir foydalanuvchi metrikasini uning tajribagacha boʻlgan xatti-harakati (oʻtgan oydagi buyurtmalar) boʻyicha tuzatish oraliqni sezilarli toraytirishi mumkin, shunda xuddi shu testga kamroq foydalanuvchi kerak boʻladi.
+
+## 5. Tuzoqlar
+
+| Tuzoq | Nima boʻladi | Himoya |
+|---|---|---|
+| Erta qarash | birinchi marta p 0.05 dan past boʻlganda toʻxtatish soxta natijalarni oshiradi | qatʼiy muddat yoki erta qarash uchun moʻljallangan ketma-ket usul |
+| Yangilik / koʻnikish effektlari | yangi narsaga erta bosishlar; yoki sekin oʻzlashtirish | toʻliq haftalik sikllar; vaqt boʻyicha effektga qarash |
+| Segmentlarni titkilash | biror narsa “yutmaguncha” boʻlaklash | segmentlarni oldindan roʻyxatga olish; qolganlari — yangi gipotezalar |
+| Koʻp metrikalar | bittasi tasodifan siljiydi | bitta asosiy metrika; qolganlari uchun tuzatish |
+| Oʻzaro taʼsir | umumiy navbatlar yoki referallar A va B foydalanuvchilarini bogʻlaydi | doʻkon, shahar yoki vaqt boʻyicha tasodifiylashtirish |
+| Testni yoʻl-yoʻlakay oʻzgartirish | yangi xato tuzatish faqat B da | qayta ishga tushirish yoki davrlarni alohida tahlil qilish |
+| Omon qolganlar xatosi | faqat toʻlovni yakunlaganlarni tahlil qilish | variant koʻrsatilgan hammani tahlil qilish |
+
+## 6. Qaror qiling va yozib qoʻying
+
+- **Chiqaring**, agar asosiy metrika IO si nolni oʻz ichiga olmagan holda yaxshilansa va himoya metrikalari joyida boʻlsa.
+- **Chiqarmang**, agar natija nol yoki salbiy boʻlsa — aniq “yoʻq” yomon gʻoya ustiga qurishdan saqlaydi.
+- **Takrorlang**, agar natija umidli, lekin noaniq boʻlsa: yaxshilab, yangi test oʻtkazing.
+
+Tajribalar jurnalini yuriting (gipoteza, sanalar, natija, qaror, tahlilga havola). Nol natijalar qimmatli: ular keyingi jamoani xuddi shu gʻoyani takrorlashdan saqlaydi.
+
+<Warning>A/B test oʻz infratuzilmasi qanchalik yaxshi boʻlsa, shunchalik yaxshi. Har qanday natijani nishonlashdan oldin tanlanma nisbati toʻgʻriligiga, koʻrsatish loglari foydalanuvchilar koʻrgan narsaga mosligiga va test davomida variantlar orasida boshqa hech narsa oʻzgarmaganiga ishonch hosil qiling.</Warning>
