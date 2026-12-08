@@ -1,17 +1,119 @@
 ---
 title: "Code smells"
-summary: "long functions and large classes"
-stub: true
-minutes: 8
-xp: 20
+summary: "Learn to recognise code smells — surface signs that a design is getting in the way: long functions and large classes, duplicated logic, long parameter lists, primitive obsession (strings and numbers standing in for real concepts), feature envy, data clumps, switch statements on type, shotgun surgery and divergent change — and the usual refactoring that removes each one."
+minutes: 15
+xp: 50
+takeaways:
+  - "A smell isn't a bug; it's a hint that the code will be harder to change than it should be. Size smells (long functions, large classes, long parameter lists) and duplication are the most common; each has a standard fix — extract function or class, introduce a parameter object, pull shared logic into one place."
+  - "Primitive obsession uses raw strings and numbers for domain ideas (money as a float, an email as any string, status as free text). Replace them with small types or value objects that validate once and carry behaviour — Money, Email, a status union type."
+  - "Change smells show up when you edit code: shotgun surgery (one change touches many files) means one concept is spread out — gather it; divergent change (one file changes for many unrelated reasons) means it has several responsibilities — split it. Feature envy (a method mostly uses another object's data) says the method lives in the wrong place."
+quiz:
+  - q: "Adding a new order status requires editing the API, three React components, the reports module and a SQL view. Which smell is this?"
+    options: ["Long parameter list", "Shotgun surgery — one concept is scattered across many places", "Feature envy", "Dead code"]
+    answer: 1
+  - q: "createOrder(userId, street, city, zip, country, phone, note, isGift) — what's the usual fix?"
+    options: ["Add more parameters", "Introduce parameter objects, e.g. an Address and an options object", "Use global variables", "Make all parameters optional strings"]
+    answer: 1
+  - q: "Prices are passed around as floats and formatted with toFixed(2) in a dozen places. Which smell?"
+    options: ["Primitive obsession — introduce a Money type (integer cents) with its own formatting", "Large class", "Speculative generality", "Comments"]
+    answer: 0
 cards:
   - q: "What is a code smell?"
     a: "A surface sign that the design may have a deeper problem."
+  - q: "What is feature envy?"
+    a: "A function that uses another object's data more than its own — a sign it should move to that object."
 ---
-<Draft />
 
-## What you'll learn
+Martin Fowler and Kent Beck named code smells in *Refactoring*: patterns you can spot quickly that usually point to a design problem underneath. Learning their names gives you a vocabulary for code review — "this looks like shotgun surgery" is faster than a paragraph.
 
-- long functions and large classes
-- duplication and primitive obsession
-- feature envy and shotgun surgery
+<Analogy title="a smell in the kitchen">
+
+A strange smell in the café kitchen isn't the problem itself — it's a sign. It might be milk past its date, a dirty drain, or nothing serious. But you go and look. Code smells work the same way: they don't prove something is wrong, they tell you where to look.
+
+</Analogy>
+
+## Size smells
+
+**Long function.** More than a screen, several levels of nesting, comments separating "sections". Fix: extract functions named after each section.
+
+**Large class.** Dozens of methods and fields, a name like `OrderManager` or `Utils`. Fix: extract classes along responsibilities (pricing, persistence, notifications).
+
+**Long parameter list.**
+
+```ts
+createOrder(userId, street, city, zip, country, phone, note, isGift, wrapColour);
+```
+
+Easy to pass arguments in the wrong order, hard to read at the call site. Fix: **introduce parameter objects**:
+
+```ts
+createOrder({ userId, delivery: address, contact: { phone }, gift: { wrapColour } , note });
+```
+
+**Data clumps.** The same group of values always travelling together (`street, city, zip, country`). Fix: make them a type — `Address` — and you'll often find behaviour that belongs on it (`format()`, `isInDeliveryZone()`).
+
+## Duplication
+
+The same logic in several places drifts apart: one copy gets the bug fix, the other doesn't.
+
+```ts
+// in the API
+const total = items.reduce((s, i) => s + i.price * i.qty, 0) * (isStudent ? 0.9 : 1);
+// in the receipt printer
+const total = items.reduce((s, i) => s + i.qty * i.price, 0) * (student ? 0.9 : 1);
+```
+
+Fix: **extract function** and call it from both. But beware the opposite mistake: two pieces of code that look alike but represent different rules (a student discount and a staff discount that happen to both be 10% today) should stay separate. Remove duplication of **knowledge**, not of characters.
+
+## Primitive obsession
+
+Using strings and numbers for concepts that have rules:
+
+```ts
+function charge(amount: number, currency: string, email: string) { … }
+charge(3.5, 'eru', 'not-an-email');   // every caller can get it wrong
+```
+
+Fix: small types that validate once:
+
+```ts
+type Money = { cents: number; currency: 'EUR' | 'UZS' };
+const money = (cents: number, currency: Money['currency']): Money => {
+  if (!Number.isInteger(cents) || cents < 0) throw new Error('Invalid amount');
+  return { cents, currency };
+};
+
+type Email = string & { readonly __brand: 'Email' };
+const email = (s: string): Email => { if (!/^[^@\s]+@[^@\s]+$/.test(s)) throw new Error('Invalid email'); return s as Email; };
+```
+
+Status strings become union types (`'new' | 'paid' | 'cancelled'`), and the compiler catches typos.
+
+## Smells about where code lives
+
+**Feature envy** — a function mostly uses another object's data:
+
+```ts
+function loyaltyMessage(card: LoyaltyCard) {
+  const left = card.target - card.stamps;
+  return left === 0 ? 'Free coffee!' : `${left} more to a free coffee`;
+}
+```
+
+It belongs on the card (`card.message()`), next to the data it envies.
+
+**Switch on type** repeated in several places — a missing polymorphism (see the Design patterns course).
+
+**Message chains** — `order.customer.account.settings.locale` couples the caller to four objects' structure. Fix: ask the nearest object (`order.customerLocale()`).
+
+## Smells you feel when changing code
+
+| Smell | Symptom | Usual fix |
+|---|---|---|
+| Shotgun surgery | one change touches many files | gather the scattered concept into one module |
+| Divergent change | one file changes for many unrelated reasons | split by responsibility |
+| Speculative generality | hooks, options and abstract classes "for later" that nothing uses | delete them; add when needed |
+| Dead code | functions and flags nobody calls | delete (git remembers) |
+| Temporary field | a field only set in some situations | extract a separate object for that situation |
+
+<Note>Smells are prompts, not rules. A 40-line function that reads top to bottom like a recipe may be fine; a 10-line one mixing three concerns may not. Ask "will this make the next change harder?" — if yes, refactor; if not, leave it.</Note>

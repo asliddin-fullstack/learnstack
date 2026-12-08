@@ -1,17 +1,168 @@
 ---
 title: "Practice: rescue a legacy module"
-summary: "cover it with characterisation tests"
-stub: true
-minutes: 8
-xp: 20
+summary: "Practice: inherit the café's legacy end-of-day report script — a 200-line Node.js file with globals, a hard-wired database and clock, duplicated formatting and no tests — measure it, pin its behaviour with a golden-master test on real data, create seams, remove smells one refactoring at a time, add a new feature with the sprout technique, and compare complexity, size and test coverage before and after."
+minutes: 40
+xp: 100
+takeaways:
+  - "Measure first: lines, cyclomatic complexity, duplication and how often the file changes. Numbers make the starting point clear and the improvement visible."
+  - "Get the code under test before changing it: a golden-master test feeds it a fixed day of orders and a fixed date, captures the report text, and asserts it never changes during the refactor. Creating that seam is the first, smallest edit."
+  - "Remove smells in small, committed steps — rename, extract, split phase, replace conditional with table, introduce a Money type — running the golden master after each. Add the new feature with sprout, test-first, then measure again and write down what changed."
+quiz:
+  - q: "What is a golden-master test?"
+    options: ["A test written by the most senior developer", "A test that captures the full output of existing code for fixed inputs and fails if it changes", "A performance benchmark", "A test of the main branch only"]
+    answer: 1
+  - q: "The script calls new Date() and queries the database at the top. What is the first edit?"
+    options: ["Rewrite it in Python", "Create seams: let the date and the orders be passed in, keeping the old behaviour as the default", "Delete the database call", "Add comments"]
+    answer: 1
+  - q: "How should the new 'top three drinks' section be added?"
+    options: ["Inside the existing 200-line loop", "As a sprouted, separately tested function called from one line", "In a separate copy of the script", "As a SQL view only"]
+    answer: 1
 cards:
   - q: "What do you do before refactoring untested code?"
     a: "Add tests that pin down its current behaviour."
+  - q: "Why commit after every refactoring step?"
+    a: "So any mistake is one revert away and the history shows each structural change separately."
 ---
-<Draft />
 
-## What you'll learn
+This practice pulls the whole course together on code that looks like real inherited code. You'll make it readable, testable and easy to extend — without changing what it outputs.
 
-- cover it with characterisation tests
-- remove smells step by step
-- measure before and after
+<Analogy title="taking over a messy café">
+
+You're the new manager of a café whose previous owner kept everything in their head. Before changing anything, you watch a full day and write down exactly what happens (the golden master). Then you reorganise one shelf at a time, checking each evening that the day's takings still add up the same. Only once the place is tidy do you add the new loyalty scheme.
+
+</Analogy>
+
+## The starting point
+
+```js
+// report.js — run nightly by cron: node report.js
+const { Client } = require('pg');
+const fs = require('fs');
+let tot = 0, cnt = 0, refunds = 0, d = {};
+
+async function main() {
+  const c = new Client(process.env.DB); await c.connect();
+  const today = new Date().toISOString().slice(0, 10);
+  const r = await c.query("select * from orders where created_at::date = '" + today + "'");
+  for (const o of r.rows) {
+    if (o.status == 'refunded') { refunds = refunds + o.total; continue; }
+    if (o.status == 'cancelled') continue;
+    tot = tot + o.total; cnt++;
+    for (const i of JSON.parse(o.items)) {
+      if (!d[i.drink]) d[i.drink] = 0;
+      d[i.drink] = d[i.drink] + i.qty;
+    }
+  }
+  let txt = 'DAILY REPORT ' + today + '\n';
+  txt += 'Orders: ' + cnt + '\n';
+  txt += 'Revenue: ' + (tot / 100).toFixed(2) + ' EUR\n';
+  txt += 'Refunds: ' + (refunds / 100).toFixed(2) + ' EUR\n';
+  txt += 'Average: ' + (cnt ? (tot / cnt / 100).toFixed(2) : '0.00') + ' EUR\n';
+  for (const k in d) txt += k + ': ' + d[k] + '\n';
+  fs.writeFileSync('/var/reports/' + today + '.txt', txt);
+  await c.end();
+}
+main();
+```
+
+The real one is 200 lines, but the smells are all visible here: globals, one-letter names, a hard-wired clock and database, string-built SQL (an injection risk), duplicated money formatting, `==`, mixed concerns, no tests.
+
+## Step 1 — measure
+
+```bash
+npx eslint --rule '{"complexity":["error",1]}' report.js   # reports each function's complexity
+npx jscpd report.js                                        # duplication
+git log --oneline -- report.js | wc -l                     # how often it changes
+wc -l report.js
+```
+
+Write the numbers down: lines, the complexity of `main`, duplicated blocks, commits in the last year.
+
+## Step 2 — the smallest seam
+
+Change as little as possible so the logic can run without a database, a clock or a file system:
+
+```js
+async function main({ orders, today, write } = {}) {
+  today ??= new Date().toISOString().slice(0, 10);
+  if (!orders) { /* the old query, unchanged */ }
+  // … the old loop and text building, unchanged …
+  (write ?? ((t) => fs.writeFileSync('/var/reports/' + today + '.txt', t)))(txt);
+  return txt;
+}
+module.exports = { main };
+if (require.main === module) main();
+```
+
+Also reset the globals at the start of `main` — otherwise a second call in tests would accumulate. Cron still runs `node report.js` with the same result.
+
+## Step 3 — the golden master
+
+Export a real day of orders (anonymised) to a fixture and capture the output:
+
+```js
+const { main } = require('./report');
+const orders = require('./fixtures/orders-2026-12-01.json');
+
+test('report output is unchanged (golden master)', async () => {
+  const txt = await main({ orders, today: '2026-12-01', write: () => {} });
+  expect(txt).toMatchSnapshot();
+});
+```
+
+Add a few more fixtures: a day with no orders, a day with only refunds, an order with an unknown drink. Commit. From now on, run this after every step.
+
+## Step 4 — refactor in small steps
+
+Each bullet is one commit, golden master green after each:
+
+- **Rename** `tot`, `cnt`, `d`, `c`, `r`, `o`, `i` to `revenueCents`, `orderCount`, `cupsByDrink`, `client`, `result`, `order`, `item`.
+- **Remove globals** — move them inside the function as `let`s, then into a result object.
+- **Split phase** — `loadOrders(client, day)` (I/O), `summarise(orders)` (pure), `formatReport(day, summary)` (pure), `saveReport(day, text)` (I/O).
+- **Fix the SQL** to use a parameter (`where created_at::date = $1`, `[day]`) — a behaviour-preserving security fix, covered by the golden master because the fixture path bypasses it… so add one integration test against a test database for `loadOrders`.
+- **Introduce a `formatEuros(cents)`** helper to remove the duplicated `(x / 100).toFixed(2) + ' EUR'`.
+- **Replace the status checks** with a small table: `const COUNTS = { paid: 'revenue', refunded: 'refunds', cancelled: 'ignore' }`.
+- **`===` everywhere** and a `Summary` type (JSDoc or a move to TypeScript).
+
+Result:
+
+```js
+async function runDailyReport({ client, day, write }) {
+  const orders = await loadOrders(client, day);
+  const text = formatReport(day, summarise(orders));
+  await write(day, text);
+  return text;
+}
+```
+
+## Step 5 — sprout the new feature
+
+The owner wants the three best-selling drinks at the top of the report. Test-first, as a new pure function:
+
+```js
+test('topDrinks returns the three most sold, ties by name', () => {
+  expect(topDrinks({ latte: 5, mocha: 7, tea: 5, flatWhite: 1 })).toEqual(['mocha', 'latte', 'tea']);
+});
+```
+
+Then call it from **one** line in `formatReport`, and update the golden master deliberately — the only snapshot change in the whole exercise, reviewed line by line.
+
+## Step 6 — measure again
+
+| Metric | Before | After |
+|---|---|---|
+| Lines (all files) | 200 | ? |
+| Max function complexity | ? | ? |
+| Duplicated blocks | ? | 0 |
+| Tests | 0 | ? |
+| SQL injection risk | yes | no |
+
+Write two or three sentences on what made the biggest difference and what you'd still improve.
+
+## Check your result
+
+- [ ] The golden master passed after every commit except the deliberate feature change.
+- [ ] `summarise` and `formatReport` are pure and unit-tested.
+- [ ] No globals, no string-built SQL, no duplicated money formatting.
+- [ ] The cron entry point still works unchanged.
+- [ ] The git history reads as a list of small, named refactorings.

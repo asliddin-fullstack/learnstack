@@ -1,17 +1,135 @@
 ---
 title: "Readable code"
-summary: "naming things well"
-stub: true
-minutes: 8
-xp: 20
+summary: "Write code the next person can read in one pass: names that say what something is and why it exists, functions that do one thing at one level of detail, flat control flow with guard clauses and early returns, honest structure instead of clever tricks, and comments that explain why — the decisions, constraints and warnings the code itself can't express."
+minutes: 15
+xp: 50
+takeaways:
+  - "Code is read far more often than it's written, so optimise for the reader. Good names carry most of the meaning: specific nouns for values (unpaidOrders, not data), verbs for functions (cancelExpiredOrders), booleans that read as questions (isPaid, hasStamp), and units in the name when it matters (timeoutMs)."
+  - "Keep functions small and at one level of abstraction: a top-level function should read like a list of steps, each a well-named call. Flatten nesting with guard clauses and early returns, and replace magic numbers with named constants."
+  - "Comments should explain why — a business rule, a workaround for a bug in a library, a performance trade-off, a warning — not repeat what the code says. When you feel a 'what' comment is needed, try renaming or extracting a function first."
+quiz:
+  - q: "Which name is best for a list of orders that haven't been paid yet?"
+    options: ["data", "list2", "unpaidOrders", "temp"]
+    answer: 2
+  - q: "A function has four levels of nested if statements. What's the first improvement to try?"
+    options: ["Add comments to each level", "Guard clauses with early returns for the invalid cases", "Rename the function", "Split it into two files"]
+    answer: 1
+  - q: "Which comment is worth keeping?"
+    options: ["// increment i", "// loop over orders", "// Stripe retries webhooks for 3 days, so this handler must be idempotent", "// return the total"]
+    answer: 2
 cards:
   - q: "What should a comment explain?"
     a: "Why the code does something, not what it does."
+  - q: "What is a guard clause?"
+    a: "An early return or throw at the top of a function for invalid or special cases, so the main logic isn't nested inside if blocks."
 ---
-<Draft />
 
-## What you'll learn
+You'll spend far more time reading code than writing it — your own from three months ago included. Readable code is the cheapest kind to change, review and debug. None of this needs new tools; it needs attention.
 
-- naming things well
-- small functions and clear flow
-- comments that explain why
+<Analogy title="the menu board">
+
+A good café menu is readable from the queue: clear item names ("Oat flat white", not "Item 7"), grouped by type, prices lined up, a small note where it matters ("contains nuts"). Nobody needs the barista to explain it. Code should read like that menu — names that say what things are, sections in a sensible order, and notes only where a reader would otherwise get it wrong.
+
+</Analogy>
+
+## Naming things well
+
+Names do most of the explaining. Compare:
+
+```ts
+function proc(d: any[], f: boolean) {
+  const r = [];
+  for (const x of d) if (x.s === 'o' && (!f || x.t > 2000)) r.push(x);
+  return r;
+}
+```
+
+```ts
+function openOrders(orders: Order[], { largeOnly }: { largeOnly: boolean }) {
+  return orders.filter((order) => order.status === 'open' && (!largeOnly || order.totalCents > 2000));
+}
+```
+
+Guidelines:
+
+| Kind | Good | Avoid |
+|---|---|---|
+| Values | `unpaidOrders`, `menuByBranch` | `data`, `list`, `obj`, `tmp` |
+| Functions | `cancelExpiredOrders()`, `formatPrice()` | `handle()`, `doStuff()`, `process()` |
+| Booleans | `isPaid`, `hasLoyaltyCard`, `canRefund` | `flag`, `status2`, `check` |
+| Units | `timeoutMs`, `priceCents`, `distanceKm` | `timeout`, `price` when units matter |
+| Scope | short names in tiny scopes (`i`, `o` in a one-line lambda) | short names that live for 200 lines |
+
+Use the words the business uses. If the café calls it a "ticket", don't call it a `RequestEntity`. Consistency matters too: pick `fetch`, `load` or `get` for one meaning and stick to it.
+
+## Small functions, one level of detail
+
+A function should do one thing, and its body should stay at one level of abstraction:
+
+```ts
+async function closeDay(branchId: string, now: Date) {
+  const orders = await orderRepo.today(branchId, now);
+  await cancelUnpaid(orders, now);
+  const report = buildDailyReport(orders);
+  await mailer.sendToManager(branchId, report);
+}
+```
+
+You can read the whole flow in five seconds; each step's details live in its own function. If a function mixes "send the email" with "parse a date string by hand", extract the low-level part.
+
+## Clear flow: guard clauses and early returns
+
+```ts
+// nested
+function refund(order: Order, user: User) {
+  if (order) {
+    if (order.status === 'paid') {
+      if (user.isManager || order.userId === user.id) {
+        // … the actual work, four levels deep
+      } else throw new Forbidden();
+    } else throw new Conflict('Only paid orders can be refunded');
+  } else throw new NotFound();
+}
+
+// flat
+function refund(order: Order | null, user: User) {
+  if (!order) throw new NotFound();
+  if (order.status !== 'paid') throw new Conflict('Only paid orders can be refunded');
+  if (!user.isManager && order.userId !== user.id) throw new Forbidden();
+
+  // … the actual work, at the top level
+}
+```
+
+Also:
+
+- Replace **magic numbers** with names: `if (stamps >= STAMPS_FOR_FREE_COFFEE)`.
+- Prefer **positive conditions** (`if (isOpen)`) over double negatives (`if (!isNotClosed)`).
+- Avoid **clever one-liners** that need decoding; a few clear lines beat one puzzle.
+- Keep **related code together** and order a file top-down: public function first, helpers below.
+
+## Comments that explain why
+
+Bad comments repeat the code and go stale:
+
+```ts
+// add one to stamps
+card.stamps += 1;
+```
+
+Good comments say what the code can't:
+
+```ts
+// Stripe retries webhooks for up to 3 days, so this handler must be idempotent:
+// we look up the event id before applying it.
+if (await events.seen(event.id)) return;
+
+// Rounding to whole cents happens once, at the end, to match the till's receipts.
+return Math.round(total);
+
+// HACK: the POS vendor's API returns 500 for empty carts; treat as empty. Ticket #412.
+```
+
+<Note>When you're tempted to write a comment explaining what a block does, try extracting it into a function whose name says it: `// check if happy hour` becomes `if (isHappyHour(now))`. Keep comments for intent, constraints, links to tickets and warnings.</Note>
+
+<Warning>Readability isn't brevity. The goal is the code a teammate understands fastest — sometimes that's longer, with an extra variable whose name explains an intermediate step.</Warning>

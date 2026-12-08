@@ -1,17 +1,134 @@
 ---
 title: "Working with legacy code"
-summary: "characterisation tests"
-stub: true
-minutes: 8
-xp: 20
+summary: "Change code that has no tests and nobody fully understands, without breaking it: characterisation tests that pin down current behaviour, finding seams where you can insert tests and replacements, sprout and wrap techniques for adding features safely, the strangler fig pattern for replacing a system piece by piece, and the habit of making the change easy before making the change."
+minutes: 15
+xp: 50
+takeaways:
+  - "Michael Feathers defines legacy code as code without tests. Before changing it, write characterisation tests that record what it does today — run it, capture the output, assert on it — including the weird behaviour. Fix weirdness later, deliberately, in its own change."
+  - "A seam is a place where you can change behaviour without editing the code there: a parameter, an injected dependency, a module boundary, an HTTP call. Create seams with small, careful edits (extract a function, pass a dependency in) so you can get the code under test."
+  - "Add new behaviour without touching the tangle: sprout a new, tested function and call it from one line; wrap the old function with a new one that adds behaviour; and for big replacements use the strangler fig — route traffic piece by piece to a new implementation until the old one can be deleted."
+quiz:
+  - q: "You must change a 600-line function with no tests. What do you do first?"
+    options: ["Rewrite it from scratch", "Write characterisation tests that capture its current outputs", "Add comments", "Change it carefully and test manually"]
+    answer: 1
+  - q: "The legacy report function calls the database directly inside. What creates a seam for testing?"
+    options: ["Copying the function", "Extracting the data loading into a parameter or injected dependency", "Adding a try/catch", "Renaming the function"]
+    answer: 1
+  - q: "How does the strangler fig pattern replace an old system?"
+    options: ["Big-bang rewrite over a weekend", "Gradually routing features to a new implementation until the old one has nothing left to do", "Deleting the old code first", "Running both forever"]
+    answer: 1
 cards:
   - q: "What is a characterisation test?"
     a: "A test that records what legacy code currently does, so you can change it safely."
+  - q: "What is a seam?"
+    a: "A place where you can change a program's behaviour without editing the code at that point — e.g. an injected dependency or a function parameter."
 ---
-<Draft />
 
-## What you'll learn
+Every developer inherits code they didn't write: no tests, odd names, a comment from 2019 saying "don't touch". The rewrite is tempting and usually a trap. This lesson is about the safer path: get it under test, then change it a bit at a time.
 
-- characterisation tests
-- seams and the strangler fig
-- making the change easy, then making the easy change
+<Analogy title="renovating a café that never closes">
+
+The café is old, the wiring is a mystery, and it must stay open every day. You don't bulldoze it. First you map what's there — which switch turns on which light (**characterisation tests**). You find places where you can safely plug in something new (**seams**). New features go in as new, well-built rooms connected by one door (**sprout**). And over months you build the new café around the old one, moving one counter at a time, until the old building can quietly be removed (**strangler fig**).
+
+</Analogy>
+
+## Characterisation tests
+
+You can't write tests for what code *should* do if nobody knows. So record what it *does*:
+
+```ts
+import { dailyReport } from '../legacy/report';
+import fixtures from './fixtures/orders-2026-12-01.json';
+
+it('produces the same report as today (characterisation)', () => {
+  expect(dailyReport(fixtures)).toMatchInlineSnapshot();   // first run fills in the current output
+});
+```
+
+- Feed it realistic inputs — anonymised production data is ideal.
+- Capture outputs as snapshots or explicit assertions.
+- Add cases for every branch you can find (coverage helps here).
+- When the output looks wrong ("refunds are counted twice"), **keep the test as is** and write the question down. Changing behaviour comes later, as a separate, deliberate change.
+
+For untestable-from-code systems, characterise at the edge: record HTTP responses or the generated files and compare (golden master testing).
+
+## Seams
+
+A **seam** lets you change behaviour without editing the code at that point. Legacy code often has none:
+
+```js
+function dailyReport() {
+  const orders = db.query('select * from orders where date = current_date');   // hard-wired
+  const now = new Date();                                                       // hard-wired
+  // 300 lines of calculation…
+  fs.writeFileSync('/var/reports/today.txt', text);                            // hard-wired
+}
+```
+
+Create seams with the smallest, safest edits — often automated IDE refactorings:
+
+```js
+function dailyReport({ orders, now = new Date() } = {}) {
+  orders ??= db.query('select * from orders where date = current_date');
+  const text = buildReportText(orders, now);       // extracted: now pure and testable
+  return text;
+}
+// the caller writes the file
+```
+
+Existing callers keep working (defaults), and tests can pass orders and a fixed time.
+
+## Sprout and wrap
+
+When you must add a feature to a tangled function, don't add it **inside** the tangle.
+
+**Sprout function** — write the new logic as a new, tested function and call it from one line:
+
+```js
+function dailyReport(opts) {
+  // … 300 legacy lines …
+  text += formatLoyaltySummary(orders);   // ← one new line; formatLoyaltySummary is new and fully tested
+  return text;
+}
+```
+
+**Wrap function** — rename the old function and wrap it with one that adds behaviour before or after:
+
+```js
+const legacyDailyReport = dailyReport;
+function dailyReport(opts) {
+  const text = legacyDailyReport(opts);
+  audit.log('report generated', { length: text.length });
+  return text;
+}
+```
+
+## The strangler fig
+
+For replacing a whole module or service, grow the new one around the old:
+
+```text
+           ┌──────────── router / facade ────────────┐
+request ──▶│ /reports/daily   → new implementation    │
+           │ /reports/weekly  → old implementation    │
+           │ everything else  → old implementation    │
+           └──────────────────────────────────────────┘
+```
+
+1. Put a facade or router in front (an API gateway route, a function that delegates).
+2. Move one feature at a time to the new implementation; compare outputs in parallel ("shadow mode") before switching.
+3. When nothing routes to the old code, delete it.
+
+Each step ships and can be rolled back — no big-bang rewrite, no frozen feature work.
+
+## Make the change easy, then make the easy change
+
+The working loop with legacy code:
+
+1. Identify the change you need.
+2. Find the code it touches and put characterisation tests around it.
+3. Create seams and refactor until the change is simple.
+4. Make the change, test-first.
+5. Leave the code a little better than you found it — then stop.
+
+<Warning>The full rewrite is the most common legacy-code mistake. The old code encodes years of bug fixes and edge cases nobody wrote down; a rewrite loses them and freezes features for months. Prefer incremental strangling unless the old system is truly tiny.</Warning>

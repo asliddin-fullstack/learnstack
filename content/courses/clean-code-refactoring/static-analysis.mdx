@@ -1,17 +1,148 @@
 ---
 title: "Linters, formatters & static analysis"
-summary: "ESLint, Prettier and Ruff"
-stub: true
-minutes: 8
-xp: 20
+summary: "Let tools catch what humans shouldn't spend review time on: formatters (Prettier, Ruff format, Black) that end style debates, linters (ESLint, Ruff) that flag bugs and risky patterns, type checkers (TypeScript strict mode, mypy/pyright) as a safety net, complexity and duplication reports, and wiring it all into editor, pre-commit hooks and CI so every change is checked the same way."
+minutes: 15
+xp: 50
+takeaways:
+  - "A formatter rewrites code into one consistent style automatically — no more style comments in reviews and no noisy diffs. A linter analyses code for likely bugs and bad patterns (unused variables, missing await, == instead of ===, unsafe any). Use both: format for looks, lint for correctness."
+  - "Type checking is the strongest static analysis you have: TypeScript in strict mode or mypy/pyright in strict mode catches null errors, wrong arguments and typos before the code runs. Avoid any and type: ignore; when you must, leave a comment explaining why."
+  - "Automate at three levels: in the editor (format on save, inline lint errors), in a pre-commit hook for changed files (lint-staged, pre-commit), and in CI as the gate that blocks merging. Start strict on new projects; on old ones, fix the worst rules first and ratchet up."
+quiz:
+  - q: "Why automate formatting?"
+    options: ["It makes code run faster", "It ends style debates in code review and keeps diffs focused on real changes", "Linters require it", "It finds bugs"]
+    answer: 1
+  - q: "Which problem is a linter rule like @typescript-eslint/no-floating-promises designed to catch?"
+    options: ["Long lines", "A promise that is neither awaited nor handled, so its errors vanish", "Wrong indentation", "Missing semicolons"]
+    answer: 1
+  - q: "Where must checks run to be enforced for everyone?"
+    options: ["Only in each developer's editor", "In CI, as a required check before merging", "Only on Fridays", "In production"]
+    answer: 1
 cards:
   - q: "Why automate formatting?"
     a: "It ends style debates in code review and keeps diffs focused on real changes."
+  - q: "Linter vs formatter?"
+    a: "A formatter changes how code looks (spacing, quotes, line breaks); a linter reports code that is likely wrong or risky."
 ---
-<Draft />
 
-## What you'll learn
+Code review is expensive human attention. Spending it on indentation or a forgotten `await` is a waste — machines catch those instantly and never get tired. This lesson sets up the tools that do the boring checking so reviews can focus on design and behaviour.
 
-- ESLint, Prettier and Ruff
-- type checking as a safety net
-- automating style in CI
+<Analogy title="the café's thermometers and timers">
+
+A good barista can judge milk temperature by feel, but the café still puts a thermometer in every jug and a timer on every shot. The tools don't replace skill; they catch the slips that happen at 8 a.m. on a busy Monday, every time, without anyone having to remember. Linters and type checkers are the café's thermometers.
+
+</Analogy>
+
+## Formatters: one style, no debates
+
+A **formatter** parses your code and prints it back in a fixed style.
+
+| Language | Formatter |
+|---|---|
+| JS / TS / CSS / JSON / Markdown | Prettier (or Biome) |
+| Python | Ruff format (Black-compatible) |
+| Go | gofmt |
+| Rust | rustfmt |
+
+```json
+// .prettierrc
+{ "singleQuote": true, "printWidth": 100 }
+```
+
+Pick a config once, run it on the whole repo in a single commit, and never discuss tabs vs spaces again. Add the big reformatting commit to `.git-blame-ignore-revs` so `git blame` skips it.
+
+## Linters: likely bugs and risky patterns
+
+A **linter** reports code that's probably wrong:
+
+```js
+// eslint.config.js
+import js from '@eslint/js';
+import tseslint from 'typescript-eslint';
+
+export default tseslint.config(
+  js.configs.recommended,
+  ...tseslint.configs.recommendedTypeChecked,
+  {
+    languageOptions: { parserOptions: { projectService: true } },
+    rules: {
+      '@typescript-eslint/no-floating-promises': 'error',   // forgotten await
+      '@typescript-eslint/no-explicit-any': 'warn',
+      'eqeqeq': 'error',
+      'complexity': ['warn', 10],                           // flag very branchy functions
+    },
+  },
+);
+```
+
+```toml
+# pyproject.toml
+[tool.ruff]
+line-length = 100
+[tool.ruff.lint]
+select = ["E", "F", "B", "I", "UP", "S"]   # pycodestyle, pyflakes, bugbear, isort, pyupgrade, bandit
+```
+
+Things linters catch that reviewers miss: unused variables and imports, unreachable code, a promise that's never awaited, `==` coercion, mutable default arguments in Python, missing `key` in React lists, hook dependency mistakes (`react-hooks/exhaustive-deps`), insecure calls like `eval`.
+
+When a rule is wrong for one line, disable it **for that line** with a reason:
+
+```ts
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- third-party typings are missing, see #212
+```
+
+## Type checking as a safety net
+
+```json
+// tsconfig.json
+{ "compilerOptions": { "strict": true, "noUncheckedIndexedAccess": true, "noImplicitOverride": true } }
+```
+
+Strict mode catches `undefined is not a function` before it happens, wrong argument shapes, missing cases in a `switch` over a union (with an exhaustive `never` check), and renames you forgot to finish. In Python, `mypy --strict` or `pyright` do the same for type-hinted code.
+
+```ts
+function label(status: OrderStatus): string {
+  switch (status) {
+    case 'new': return 'New';
+    case 'paid': return 'Paid';
+    case 'cancelled': return 'Cancelled';
+    default: { const unreachable: never = status; return unreachable; }   // a new status fails to compile
+  }
+}
+```
+
+## Other static analysis worth knowing
+
+- **Complexity** — cyclomatic complexity per function (ESLint `complexity`, Ruff `C901`). A rising number marks code to refactor.
+- **Duplication** — jscpd or SonarQube find copy-pasted blocks.
+- **Dead code** — knip (JS/TS) or vulture (Python) find unused exports, files and dependencies.
+- **Security** — Semgrep, CodeQL, Bandit and dependency audits (covered in the Security course).
+
+## Automating it
+
+```json
+// package.json
+{
+  "scripts": {
+    "lint": "eslint . && prettier --check .",
+    "typecheck": "tsc --noEmit",
+    "format": "prettier --write ."
+  },
+  "lint-staged": { "*.{ts,tsx}": ["eslint --fix", "prettier --write"] }
+}
+```
+
+```yaml
+# .github/workflows/ci.yml (excerpt)
+- run: npm ci
+- run: npm run lint
+- run: npm run typecheck
+- run: npm test
+```
+
+Three layers:
+
+1. **Editor** — format on save, lint errors underlined as you type.
+2. **Pre-commit** — husky + lint-staged (or the `pre-commit` framework in Python) on changed files only, so it's fast.
+3. **CI** — the authoritative gate, required before merge. Hooks can be skipped; CI can't.
+
+<Note>Adding strict rules to an old codebase produces thousands of errors. Don't disable them all or fix them all in one go: turn rules on as warnings, fix them module by module, then switch to errors — or use a baseline file so only new code must comply ("ratcheting").</Note>
