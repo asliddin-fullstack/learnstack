@@ -1,0 +1,151 @@
+---
+title: "Docker"
+summary: "Kafe APIʼsini hamma joyda bir xil ishlaydigan qilib qadoqlang: obrazlar va konteynerlar, Dockerfileʼni qatlamma-qatlam yozish, qurish keshi, kichik obrazlar uchun koʻp bosqichli qurish, .dockerignore, konteynerlarni portlar, muhit oʻzgaruvchilari va tomlar bilan ishga tushirish, loglar va shellni koʻrish, teglar hamda xavfsizlik asoslari — root boʻlmagan foydalanuvchi va yengil bazaviy obrazlar."
+takeaways:
+  - "Obraz — Dockerfileʼdan qurilgan faqat oʻqiladigan shablon (bazaviy OT, runtime, bogʻliqliklar, kodingiz, ishga tushirish buyrugʻi); konteyner — uning oʻz fayl tizimi, tarmogʻi va jarayoniga ega ishlayotgan nusxasi. Bitta obraz — koʻp konteyner."
+  - "Dockerfile qadamlarini kam oʻzgaradiganidan tez-tez oʻzgaradiganiga qarab tartiblang — manba kodni nusxalashdan oldin lock-faylni nusxalab, bogʻliqliklarni oʻrnating — shunda qayta qurishlar keshlangan qatlamlardan foydalanadi. Koʻp bosqichli qurish kompilyatorlar va dev vositalarni yakuniy obrazga kiritmaydi."
+  - "docker run -p 8000:8000 --env-file .env image konteynerni ishga tushiradi; -v undan uzoqroq yashashi kerak boʻlgan maʼlumotlarni ulaydi. Nosozliklarni tuzatish uchun docker logs, docker exec -it … sh va docker ps dan foydalaning. Root boʻlmagan foydalanuvchi bilan ishga tushiring, bazaviy obraz versiyalarini qatʼiylashtiring va sirlarni hech qachon obrazga joylamang."
+quiz:
+  - q: "Obraz va konteyner farqi nima?"
+    options: ["Bir narsaning ikki nomi", "Obraz — shablon; konteyner — uning ishlayotgan nusxasi", "Konteyner — shablon; obraz — ishlayotgani", "Obrazlar faqat Docker Hubʼda boʻladi"]
+  - q: "docker build paytida har bir kod oʻzgarishi barcha bogʻliqliklarni qayta oʻrnatadi. Odatiy yechim?"
+    options: ["Kuchliroq mashina olish", "Lock-faylni nusxalab, bogʻliqliklarni COPY . . dan oldin oʻrnatish — shunda bu qatlam keshda qoladi", "Dockerfile kesh papkasini oʻchirish", "Bogʻliqliklarni konteyner ishga tushganda oʻrnatish"]
+  - q: "Productiondagi konteyner DATABASE_URL ni qayerdan olishi kerak?"
+    options: ["Dockerfileʼdagi ENV qatoridan", "Platforma ishga tushirishda beradigan muhit oʻzgaruvchilaridan", "Obrazga nusxalangan .env faylidan", "Koddagi izohdan"]
+cards:
+  - q: "Obraz va konteyner farqi nima?"
+    a: "Obraz — shablon; konteyner — uning ishlayotgan nusxasi."
+  - q: "Dockerfileʼdagi EXPOSE nima qiladi?"
+    a: "Ilova tinglaydigan portni hujjatlashtiradi; uni ochmaydi — buni docker run -p (yoki platforma) qiladi."
+---
+
+“Mening kompyuterimda ishlaydi” odatda Node, Python, tizim kutubxonalari yoki sozlamalarning turli versiyalarini anglatadi. Docker ilovani unga aynan kerak boʻlgan narsalar bilan birga qadoqlaydi, shuning uchun noutbukingiz, CI va server bir xil narsani ishga tushiradi.
+
+<Analogy title="tayyor ovqat toʻplami">
+
+Dockerfile — retsept kartochkasi; obraz — shu retsept boʻyicha tayyorlangan muhrlangan toʻplam, har bir masalliq oʻlchab qadoqlangan. Konteyner — qaysidir oshxonada pishirilayotgan toʻplam. Plitasi (Docker) bor har qanday oshxonada bir xil taom chiqadi va bitta retsept boʻyicha bir vaqtda oʻnta toʻplam pishirish mumkin.
+
+</Analogy>
+
+## Obrazlar va konteynerlar
+
+```bash
+docker pull postgres:17                 # download an image
+docker images                           # list local images
+docker run -d --name db -e POSTGRES_PASSWORD=dev -p 5432:5432 postgres:17
+docker ps                               # running containers
+docker logs -f db                       # follow logs
+docker exec -it db psql -U postgres     # run a command inside
+docker stop db && docker rm db          # stop and remove
+```
+
+Konteynerlar bir martalik: ichida yozilgan har qanday narsa konteyner oʻchirilganda yoʻqoladi, agar u tomda boʻlmasa.
+
+## Kafe APIʼsi uchun Dockerfile
+
+```dockerfile
+# syntax=docker/dockerfile:1
+FROM python:3.13-slim
+
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
+
+# 1. dependencies first — this layer is cached until requirements change
+COPY requirements.txt .
+RUN pip install -r requirements.txt
+
+# 2. then the source code — changes often
+COPY . .
+
+RUN useradd --create-home app
+USER app
+
+EXPOSE 8000
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+```
+
+```bash
+docker build -t cafe-api:dev .
+docker run --rm -p 8000:8000 --env-file .env cafe-api:dev
+```
+
+| Koʻrsatma | Nima qiladi |
+|---|---|
+| `FROM` | boshlanadigan bazaviy obraz |
+| `WORKDIR` | keyingi qadamlar uchun ishchi papka |
+| `COPY` | qurish kontekstidan obrazga fayllar |
+| `RUN` | qurish paytidagi buyruq (qatlam yaratadi) |
+| `ENV` | standart muhit oʻzgaruvchilari |
+| `USER` | ilovani qaysi foydalanuvchi ishga tushiradi |
+| `EXPOSE` | portni hujjatlashtiradi |
+| `CMD` | konteyner ishga tushgandagi standart buyruq |
+
+## Qatlamlar va kesh
+
+Har bir koʻrsatma qatlam yaratadi. Agar koʻrsatma va uning kirish maʼlumotlari oʻzgarmagan boʻlsa, Docker qatlamni qayta ishlatadi — va birinchi oʻzgargan qatlamdan keyingi barcha qatlamlarni qayta quradi. Shuning uchun bogʻliqliklar `COPY . .` dan oldin keladi.
+
+```gitignore
+# .dockerignore — keep the build context small and secret-free
+.git
+.venv
+node_modules
+__pycache__
+.env
+*.log
+tests/fixtures/big/
+```
+
+## Koʻp bosqichli qurish
+
+Node APIʼsiga qurish uchun TypeScript va dev bogʻliqliklar kerak, ishga tushirish uchun esa kerak emas:
+
+```dockerfile
+FROM node:22-alpine AS build
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY . .
+RUN npm run build && npm prune --omit=dev
+
+FROM node:22-alpine
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+USER node
+EXPOSE 3000
+CMD ["node", "dist/main.js"]
+```
+
+Yakuniy obrazda faqat runtime, production bogʻliqliklari va kompilyatsiya qilingan kod boʻladi — koʻpincha bir necha baravar kichikroq.
+
+## Portlar, oʻzgaruvchilar va tomlar
+
+```bash
+docker run -d \
+  -p 8080:8000 \                       # host port 8080 → container port 8000
+  -e LOG_LEVEL=info \
+  --env-file .env \
+  -v cafe-uploads:/app/uploads \       # named volume survives container removal
+  --name cafe-api cafe-api:dev
+```
+
+Konteyner ichida `localhost` — konteynerning oʻzi; boshqa konteynerdagi bazaga ulanish uchun umumiy tarmoqdagi uning nomidan foydalaning (keyingi dars).
+
+## Teglar
+
+```bash
+docker build -t cafe-api:1.4.0 -t cafe-api:latest .
+docker tag cafe-api:1.4.0 ghcr.io/route-cafe/cafe-api:1.4.0
+```
+
+`latest` emas, aniq teglarni (versiya yoki git commit SHA) deploy qiling — nima ishlayotganini aniq bilishingiz va orqaga qaytara olishingiz kerak.
+
+## Xavfsizlik asoslari
+
+- slim yoki alpine bazaviy obrazlardan foydalaning va versiyalarni qatʼiylashtiring (`python` emas, `python:3.13-slim`).
+- Root boʻlmagan foydalanuvchi bilan ishga tushiring.
+- Hech qachon `COPY .env` qilmang va sirlarni `ENV`/`ARG` ga qoʻymang — obrazi bor har kim uning qatlamlarini oʻqiy oladi.
+- Xavfsizlik tuzatishlarini olish uchun muntazam qayta quring; `docker scout cves` yoki Trivy bilan skanerlang.
+
+<Warning>Sirni keyingi qatlamda oʻchirish uni olib tashlamaydi — `RUN rm .env` faylni oldingi qatlamda qoldiradi va uni `docker history` va obraz vositalari bilan oʻqish mumkin. `.dockerignore` yordamida sirlarni qurish kontekstidan butunlay chiqarib tashlang va ularni ishga tushirishda bering.</Warning>

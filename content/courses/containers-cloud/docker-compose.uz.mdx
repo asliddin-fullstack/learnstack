@@ -1,0 +1,145 @@
+---
+title: "Docker Compose"
+summary: "Kafening butun stekini lokal ravishda bitta buyruq bilan ishga tushiring: API, Postgres, Redis va worker bilan compose.yaml, umumiy tarmoqda xost nomi sifatida servis nomlari, maʼlumotlar uchun nomli tomlar, env fayllar, health checklar va depends_on, jonli qayta yuklash uchun bind mount, ixtiyoriy servislar uchun profillar va kundalik compose buyruqlari."
+takeaways:
+  - "compose.yaml servislar (konteynerlar), tarmoqlar va tomlarni eʼlon qiladi; docker compose up -d ularning hammasini bir-biriga ulangan holda ishga tushiradi. Har bir servisga oʻz nomi orqali murojaat qilinadi — API localhostʼga emas, postgres://…@db:5432 ga ulanadi."
+  - "Nomli tomlar baza maʼlumotlarini qayta ishga tushirishlar orasida saqlaydi; bind mount ishlab chiqishda jonli qayta yuklash uchun manba papkangizni konteynerga ulaydi. env_file va environment konfiguratsiyani beradi; healthcheck va condition: service_healthy bilan depends_on servislarni toʻgʻri tartibda ishga tushiradi."
+  - "Har kuni docker compose logs -f, exec, ps, down va down -v (tomlarni ham oʻchiradi) dan foydalaning. Compose lokal ishlab chiqish, testlar va bitta serverdagi kichik deploylar uchun ideal; kattaroq production tizimlar boshqariladigan platformalar yoki Kubernetesʼdan foydalanadi."
+quiz:
+  - q: "docker compose up nimani ishga tushiradi?"
+    options: ["Faqat birinchi servisni", "compose.yaml dagi barcha servislarni, bir-biriga ulangan holda", "Kubernetes klasterini", "Faqat bazalarni"]
+  - q: "api konteyneri ichidan db nomli Postgres servisiga qaysi xost orqali ulaniladi?"
+    options: ["localhost", "db", "127.0.0.1", "postgres.local"]
+  - q: "Siz docker compose down -v ni bajardingiz. Nomli tomdagi baza maʼlumotlari nima boʻldi?"
+    options: ["Hech narsa", "Tom bilan birga oʻchirildi", "Bulutga koʻchdi", "Avtomatik zaxiralandi"]
+cards:
+  - q: "docker compose up nimani ishga tushiradi?"
+    a: "compose.yaml dagi barcha servislarni, bir-biriga ulangan holda."
+  - q: "Nomli tom va bind mount farqi?"
+    a: "Nomli tom — Docker boshqaradigan ombor (baza maʼlumotlari); bind mount xost papkasini konteynerga ulaydi (jonli qayta yuklash uchun manba kodingiz)."
+---
+
+Kafe APIʼsiga Postgres, Redis va fon workeri kerak. Ularning har birini uzun `docker run` buyruqlari bilan ishga tushirish tez joningizga tegadi. Compose butun stekni bitta faylda tasvirlaydi.
+
+<Analogy title="ertalab kafeni ochish">
+
+Bir kishi har ertalab kofe mashinasi, muzlatgich, kassa va musiqani alohida-alohida, toʻgʻri tartibda yoqadi — bu `docker run` buyruqlari roʻyxati. Compose — eshik yonidagi bosh kalit: hamma narsani tartib bilan yoqadi va oshxona ochilishidan oldin muzlatgichni tekshiradi.
+
+</Analogy>
+
+## compose.yaml
+
+```yaml
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://cafe:cafe@db:5432/cafe
+      REDIS_URL: redis://cache:6379/0
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_started
+    volumes:
+      - ./app:/app/app            # bind mount for live reload in development
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  worker:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://cafe:cafe@db:5432/cafe
+      REDIS_URL: redis://cache:6379/0
+    depends_on: [db, cache]
+    command: python -m app.worker
+
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: cafe
+      POSTGRES_PASSWORD: cafe
+      POSTGRES_DB: cafe
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"               # optional: connect from tools on your laptop
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cafe"]
+      interval: 5s
+      retries: 10
+
+  cache:
+    image: redis:7-alpine
+
+  mailpit:
+    image: axllent/mailpit
+    ports: ["8025:8025"]          # catch outgoing email in a web UI
+    profiles: ["mail"]
+
+volumes:
+  db-data:
+```
+
+## Tarmoq
+
+Compose loyiha uchun tarmoq yaratadi; har bir servis oʻz nomiga teng DNS nomini oladi. `api` dan baza — `db:5432`, Redis esa — `cache:6379`. `api` ichidagi `localhost` — `api` ning oʻzi.
+
+`ports` faqat servisga xost mashinangizdan ulanish uchun kerak — servislar bir-biri bilan usiz ham gaplashadi.
+
+## Kundalik buyruqlar
+
+```bash
+docker compose up -d                 # build if needed, start everything in the background
+docker compose up -d --build api     # rebuild and restart one service
+docker compose ps                    # status
+docker compose logs -f api worker    # follow logs
+docker compose exec db psql -U cafe  # shell into a service
+docker compose run --rm api alembic upgrade head   # one-off command
+docker compose --profile mail up -d  # include optional services
+docker compose down                  # stop and remove containers (keeps volumes)
+docker compose down -v               # …and delete volumes (database data!)
+```
+
+## Konfiguratsiya
+
+- `env_file: .env` git eʼtiborsiz qoldiradigan fayldan oʻzgaruvchilarni yuklaydi; joy egallovchilar bilan `.env.example` ni commit qiling.
+- `environment:` har bir servis uchun oʻzgaruvchilarni belgilaydi yoki qayta yozadi.
+- Compose faylning oʻzidagi `${VARIABLES}` ni toʻldirish uchun `compose.yaml` yonidagi `.env` ni ham oʻqiydi.
+
+## Muhitlar boʻyicha qayta yozish
+
+```yaml
+# compose.override.yaml — applied automatically in development
+services:
+  api:
+    volumes: ["./app:/app/app"]
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+```
+
+```bash
+docker compose -f compose.yaml -f compose.prod.yaml up -d   # explicit production set
+```
+
+Asosiy faylni productionga oʻxshash saqlang, ishlab chiqish qulayliklarini (bind mount, qayta yuklash, ochiq baza porti) esa overrideʼga qoʻying.
+
+## Testlar va CI
+
+```bash
+docker compose -f compose.yaml -f compose.test.yaml run --rm api pytest
+```
+
+Koʻplab CI tizimlari xuddi shu compose faylni ishga tushiradi, shuning uchun testlar production bilan bir xil Postgres versiyasidan foydalanadi.
+
+## Compose qayerga mos
+
+| Mos keladi | Boshqa narsa yaxshiroq |
+|---|---|
+| lokal ishlab chiqish va onboarding (“klonla, compose up”) | koʻp serverli yuqori mavjudlik |
+| integratsion testlar | avtomasshtablash, mashinalar boʻylab rolling deploylar |
+| bitta VPSʼdagi kichik ilova | boshqariladigan platformalar (Render, Cloud Run) yoki Kubernetes |
+
+<Warning>`docker compose down -v` nomli tomlarni — jumladan lokal bazangizni ham — oʻchiradi. Bu toza boshlash uchun qulay, lekin uni hech qachon haqiqiy maʼlumotlar saqlanadigan serverda ishga tushirmang va konteyner tomiga production maʼlumotlarining yagona nusxasi sifatida tayanmang.</Warning>

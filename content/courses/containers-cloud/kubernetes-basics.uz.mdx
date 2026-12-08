@@ -1,0 +1,178 @@
+---
+title: "Kubernetes asoslari"
+summary: "Kubernetes nima qiladi va konteynerlashtirilgan ilovani deploy qilish va masshtablash uchun kerak boʻladigan bir nechta obyekt: boshqaruv sikli va istalgan holat, Pod, Deployment va ReplicaSet, Service va Ingress, ConfigMap va Secret, resurs soʻrovlari va limitlari, sogʻliq tekshiruvlari, rolling yangilanishlar, gorizontal avtomasshtablash, kubectl asoslari va boshqariladigan klasterlar (EKS, GKE, AKS) — shuningdek u qachon kerak emasligi."
+takeaways:
+  - "Kubernetes konteynerlarni mashinalar klasteri boʻylab ishga tushiradi va haqiqiy holatni siz YAMLʼda eʼlon qilgan istalgan holatga doimiy moslashtiradi. Pod bir yoki bir nechta konteynerni ishga tushiradi; Deployment kerakli sondagi bir xil Podʼlarni ishlab turishini taʼminlaydi va yangi versiyalarni chiqaradi."
+  - "Service Podʼlarga barqaror nom beradi va ular orasida yukni taqsimlaydi; Ingress (yoki Gateway) tashqi HTTP(S)ʼni xost va yoʻl boʻyicha yoʻnaltiradi. ConfigMap sozlamalarni, Secret hisob maʼlumotlarini saqlaydi va ikkalasi konteynerlarga muhit oʻzgaruvchilari yoki fayllar sifatida yetadi."
+  - "Rejalashtirish, rolling yangilanishlar va qayta ishga tushirishlar ishlashi uchun resurs soʻrovlari/limitlari va readiness/liveness tekshiruvlarini belgilang; HorizontalPodAutoscaler yuk ostida Podʼlar qoʻshadi. Boshqariladigan klasterdan (EKS, GKE, AKS) foydalaning — va Kubernetesʼga faqat soddaroq platformalar haqiqatan yetmay qolganda oʻting."
+quiz:
+  - q: "Deployment va Pod farqi?"
+    options: ["Ular bir xil obyekt", "Pod konteynerlarni ishga tushiradi; Deployment kerakli sondagi Podʼlarni ishlab turishini taʼminlaydi va yangilanishlarni chiqaradi", "Deployment — bitta konteyner", "Podʼlar Deploymentʼlarni boshqaradi"]
+  - q: "Podʼlar har safar qayta yaratilganda yangi IP manzil oladi. Boshqa servislar kafe APIʼsiga qanday ishonchli ulanadi?"
+    options: ["Pod IPʼlarini kodga yozib qoʻyish", "Barqaror DNS nomi beradigan va mos Podʼlarga yukni taqsimlaydigan Service orqali", "ConfigMap orqali", "Barcha Podʼlarni qayta ishga tushirib"]
+  - q: "Pod ishlayapti, lekin hali keshini yuklayapti va soʻrovlarga xizmat qila olmaydi. Qaysi tekshiruv trafikni undan uzoq tutadi?"
+    options: ["Liveness probe", "Readiness probe", "Secret", "Ingress"]
+cards:
+  - q: "Deployment va Pod farqi?"
+    a: "Pod konteynerlarni ishga tushiradi; Deployment kerakli sondagi Podʼlarni ishlab turishini taʼminlaydi va yangilanishlarni chiqaradi."
+  - q: "kubectl apply -f nima qiladi?"
+    a: "YAMLʼingizdagi istalgan holatni klasterga yuboradi; Kubernetes unga mos kelishi uchun obyektlarni yaratadi yoki yangilaydi."
+---
+
+Docker konteynerlarni bitta mashinada ishga tushiradi. Kubernetes (K8s) ularni koʻp mashinalarda ishga tushiradi: har bir konteyner qayerga borishini hal qiladi, toʻxtab qolganlarini qayta ishga tushiradi, ularni bogʻlaydi va yangi versiyalarni chiqaradi — hammasi nimani xohlayotganingizni tasvirlaydigan YAML asosida.
+
+<Analogy title="joylashtirish rejasiga ega bosh oshpaz">
+
+Bosh oshpazga reja berasiz: “grillda doim uchta oshpaz, bugungi retsept boʻyicha.” Oshpaz voqelikni rejaga doim solishtirib turadi. Bir oshpaz kasal boʻlib uyiga ketdi — oʻrniga boshqasi keltiriladi. Yangi retsept eʼlon qilasiz — oshpazlar birma-bir almashtiriladi. Oshpazga buni *qanday* qilishni hech qachon aytmaysiz, faqat oshxona *qanday koʻrinishda* boʻlishi kerakligini aytasiz (istalgan holat).
+
+</Analogy>
+
+## Asosiy obyektlar
+
+| Obyekt | Maqsadi |
+|---|---|
+| Pod | umumiy tarmoq manziliga ega bir yoki bir nechta konteyner; eng kichik birlik |
+| Deployment | Pod shablonining N ta replikasini ishlab turadi; rolling yangilanishlar |
+| Service | mos teglarga ega Podʼlarga barqaror nom va yuk taqsimoti |
+| Ingress / Gateway | xost va yoʻl boʻyicha tashqi HTTP(S) marshrutlash |
+| ConfigMap / Secret | konfiguratsiya va hisob maʼlumotlari |
+| Namespace | obyektlar uchun papka (`cafe-staging`, `cafe-prod`) |
+| Job / CronJob | tugaguncha bajariladigan va jadvaldagi vazifalar |
+
+## Deployment
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cafe-api
+  labels: { app: cafe-api }
+spec:
+  replicas: 3
+  selector:
+    matchLabels: { app: cafe-api }
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  template:
+    metadata:
+      labels: { app: cafe-api }
+    spec:
+      containers:
+        - name: api
+          image: ghcr.io/route-cafe/cafe-api:3f9c2ab
+          ports: [{ containerPort: 8000 }]
+          envFrom:
+            - configMapRef: { name: cafe-config }
+            - secretRef: { name: cafe-secrets }
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { memory: 512Mi }
+          readinessProbe:
+            httpGet: { path: /ready, port: 8000 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: 8000 }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+```
+
+- **requests**: rejalashtiruvchi tugunda nimani band qiladi; **limits**: yuqori chegara (xotirani oshirish konteynerni oʻldiradi).
+- `250m` CPU — yadroning chorak qismi.
+
+## Service va Ingress
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: cafe-api
+spec:
+  selector: { app: cafe-api }
+  ports: [{ port: 80, targetPort: 8000 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: cafe
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  tls: [{ hosts: [api.cafe.example], secretName: cafe-tls }]
+  rules:
+    - host: api.cafe.example
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: cafe-api, port: { number: 80 } } }
+```
+
+Klaster ichida boshqa Podʼlar `http://cafe-api` (yoki `cafe-api.cafe-prod.svc.cluster.local`) ga murojaat qiladi.
+
+## Konfiguratsiya va sirlar
+
+```bash
+kubectl create configmap cafe-config --from-literal=LOG_LEVEL=info
+kubectl create secret generic cafe-secrets --from-literal=DATABASE_URL='postgresql://…'
+```
+
+Standart holatda Secretʼlar faqat base64 bilan kodlangan — ularni kim oʻqiy olishini cheklang va haqiqiy sirlar omboridan sinxronlash uchun External Secrets yoki Sealed Secretsʼni koʻrib chiqing.
+
+## kubectl asoslari
+
+```bash
+kubectl apply -f k8s/                     # create/update everything in the folder
+kubectl get pods -n cafe-prod             # list
+kubectl describe pod cafe-api-7d9f-x2k   # events: why it won't start
+kubectl logs -f deploy/cafe-api           # logs
+kubectl exec -it deploy/cafe-api -- sh    # shell
+kubectl rollout status deploy/cafe-api    # watch a rollout
+kubectl rollout undo deploy/cafe-api      # roll back
+kubectl scale deploy/cafe-api --replicas=5
+kubectl port-forward svc/cafe-api 8000:80 # reach a service from your laptop
+```
+
+Pod holatlari: `Pending` (hech bir tugunda joy yoʻq — requests ni tekshiring), `CrashLoopBackOff` (ilova doim chiqib ketadi — loglarni koʻring), `ImagePullBackOff` (obraz nomi notoʻgʻri yoki reyestrga kirish yoʻq).
+
+## Avtomasshtablash
+
+```yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: cafe-api }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: cafe-api }
+  minReplicas: 3
+  maxReplicas: 20
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+```
+
+Podʼlar sigʻmaganda klaster avtomasshtablovchisi (yoki GKE Autopilot, EKS Auto Mode, Karpenter) tugunlar qoʻshadi.
+
+## Qadoqlash va GitOps
+
+- **Helm** chartlari va **Kustomize** overlaylari staging va production uchun YAMLʼni shablonlashtiradi.
+- **Argo CD** yoki **Flux** git repozitoriyani kuzatib, uni klasterga qoʻllaydi — git haqiqat manbaiga aylanadi.
+
+## Boshqariladigan klasterlar
+
+| Provayder | Servis |
+|---|---|
+| AWS | EKS |
+| Google Cloud | GKE (Autopilot tugunlarni siz uchun boshqaradi) |
+| Azure | AKS |
+| Lokal | kind, minikube, k3d, Docker Desktop |
+
+Productionda oʻz control planeʼingizni ishga tushirmang.
+
+## Sizga u kerakmi?
+
+| Kubernetes oʻrinli | Soddarogʻi yaxshiroq |
+|---|---|
+| koʻp servislar va jamoalar | bitta API, worker va baza |
+| unga egalik qiladigan platforma jamoasi | mahsulot chiqarayotgan kichik jamoa |
+| maxsus tarmoq, multi-cloud, oʻz serverlari | Cloud Run, ECS, Render yoki Fly yetarli |
+
+<Warning>Kubernetes haqiqiy operatsion ish qoʻshadi: har bir necha oyda yangilanishlar, tarmoq, RBAC, monitoring, xarajatlarni sozlash. Koʻp mahsulotlarga u hech qachon kerak boʻlmaydi. Boshqariladigan konteyner platformasidan boshlang va faqat u hal qiladigan aniq muammolaringiz — hamda uni boshqaradigan odamlar — boʻlganda oʻting.</Warning>

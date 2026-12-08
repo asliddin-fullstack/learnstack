@@ -1,0 +1,104 @@
+---
+title: "Bulut asoslari"
+summary: "Har bir bulut provayderida umumiy boʻlgan qurilish bloklarini oʻrganing: hisoblash (VM, konteynerlar, funksiyalar), saqlash (obyekt, blok, fayl), tarmoq (VPC, subnetlar, xavfsizlik guruhlari, yuk balanslovchilar), boshqariladigan servislar, hududlar va mavjudlik zonalari, umumiy masʼuliyat modeli hamda foydalanuvchilar, rollar va minimal imtiyozlar bilan kirishni boshqarish."
+takeaways:
+  - "Har bir bulut turli nomlar ostida bir xil uchta blokni taklif qiladi: hisoblash (virtual mashinalar, konteynerlar, funksiyalar), saqlash (fayllar uchun obyekt ombori, VMʼlar uchun blok disklar, boshqariladigan bazalar) va tarmoq (xususiy tarmoqlar, fayrvollar, yuk balanslovchilar, DNS). Boshqariladigan servislar nazoratni kamroq ishga almashtiradi."
+  - "Hudud — geografik joy; unda bir nechta mavjudlik zonasi — oʻz elektr taʼminoti va tarmogʻiga ega alohida maʼlumot markazlari bor. Muhim servislarni kamida ikki zonada ishga tushiring, shunda bittasining ishdan chiqishi sizni toʻxtatmaydi, maʼlumotlarni esa kechikish va qonun talablariga mos hududda saqlang."
+  - "IAM kim nima qila olishini hal qiladi: odamlar MFA bilan shaxsiy akkauntlar oladi, servislar vaqtinchalik hisob maʼlumotlariga ega rollar oladi, har bir siyosat esa faqat kerakli huquqlarni beradi (minimal imtiyozlar). Provayder uskunani himoya qiladi; siz esa konfiguratsiya, maʼlumotlar va kirishni."
+quiz:
+  - q: "Minimal imtiyozlar nima?"
+    options: ["Hech narsa buzilmasligi uchun hammaga admin huquqini berish", "Har bir foydalanuvchi yoki servisga faqat kerakli huquqlarni berish", "Eng arzon instans turidan foydalanish", "Loglashni oʻchirish"]
+  - q: "Nega kafe APIʼsini ikki mavjudlik zonasiga taqsimlash kerak?"
+    options: ["Qonun talab qiladi", "Bitta maʼlumot markazi ishdan chiqsa, ikkinchisi xizmat koʻrsatishda davom etadi", "Narx ikki baravar kamayadi", "DNSʼni tezlashtirish uchun"]
+  - q: "Umumiy masʼuliyat modeliga koʻra ommaga ochiq qoldirilgan bucketni kim tuzatishi kerak?"
+    options: ["Bulut provayderi", "Siz — konfiguratsiya va kirish mijozning masʼuliyati", "Hech kim, bucketlar doim yopiq", "Domen registratori"]
+cards:
+  - q: "Minimal imtiyozlar nima?"
+    a: "Har bir foydalanuvchi yoki servisga faqat kerakli huquqlarni berish."
+  - q: "Hudud va mavjudlik zonasi farqi?"
+    a: "Hudud — geografik hudud (eu-central-1); mavjudlik zonalari — uning ichidagi izolyatsiyalangan maʼlumot markazlari (eu-central-1a, 1b, 1c)."
+---
+
+Vercel va Render kabi platformalar ostidagi bulutni yashiradi. Ulardan oʻsib chiqqaningizda — yoki AWS, Google Cloud yoki Azureʼdagi kompaniyaga qoʻshilganingizda — xom qismlarga duch kelasiz. Ular hamma joyda bir xil bir nechta gʻoyadan iborat.
+
+<Analogy title="biznes parkida ijara">
+
+Bulut — biznes parki. Boʻsh xonani ijaraga olib, oʻzingiz jihozlashingiz (virtual mashina), toʻliq jihozlangan oshxonani soatbay olishingiz (boshqariladigan servislar) yoki umumiy ombordan foydalanishingiz (obyekt ombori) mumkin. Parkning shahar boʻylab bir nechta maydoni bor (mavjudlik zonalari) — biri suv bosib qolsa ham. Darvozadagi qoʻriqchi esa har kimning ruxsatnomasini tekshiradi — farroshning ruxsatnomasi seyfni emas, omborxonani ochadi (minimal imtiyozlar).
+
+</Analogy>
+
+## Hisoblash
+
+| Variant | Siz boshqarasiz | Misollar |
+|---|---|---|
+| Virtual mashinalar | OT, patchlar, runtime, ilova | AWS EC2, Google Compute Engine, Azure VMs |
+| Boshqariladigan konteynerlar | obrazni | AWS ECS/Fargate, Google Cloud Run, Azure Container Apps |
+| Kubernetes | klaster sozlamalari, ishchi yuklar | EKS, GKE, AKS |
+| Funksiyalar | faqat kodni | AWS Lambda, Cloud Functions, Azure Functions |
+
+Jadval boʻylab pastga tushgan sari kamroq boshqarasiz va nazoratning bir qismidan voz kechasiz.
+
+## Saqlash
+
+| Turi | Nima | Nima uchun |
+|---|---|---|
+| Obyekt ombori | HTTP orqali bucketlardagi fayllar | yuklamalar, rasmlar, zaxira nusxalar, statik saytlar (S3, GCS, Blob) |
+| Blok ombori | bitta VMʼga ulangan virtual disk | VM fayl tizimi, oʻzingiz boshqaradigan bazalar (EBS) |
+| Fayl ombori | umumiy tarmoq diski | bir xil fayllarni oʻqiydigan bir nechta server (EFS) |
+| Boshqariladigan bazalar | servis sifatidagi baza | Postgres, MySQL, Redis (RDS, Cloud SQL) |
+
+Konteynerlar va serverless funksiyalarning disklari vaqtinchalik — foydalanuvchilar yuklagan hamma narsa obyekt omboriga boradi.
+
+## Tarmoq
+
+```
+internet
+   │
+load balancer (public subnet)
+   │
+app servers (private subnet) ──► database (private subnet, no public IP)
+   │
+NAT gateway → outbound internet for updates and APIs
+```
+
+- **VPC**: buluttagi xususiy tarmogʻingiz.
+- **Subnetlar**: ommaviylari internetga chiqadi, xususiylari — yoʻq.
+- **Xavfsizlik guruhlari / fayrvol qoidalari**: faqat kerakli portlarga ruxsat bering (yuk balanslovchiga 443, ilovadan bazaga 5432).
+- **Yuk balanslovchi**: trafikni sogʻlom nusxalar boʻylab taqsimlaydi va HTTPSʼni tugatadi.
+
+## Hududlar va mavjudlik zonalari
+
+- **Hudud**: `eu-central-1` (Frankfurt), `us-east-1` (Virjiniya) — foydalanuvchilarga yaqin va maʼlumotlar saqlanishiga ruxsat berilgan joyni tanlang.
+- **Mavjudlik zonasi**: hudud ichidagi tez aloqa bilan bogʻlangan izolyatsiyalangan maʼlumot markazlari.
+- Yuk balanslovchi ortida turli zonalarda kamida ikkita nusxa ishga tushiring; boshqariladigan bazalar multi-AZ zaxirasini taklif qiladi.
+
+## Umumiy masʼuliyat
+
+| Provayder himoya qiladi | Siz himoya qilasiz |
+|---|---|
+| binolar, uskunalar, gipervizor | VMʼlaringizdagi OT patchlari |
+| boshqariladigan servisning oʻzi | unga kim kira olishi (IAM, tarmoq qoidalari) |
+| jismoniy tarmoq | maʼlumotlaringiz, shifrlash sozlamalari, zaxira nusxalar |
+
+Bulutdagi koʻp sizib chiqishlar — konfiguratsiya xatolari: ommaviy bucketlar, sizib chiqqan kalitlar, ochiq baza portlari.
+
+## IAM: identifikatsiya va kirish
+
+- Odamlar uchun **foydalanuvchilar** — shaxsiy akkauntlar, MFA majburiy, umumiy loginlar yoʻq.
+- Servislar uchun **rollar** — API serveri rolni oladi va avtomatik ravishda qisqa muddatli hisob maʼlumotlarini oladi, shuning uchun kodda kalit yoʻq.
+- **Siyosatlar** resurslar ustida ruxsat etilgan amallarni sanaydi:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": ["s3:GetObject", "s3:PutObject"],
+  "Resource": "arn:aws:s3:::cafe-uploads/*"
+}
+```
+
+Kafe APIʼsi yuklamalarni oʻqiy va yoza oladi — boshqa hech narsa. `s3:*` ham, `*` ham emas.
+
+- Root akkauntni himoyalang: MFA, kirish kalitlari yoʻq, undan deyarli hech qachon foydalanmang.
+- Jamoalar uchun SSO/identity center afzal.
+
+<Warning>Bulut kirish kalitlarini hech qachon commit qilmang. Botlar ularni GitHubʼda bir necha daqiqada topib, sizning hisobingizdan qimmat kripto-mayning nusxalarini ishga tushiradi. Servislar uchun rollardan, odamlar uchun qisqa muddatli hisob maʼlumotlaridan foydalaning va sizib chiqqan boʻlishi mumkin boʻlgan har qanday kalitni darhol almashtiring.</Warning>

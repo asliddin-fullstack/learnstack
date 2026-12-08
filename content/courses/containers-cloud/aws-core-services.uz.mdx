@@ -1,0 +1,133 @@
+---
+title: "AWS asosiy servislari"
+summary: "Koʻpchilik ilovalar foydalanadigan bir necha AWS servisi bilan tanishing: EC2 virtual mashinalari va instans turlari, presigned URLʼlar bilan fayllar uchun S3 bucketlari, RDS boshqariladigan bazalari, Lambda funksiyalari va API Gateway, shuningdek yordamchilar — IAM, VPC, CloudFront, Route 53, SQS, Secrets Manager va CloudWatch — va ular kafe uchun qanday birlashishi."
+takeaways:
+  - "EC2 virtual mashinalarni instans turi (vCPU va xotira) boʻyicha soniyabay toʻlov bilan ijaraga beradi; OTʼni siz boshqarasiz. S3 obyektlarni bucketlarda saqlaydi — deyarli cheksiz, ishonchli va arzon — va xususiy fayllarni qisqa muddatli presigned URLʼlar orqali beradi."
+  - "RDS Postgres yoki MySQLʼni avtomatik zaxira nusxalar, patchlar va Multi-AZ almashinuvi bilan ishga tushiradi; uni xususiy subnetlarda saqlang. Lambda funksiyalarni hodisalar boʻyicha (API Gateway yoki function URL orqali HTTP, S3 yuklamalari, SQS xabarlari, jadvallar) soʻrov boʻyicha toʻlov va vaqt cheklovlari bilan bajaradi."
+  - "Ularning atrofida: IAM rollari huquq beradi, VPC tarmoqni izolyatsiya qiladi, CloudFront edgeʼda keshlaydi, Route 53 DNS bilan shugʻullanadi, SQS ishlarni navbatga qoʻyadi, Secrets Manager hisob maʼlumotlarini saqlaydi, CloudWatch esa loglar, metrikalar va ogohlantirishlarni yigʻadi. Oʻrganish uchun konsoldan, qurish uchun CLI va infratuzilma kod sifatida yondashuvdan foydalaning."
+quiz:
+  - q: "AWSʼda foydalanuvchilar yuklagan fayllarni qayerda saqlaysiz?"
+    options: ["EC2 instansining diskida", "S3 da (obyekt ombori)", "RDSʼda ulkan matn ustunlarida", "Lambda muhit oʻzgaruvchilarida"]
+  - q: "Brauzer 20 MB lik rasmni toʻgʻridan-toʻgʻri xususiy S3 bucketiga yuklashi kerak. API unga nima beradi?"
+    options: ["AWS root kirish kalitlarini", "Bir necha daqiqa amal qiladigan presigned URL", "Bucketga ommaviy yozish huquqini", "Baza parolini"]
+  - q: "S3 ga har safar fayl tushganda rasmni kichraytirish ishi uchun qaysi servis mos?"
+    options: ["Doim ishlaydigan EC2 instansi", "S3 hodisasi ishga tushiradigan Lambda funksiyasi", "Route 53", "CloudFront"]
+cards:
+  - q: "AWSʼda foydalanuvchilar yuklagan fayllarni qayerda saqlaysiz?"
+    a: "S3 da (obyekt ombori)."
+  - q: "Presigned URL nima?"
+    a: "Hisob maʼlumotlaringiz bilan imzolangan, vaqt bilan cheklangan URL — u kimgadir oʻz AWS kirishisiz bitta aniq S3 obyektini GET yoki PUT qilish imkonini beradi."
+---
+
+AWSʼda ikki yuzdan ortiq servis bor, lekin odatiy veb-ilova taxminan oʻntasiga tegadi. Shularni oʻrganing — qolganlari ularning variatsiyalari.
+
+<Analogy title="kafe taʼminotchisi katalogi">
+
+AWS — ulkan taʼminotchi katalogi. Uni toʻliq oʻqimaysiz. Pechlar (EC2), sovutgich xonasi (RDS), qutilar uchun javonlar (S3), yetkazib berish kelganda paydo boʻladigan vaqtinchalik ishchi (Lambda), mehmonlar roʻyxatiga ega eshik qoʻriqchisi (IAM) va nima boʻlayotgani haqidagi eʼlonlar taxtasini (CloudWatch) buyurtma qilasiz. Qolgan sahifalar — kerak boʻlganda qidiradigan maxsus uskunalar.
+
+</Analogy>
+
+## EC2: virtual mashinalar
+
+```bash
+aws ec2 run-instances \
+  --image-id ami-0abcdef1234567890 \     # an Ubuntu or Amazon Linux image
+  --instance-type t4g.small \            # 2 vCPU, 2 GiB, ARM (Graviton)
+  --key-name cafe-admin \
+  --security-group-ids sg-0123 \
+  --subnet-id subnet-0456
+```
+
+| Oila | Nima uchun |
+|---|---|
+| `t4g`, `t3` | burst unumdorlikli — kichik veb-ilovalar, ishlab chiqish |
+| `m7g`, `m7i` | umumiy maqsadli |
+| `c7g` | CPU talab qiladigan (kodlash, hisoblash) |
+| `r7g` | xotira talab qiladigan (keshlar, xotiradagi maʼlumotlar) |
+
+OTʼni patch qilasiz, Docker oʻrnatasiz, loglarni sozlaysiz. Auto Scaling Groups ishdan chiqqan instanslarni almashtiradi va yuk ostida yangilarini qoʻshadi. Bugun koʻp jamoalar sof EC2 oʻrniga konteynerlar (ECS/Fargate) yoki boshqariladigan platformalarni tanlaydi.
+
+## S3: obyekt ombori
+
+```bash
+aws s3 mb s3://route-cafe-uploads
+aws s3 cp menu.pdf s3://route-cafe-uploads/menus/menu.pdf
+aws s3 ls s3://route-cafe-uploads/menus/
+```
+
+```python
+import boto3
+s3 = boto3.client("s3")
+
+# let the browser upload directly, without passing the file through the API
+url = s3.generate_presigned_url(
+    "put_object",
+    Params={"Bucket": "route-cafe-uploads", "Key": f"photos/{photo_id}.jpg", "ContentType": "image/jpeg"},
+    ExpiresIn=300,
+)
+```
+
+- **Block Public Access** ni yoqilgan holda saqlang; ommaviy resurslarni CloudFront orqali bering.
+- Muhim bucketlar uchun versiyalashni va eski fayllarni arzonroq saqlash sinflariga koʻchiradigan hayot sikli qoidalarini yoqing.
+
+## RDS: boshqariladigan bazalar
+
+- Dvigatellar: PostgreSQL, MySQL, MariaDB; Aurora — AWSʼning mos, yuqori unumdorlikli varianti.
+- Vaqt nuqtasiga tiklash bilan avtomatik zaxira nusxalar, kichik versiya patchlari, oʻqish replikalari.
+- **Multi-AZ**: boshqa zonadagi zaxira avtomatik ravishda ishni oʻz zimmasiga oladi.
+- Xususiy subnetlarga joylang; 5432 portiga faqat ilova xavfsizlik guruhidan ruxsat bering. Koʻp ulanishlar uchun (Lambda) RDS Proxyʼdan foydalaning.
+
+## Lambda: funksiyalar
+
+```python
+# handler.py
+import json
+
+def handler(event, context):
+    order = json.loads(event["body"])
+    # … save the order …
+    return {"statusCode": 201, "body": json.dumps({"id": "o-42"})}
+```
+
+| Trigger | Misol |
+|---|---|
+| API Gateway / function URL | HTTP API |
+| S3 hodisasi | rasm yuklanganda miniatyuralar yaratish |
+| SQS | navbatdagi buyurtmalarni qayta ishlash |
+| EventBridge jadvali | soat 02:00 da tungi hisobot |
+
+Soʻrov va millisekund boʻyicha toʻlov; bir ishga tushirish 15 daqiqagacha; birinchi chaqiruvlarda sovuq start.
+
+## Yordamchi servislar
+
+| Servis | Vazifasi |
+|---|---|
+| IAM | foydalanuvchilar, rollar va siyosatlar |
+| VPC | xususiy tarmoq, subnetlar, xavfsizlik guruhlari |
+| ALB | HTTP(S) uchun ilova yuk balanslovchisi |
+| CloudFront | S3 yoki APIʼngiz oldidagi CDN |
+| Route 53 | DNS va domen roʻyxatdan oʻtkazish |
+| ACM | ALB va CloudFront uchun bepul TLS sertifikatlari |
+| SQS / SNS | navbatlar / pub-sub bildirishnomalari |
+| Secrets Manager / SSM Parameter Store | sirlar va konfiguratsiya |
+| CloudWatch | loglar, metrikalar, ogohlantirishlar, dashboardlar |
+| ECR | xususiy konteyner reyestri |
+
+## AWSʼdagi kafe
+
+```
+Route 53 → CloudFront ─► S3 (Next.js static export, menu images)
+                     └─► ALB → ECS Fargate tasks (API, 2 AZs) → RDS Postgres (Multi-AZ)
+                                     │
+                                     └─► SQS → Lambda (receipts, thumbnails)
+Secrets Manager for credentials · CloudWatch for logs and alarms
+```
+
+## AWS bilan ishlash
+
+- **Konsol** — oʻrganish va koʻrish uchun; productionni bosish orqali qurmang.
+- **CLI** (`aws configure sso`) — skriptlar va tezkor tekshiruvlar uchun.
+- **Infratuzilma kod sifatida** (Terraform, CDK) — saqlab qoladigan hamma narsa uchun; bu haqda keyinroq.
+- Xarajatlar va egalar kuzatilishi uchun har bir resursga teg qoʻying (`project=cafe`, `env=prod`).
+
+<Warning>Biror narsani ishga tushirishdan oldin xarajat ogohlantirishlarini yoqing (xarajatlar darsi). Unutilgan katta instans, NAT gateway yoki cheksiz Lambda sikli siz sezguningizcha yuzlab dollar turishi mumkin, bepul daraja limitlarini esa oshirib yuborish oson.</Warning>

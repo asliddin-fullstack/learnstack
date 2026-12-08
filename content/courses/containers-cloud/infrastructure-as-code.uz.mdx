@@ -1,0 +1,159 @@
+---
+title: "Infratuzilma kod sifatida"
+summary: "Serverlarni bosish orqali qurishni toʻxtating: bulut resurslarini Terraform (yoki OpenTofu) bilan kodda tasvirlang, provayderlar, resurslar, oʻzgaruvchilar va chiqishlar, state va bloklashli masofaviy backendlar, init → plan → apply ish oqimi, qayta foydalanish uchun modullar, alohida muhitlar, mavjud resurslarni import qilish, drift va CIʼda plan ni koʻrib chiqish bilan ishga tushirishni tushuning."
+takeaways:
+  - "Click-opsʼni koʻrib chiqib, takrorlab yoki orqaga qaytarib boʻlmaydi. Infratuzilma kod sifatida resurslarni versiyalar nazoratidagi fayllarda saqlaydi, shuning uchun staging va production bir xil quriladi, oʻzgarishlar pull requestlar orqali oʻtadi va hamma narsani repozitoriyadan qayta qurish mumkin."
+  - "Terraform provayderlar (AWS, Google, Cloudflare, Vercel…) orqali .tf fayllarida eʼlon qilingan resurslarni boshqaradi. Yaratganlarini state ga yozadi — uni bloklashli masofaviy backendda saqlang, hech qachon qoʻlda tahrirlamang va commit qilmang."
+  - "Apply dan oldin doim terraform plan ni ishga tushirib oʻqing: u aynan nima yaratilishi, oʻzgarishi yoki oʻchirilishini koʻrsatadi. Andozalarni modullar bilan qayta ishlating, muhitlarni papka yoki workspace boʻyicha ajrating va har bir pull requestda CIʼda plan ni ishga tushiring."
+quiz:
+  - q: "terraform plan nimani koʻrsatadi?"
+    options: ["Bulut hisobini", "Kiritadigan oʻzgarishlarini, ularni kiritishdan oldin", "Ilovangiz diagrammasini", "Faqat sintaksis xatolarini"]
+  - q: "Nega Terraform state ni bloklashli masofaviy backendda saqlash kerak?"
+    options: ["Apply tezroq boʻladi", "Jamoada yagona haqiqat manbai boʻlishi va ikki apply bir vaqtda ishlamasligi uchun", "State ommaviy boʻlishi kerak", "Provayderlar buni talab qiladi"]
+  - q: "Plan production bazasi uchun 'must be replaced' deyapti. Nima qilish kerak?"
+    options: ["Hech kim sezmasidan tez apply qilish", "Toʻxtash, qaysi oʻzgarish almashtirishga majbur qilayotganini topish va yondashuvni oʻzgartirish (yoki maʼlumotlarni ongli ravishda koʻchirish)", "State faylini oʻchirish", "Eʼtibor bermaslik — almashtirish maʼlumotlarni saqlaydi"]
+cards:
+  - q: "terraform plan nimani koʻrsatadi?"
+    a: "Kiritadigan oʻzgarishlarini, ularni kiritishdan oldin."
+  - q: "Drift nima?"
+    a: "Haqiqiy infratuzilma va kod orasidagi farqlar, odatda konsoldagi qoʻlda oʻzgarishlardan; plan ularni koʻrsatadi."
+---
+
+Konsolda bosib bucket, baza va konteyner servisini yaratish bir marta ishlaydi. Keyin kimdir xuddi shunday staging muhitini soʻraydi yoki oʻtgan seshanba nima oʻzgarganini soʻraydi — va hech kim bilmaydi. Infratuzilma kod sifatida (IaC) buni hal qiladi.
+
+<Analogy title="yozma taʼmirlash rejasi">
+
+Quruvchilarga “pechni u yerga bir joyga qoʻying” deyish oʻrniga ularga qavat rejasini berasiz. Undan istalgan kishi xuddi shunday kafe qura oladi, oʻzgarishlar ish boshlanishidan oldin belgilanib tasdiqlanadi va reja har bir xonada nima borligini aniq koʻrsatadi. Har bir taʼmirdan oldin ish boshqaruvchisi siz bilan nima qoʻshilishi, koʻchirilishi yoki buzilishini koʻrib chiqadi (plan) — va faqat shundan keyin bolgʻani qoʻliga oladi (apply).
+
+</Analogy>
+
+## Nega click-ops emas
+
+| Konsolda bosish | Gitʼdagi kod |
+|---|---|
+| kim nimani oʻzgartirgani tarixi yoʻq | har bir oʻzgarish — commit |
+| staging va prod bir-biridan uzoqlashadi | ikkalasi bir xil modullardan quriladi |
+| koʻrib chiqish yoʻq | pull requestlar, CIʼda plan chiqishi |
+| falokatdan keyin qayta qurish qiyin | `terraform apply` uni qayta yaratadi |
+
+Vositalar: **Terraform** / **OpenTofu** (ochiq manbali fork, bir xil til), **Pulumi** va **AWS CDK** (haqiqiy dasturlash tillari), **CloudFormation** (faqat AWS).
+
+## Birinchi konfiguratsiya
+
+```hcl
+# main.tf
+terraform {
+  required_version = ">= 1.9"
+  required_providers {
+    aws = { source = "hashicorp/aws", version = "~> 5.0" }
+  }
+  backend "s3" {
+    bucket       = "route-cafe-tfstate"
+    key          = "prod/terraform.tfstate"
+    region       = "eu-central-1"
+    use_lockfile = true
+  }
+}
+
+provider "aws" {
+  region = var.region
+  default_tags { tags = { project = "cafe", env = var.env } }
+}
+
+resource "aws_s3_bucket" "uploads" {
+  bucket = "route-cafe-uploads-${var.env}"
+}
+
+resource "aws_s3_bucket_public_access_block" "uploads" {
+  bucket                  = aws_s3_bucket.uploads.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+```
+
+```hcl
+# variables.tf
+variable "env"    { type = string }
+variable "region" {
+  type    = string
+  default = "eu-central-1"
+}
+
+# outputs.tf
+output "uploads_bucket" { value = aws_s3_bucket.uploads.bucket }
+```
+
+`aws_s3_bucket.uploads.id` kabi havolalar bogʻliqlik yaratadi, shuning uchun Terraform tartibni biladi.
+
+## Ish oqimi
+
+```bash
+terraform init                      # download providers, connect the backend
+terraform fmt && terraform validate
+terraform plan -var env=prod -out plan.tfplan
+terraform apply plan.tfplan         # applies exactly what you reviewed
+terraform output
+```
+
+Plan belgilari: `+` yaratish, `~` joyida yangilash, `-` oʻchirish, `-/+` almashtirish (oʻchirib, keyin yaratish). Har bir `-` va `-/+` ni diqqat bilan oʻqing.
+
+## State
+
+Terraform kodingizni haqiqiy resurs IDʼlari bilan bogʻlaydigan state faylini saqlaydi.
+
+- Uni bloklash bilan masofadan saqlang (S3, GCS, Terraform Cloud).
+- Unda sirlar boʻlishi mumkin — kirishni cheklang, shifrlang, hech qachon commit qilmang.
+- Uni qoʻlda tahrirlamang; `terraform state mv`, `import` yoki `removed` bloklaridan foydalaning.
+
+## Modullar va muhitlar
+
+```hcl
+module "api" {
+  source        = "../../modules/container-service"
+  name          = "cafe-api"
+  image         = var.api_image
+  cpu           = 512
+  memory        = 1024
+  desired_count = 3
+}
+```
+
+```
+infra/
+  modules/
+    container-service/
+    postgres/
+  envs/
+    staging/   main.tf  terraform.tfvars
+    prod/      main.tf  terraform.tfvars
+```
+
+Har bir muhitning oʻz state va oʻzgaruvchilari bor, lekin modullar umumiy.
+
+## Import va drift
+
+```hcl
+import {
+  to = aws_s3_bucket.legacy
+  id = "route-cafe-old-uploads"
+}
+```
+
+Bosish orqali yaratilgan resurslarni boshqaruvga oling, keyin bosishni toʻxtating. Agar kimdir resursni konsolda oʻzgartirsa, keyingi `plan` driftni koʻrsatadi — kodni tuzating yoki oʻzgarishni qaytaring.
+
+## Sirlar
+
+Parollarni gitʼdagi `.tfvars` ga qoʻymang. Ularni yarating (`random_password`) va Secrets Managerʼda saqlang yoki mavjud sirlarni data sourceʼlar bilan oʻqing; oʻzgaruvchilarni `sensitive = true` deb belgilang.
+
+## CIʼda IaC
+
+```
+pull request → terraform fmt -check, validate, plan → plan posted as a PR comment → review
+merge to main → apply the reviewed plan (with approval for prod)
+```
+
+CIʼni saqlangan kalitlar bilan emas, OIDC rollari bilan autentifikatsiya qiling. Atlantis yoki Terraform Cloud kabi vositalar buni avtomatlashtiradi.
+
+<Warning>`terraform destroy` va almashtirishlar — jiddiy. Muhim resurslarni `lifecycle { prevent_destroy = true }` bilan himoyalang, bazalarda oʻchirishdan himoyani yoqing va oʻqimagan planni hech qachon qoʻllamang — bitta qayta nomlangan resurs “production bazasini oʻchirib, boʻsh baza yaratish” degani boʻlishi mumkin.</Warning>

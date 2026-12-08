@@ -1,0 +1,210 @@
+---
+title: "Konteynerlarni deploy qilish"
+summary: "Amaliyot: kafe APIʼsini konteyner sifatida noutbukdan productiongacha yetkazing. Production obrazini quring, uni CIʼdan commit SHA teglari bilan reyestrga (GitHub Container Registry, ECR) yuboring, soʻng konteyner platformasida — Google Cloud Run, AWS ECS Fargate yoki Fly.io — muhit oʻzgaruvchilari, health checklar, rolling deploylar, migratsiyalar, masshtablash va orqaga qaytarish bilan ishga tushiring."
+takeaways:
+  - "Reyestr obrazlarni saqlaydi, shunda istalgan platforma siz sinab koʻrgan aynan oʻsha qurishni yuklab oladi. Obrazlarga git commit SHA bilan (relizlar uchun versiya bilan ham) teg qoʻying, CIʼdan yuboring va shu tegni deploy qiling — serverda hech qachon qayta qurmang."
+  - "Cloud Run, ECS Fargate va Fly.io obrazingizni serverlarni boshqarmasdan ishga tushiradi. Ularga obraz, port, muhit oʻzgaruvchilari/sirlar, CPU va xotira, health check va masshtablash limitlarini berasiz; HTTPS, yuk taqsimoti va qayta ishga tushirishni ular oʻz zimmasiga oladi."
+  - "Rolling deploy yangi konteynerlarni ishga tushiradi, health checklarni kutadi, soʻng eskilarini chiqaradi — foydalanuvchilar uzilishni sezmaydi. Migratsiyalarni chiqarishdan oldin alohida bir martalik qadam sifatida bajaring, oʻzgarishlarni orqaga mos saqlang va oldingi obraz tegini qayta deploy qilib orqaga qayting."
+quiz:
+  - q: "Nega obrazni reyestrga yuborish kerak?"
+    options: ["Obraz kichrayishi uchun", "Xosting platformasi aynan oʻsha qurishni yuklab olib ishga tushira olishi uchun", "Reyestrlar kodni kompilyatsiya qiladi", "Docker lokal ishlashi uchun kerak"]
+  - q: "Production deploylar qaysi tegdan foydalanishi kerak?"
+    options: ["latest", "CIʼdan oʻtgan qurishning git commit SHA si (yoki oʻzgarmas versiyasi)", "dev", "Noutbukda oxirgi qurilgan narsa"]
+  - q: "Rolling deploy paytida yangi versiya health checkdan oʻtmayapti. Nima boʻladi?"
+    options: ["Baribir barcha trafik unga oʻtadi", "Platforma chiqarishni toʻxtatadi va eski konteynerlar xizmat qilishda davom etadi", "Baza oʻchiriladi", "DNS zaxira saytga oʻtadi"]
+cards:
+  - q: "Nega obrazni reyestrga yuborish kerak?"
+    a: "Xosting platformasi aynan oʻsha qurishni yuklab olib ishga tushira olishi uchun."
+  - q: "Readiness va liveness check farqi?"
+    a: "Readiness: bu konteyner trafik qabul qila oladimi? Liveness: u hali sogʻlommi yoki qayta ishga tushirish kerakmi?"
+---
+
+Sizda Dockerfile va compose sozlamasi bor. Endi kafe APIʼsini oxirigacha olib boring: CIʼda bir marta quring, reyestrga yuboring va uzilishsiz deploylar bilan haqiqiy konteyner platformasida ishga tushiring.
+
+<Analogy title="markaziy oshxona va filiallar">
+
+Markaziy oshxona muhrlangan patnislar (obrazlar) tayyorlaydi va har biriga partiya raqamini (commit SHA) yopishtiradi. Ular sovutgich omboriga (reyestr) boradi. Har bir filial kafe (Cloud Run, ECS, Fly) aynan oʻsha patnisni raqami boʻyicha oladi — hech kim uni joyida qayta pishirmaydi. Yangi partiya kelganda filiallar patnislarni bir javondan almashtiradi, agar patnis bemaza chiqsa, oldingi partiyani qaytarib qoʻyadi.
+
+</Analogy>
+
+## Maqsad
+
+```
+git push → CI: test → docker build → push ghcr.io/route-cafe/cafe-api:<sha>
+        → migrate → deploy <sha> to the platform → health check → traffic
+```
+
+Quyidagi platformalardan **bittasini** tanlang va APIʼni Postgres ulangan holda HTTPS manzilda ishga tushiring.
+
+## 1-qadam — production obrazi
+
+Docker darsidagi koʻp bosqichli Dockerfileʼdan foydalaning, soʻng uni lokal tekshiring:
+
+```bash
+docker build -t cafe-api:local .
+docker run --rm -p 8000:8000 -e PORT=8000 --env-file .env.prod.local cafe-api:local
+curl -f localhost:8000/health
+```
+
+Talablar:
+
+- `0.0.0.0:$PORT` ni tinglaydi;
+- `/health` tez 200 qaytaradi va sekin narsani tekshirmaydi (alohida `/ready` bazani tekshirishi mumkin);
+- loglarni stdoutʼga yozadi;
+- root boʻlmagan foydalanuvchi bilan ishlaydi;
+- SIGTERMʼni qayta ishlaydi — joriy soʻrovlarni tugatib, chiqadi.
+
+## 2-qadam — CIʼdan reyestrga yuborish
+
+```yaml
+# .github/workflows/deploy.yml
+name: deploy
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write        # for keyless cloud login (OIDC)
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          push: true
+          tags: ghcr.io/route-cafe/cafe-api:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+```
+
+| Reyestr | Izohlar |
+|---|---|
+| GitHub Container Registry (ghcr.io) | ommaviy obrazlar uchun bepul, istalgan platforma bilan ishlaydi |
+| AWS ECR | xususiy, ECS yonida; yuborishda skanerlash |
+| Google Artifact Registry | Cloud Run yonida |
+| Docker Hub | ommaviy obrazlar; yuklab olish limitlari |
+
+## 3-qadam, A variant — Google Cloud Run
+
+```bash
+gcloud run deploy cafe-api \
+  --image europe-west1-docker.pkg.dev/route-cafe/app/cafe-api:$SHA \
+  --region europe-west1 \
+  --port 8000 \
+  --cpu 1 --memory 512Mi \
+  --min-instances 0 --max-instances 10 \
+  --set-env-vars LOG_LEVEL=info \
+  --set-secrets DATABASE_URL=cafe-db-url:latest \
+  --allow-unauthenticated
+```
+
+Nolgacha masshtablanadi, soʻrovlarni qayta ishlash vaqti boʻyicha toʻlov, HTTPS manzil beradi. Har bir deploy revision yaratadi; kanareyka yoki orqaga qaytish uchun trafikni revisionlar orasida taqsimlang.
+
+## 3-qadam, B variant — Fargate ustidagi AWS ECS
+
+```json
+{
+  "family": "cafe-api",
+  "requiresCompatibilities": ["FARGATE"],
+  "networkMode": "awsvpc",
+  "cpu": "512",
+  "memory": "1024",
+  "executionRoleArn": "arn:aws:iam::123456789012:role/cafe-ecs-execution",
+  "taskRoleArn": "arn:aws:iam::123456789012:role/cafe-api-task",
+  "containerDefinitions": [
+    {
+      "name": "api",
+      "image": "123456789012.dkr.ecr.eu-central-1.amazonaws.com/cafe-api:SHA",
+      "portMappings": [{ "containerPort": 8000 }],
+      "secrets": [{ "name": "DATABASE_URL", "valueFrom": "arn:aws:secretsmanager:eu-central-1:123456789012:secret:cafe-db-url" }],
+      "healthCheck": { "command": ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"] },
+      "logConfiguration": { "logDriver": "awslogs", "options": { "awslogs-group": "/cafe/api", "awslogs-region": "eu-central-1", "awslogs-stream-prefix": "api" } }
+    }
+  ]
+}
+```
+
+**Servis** ALB ortida ikki mavjudlik zonasida N ta vazifani ishlab turadi. Deploy — yangi obraz bilan vazifa taʼrifining yangi revisionini roʻyxatdan oʻtkazish va servisni yangilash.
+
+## 3-qadam, C variant — Fly.io
+
+```toml
+# fly.toml
+app = "cafe-api"
+primary_region = "ams"
+
+[build]
+  image = "ghcr.io/route-cafe/cafe-api:latest"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "stop"
+  min_machines_running = 1
+
+[[http_service.checks]]
+  path = "/health"
+  interval = "10s"
+  timeout = "2s"
+
+[deploy]
+  release_command = "alembic upgrade head"
+  strategy = "rolling"
+```
+
+```bash
+fly secrets set DATABASE_URL=...
+fly deploy --image ghcr.io/route-cafe/cafe-api:$SHA
+```
+
+## 4-qadam — health checklar va rolling deploylar
+
+| Tekshiruv | Savol | Muvaffaqiyatsizlikda |
+|---|---|---|
+| startup | yuklanib boʻldimi? | boshqa tekshiruvlardan oldin uzoqroq kutish |
+| readiness | hozir trafik qabul qila oladimi? | yuk balanslovchidan olib tashlash |
+| liveness | qotib qolmadimi? | konteynerni qayta ishga tushirish |
+
+Rolling deploy: yangi konteynerni ishga tushirish → readinessʼdan oʻtadi → trafik oladi → eskisi chiqariladi va toʻxtaydi → takrorlash. Yangi konteynerlar tekshiruvdan oʻtmasa, chiqarish toʻxtaydi va eskilari xizmat qilishda davom etadi.
+
+## 5-qadam — migratsiyalar
+
+Migratsiyalarni chiqarishdan oldin bir marta, yangi obraz bilan bajaring:
+
+- Cloud Run: Cloud Run **job** (`gcloud run jobs execute migrate`).
+- ECS: buyruq qayta yozilgan bir martalik vazifa.
+- Fly: `release_command`.
+
+Ularni orqaga mos saqlang (kengaytirish → koʻchirish → qisqartirish), chunki eski va yangi konteynerlar bir vaqtda ishlaydi.
+
+## 6-qadam — masshtablash va orqaga qaytish
+
+- Minimal/maksimal nusxalar soni va bir vaqtdagi soʻrovlar yoki CPU maqsadini belgilang.
+- Orqaga qaytish = oldingi SHA tegini deploy qilish (yoki trafikni oldingi revisionga oʻtkazish). Hozir bir marta mashq qiling.
+
+## Tekshiruv roʻyxati
+
+- [ ] Obraz CIʼda qurilgan, commit SHA bilan teglangan va reyestrga yuborilgan
+- [ ] Servis HTTPS manzilda ishlayapti; `/health` 200 qaytaradi
+- [ ] Sirlar obrazdan emas, platformaning sirlar omboridan keladi
+- [ ] Migratsiyalar chiqarishdan oldin alohida qadam sifatida bajariladi
+- [ ] Oldingi versiyaga ataylab orqaga qaytish ishladi
+- [ ] Loglar platformaning log koʻruvchisida koʻrinadi
+
+## Qoʻshimcha vazifalar
+
+- CIʼni bulutga uzoq muddatli kalitlar oʻrniga OIDC bilan autentifikatsiya qiling.
+- Pull requestlardan deploy qilinadigan va teg boʻyicha productionga koʻtariladigan staging servis qoʻshing.
+- Kanareyka qoʻshing: qolganini oʻtkazishdan oldin trafikning 10% ini yangi revisionga yuboring.
+- CIʼda obrazni Trivy bilan skanerlang va jiddiy zaifliklarda qurishni toʻxtating.
+
+<Note>Asosiy gʻoya har bir platformada bir xil: bir marta qurib, hamma joyga bir xil artefaktni deploy qilish. Staging va production bir xil obraz tegini ishga tushirsa, “stagingda ishladi” degani haqiqatan nimanidir anglatadi.</Note>

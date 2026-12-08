@@ -1,0 +1,125 @@
+---
+title: "Bulut xarajatlari va monitoring"
+summary: "Bulutni arzon va kuzatiladigan holda saqlang: birinchi kundan xarajat ogohlantirishlari va byudjetlar, hisob va cost explorerʼni oʻqish, xarajatlarni taqsimlash uchun teglar, odatiy kutilmagan xarajatlar (NAT gateway, chiquvchi trafik, boʻsh turgan resurslar, loglar), oʻlchamni toʻgʻri tanlash, avtomasshtablash va jadvallar, majburiyatlar va spot quvvatlar, shuningdek CloudWatch kabi vositalarda metrikalar, loglar, dashboardlar va ogohlantirishlar."
+takeaways:
+  - "Boshqa biror narsa yaratishdan oldin ogohlantirishlar bilan byudjet oʻrnating (50%, 80% va 100% da, shuningdek prognoz qilingan ortiqcha xarajatda). Har bir resursga loyiha, muhit va ega teglarini qoʻying, shunda hisob kim qancha sarflashini koʻrsatadi."
+  - "Kutilmagan xarajatlar odatda boʻsh turgan yoki unutilgan resurslar, NAT gatewaylar, chiquvchi trafik, haddan tashqari katta instanslar va loglarni qabul qilishdan keladi. Haqiqiy metrikalar asosida oʻlchamni tanlang, kechasi kamaytiring, egasi yoʻq narsani oʻchiring va barqaror yoki uzilishi mumkin boʻlgan ishlar uchun savings plans yoki spot quvvatdan foydalaning."
+  - "Toʻrtta oltin signalni — kechikish, trafik, xatolar, toʻyinish — metrikalar, tuzilgan loglar va dashboardlar bilan kuzating. Foydalanuvchilar sezadigan alomatlarga (xatolar ulushi, sekin javoblar, navbat) ogohlantirish qoʻying, ularni aniq kishiga yoʻnaltiring va ombor cheksiz oʻsmasligi uchun loglarni saqlash muddatini belgilang."
+quiz:
+  - q: "Yangi bulut akkauntida birinchi navbatda nimani sozlash kerak?"
+    options: ["Kubernetes klasterini", "Xarajat ogohlantirishi/byudjetni", "Maxsus domenni", "Maʼlumotlar omborini"]
+  - q: "Kafe hisobi ikki baravar oshdi, lekin trafik oshmadi. Avval qayerga qaraysiz?"
+    options: ["Eʼtibor bermaslik, oʻzi tushadi", "Qaysi resurs oʻsganini topish uchun servis va teg boʻyicha guruhlangan cost explorerʼga", "Ilovani boshqa tilda qayta yozish", "Domenni oʻzgartirish"]
+  - q: "Tungi soat 3 da qaysi ogohlantirish eng foydali?"
+    options: ["Bitta instansda CPU 61%", "Buyurtmalar APIʼsida 5 daqiqa davomida 5xx ulushi 2% dan yuqori", "Yangi log qatori yozildi", "Disk ishlatilishi oʻzgardi"]
+cards:
+  - q: "Yangi bulut akkauntida birinchi navbatda nimani sozlash kerak?"
+    a: "Xarajat ogohlantirishi/byudjetni."
+  - q: "Toʻrtta oltin signal qaysilar?"
+    a: "Kechikish, trafik, xatolar va toʻyinish — har qanday servis sogʻligʻining asosiy metrikalari."
+---
+
+Bulut ishlab qoldirgan hamma narsangiz uchun soniyabay haq oladi va siz kuzatsangizgina koʻrinadigan tarzda buziladi. Xarajatlarni nazorat qilish va monitoring — bitta odatning ikki tomoni: nima ishlayotganini va qanday ishlayotganini bilish.
+
+<Analogy title="kafening kommunal hisoblagichlari">
+
+Elektr hisoblagichiga hech qachon qaramaydigan kafe egasi tun boʻyi ishlagan buzuq muzlatgich haqida faqat hisob kelganda bilib qoladi. Aqlli egalar taʼminotchida 80% da SMS yuboradigan limit qoʻyadi (byudjet ogohlantirishi), har bir asbobning rozetkasini belgilaydi (teglar), yopilgandan keyin pechlarni oʻchiradi (jadval) — va muzlatgichda isib ketganda chiyillaydigan termometr saqlaydi (ogohlantirishlar).
+
+</Analogy>
+
+## Avval byudjetlar va ogohlantirishlar
+
+```bash
+aws budgets create-budget --account-id 123456789012 \
+  --budget '{"BudgetName":"cafe-monthly","BudgetLimit":{"Amount":"100","Unit":"USD"},"TimeUnit":"MONTHLY","BudgetType":"COST"}' \
+  --notifications-with-subscribers file://budget-alerts.json
+```
+
+- Haqiqiy xarajatning 50%, 80%, 100% ida va **prognoz** byudjetdan oshganda ogohlantirishlar.
+- Xarajat anomaliyalarini aniqlashni yoqing — u gʻayrioddiy kunlik sakrashlarni belgilaydi.
+- Google Cloud va Azureʼda ham xuddi shunday: email/Pub/Sub ogohlantirishli byudjetlar.
+
+## Hisobni oʻqish
+
+Cost explorerʼdan **servis**, keyin **teg** yoki **resurs** boʻyicha guruhlab foydalaning. Hamma narsaga teg qoʻying:
+
+| Teg | Misol |
+|---|---|
+| `project` | `cafe` |
+| `env` | `prod`, `staging` |
+| `owner` | `team-orders` |
+
+Teglar xarajat hisobotlarida koʻrinishi uchun ularni xarajatlarni taqsimlash teglari sifatida faollashtiring. Tegsiz resurslar — birinchi gumonlanuvchilar.
+
+## Odatiy kutilmagan holatlar
+
+| Kutilmagan holat | Nega | Yechim |
+|---|---|---|
+| NAT gateway | soatlik toʻlov va qayta ishlangan GB uchun toʻlov | S3/ECR uchun VPC endpointlar, devʼda kamroq NAT |
+| Chiquvchi trafik | bulutdan chiqadigan yoki hududlar orasidagi trafik | CDN keshlash, servislarni bitta hududda saqlash |
+| Boʻsh turgan resurslar | unutilgan instanslar, ulanmagan disklar, eski snapshotlar, boʻsh balanslovchilar | ega teglari, muntazam tozalash |
+| Katta instanslar | “har ehtimolga qarshi” tanlangan | metrikalar asosida oʻlcham tanlash |
+| Loglar | GB boʻyicha qabul qilish va saqlash | log darajalari, namuna olish, saqlash muddatlari |
+| Elastic IP, ommaviy IPv4 | soatbay toʻlov | ishlatilmaganlarini boʻshating |
+
+## Kamroq sarflash
+
+- **Oʻlchamni toʻgʻri tanlang**: CPU oʻrtacha 8%, xotira 30% boʻlsa, bir oʻlcham pastga tushing.
+- **Avtomasshtablang**: kun boʻyi 10 ta emas, kechasi 2 ta, tushlikda 10 ta.
+- **Production boʻlmagan muhitlarni jadvalga qoʻying**: ish vaqtidan tashqari stagingni toʻxtating.
+- Keskin yoki kam trafik uchun **serverless/nolgacha masshtablash**.
+- **Majburiyatlar**: barqaror asosiy yuk uchun savings plans yoki reserved instances (koʻpincha 30–60% arzonroq).
+- Uzilishi mumkin boʻlgan ishlar (paketli vazifalar, CI runnerlari) uchun katta chegirmali **spot/preemptible** quvvat.
+- Eski obyektlar va zaxira nusxalar uchun **saqlash sinflari va hayot sikli qoidalari**.
+
+## Monitoring: nimani kuzatish kerak
+
+Har bir servis uchun toʻrtta oltin signal:
+
+| Signal | Metrika misoli |
+|---|---|
+| Kechikish | p50/p95/p99 javob vaqti |
+| Trafik | soniyadagi soʻrovlar |
+| Xatolar | 5xx ulushi, muvaffaqiyatsiz vazifalar |
+| Toʻyinish | CPU, xotira, ulanishlar, navbat chuqurligi |
+
+## Metrikalar, loglar va dashboardlar
+
+- **Metrikalar**: vaqt boʻyicha raqamlar — saqlash va grafik chizish arzon.
+- **Loglar**: soʻrov IDʼlari bilan tuzilgan JSON hodisalar, CloudWatch Logs Insights, Cloud Logging, Datadog yoki Grafana Lokiʼda qidiriladi.
+- **Dashboardlar**: har bir servis uchun oltin signallar, deploy belgilari va baza sogʻligʻi bilan bitta sahifa.
+
+```
+fields @timestamp, status, path, duration_ms
+| filter status >= 500
+| stats count() by path
+| sort count() desc
+```
+
+## Foydali ogohlantirishlar
+
+```hcl
+resource "aws_cloudwatch_metric_alarm" "api_5xx" {
+  alarm_name          = "cafe-api-5xx"
+  namespace           = "AWS/ApplicationELB"
+  metric_name         = "HTTPCode_Target_5XX_Count"
+  statistic           = "Sum"
+  period              = 60
+  evaluation_periods  = 5
+  threshold           = 20
+  comparison_operator = "GreaterThanThreshold"
+  dimensions          = { LoadBalancer = aws_lb.api.arn_suffix }
+  alarm_actions       = [aws_sns_topic.oncall.arn]
+}
+```
+
+- Har bir CPU tebranishiga emas, foydalanuvchilar sezadigan **alomatlarga** (xatolar, kechikish, navbat) ogohlantirish qoʻying.
+- Ogohlantirish miltillamasligi uchun ketma-ket bir nechta davrni talab qiling.
+- Har bir ogohlantirish kishiga yoki kanalga boradi va runbookʼga havola beradi: nimani tekshirish, qanday orqaga qaytarish.
+- Tashqaridan mavjudlik tekshiruvlarini qoʻshing (`/health` ga murojaat qiladigan sintetik zond).
+
+## Loglarni saqlash muddati
+
+Standart “hech qachon oʻchirmaslik” loglar uchun abadiy toʻlash demakdir. Har bir log guruhi uchun saqlash muddatini belgilang (masalan, debug loglar uchun 14 kun, audit loglar uchun uzoqroq) va saqlashingiz shart boʻlganlarini arzonroq omborga eksport qiling.
+
+<Note>Xarajatlar va ogohlantirishlarni jadval boʻyicha koʻrib chiqing — har oy servis va teg boʻyicha guruhlangan hisobga 15 daqiqa qarash ortiqcha xarajatlarning koʻpini ular ogʻriqli boʻlishidan ancha oldin ushlaydi.</Note>
