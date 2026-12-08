@@ -1,17 +1,134 @@
 ---
 title: "Jupyter & NumPy"
-summary: "notebooks and when not to use them"
-stub: true
-minutes: 8
-xp: 20
+summary: "Set up the analyst's workbench: Jupyter notebooks for exploring data step by step (and when a plain script is the better choice), NumPy arrays and why vectorised maths beats Python loops by orders of magnitude, boolean masks for filtering, aggregations along axes, broadcasting, and random numbers you can reproduce."
+minutes: 15
+xp: 50
+takeaways:
+  - "Notebooks mix code, output, charts and notes, which makes them ideal for exploring data and explaining findings. Their risk is hidden state: cells run out of order. Restart and run all before trusting a result, keep notebooks short, and move reusable code into .py modules and scripts that can be tested and scheduled."
+  - "A NumPy array holds many numbers of one type in a compact block of memory, and operations on it run in compiled code. Writing prices * 1.1 instead of a for loop is shorter and often 50–100× faster. Boolean masks (prices[prices > 4]) filter, and aggregations take an axis: axis=0 down the columns, axis=1 across the rows."
+  - "Broadcasting lets arrays of different but compatible shapes combine without copying, such as subtracting a per-column mean from a whole matrix. Use np.random.default_rng(seed) so that random samples, splits and simulations come out the same every time you run them."
+quiz:
+  - q: "Why are NumPy operations fast?"
+    options: ["They use more memory", "They run vectorised in compiled code instead of Python loops", "They skip error checks", "They run on the GPU by default"]
+    answer: 1
+  - q: "Your notebook gives a different result after a teammate opens it. What's the most likely cause?"
+    options: ["NumPy is non-deterministic", "Cells were run out of order (hidden state) or random numbers weren't seeded", "Jupyter is broken", "The CPU is different"]
+    answer: 1
+  - q: "sales has shape (7, 24): 7 days × 24 hours. What does sales.sum(axis=0) return?"
+    options: ["Total per day, shape (7,)", "Total per hour of the day across the week, shape (24,)", "One number", "Shape (7, 24)"]
+    answer: 1
 cards:
   - q: "Why are NumPy operations fast?"
     a: "They run vectorised in compiled code instead of Python loops."
+  - q: "What does axis=0 mean in an aggregation?"
+    a: "Aggregate down the rows, giving one result per column; axis=1 aggregates across the columns, giving one per row."
 ---
-<Draft />
 
-## What you'll learn
+The ML track starts with data, and data work starts in a notebook. This course gives you the tools analysts and ML engineers use every day — Jupyter, NumPy, pandas, charts and SQL — applied to the café's sales.
 
-- notebooks and when not to use them
-- NumPy arrays and vectorised maths
-- broadcasting
+<Analogy title="the café's test kitchen">
+
+New recipes aren't invented during the lunch rush; they're tried in a test kitchen, one step at a time, tasting as you go and scribbling notes. A notebook is that test kitchen for data. Once a recipe works, it's written up properly and handed to the main kitchen — just as finished analysis code moves from the notebook into a script that runs every night.
+
+</Analogy>
+
+## Notebooks
+
+```bash
+uv init cafe-analysis && cd cafe-analysis
+uv add jupyterlab numpy pandas matplotlib seaborn
+uv run jupyter lab
+```
+
+A notebook is a list of **cells**: code cells run Python and show the result underneath; Markdown cells hold your notes. The kernel keeps variables in memory between cells.
+
+| Notebooks are great for | Use a script or module instead for |
+|---|---|
+| exploring a new dataset | code that runs on a schedule |
+| quick charts and checks | logic other code imports |
+| explaining an analysis with output | anything that needs tests and review |
+| teaching and prototyping | long pipelines and production jobs |
+
+Habits that keep notebooks trustworthy:
+
+- **Restart & Run All** before sharing or believing a result — it catches cells run out of order and deleted variables still in memory.
+- Put imports and settings in the first cell.
+- Keep data loading in one place; never edit raw files by hand.
+- Move functions you reuse into `analysis/utils.py` and `import` them.
+- Clear huge outputs before committing; tools like `jupytext` or `nbstripout` keep diffs readable.
+
+## NumPy arrays
+
+```python
+import numpy as np
+
+prices = np.array([3.5, 3.8, 2.8, 4.2, 1.5])
+prices.dtype         # dtype('float64') — every element has the same type
+prices.shape         # (5,)
+
+prices * 1.1         # price rise for every item, no loop
+prices.mean(), prices.max(), prices.argmax()   # argmax: index of the largest
+```
+
+Why vectorised code is fast:
+
+```python
+import time
+values = np.random.default_rng(0).random(5_000_000)
+
+t = time.perf_counter(); total = 0.0
+for v in values:
+    total += v * 1.1
+loop_s = time.perf_counter() - t
+
+t = time.perf_counter(); total = (values * 1.1).sum()
+numpy_s = time.perf_counter() - t
+loop_s / numpy_s      # typically 50–100× faster
+```
+
+The loop runs Python bytecode for each element; the NumPy version runs one compiled loop over a contiguous block of memory.
+
+## Masks and filtering
+
+```python
+expensive = prices > 3.6          # array([False,  True, False,  True, False])
+prices[expensive]                  # array([3.8, 4.2])
+prices[(prices > 2) & (prices < 4)]   # & and |, with parentheses
+np.where(prices > 3.6, 'premium', 'regular')
+```
+
+## Axes and aggregations
+
+```python
+rng = np.random.default_rng(42)
+sales = rng.poisson(12, size=(7, 24))     # 7 days × 24 hours of drink counts
+
+sales.sum()             # whole week
+sales.sum(axis=1)       # per day   → shape (7,)
+sales.sum(axis=0)       # per hour  → shape (24,)
+sales[:, 7:10].mean()   # average for the 7:00–10:00 rush
+```
+
+Think of `axis` as the dimension that **disappears**: summing over axis 0 collapses the rows and leaves one value per column.
+
+## Broadcasting
+
+```python
+share = sales / sales.sum(axis=1, keepdims=True)     # (7, 24) / (7, 1): each hour's share of its day
+centred = sales - sales.mean(axis=0)                  # (7, 24) - (24,): compare each day with the typical hour
+```
+
+`keepdims=True` keeps the collapsed axis as size 1, so the result broadcasts back cleanly.
+
+## Reproducible randomness
+
+```python
+rng = np.random.default_rng(42)       # same seed → same numbers every run
+rng.integers(1, 7, size=10)            # dice
+rng.normal(6.0, 1.5, size=1000)        # simulated order values
+rng.choice(['latte', 'flat white', 'tea'], size=5, p=[0.5, 0.3, 0.2])
+```
+
+Seed everything random in an analysis — samples, shuffles, train/test splits — so you and others get the same answer.
+
+<Note>If you write `for` over the rows of an array or DataFrame, pause and look for a vectorised version (an arithmetic expression, a mask, `np.where`, an aggregation). It's almost always there, shorter and much faster.</Note>

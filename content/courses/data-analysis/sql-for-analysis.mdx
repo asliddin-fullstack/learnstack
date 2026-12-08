@@ -1,17 +1,151 @@
 ---
 title: "SQL for analysis"
-summary: "window functions"
-stub: true
-minutes: 8
-xp: 20
+summary: "Use SQL as an analyst: common table expressions that break a question into readable steps, window functions for running totals, rankings, moving averages and period-over-period changes without collapsing rows, cohort and funnel queries, and pulling results into pandas with SQLAlchemy or DuckDB — doing the heavy lifting in the database."
+minutes: 15
+xp: 50
+takeaways:
+  - "CTEs (WITH name AS (...)) turn a long query into named steps that read top to bottom, like a pandas method chain. Use them to filter, aggregate and then join the summaries, instead of nesting subqueries."
+  - "Window functions compute across related rows without collapsing them: SUM() OVER (PARTITION BY store ORDER BY day) gives running totals, ROW_NUMBER()/RANK() rank within groups, LAG() compares with the previous period, and AVG() OVER (... ROWS BETWEEN 6 PRECEDING AND CURRENT ROW) makes a 7-day moving average."
+  - "Let the database do the filtering and aggregation, then bring the smaller result into pandas with pd.read_sql and a parameterised query — never by pulling whole tables. DuckDB runs fast analytical SQL directly on Parquet files and DataFrames on your laptop."
+quiz:
+  - q: "What does a window function add?"
+    options: ["It filters rows before grouping", "Calculations across related rows without collapsing them", "It creates a new table", "It speeds up joins"]
+    answer: 1
+  - q: "You want each customer's most recent order. Which pattern works?"
+    options: ["GROUP BY customer_id with SELECT *", "ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_time DESC) and keep row 1", "ORDER BY order_time LIMIT 1", "DISTINCT customer_id"]
+    answer: 1
+  - q: "The orders table has 200 million rows. You need monthly revenue per store in pandas. What's best?"
+    options: ["pd.read_sql('SELECT * FROM orders') then groupby", "Aggregate in SQL (GROUP BY store, month) and read only the summary", "Export to CSV and open in Excel", "Sample 100 rows"]
+    answer: 1
 cards:
   - q: "What does a window function add?"
     a: "Calculations across related rows without collapsing them."
+  - q: "What is a CTE?"
+    a: "A common table expression — a named subquery defined with WITH that later parts of the query can use like a table."
 ---
-<Draft />
 
-## What you'll learn
+The SQL course taught you to query and join. Analysis asks harder questions — "how did each store do versus last week?", "what share of September signups were still ordering in December?" — and two features make them readable: CTEs and window functions.
 
-- window functions
-- CTEs
-- querying from pandas
+<Analogy title="the café ledger with sticky notes">
+
+The ledger lists every sale. A GROUP BY is like writing a summary page and throwing the details away. A window function is like putting a sticky note on each line — "running total so far today", "3rd biggest sale of the day", "vs same day last week" — while keeping every line in place. CTEs are the tabs that divide the ledger into labelled steps.
+
+</Analogy>
+
+## CTEs
+
+```sql
+WITH daily AS (
+  SELECT store_id, date_trunc('day', order_time) AS day, SUM(total) AS revenue
+  FROM orders
+  WHERE order_time >= now() - interval '90 days'
+  GROUP BY 1, 2
+),
+store_avg AS (
+  SELECT store_id, AVG(revenue) AS avg_revenue
+  FROM daily
+  GROUP BY 1
+)
+SELECT d.store_id, d.day, d.revenue, d.revenue / s.avg_revenue AS vs_typical
+FROM daily d
+JOIN store_avg s USING (store_id)
+ORDER BY d.store_id, d.day;
+```
+
+Each CTE is one idea with a name; the final `SELECT` combines them.
+
+## Window functions
+
+```sql
+SELECT
+  store_id,
+  day,
+  revenue,
+  SUM(revenue) OVER (PARTITION BY store_id ORDER BY day)                       AS running_total,
+  AVG(revenue) OVER (PARTITION BY store_id ORDER BY day
+                     ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)                 AS avg_7d,
+  LAG(revenue, 7) OVER (PARTITION BY store_id ORDER BY day)                    AS same_day_last_week,
+  RANK() OVER (PARTITION BY day ORDER BY revenue DESC)                         AS rank_that_day
+FROM daily;
+```
+
+| Part | Meaning |
+|---|---|
+| `PARTITION BY` | restart the calculation for each group (like groupby) |
+| `ORDER BY` | the order within each group |
+| `ROWS BETWEEN …` | the frame: which neighbouring rows to include |
+| `ROW_NUMBER`, `RANK`, `DENSE_RANK` | position within the group |
+| `LAG`, `LEAD` | value from a previous / next row |
+| `SUM`, `AVG`, `COUNT` … `OVER` | aggregates without collapsing rows |
+
+**Latest order per customer** — a pattern you'll use constantly:
+
+```sql
+WITH ranked AS (
+  SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_time DESC) AS rn
+  FROM orders
+)
+SELECT * FROM ranked WHERE rn = 1;
+```
+
+## Cohorts and funnels
+
+```sql
+-- monthly signup cohorts: share still ordering N months later
+WITH firsts AS (
+  SELECT customer_id, date_trunc('month', MIN(order_time)) AS cohort
+  FROM orders GROUP BY 1
+),
+activity AS (
+  SELECT DISTINCT o.customer_id, f.cohort,
+         (EXTRACT(year FROM age(date_trunc('month', o.order_time), f.cohort)) * 12
+        + EXTRACT(month FROM age(date_trunc('month', o.order_time), f.cohort)))::int AS months_since
+  FROM orders o JOIN firsts f USING (customer_id)
+)
+SELECT cohort, months_since,
+       COUNT(*)::float / FIRST_VALUE(COUNT(*)) OVER (PARTITION BY cohort ORDER BY months_since) AS retention
+FROM activity
+GROUP BY 1, 2
+ORDER BY 1, 2;
+```
+
+A **funnel** counts how many users reach each step (viewed menu → added to cart → paid) and the conversion between steps — usually one CTE per step joined on user id.
+
+## SQL into pandas
+
+```python
+import pandas as pd
+from sqlalchemy import create_engine, text
+import os
+
+engine = create_engine(os.environ['ANALYTICS_DATABASE_URL'])     # read-only replica, credentials from the environment
+query = text("""
+    SELECT store_id, date_trunc('month', order_time) AS month, SUM(total) AS revenue
+    FROM orders
+    WHERE order_time >= :since
+    GROUP BY 1, 2
+""")
+monthly = pd.read_sql(query, engine, params={'since': '2026-01-01'}, parse_dates=['month'])
+```
+
+- Aggregate in SQL, analyse and chart in pandas.
+- Use **parameters**, never f-strings, for values (SQL injection — Security course).
+- Point analysis at a **read replica** or warehouse, not the production primary.
+
+## DuckDB: SQL on files
+
+```python
+import duckdb
+
+duckdb.sql("""
+    SELECT drink, SUM(total) AS revenue
+    FROM 'data/orders_*.parquet'
+    GROUP BY drink ORDER BY revenue DESC
+""").df()
+
+duckdb.sql("SELECT * FROM orders_df WHERE total > 20").df()     # query a pandas DataFrame by name
+```
+
+DuckDB is an in-process analytical database: no server, very fast on Parquet, and handy when data is too big for comfortable pandas.
+
+<Note>Write the question in plain words first ("revenue per store per week, compared with the same week last year"), then turn each phrase into a CTE. Queries built that way are easier to check — and to hand to the next analyst.</Note>

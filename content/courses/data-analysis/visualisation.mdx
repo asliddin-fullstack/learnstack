@@ -1,17 +1,112 @@
 ---
 title: "Visualisation"
-summary: "matplotlib and seaborn"
-stub: true
-minutes: 8
-xp: 20
+summary: "Make charts that answer questions: matplotlib's figure-and-axes model, seaborn for statistical plots in one line, choosing the right chart for comparisons, trends, distributions and relationships, reading histograms, box plots, scatter plots and correlation heatmaps, and the habits that make a chart honest and readable."
+minutes: 15
+xp: 50
+takeaways:
+  - "matplotlib draws everything: create a figure and axes with plt.subplots(), plot onto the axes, then set titles and labels. seaborn sits on top and draws statistical charts (histplot, boxplot, scatterplot, lineplot, heatmap) straight from a DataFrame, with grouping by hue."
+  - "Pick the chart from the question: bars to compare categories, lines for trends over time, histograms or box plots for distributions, scatter plots for relationships between two numbers, heatmaps for two-way grids such as weekday × hour or a correlation matrix."
+  - "Correlation measures linear association from −1 to 1 — it's not causation and it misses curved relationships, so always look at the scatter plot. Make charts honest and readable: a clear title that states the finding, labelled axes with units, bars starting at zero, few colours, and no 3-D or pie charts with many slices."
+quiz:
+  - q: "Chart to see a distribution?"
+    options: ["A pie chart", "A histogram (or box plot)", "A line chart", "A table"]
+    answer: 1
+  - q: "You want to show daily revenue over the last six months. Which chart fits?"
+    options: ["Pie chart", "Line chart with date on the x-axis", "Histogram", "Scatter plot of revenue vs itself"]
+    answer: 1
+  - q: "Temperature and iced-drink sales have a correlation of 0.8. What can you conclude?"
+    options: ["Heat causes iced-drink sales — proven", "They rise together strongly and linearly in this data; causation needs more evidence", "They are unrelated", "The data is wrong"]
+    answer: 1
 cards:
   - q: "Chart to see a distribution?"
     a: "A histogram (or box plot)."
+  - q: "What does a box plot show?"
+    a: "The median, the quartiles (the box), the typical range (whiskers) and individual outliers — handy for comparing distributions across groups."
 ---
-<Draft />
 
-## What you'll learn
+A good chart can replace a page of numbers — or mislead more efficiently than any table. Visualisation in analysis has two jobs: helping *you* understand the data while exploring, and helping *others* understand your finding.
 
-- matplotlib and seaborn
-- choosing the right chart
-- distributions and correlations
+<Analogy title="the café's whiteboard">
+
+The manager could pin a printout of 10,000 orders to the wall, but nobody would learn anything. Instead they draw on the whiteboard: a line showing sales climbing through the week, bars comparing drinks, a grid shading the busiest hours. Each drawing answers one question at a glance. That's the test for every chart: which question does it answer?
+
+</Analogy>
+
+## matplotlib and seaborn
+
+```python
+import matplotlib.pyplot as plt
+import seaborn as sns
+sns.set_theme(style='whitegrid')
+
+fig, ax = plt.subplots(figsize=(8, 4))
+daily.plot(ax=ax)                                   # pandas plots via matplotlib
+ax.set(title='Daily revenue grew 18% since September', xlabel='', ylabel='Revenue')
+fig.tight_layout()
+fig.savefig('daily_revenue.png', dpi=150)
+```
+
+```python
+fig, axes = plt.subplots(1, 2, figsize=(12, 4))
+sns.histplot(orders, x='total', bins=40, ax=axes[0])
+sns.boxplot(orders, x='drink', y='total', ax=axes[1])
+```
+
+The model: a **figure** holds one or more **axes** (plots); you draw on axes and label them. seaborn functions take a DataFrame and column names, and `hue='column'` splits by group.
+
+## Choosing the chart
+
+| Question | Chart | seaborn / pandas |
+|---|---|---|
+| How do categories compare? | bar (sorted) | `sns.barplot`, `series.plot.barh()` |
+| How does it change over time? | line | `sns.lineplot`, `series.plot()` |
+| What's the distribution? | histogram, box, violin | `sns.histplot`, `sns.boxplot` |
+| How do two numbers relate? | scatter (+ trend line) | `sns.scatterplot`, `sns.regplot` |
+| Two categories × a value? | heatmap | `sns.heatmap(pivot)` |
+| Parts of a whole? | stacked bar (pie only for 2–3 parts) | `df.plot.bar(stacked=True)` |
+
+## Distributions
+
+```python
+sns.histplot(orders, x='total', hue='is_weekend', element='step', stat='density')
+sns.boxplot(orders, x='weekday', y='total', order=WEEKDAYS)
+sns.ecdfplot(orders, x='wait_minutes')            # share of orders served within x minutes
+```
+
+A histogram shows shape (skew, two peaks, spikes); a box plot compares medians and spread across groups. Try a log scale (`ax.set_xscale('log')`) for skewed values.
+
+## Relationships and correlation
+
+```python
+sns.scatterplot(daily_df, x='temperature', y='iced_sales', alpha=0.5)
+sns.regplot(daily_df, x='temperature', y='iced_sales', scatter_kws={'alpha': 0.3})
+
+corr = daily_df[['temperature', 'iced_sales', 'hot_sales', 'rain_mm']].corr()
+sns.heatmap(corr, annot=True, fmt='.2f', cmap='vlag', vmin=-1, vmax=1)
+```
+
+**Correlation** ranges from −1 (perfect negative line) through 0 (no linear relationship) to 1 (perfect positive line). Remember:
+
+- It only measures **linear** association — a U-shape can have correlation near 0.
+- It isn't **causation** — ice-cream sales and sunburn correlate because of the sun.
+- One outlier can create or destroy it — always look at the scatter plot.
+
+## Weekday × hour heatmap
+
+```python
+grid = orders.pivot_table(index='weekday', columns='hour', values='order_id', aggfunc='count')
+sns.heatmap(grid.loc[WEEKDAYS], cmap='rocket_r')
+```
+
+This one chart usually tells a café owner more about staffing than any report.
+
+## Honest, readable charts
+
+- **Title states the finding** ("Saturday mornings are the busiest"), not just the variables.
+- Label axes with units; remove chart junk (heavy grids, 3-D, shadows).
+- Bars start at zero; lines may zoom in, but say so.
+- Sort bars by value unless the category has a natural order (weekdays).
+- Use one highlight colour for what matters and grey for the rest; check it works for colour-blind readers.
+- Show uncertainty when you have it (error bars, confidence bands).
+
+<Note>When exploring, make many quick, ugly charts. When presenting, make one clean chart per finding. The first kind is for thinking; the second is for convincing.</Note>

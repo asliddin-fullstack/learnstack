@@ -1,18 +1,120 @@
 ---
 title: "A/B testing in practice"
-summary: "Design, run and read an experiment without fooling yourself"
-stub: true
-minutes: 12
-xp: 20
+summary: "Run an A/B test end to end the way product and data teams do: write the hypothesis, choose a primary metric and guardrails, size the test, randomise and log exposures correctly, check the sample ratio before reading results, analyse with confidence intervals in pandas, and avoid the traps — peeking, novelty effects, multiple testing and segment fishing."
+minutes: 15
+xp: 50
+takeaways:
+  - "Write the plan before launching: a hypothesis ('showing the reorder button raises orders per visitor'), one primary metric, guardrail metrics that must not get worse (refunds, latency, cancellations), the minimum effect worth detecting and the sample size and duration that follow."
+  - "Randomise by a stable unit (user id hashed with the experiment name), log an exposure event when the user actually sees the variant, and analyse only exposed users. Before reading any metric, check the sample ratio: a 50/50 test that arrives as 52/48 means broken assignment or logging, and the results can't be trusted."
+  - "Analyse once, at the planned size: compute the difference with a confidence interval, check guardrails, then decide. Don't stop as soon as it looks significant, don't fish through segments for a winner, run at least a full week to cover weekday patterns and novelty, and record the result — including null results — in a shared log."
+quiz:
+  - q: "Why not stop a test as soon as it looks significant?"
+    options: ["It's fine to stop early", "Peeking inflates false positives; decide the sample size up front", "Tests must run exactly 30 days", "Significance can only be computed at the end"]
+    answer: 1
+  - q: "A 50/50 test has 10,000 users in A and 10,800 in B. What should you do first?"
+    options: ["Declare B the winner", "Investigate the sample ratio mismatch before trusting any metric", "Remove 800 users from B", "Nothing; small differences are normal"]
+    answer: 1
+  - q: "The test shows no overall effect, but 'iPhone users in Samarkand on Tuesdays' improved by 12%. What's the right response?"
+    options: ["Ship it for that segment", "Treat it as a likely false positive from multiple comparisons; at most, test it as a new hypothesis", "Report it as the main finding", "Rerun only Tuesday"]
+    answer: 1
 cards:
   - q: "Why not stop a test as soon as it looks significant?"
     a: "Peeking inflates false positives; decide the sample size up front."
+  - q: "What is a guardrail metric?"
+    a: "A metric that must not get worse (refunds, errors, latency, cancellations) even if the primary metric improves."
 ---
-<Draft />
 
-## What you'll learn
+The Math for ML course covered the statistics. This lesson is about the practice: the plan, the plumbing and the analysis that make an A/B test trustworthy. Most failed experiments don't fail at the maths — they fail at assignment, logging or discipline.
 
-- hypothesis, metric and sample size
-- randomisation and guardrail metrics
-- significance, confidence intervals, peeking
-- common traps: novelty effect, multiple testing
+<Analogy title="a fair trial for the new menu board">
+
+To test a new menu board, the café can't put it up only on sunny weekends — sunshine would get the credit. So they flip a coin each morning for which board goes up, decide beforehand that "average ticket" is what counts and that "queue time" mustn't get worse, and agree to run four weeks before looking. The coin, the rules and the patience are what make the result believable.
+
+</Analogy>
+
+## 1. Write the plan
+
+```markdown
+## Experiment: reorder-button-v1
+Hypothesis: showing "Order again" on the home screen increases orders per visitor,
+  because regulars skip browsing.
+Unit: user (logged-in customers)
+Primary metric: orders per exposed user within 7 days
+Guardrails: refund rate, checkout errors, average ticket, p95 page load
+Minimum detectable effect: +3% relative
+Sample size: ~24,000 users per arm (from power analysis) → ~2 weeks at current traffic
+Decision rule: ship if primary CI excludes 0 and no guardrail degrades beyond its threshold
+```
+
+Writing it down first is what stops you from moving the goalposts later.
+
+## 2. Assign and log correctly
+
+```python
+import hashlib
+
+def variant(user_id: str, experiment: str, split: float = 0.5) -> str:
+    h = int(hashlib.sha256(f'{experiment}:{user_id}'.encode()).hexdigest(), 16)
+    return 'B' if (h % 10_000) / 10_000 < split else 'A'
+```
+
+- Hash user id with the experiment name: stable for each user, independent across experiments.
+- Log an **exposure** event when the user actually sees the variant — not when they're assigned. Analysing assigned-but-never-exposed users dilutes the effect.
+- Keep everything else equal: same prices, same release, same targeting.
+
+## 3. Check the sample ratio first
+
+```python
+from scipy.stats import chisquare
+
+counts = exposures['variant'].value_counts().reindex(['A', 'B'])
+stat, p = chisquare(counts, f_exp=[counts.sum() / 2] * 2)
+assert p > 0.001, f'Sample ratio mismatch: {counts.to_dict()}'
+```
+
+A **sample ratio mismatch (SRM)** — say 10,000 vs 10,800 in a 50/50 test — means something filtered users unequally: a crash in one variant, a redirect, a bot filter. Fix the cause; don't analyse broken data.
+
+## 4. Analyse
+
+```python
+import numpy as np
+
+per_user = (exposures
+    .merge(orders_7d, on='user_id', how='left')
+    .fillna({'orders': 0})
+    .groupby(['variant', 'user_id'])['orders'].sum()
+    .reset_index())
+
+summary = per_user.groupby('variant')['orders'].agg(['mean', 'std', 'count'])
+a, b = summary.loc['A'], summary.loc['B']
+diff = b['mean'] - a['mean']
+se = np.sqrt(a['std']**2 / a['count'] + b['std']**2 / b['count'])
+ci = (diff - 1.96 * se, diff + 1.96 * se)
+lift = diff / a['mean']
+```
+
+Report the **lift with its confidence interval** ("+4.1% orders per user, 95% CI +1.2% to +7.0%"), then each guardrail the same way. Heavy-tailed metrics like revenue benefit from a bootstrap interval or capping extreme values.
+
+**Variance reduction (CUPED):** adjusting each user's metric by their pre-experiment behaviour (orders in the previous month) can shrink the interval considerably, so the same test needs fewer users.
+
+## 5. Traps
+
+| Trap | What happens | Defence |
+|---|---|---|
+| Peeking | stopping at the first p below 0.05 inflates false positives | fixed horizon, or a sequential method designed for peeking |
+| Novelty / learning effects | early clicks on anything new; or slow adoption | run full weekly cycles; look at effect over time |
+| Segment fishing | slicing until something "wins" | pre-register segments; treat others as new hypotheses |
+| Many metrics | one will move by chance | one primary metric; correct the rest |
+| Interference | shared queues or referrals link A and B users | randomise by store, city or time |
+| Changing the test mid-flight | new bug fix only in B | restart, or analyse periods separately |
+| Survivorship | analysing only users who completed checkout | analyse all exposed users |
+
+## 6. Decide and record
+
+- **Ship** when the primary metric improves with a CI excluding zero and guardrails hold.
+- **Don't ship** when it's flat or negative — a clear "no" saves building on a bad idea.
+- **Iterate** when the result is promising but uncertain: refine and run a new test.
+
+Keep an experiment log (hypothesis, dates, result, decision, link to analysis). Null results are valuable: they stop the next team from rerunning the same idea.
+
+<Warning>A/B tests are only as good as their plumbing. Before celebrating any result, confirm the sample ratio, that exposure logging matches what users saw, and that nothing else changed between the arms during the test.</Warning>

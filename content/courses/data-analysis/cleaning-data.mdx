@@ -1,17 +1,129 @@
 ---
 title: "Cleaning data"
-summary: "missing values"
-stub: true
-minutes: 8
-xp: 20
+summary: "Turn raw data into something you can trust: find and handle missing values (drop, fill or flag), fix wrong types, remove duplicates, investigate outliers instead of deleting them blindly, normalise messy strings and categories, parse dates and time zones — and write the cleaning as a repeatable function with checks."
+minutes: 15
+xp: 50
+takeaways:
+  - "Missing values need a decision, not a reflex: drop rows when few are missing at random, fill (impute) with a sensible value such as the median or a category like 'unknown', or keep a flag column — because missingness itself is often informative. Always check how much is missing per column first."
+  - "Fix types (numbers stored as text, dates as strings), drop exact duplicates and check business keys for logical duplicates, and investigate outliers: some are errors (a 999-latte order), some are real and important (a catering order). Decide per case and document it."
+  - "Clean strings and categories (strip, lower-case, map variants like 'Oat Latte' and 'oat latte '), parse dates with an explicit format and time zone, then put all steps in one clean() function with assertions so the same cleaning runs on tomorrow's data."
+quiz:
+  - q: "Two ways to handle missing values?"
+    options: ["Ignore them or delete the column always", "Drop the rows or fill them (imputation)", "Replace with random numbers or zeros only", "Convert them to strings"]
+    answer: 1
+  - q: "One order has qty = 500 lattes. What should you do first?"
+    options: ["Delete it immediately", "Investigate — check whether it's an entry error or a real catering order — then decide and document", "Replace it with the mean", "Ignore it"]
+    answer: 1
+  - q: "The drink column contains 'Latte', 'latte ', 'LATTE' and 'Lattte'. What fixes most of this?"
+    options: ["Nothing; they're different drinks", "Strip whitespace, lower-case, then map known misspellings to a canonical name", "Drop the column", "Sort it"]
+    answer: 1
 cards:
   - q: "Two ways to handle missing values?"
     a: "Drop the rows or fill them (imputation)."
+  - q: "Why keep a 'was missing' flag when imputing?"
+    a: "Because missingness can carry information (a customer who didn't give an age behaves differently), and the flag lets a model use it."
 ---
-<Draft />
 
-## What you'll learn
+Real data is never clean. Tills glitch, people type names three ways, exports turn numbers into text, and time zones shift orders to the wrong day. Analysts often say cleaning takes most of the work — and every result downstream depends on it.
 
-- missing values
-- types, duplicates and outliers
-- dates and strings
+<Analogy title="sorting the delivery">
+
+When the morning delivery arrives, the barista doesn't put it straight on the shelves. They check it against the order, set aside the crushed box, notice the milk with no date label, put the "Oat Mlk" carton with the oat milk, and write down what was missing. Cleaning data is the same routine: check, fix, set aside, label — and note what you did.
+
+</Analogy>
+
+## Missing values
+
+```python
+orders.isna().sum()                       # missing per column
+orders.isna().mean().sort_values()        # share missing per column
+```
+
+| Strategy | When | Code |
+|---|---|---|
+| drop rows | few rows, missing at random | `orders.dropna(subset=['total'])` |
+| drop column | mostly empty and not important | `orders.drop(columns=['notes'])` |
+| fill with a statistic | numeric, moderate missingness | `orders['age'].fillna(orders['age'].median())` |
+| fill with a category | categorical | `orders['channel'].fillna('unknown')` |
+| forward-fill | time series where the last value holds | `prices.ffill()` |
+| flag + fill | missingness may be informative | `orders['age_missing'] = orders['age'].isna()` |
+
+Ask *why* data is missing. "No loyalty card" is not the same as "the till crashed", and filling both with the median hides that.
+
+## Types
+
+```python
+orders['total'] = pd.to_numeric(orders['total'].str.replace(',', '.'), errors='coerce')
+orders['order_time'] = pd.to_datetime(orders['order_time'], format='%Y-%m-%d %H:%M:%S', errors='coerce')
+orders['drink'] = orders['drink'].astype('category')
+```
+
+`errors='coerce'` turns unparseable values into `NaN`/`NaT` — then count them, so you know how many failed.
+
+## Duplicates
+
+```python
+orders.duplicated().sum()                              # exact duplicate rows
+orders = orders.drop_duplicates()
+orders.duplicated(subset=['order_id']).sum()           # same business key, different values?
+orders[orders.duplicated('order_id', keep=False)].sort_values('order_id')   # look at them
+```
+
+Logical duplicates (same `order_id` with different totals) usually mean an upstream bug — investigate before choosing which row wins.
+
+## Outliers
+
+```python
+orders['qty'].describe()
+orders['qty'].quantile([0.5, 0.99, 0.999])
+orders[orders['qty'] > 50]                             # look at the actual rows
+```
+
+| Looks like | Probably | Action |
+|---|---|---|
+| qty = 999, total = 0 | test or entry error | remove, note the rule |
+| qty = 120 on a Friday, business account | real catering order | keep; maybe analyse separately |
+| negative total | refund | keep but separate, or model explicitly |
+| order at 03:00 | time zone bug or night event | check time zone handling |
+
+Don't delete outliers just because they're far from the mean. Cap (winsorise) or log-transform when a model is sensitive to them, and write down what you did.
+
+## Strings and categories
+
+```python
+orders['drink'] = (orders['drink']
+    .str.strip()
+    .str.lower()
+    .str.replace(r'\s+', ' ', regex=True)
+    .replace({'lattte': 'latte', 'flatwhite': 'flat white', 'oat mlk latte': 'oat latte'}))
+orders['drink'].value_counts()           # check what's left
+```
+
+## Dates and time zones
+
+```python
+orders['order_time'] = (pd.to_datetime(orders['order_time_utc'], utc=True)
+                          .dt.tz_convert('Asia/Tashkent'))
+orders['date'] = orders['order_time'].dt.date
+orders['weekday'] = orders['order_time'].dt.day_name()
+```
+
+Store timestamps in UTC; convert to local time only to answer "which day / which hour" questions.
+
+## Make it repeatable
+
+```python
+def clean_orders(raw: pd.DataFrame) -> pd.DataFrame:
+    df = raw.drop_duplicates().copy()
+    df['drink'] = df['drink'].str.strip().str.lower().replace(DRINK_FIXES)
+    df['total'] = pd.to_numeric(df['total'], errors='coerce')
+    df['order_time'] = pd.to_datetime(df['order_time_utc'], utc=True).dt.tz_convert('Asia/Tashkent')
+    df = df[df['qty'].between(1, 200)]
+
+    assert df['order_id'].is_unique, 'duplicate order ids'
+    assert df['total'].ge(0).all(), 'negative totals left'
+    assert df['order_time'].notna().all(), 'unparsed timestamps'
+    return df
+```
+
+<Note>Keep raw data untouched and write cleaning as code. When someone asks "why are there 312 fewer orders than in the till report?", you can point at the exact rule that removed them.</Note>

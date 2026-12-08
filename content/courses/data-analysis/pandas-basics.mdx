@@ -1,17 +1,120 @@
 ---
 title: "pandas basics"
-summary: "Series and DataFrame"
-stub: true
-minutes: 8
-xp: 20
+summary: "Work with tables in Python: Series and DataFrames, reading CSV and Parquet files with the right types, a first look with head, info and describe, selecting rows and columns with loc and iloc, filtering with conditions and query, adding columns, sorting, and saving results — all on the café's order history."
+minutes: 15
+xp: 50
+takeaways:
+  - "A DataFrame is a table of named columns, each a Series with one dtype, plus an index that labels the rows. Read data with pd.read_csv (pass parse_dates and dtype for correct types) or pd.read_parquet, which keeps types and is far faster and smaller for real datasets."
+  - "Start every dataset with shape, head(), info() and describe() to see size, columns, types, missing values and ranges. Select with df['col'] or df[['a', 'b']]; use loc for labels and boolean conditions and iloc for integer positions; filter with masks or df.query()."
+  - "Add columns with vectorised expressions (df['total'] = df['qty'] * df['price']) or assign(), sort with sort_values, and write results with to_parquet or to_csv. Avoid chained indexing like df[df.x > 1]['y'] = 0 — use df.loc[mask, 'y'] = 0 so the change actually lands."
+quiz:
+  - q: "loc vs iloc?"
+    options: ["They are identical", "loc selects by labels, iloc by integer positions", "iloc is for columns only", "loc is faster"]
+    answer: 1
+  - q: "You load orders.csv and order_time shows dtype object. What should you do?"
+    options: ["Nothing", "Parse it as a datetime (parse_dates=['order_time'] or pd.to_datetime)", "Convert it to int", "Drop the column"]
+    answer: 1
+  - q: "How do you set discount to 0.1 for all orders over 20 without a SettingWithCopyWarning?"
+    options: ["df[df.total > 20]['discount'] = 0.1", "df.loc[df.total > 20, 'discount'] = 0.1", "df.discount[df.total > 20] == 0.1", "df.iloc['discount'] = 0.1"]
+    answer: 1
 cards:
   - q: "loc vs iloc?"
     a: "loc selects by labels, iloc by integer positions."
+  - q: "Why prefer Parquet to CSV for analysis data?"
+    a: "It stores column types, is compressed and columnar, so it's much smaller and faster to read, and you can load only the columns you need."
 ---
-<Draft />
 
-## What you'll learn
+NumPy handles grids of numbers. Real data is messier: dates, text, categories, missing values, columns with names. **pandas** is the standard Python library for tables, and nearly every ML project starts with it.
 
-- Series and DataFrame
-- reading CSV/Parquet
-- selecting with loc and iloc
+<Analogy title="the order book">
+
+The café's order book has columns — time, drink, size, quantity, price — and one line per order. pandas turns that book into a DataFrame you can question instantly: "show me Saturday's oat lattes", "which orders were over 20?", "add a total column". It's a spreadsheet you drive with code, so every step is repeatable.
+
+</Analogy>
+
+## Series and DataFrame
+
+```python
+import pandas as pd
+
+prices = pd.Series([3.5, 3.8, 2.8], index=['latte', 'flat white', 'croissant'], name='price')
+prices['latte']                # 3.5
+
+df = pd.DataFrame({
+    'order_id': [1, 2, 3],
+    'drink':    ['latte', 'tea', 'latte'],
+    'qty':      [2, 1, 1],
+    'price':    [3.5, 2.2, 3.5],
+})
+df.dtypes                      # each column is a Series with its own dtype
+```
+
+## Reading data
+
+```python
+orders = pd.read_csv(
+    'orders.csv',
+    parse_dates=['order_time'],
+    dtype={'drink': 'category', 'store_id': 'string'},
+)
+orders = pd.read_parquet('orders.parquet')                       # types preserved
+orders = pd.read_parquet('orders.parquet', columns=['order_time', 'drink', 'total'])
+```
+
+| Format | Pros | Cons |
+|---|---|---|
+| CSV | universal, human-readable | no types, slow, large |
+| Parquet | typed, compressed, columnar, fast | binary, needs a library |
+| Excel | what business users send | slow, fragile formatting |
+| SQL | the source of truth | needs a connection (lesson 7) |
+
+## A first look
+
+```python
+orders.shape          # (rows, columns)
+orders.head()         # first 5 rows
+orders.info()         # columns, dtypes, non-null counts, memory
+orders.describe()     # count, mean, std, min, quartiles, max for numbers
+orders['drink'].value_counts()            # how often each drink appears
+orders['order_time'].agg(['min', 'max'])  # date range
+```
+
+These five lines answer "how big, which columns, what types, anything missing, any weird ranges?" — always run them first.
+
+## Selecting
+
+```python
+orders['total']                         # one column → Series
+orders[['drink', 'total']]              # several columns → DataFrame
+
+orders.loc[0]                           # row with index label 0
+orders.loc[orders['total'] > 20, ['order_id', 'total']]   # rows by condition, columns by name
+orders.iloc[0]                          # first row by position
+orders.iloc[:10, :3]                    # first 10 rows, first 3 columns
+```
+
+`loc` works with **labels** and boolean masks; `iloc` works with **integer positions**, like Python slicing.
+
+## Filtering
+
+```python
+lattes = orders[orders['drink'] == 'latte']
+weekend_big = orders[(orders['order_time'].dt.dayofweek >= 5) & (orders['total'] > 20)]
+orders[orders['drink'].isin(['latte', 'flat white'])]
+orders.query("drink == 'latte' and total > 10")
+```
+
+## Adding columns, sorting, saving
+
+```python
+orders['total'] = orders['qty'] * orders['price']
+orders['hour'] = orders['order_time'].dt.hour
+orders = orders.assign(is_weekend=orders['order_time'].dt.dayofweek >= 5)
+
+orders.loc[orders['total'] > 20, 'discount'] = 0.1      # conditional update — the safe way
+
+orders.sort_values(['order_time', 'total'], ascending=[True, False])
+orders.to_parquet('orders_clean.parquet', index=False)
+```
+
+<Warning>Chained indexing like `orders[orders.total > 20]['discount'] = 0.1` may update a temporary copy and silently do nothing (pandas warns with `SettingWithCopyWarning`). Always select and assign in one `loc` call: `orders.loc[mask, 'discount'] = 0.1`.</Warning>

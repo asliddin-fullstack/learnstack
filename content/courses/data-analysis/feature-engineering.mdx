@@ -1,17 +1,126 @@
 ---
 title: "Feature engineering"
-summary: "encoding categories"
-stub: true
-minutes: 8
-xp: 20
+summary: "Turn raw columns into inputs a model can learn from: one-hot, ordinal and target encoding for categories, scaling and log-transforming numbers, binning, features from dates (hour, weekday, holidays, cyclical encodings) and from text (length, keywords, TF-IDF), aggregate and lag features from history — and how to build them without leaking the future into training."
+minutes: 15
+xp: 50
+takeaways:
+  - "Models need numbers. One-hot encoding turns a category into one 0/1 column per value; ordinal encoding suits ordered categories (small, medium, large); target or frequency encoding handles columns with thousands of values. Unseen categories at prediction time need a plan (handle_unknown='ignore')."
+  - "Scale numeric features for distance- and gradient-based models (standardisation or min-max), log-transform skewed values such as spend, and consider bins when the relationship is stepwise. Tree models don't need scaling, but linear models, k-NN and neural networks do."
+  - "The most valuable features usually encode domain knowledge: hour, weekday, holiday and weather from timestamps; length, keywords or TF-IDF from text; and history such as a customer's orders in the last 30 days or yesterday's sales (lags). Compute them only from information available at prediction time, and fit encoders and scalers on training data only."
+quiz:
+  - q: "What is one-hot encoding?"
+    options: ["Replacing categories with their alphabetical rank", "One 0/1 column per category", "Scaling to 0–1", "Removing rare categories"]
+    answer: 1
+  - q: "To predict tomorrow's sales, you add a feature 'total sales this week' computed over the whole week including tomorrow. What's wrong?"
+    options: ["Nothing", "It leaks future information that won't exist at prediction time", "Weekly features are too coarse", "It needs scaling"]
+    answer: 1
+  - q: "Hour of day is a number 0–23, but 23:00 and 00:00 are close. How can you encode that?"
+    options: ["Leave it as 0–23", "Add sin and cos of 2π·hour/24 so the ends meet", "Divide by 24", "One column per minute"]
+    answer: 1
 cards:
   - q: "What is one-hot encoding?"
     a: "One 0/1 column per category."
+  - q: "Why fit a scaler or encoder on the training set only?"
+    a: "Fitting on all data lets statistics from the test set leak into training, making evaluation look better than real-world performance."
 ---
-<Draft />
 
-## What you'll learn
+Models only see the columns you give them. A good feature can matter more than a fancier algorithm: "is it a holiday?" or "how many times did this customer order last month?" often beats tuning for a week. Feature engineering is where your understanding of the café becomes something a model can use.
 
-- encoding categories
-- scaling numbers
-- creating features from dates and text
+<Analogy title="briefing a new barista">
+
+A new barista could memorise every past order, but that wouldn't help much. What helps is a few distilled facts: "Mornings are busy", "Fridays are busier", "regulars who come daily want their usual", "cold days mean more hot chocolate". Features are those distilled facts, written so a model can read them.
+
+</Analogy>
+
+## Encoding categories
+
+```python
+pd.get_dummies(orders, columns=['drink', 'channel'], drop_first=False)   # quick one-hot in pandas
+```
+
+```python
+from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder
+
+onehot = OneHotEncoder(handle_unknown='ignore', min_frequency=20)     # rare drinks grouped
+size_enc = OrdinalEncoder(categories=[['small', 'medium', 'large']])  # order matters
+```
+
+| Encoding | Use for | Watch out |
+|---|---|---|
+| one-hot | nominal categories, few values | many columns with high cardinality |
+| ordinal | ordered categories | don't use for unordered ones with linear models |
+| frequency | high-cardinality ids | different categories can share a value |
+| target (mean of y per category) | very high cardinality | leaks unless done out-of-fold (`TargetEncoder`) |
+
+## Scaling and transforming numbers
+
+```python
+from sklearn.preprocessing import StandardScaler, MinMaxScaler, FunctionTransformer
+import numpy as np
+
+StandardScaler()                     # mean 0, std 1 — default for linear models and neural nets
+MinMaxScaler()                       # 0–1 range
+FunctionTransformer(np.log1p)        # log(1 + x) for skewed, non-negative values like spend
+
+orders['spend_band'] = pd.cut(orders['total'], bins=[0, 5, 10, 20, np.inf],
+                              labels=['small', 'medium', 'large', 'catering'])
+```
+
+| Model family | Needs scaling? |
+|---|---|
+| linear / logistic regression, SVM, k-NN, neural networks | yes |
+| decision trees, random forests, gradient boosting | no |
+
+## Features from dates
+
+```python
+t = orders['order_time']
+orders['hour'] = t.dt.hour
+orders['weekday'] = t.dt.dayofweek
+orders['is_weekend'] = orders['weekday'] >= 5
+orders['month'] = t.dt.month
+orders['is_holiday'] = t.dt.date.isin(HOLIDAYS)
+orders['days_since_signup'] = (t - orders['signup_date']).dt.days
+
+orders['hour_sin'] = np.sin(2 * np.pi * orders['hour'] / 24)     # cyclical: 23:00 sits next to 00:00
+orders['hour_cos'] = np.cos(2 * np.pi * orders['hour'] / 24)
+```
+
+## Features from text
+
+```python
+reviews['length'] = reviews['text'].str.len()
+reviews['mentions_wait'] = reviews['text'].str.contains(r'\bwait|slow|queue\b', case=False)
+reviews['exclamations'] = reviews['text'].str.count('!')
+
+from sklearn.feature_extraction.text import TfidfVectorizer
+tfidf = TfidfVectorizer(min_df=5, ngram_range=(1, 2))    # word and bigram weights (Classical ML course)
+```
+
+Embeddings from a language model (AI engineering course) are another powerful text feature.
+
+## Features from history: aggregates and lags
+
+```python
+daily = orders.set_index('order_time').resample('D')['total'].sum().to_frame('sales')
+daily['sales_lag_1'] = daily['sales'].shift(1)              # yesterday
+daily['sales_lag_7'] = daily['sales'].shift(7)              # same day last week
+daily['sales_avg_7'] = daily['sales'].shift(1).rolling(7).mean()   # past week, excluding today
+
+cust = (orders.groupby('customer_id')
+              .agg(orders_count=('order_id', 'count'),
+                   avg_spend=('total', 'mean'),
+                   last_order=('order_time', 'max')))
+```
+
+Note the `shift(1)` before `rolling`: today's own sales must not be part of the feature used to predict today.
+
+## Avoiding leakage
+
+Leakage means a feature contains information that won't be available when the model makes real predictions. It makes offline results look brilliant and production results disappointing.
+
+- Compute history features only from data **before** the prediction time.
+- Fit scalers, encoders and imputers on the **training** set, then apply them to validation and test data — scikit-learn pipelines do this automatically (Classical ML course).
+- Beware columns written *after* the outcome: "refund_reason" can't predict whether an order gets refunded.
+
+<Warning>If a feature makes a model suspiciously accurate, assume leakage until proven otherwise. Ask of every feature: "Would I know this value at the moment I need the prediction?"</Warning>
