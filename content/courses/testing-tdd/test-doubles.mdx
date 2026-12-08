@@ -1,17 +1,123 @@
 ---
 title: "Mocks, stubs & fakes"
-summary: "types of test doubles"
-stub: true
-minutes: 8
-xp: 20
+summary: "Replace the slow, flaky or dangerous parts of a system in tests with the right test double: dummies, stubs that return canned answers, spies and mocks that record calls, and fakes that are simple working implementations — plus dependency injection to make swapping them easy, and the over-mocking habits that produce brittle tests which pass while production breaks."
+minutes: 15
+xp: 50
+takeaways:
+  - "A test double stands in for a real dependency. Stubs return canned answers (the payment provider says 'declined'); spies and mocks record how they were called; fakes are working lightweight versions (an in-memory repository). Use them for things that are slow, nondeterministic, costly or have side effects — payments, email, time, third-party APIs."
+  - "Dependency injection makes doubles easy: pass collaborators in through constructors or parameters instead of importing concrete clients. Then a test can hand over a fake without module-mocking magic, and the design is better too."
+  - "Over-mocking couples tests to implementation and lets them pass while the real integration is broken. Prefer fakes and real objects for your own code, mock only at system boundaries, assert on outcomes rather than call sequences, and cover the real boundary with a few integration tests."
+quiz:
+  - q: "You need a payment provider that always returns 'declined' so you can test the error path. Which double is this?"
+    options: ["A dummy", "A stub", "A real client", "A snapshot"]
+    answer: 1
+  - q: "What's the main advantage of a fake in-memory OrderRepository over mocking each method call?"
+    options: ["Fakes are always faster to write", "It behaves like a real repository, so tests check outcomes and survive refactors", "Fakes don't need types", "Mocks can't return values"]
+    answer: 1
+  - q: "Every service in a test suite is mocked, all tests pass, but production fails because the SQL query is wrong. What's missing?"
+    options: ["More mocks", "Integration tests that use the real database", "Snapshot tests", "A higher coverage threshold"]
+    answer: 1
 cards:
   - q: "Stub vs mock?"
     a: "A stub returns canned answers; a mock also checks how it was called."
+  - q: "What is a fake?"
+    a: "A simplified but working implementation (e.g. an in-memory repository or a fake clock) used in tests in place of the real thing."
 ---
-<Draft />
 
-## What you'll learn
+Real dependencies make tests slow (databases), flaky (networks), expensive (paid APIs) or dangerous (actually charging a card). Test doubles stand in for them. Picking the right kind — and not overusing them — is the difference between a fast, trustworthy suite and one full of green lies.
 
-- types of test doubles
-- dependency injection for testability
-- over-mocking and brittle tests
+<Analogy title="rehearsing the café's opening">
+
+Before opening, the staff rehearse with stand-ins. A cardboard box plays the delivery (a **dummy** — just there). A friend at the counter says "I'll pay by card" every time (a **stub** — canned answer). The manager watches with a clipboard, noting whether the barista greeted the customer (a **spy**). And the old espresso machine from the back works fine for practice (a **fake** — real behaviour, simpler setup).
+
+</Analogy>
+
+## The kinds of doubles
+
+| Double | What it does | Example |
+|---|---|---|
+| Dummy | fills a parameter, never used | `null` for a logger the path doesn't touch |
+| Stub | returns canned answers | payments.charge resolves `{ status: 'declined' }` |
+| Spy | records calls, lets the real or stub behaviour run | count how many emails were "sent" |
+| Mock | stub + built-in expectations about calls | expect `charge(700)` called once |
+| Fake | simple working implementation | in-memory repository, fake clock, local S3 |
+
+In Vitest or Jest the names blur — `vi.fn()` is a stub and a spy at once — but the ideas matter more than the API.
+
+```ts
+const charge = vi.fn().mockResolvedValue({ status: 'declined' });       // stub
+await checkout(cart, { charge });
+expect(charge).toHaveBeenCalledWith(700);                                // used as a mock
+```
+
+## Dependency injection makes doubles easy
+
+Hard to test — the dependency is hard-wired:
+
+```ts
+import { stripe } from './stripe';
+export async function payOrder(order: Order) {
+  return stripe.paymentIntents.create({ amount: order.total, currency: 'eur' });
+}
+```
+
+You'd need module mocking (`vi.mock('./stripe')`), which is global, order-sensitive and easy to get wrong. Easy to test — the dependency is a parameter:
+
+```ts
+export interface Payments { charge(amountCents: number): Promise<{ status: 'ok' | 'declined'; id?: string }> }
+
+export const makePayOrder = (payments: Payments) => async (order: Order) => {
+  const result = await payments.charge(order.total);
+  if (result.status === 'declined') return { ok: false, message: 'Card declined' } as const;
+  return { ok: true, paymentId: result.id! } as const;
+};
+```
+
+```ts
+it('reports a declined card', async () => {
+  const payOrder = makePayOrder({ charge: async () => ({ status: 'declined' }) });
+  expect(await payOrder(order)).toEqual({ ok: false, message: 'Card declined' });
+});
+```
+
+Python's pytest does the same with fixtures and parameters; NestJS's testing module swaps providers with `overrideProvider`.
+
+## Fakes: the underrated double
+
+```ts
+class InMemoryOrders implements OrderRepository {
+  private rows = new Map<string, Order>();
+  async create(o: NewOrder) { const order = { ...o, id: crypto.randomUUID() }; this.rows.set(order.id, order); return order; }
+  async byId(id: string) { return this.rows.get(id) ?? null; }
+  async listForUser(userId: string) { return [...this.rows.values()].filter((o) => o.userId === userId); }
+}
+
+it('lists only my orders', async () => {
+  const orders = new InMemoryOrders();
+  const service = new OrderService(orders);
+  await service.place('ana', items);
+  await service.place('bo', items);
+  expect(await service.history('ana')).toHaveLength(1);
+});
+```
+
+The test checks an outcome, not a call sequence, so it survives any refactor of `OrderService`. Write the fake once and reuse it everywhere. Fake clocks (`vi.useFakeTimers()`, `freezegun` in Python) are fakes too.
+
+## Over-mocking and brittle tests
+
+```ts
+// a test that mirrors the implementation line by line
+expect(repo.findCustomer).toHaveBeenCalledWith('c1');
+expect(pricing.base).toHaveBeenCalledWith(items);
+expect(pricing.applyStudent).toHaveBeenCalledAfter(pricing.base);
+expect(repo.save).toHaveBeenCalledWith(expect.objectContaining({ total: 630 }));
+```
+
+Problems: it breaks on every internal change, it can't catch a wrong SQL query (the repo is mocked), and it mostly re-states the code. Rules of thumb:
+
+- **Mock at the boundaries you don't own** — payment providers, email, third-party APIs, the clock. Use real objects or fakes for your own code.
+- **Don't mock what you don't understand.** A mock of a library encodes your assumptions about it; if they're wrong, the test lies.
+- **Assert on outcomes** — return values, saved state, the response — and only check calls when the call *is* the outcome (an email was sent, a payment was charged once).
+- **Back every mocked boundary with a few integration tests** against the real thing (or its official test mode) — the next lesson.
+
+<Warning>A suite where everything is mocked can be 100% green while the app is broken in production. If deleting a database query wouldn't fail any test, that query isn't tested.</Warning>

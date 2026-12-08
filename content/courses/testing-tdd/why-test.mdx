@@ -1,17 +1,108 @@
 ---
 title: "Why and what to test"
-summary: "the testing pyramid and trophy"
-stub: true
-minutes: 8
-xp: 20
+summary: "Decide what tests are for and which ones to write: the safety net that lets you change code without fear, the testing pyramid and trophy and what each layer costs, the anatomy of a good test (arrange, act, assert; one behaviour; a name that reads as a sentence), and why tests that check behaviour through the public interface survive refactors while tests of implementation details break on every change."
+minutes: 15
+xp: 50
+takeaways:
+  - "Tests exist so you can change code with confidence: they catch regressions, document behaviour and make refactoring safe. A test that never fails when the code is wrong, or fails whenever the code changes, is worse than none — it costs time and gives false signals."
+  - "The pyramid (many unit, fewer integration, few end-to-end) and the trophy (most value in integration tests) agree on the trade-off: lower tests are fast and precise, higher tests are slow but closer to what users do. Pick the cheapest test that would catch the bug you fear."
+  - "A good test arranges a situation, acts once and asserts on observable results — return values, HTTP responses, rows in the database, what's on screen — through the public interface. Don't assert on private fields or which internal function was called; those tests break on refactors that change nothing for users."
+quiz:
+  - q: "A test checks that calculateTotal() internally calls applyDiscount() exactly once. You inline applyDiscount and the total is still correct, but the test fails. What's wrong?"
+    options: ["The refactor introduced a bug", "The test checks implementation details instead of behaviour", "Tests should never call functions", "Nothing — that's how tests should work"]
+    answer: 1
+  - q: "Which test is cheapest that would catch 'the SQL query for today's orders uses the wrong date column'?"
+    options: ["A unit test with the database mocked", "An integration test against a real (test) database", "Manual testing in production", "A snapshot test of the UI"]
+    answer: 1
+  - q: "What is the main job of a test suite?"
+    options: ["Reaching 100% coverage", "Letting you change code confidently by catching regressions", "Slowing down deploys", "Replacing code review"]
+    answer: 1
 cards:
   - q: "What should a unit test check?"
     a: "Observable behaviour through the public interface, not internal details."
+  - q: "Arrange, act, assert?"
+    a: "Set up the situation, perform one action, then check the observable result — the standard shape of a readable test."
 ---
-<Draft />
 
-## What you'll learn
+You wrote tests in earlier courses — Jest for an API, pytest for FastAPI, React Testing Library for components. This course steps back to the engineering questions: why test, what to test, and how to write tests that help instead of slowing you down.
 
-- the testing pyramid and trophy
-- what a good test looks like
-- testing behaviour, not implementation
+<Analogy title="the café's opening checklist">
+
+Before the doors open, the shift lead runs a checklist: espresso machine at pressure, milk in date, card reader connected, till has change. It takes five minutes and catches the problems that would ruin the morning. Nobody checks the colour of the wires inside the grinder — only whether it grinds. Good tests are that checklist: quick, focused on what customers would notice, and run every single time.
+
+</Analogy>
+
+## Why test at all?
+
+- **Catch regressions.** Code that worked yesterday breaks today because of a change elsewhere. Tests notice within seconds; users notice within hours.
+- **Make change safe.** Refactoring without tests is guessing. With them you can restructure boldly.
+- **Document behaviour.** A test named `gives a free coffee on the tenth stamp` tells the next developer a business rule, and it can't go out of date without failing.
+- **Design feedback.** Code that's painful to test is usually too coupled. The test is the first user of your API.
+
+Tests cost something too: writing time, maintenance, CI minutes. The aim is the most confidence per minute spent, not the most tests.
+
+## The pyramid and the trophy
+
+```text
+        /\          end-to-end   few, slow, realistic
+       /  \
+      /----\        integration  some, medium
+     /      \
+    /--------\      unit         many, fast, precise
+```
+
+| Level | What it exercises | Speed | When it fails, you learn… |
+|---|---|---|---|
+| Unit | one function or class, no I/O | milliseconds | exactly which rule broke |
+| Integration | several parts with real infrastructure (DB, HTTP) | tens–hundreds of ms | a piece doesn't fit with another |
+| End-to-end | the whole app through the UI or public API | seconds | a user journey is broken somewhere |
+
+Kent C. Dodds' **testing trophy** shifts the weight to integration tests, because for typical web apps most bugs live in how parts connect — a query, a validation, a route. Both shapes agree: use the cheapest test that would catch the failure you're worried about, and keep end-to-end tests for the few journeys that must never break (sign-in, checkout).
+
+## What a good test looks like
+
+```ts
+import { describe, it, expect } from 'vitest';
+import { loyalty } from './loyalty';
+
+describe('loyalty', () => {
+  it('gives a free coffee on the tenth stamp', () => {
+    // arrange
+    const card = loyalty.newCard();
+    for (let i = 0; i < 9; i++) loyalty.stamp(card);
+
+    // act
+    const reward = loyalty.stamp(card);
+
+    // assert
+    expect(reward).toEqual({ type: 'free-coffee' });
+    expect(card.stamps).toBe(0);
+  });
+});
+```
+
+- **Arrange, act, assert** — visible structure, one action.
+- **One behaviour per test**, with a name that reads as a sentence about the domain.
+- **Deterministic** — no real clock, randomness or network unless that's what is under test.
+- **Independent** — passes alone and in any order; creates its own data.
+- **Fails for one reason** with a message that points at the problem.
+
+## Behaviour, not implementation
+
+```ts
+// brittle: tests how, not what
+it('calls applyDiscount once', () => {
+  const spy = vi.spyOn(pricing, 'applyDiscount');
+  pricing.total(items, 'student');
+  expect(spy).toHaveBeenCalledTimes(1);
+});
+
+// robust: tests what the caller sees
+it('takes 10% off for students', () => {
+  expect(pricing.total([{ price: 400, qty: 1 }], 'student')).toBe(360);
+});
+```
+
+The first test fails if you inline or rename `applyDiscount`, even though nothing changed for users. The second survives any refactor and fails only when the price is wrong. The same idea applies in the UI: React Testing Library queries by role and text ("the Pay button") rather than class names or component state.
+
+<Note>Coverage tells you which lines ran, not whether anything was checked. 100% coverage with weak assertions is easy and nearly useless. Use coverage to find untested areas; use mutation testing (later in this course) to judge whether the tests actually bite.</Note>

@@ -1,17 +1,161 @@
 ---
 title: "Practice: build a feature test-first"
-summary: "a loyalty-points calculator"
-stub: true
-minutes: 8
-xp: 20
+summary: "Practice: build the café's loyalty-points calculator entirely test-first — start from a test list, go through red, green and refactor in small steps, triangulate the rules (points per euro, double points on weekdays before 9, a bonus on the tenth visit, no points on refunded orders), add a property-based test, then measure the result with coverage and a mutation run and close the gaps it finds."
+minutes: 40
+xp: 100
+takeaways:
+  - "Begin with a test list of behaviours in plain words, order them from simplest to hardest, and pick one at a time. The list grows as you discover cases — write new ones down rather than chasing them immediately."
+  - "Each cycle is small: a failing test, the simplest code to pass, a refactor with everything green. Pure inputs (the order, the time, the visit count) keep every test a one-liner to set up — no mocks needed."
+  - "Finish with evidence: a property-based test for the rules that must always hold, a coverage report to find untested code, and a mutation run to find weak assertions. Each surviving mutant becomes one more small test."
+quiz:
+  - q: "What do you write first?"
+    options: ["The pointsFor() function", "A test list, then one failing test for the simplest behaviour", "The database schema", "A property-based test for everything"]
+    answer: 1
+  - q: "How should the 'double points before 9 a.m. on weekdays' rule get the current time?"
+    options: ["Call new Date() inside pointsFor", "Receive the order time as part of its input", "Read a global variable", "Ask the database"]
+    answer: 1
+  - q: "A mutant changing 'hour < 9' to 'hour <= 9' survives. What do you add?"
+    options: ["A comment", "A test for an order at exactly 9:00 expecting normal points", "More coverage of other files", "Nothing — mutants don't matter"]
+    answer: 1
 cards:
   - q: "What do you write before any production code in TDD?"
     a: "A failing test that describes the next small behaviour."
+  - q: "What is a test list?"
+    a: "A running list of behaviours and edge cases to cover, written in plain words before and during TDD, worked through one at a time."
 ---
-<Draft />
 
-## What you'll learn
+Time to do a full TDD session on a real feature. You'll write no production code without a failing test first, and finish by checking how good your tests actually are.
 
-- a loyalty-points calculator
-- test list, then red/green/refactor
-- coverage and a mutation run
+<Analogy title="building the loyalty card scheme">
+
+The café owner explains the loyalty rules over coffee, a bit at a time — "a point per euro… oh, and double before nine… and a bonus on the tenth visit". You write each rule on a card, check it against an example together, and only then add it to the till. By the end, every rule has an example the owner agreed to.
+
+</Analogy>
+
+## The rules
+
+- 1 point per full euro spent (orders are in cents).
+- Double points for orders placed **before 9:00 on weekdays**.
+- **+20 bonus points** on every 10th visit.
+- **Refunded** orders earn 0 points.
+- Points are whole numbers; never negative.
+
+## Step 1 — the test list
+
+```text
+[ ] 0 cents → 0 points
+[ ] 350 cents → 3 points (whole euros only)
+[ ] 1000 cents → 10 points
+[ ] weekday 8:59 → double
+[ ] weekday 9:00 → normal
+[ ] Saturday 8:00 → normal
+[ ] 10th visit → +20
+[ ] 20th visit → +20, 11th → no bonus
+[ ] refunded → 0, even on a bonus visit
+```
+
+Set up a pure function signature so every test is easy to write:
+
+```ts
+export interface PointsInput { totalCents: number; placedAt: Date; visitNumber: number; refunded: boolean }
+export function pointsFor(input: PointsInput): number { throw new Error('todo'); }
+```
+
+A helper keeps tests short:
+
+```ts
+const order = (over: Partial<PointsInput> = {}): PointsInput => ({
+  totalCents: 0, placedAt: new Date('2026-12-09T12:00'), visitNumber: 1, refunded: false, ...over,  // a Wednesday noon
+});
+```
+
+## Step 2 — red, green, refactor
+
+**Red → green → refactor**, one item at a time:
+
+```ts
+it('0 cents earns 0 points', () => expect(pointsFor(order())).toBe(0));
+// green: return 0;
+
+it('earns 1 point per whole euro', () => {
+  expect(pointsFor(order({ totalCents: 350 }))).toBe(3);
+});
+// green: return Math.floor(input.totalCents / 100);
+
+it('1000 cents earns 10', () => expect(pointsFor(order({ totalCents: 1000 }))).toBe(10));
+// already green — a confirming example is fine; keep it if it documents something
+```
+
+The time rule — triangulate the boundary:
+
+```ts
+it('doubles points before 9 on weekdays', () => {
+  expect(pointsFor(order({ totalCents: 500, placedAt: new Date('2026-12-09T08:59') }))).toBe(10);
+});
+it('9:00 exactly is normal', () => {
+  expect(pointsFor(order({ totalCents: 500, placedAt: new Date('2026-12-09T09:00') }))).toBe(5);
+});
+it('weekends are normal even early', () => {
+  expect(pointsFor(order({ totalCents: 500, placedAt: new Date('2026-12-12T08:00') }))).toBe(5);
+});
+```
+
+```ts
+const isEarlyWeekday = (d: Date) => d.getDay() >= 1 && d.getDay() <= 5 && d.getHours() < 9;
+
+export function pointsFor({ totalCents, placedAt, visitNumber, refunded }: PointsInput) {
+  if (refunded) return 0;
+  let points = Math.floor(totalCents / 100);
+  if (isEarlyWeekday(placedAt)) points *= 2;
+  if (visitNumber % 10 === 0) points += 20;
+  return points;
+}
+```
+
+Write the bonus and refund tests **before** each of those lines exists — the final shape above is where you end up, not where you start. Refactor as you go: named constants (`BONUS_EVERY = 10`, `BONUS_POINTS = 20`), the helper predicates, clear test names.
+
+<Note>Timezones: `getHours()` uses the machine's timezone. Decide the rule ("café local time") and make it explicit — pass a timezone or a local-time value in, and set `TZ` in your test script so CI and laptops agree.</Note>
+
+## Step 3 — a property-based test
+
+```ts
+import fc from 'fast-check';
+
+it('points are never negative and never more than double plus bonus', () => {
+  fc.assert(fc.property(
+    fc.integer({ min: 0, max: 1_000_000 }), fc.date(), fc.integer({ min: 1, max: 500 }), fc.boolean(),
+    (totalCents, placedAt, visitNumber, refunded) => {
+      const p = pointsFor({ totalCents, placedAt, visitNumber, refunded });
+      return Number.isInteger(p) && p >= 0 && p <= 2 * Math.floor(totalCents / 100) + 20;
+    },
+  ));
+});
+```
+
+## Step 4 — coverage and mutation
+
+```bash
+npx vitest run --coverage
+npx stryker run --mutate src/loyalty.ts
+```
+
+Read the reports:
+
+- **Coverage** — any line or branch not executed? Usually a rule without a test.
+- **Mutation survivors** — each one is a missing assertion. Typical ones: `< 9` → `<= 9` (covered by your 9:00 test), `% 10 === 0` → `% 10 !== 0`, `>= 1 && <= 5` → `>= 0` (a Sunday test kills it).
+
+Add one small test per survivor until the score on `loyalty.ts` is at or near 100%.
+
+## Check your result
+
+- [ ] Every rule in the list has at least one test, written before its code.
+- [ ] Boundaries are tested: 8:59 vs 9:00, Friday vs Saturday, visit 10 vs 11, 99 vs 100 cents.
+- [ ] `pointsFor` is pure; no mocks or fake timers anywhere.
+- [ ] A property-based test protects the invariants.
+- [ ] The mutation run has no survivors you can't explain.
+
+## Stretch goals
+
+- Add "points expire after 12 months without a visit" with a `lastVisit` input — test-first.
+- Wire it into an API endpoint and write one integration test that checks points are saved with the order.
+- Pair with someone: one writes the failing test, the other makes it pass, then swap (ping-pong pairing).

@@ -1,17 +1,117 @@
 ---
 title: "Property, snapshot & mutation testing"
-summary: "property-based testing"
-stub: true
-minutes: 8
-xp: 20
+summary: "Go beyond example-based tests with three advanced tools: property-based testing that generates hundreds of inputs and shrinks failures to the smallest case (fast-check, Hypothesis), snapshot tests for large outputs and the review discipline they need to avoid rubber-stamping, and mutation testing (Stryker, mutmut) that deliberately breaks your code to measure whether your tests would notice."
+minutes: 15
+xp: 50
+takeaways:
+  - "Property-based tests state rules that must hold for all inputs — the total is never negative, parsing what you printed gives back the original, sorting twice equals sorting once — and let a library generate hundreds of cases. When one fails, it shrinks the input to the minimal counter-example."
+  - "Snapshot tests record an output (rendered HTML, a JSON response, a CLI report) and fail when it changes. They're cheap for large outputs but easy to abuse: keep snapshots small and focused, review every diff like code, and never update them blindly to make CI green."
+  - "Mutation testing changes your code in small ways (flip > to >=, remove a line, return null) and reruns the tests. Every mutant that survives is a bug your tests wouldn't catch. Use the mutation score on important modules to find weak assertions — coverage can't."
+quiz:
+  - q: "Which is a good property for an encode/decode pair?"
+    options: ["encode('hi') equals 'aGk='", "decode(encode(x)) equals x for any x", "encode is fast", "decode never throws"]
+    answer: 1
+  - q: "A snapshot test fails after you change a button label. Your teammate runs 'update snapshots' without looking. What's the risk?"
+    options: ["None", "Unintended changes get accepted too, so the snapshot stops protecting anything", "Snapshots get slower", "The test is deleted"]
+    answer: 1
+  - q: "Mutation testing changes 'total > 2000' to 'total >= 2000' and all tests still pass. What does that tell you?"
+    options: ["The mutation tool is broken", "No test checks the boundary at exactly 2000", "The code is perfect", "Coverage is 0%"]
+    answer: 1
 cards:
   - q: "What does mutation testing measure?"
     a: "Whether your tests fail when the code is deliberately broken."
+  - q: "What is shrinking in property-based testing?"
+    a: "After finding a failing input, the library simplifies it step by step to the smallest input that still fails, making the bug easy to understand."
 ---
-<Draft />
 
-## What you'll learn
+Example-based tests check the cases you thought of. The bugs that reach production are usually the cases you didn't. These three techniques find them for you — and one of them tests your tests.
 
-- property-based testing
-- snapshot tests and their traps
-- mutation testing to test your tests
+<Analogy title="quality control at the roastery">
+
+Tasting a few cups you chose yourself only checks what you expected. Quality control at a roastery pulls **random samples** from every batch (**property-based**), compares each bag's label against the approved design (**snapshot**), and now and then slips a deliberately bad bean into the line to check the inspectors catch it (**mutation testing**).
+
+</Analogy>
+
+## Property-based testing
+
+Instead of examples, state a rule for all inputs:
+
+```ts
+import fc from 'fast-check';
+
+const item = fc.record({ price: fc.integer({ min: 0, max: 10_000 }), qty: fc.integer({ min: 0, max: 20 }) });
+
+it('total is never negative and never above the undiscounted sum', () => {
+  fc.assert(fc.property(fc.array(item), fc.boolean(), (items, isStudent) => {
+    const t = total(items, { isStudent });
+    const raw = items.reduce((s, i) => s + i.price * i.qty, 0);
+    return t >= 0 && t <= raw;
+  }));
+});
+```
+
+fast-check runs 100 random cases by default. If one fails, it **shrinks** it — `[{ price: 0, qty: 1 }]` instead of a 40-item array — and prints a seed to reproduce it.
+
+Good properties to look for:
+
+| Property | Example |
+|---|---|
+| Round trip | `parse(format(x))` equals `x`; `decode(encode(x))` equals `x` |
+| Invariant | totals never negative; a sorted list has the same items |
+| Idempotence | `normalise(normalise(x))` equals `normalise(x)` |
+| Oracle | a fast implementation agrees with a slow, obviously correct one |
+| Never crashes | the parser returns a result or a validation error for any string |
+
+```python
+from hypothesis import given, strategies as st
+
+@given(st.lists(st.integers(min_value=0, max_value=10_000)))
+def test_sorting_twice_is_the_same(xs):
+    assert sorted(sorted(xs)) == sorted(xs)
+```
+
+## Snapshot testing
+
+A snapshot stores an output the first time and compares on later runs:
+
+```ts
+it('renders the receipt', () => {
+  expect(renderReceipt(order)).toMatchSnapshot();          // __snapshots__/receipt.test.ts.snap
+});
+
+it('formats the daily report', () => {
+  expect(formatReport(day)).toMatchInlineSnapshot(`
+    "Orders: 42
+    Revenue: 147.00
+    Top drink: latte"
+  `);
+});
+```
+
+Snapshots are useful for large, stable outputs — an email template, an API response shape, CLI output, an error message. Their traps:
+
+- **Huge snapshots** of whole pages nobody reads. Snapshot the part you care about.
+- **Rubber-stamping** — pressing `u` to update without reading the diff accepts bugs.
+- **Volatile data** — dates, ids, random values make every run differ. Replace them (`expect.any(String)`, property matchers) or freeze them.
+
+Prefer **inline snapshots** for small outputs so reviewers see them next to the test.
+
+## Mutation testing
+
+Coverage says a line ran. Mutation testing asks: if this line were wrong, would any test fail?
+
+```text
+original:  if (total > 2000) discount = 0.1;
+mutant 1:  if (total >= 2000) discount = 0.1;    ← survived: no test at exactly 2000
+mutant 2:  if (total > 2000) discount = 0;       ← killed: a test checks the discount
+mutant 3:  if (true) discount = 0.1;             ← killed
+```
+
+```bash
+npx stryker run          # JavaScript/TypeScript (StrykerJS)
+mutmut run               # Python
+```
+
+The report gives a **mutation score** (killed / total) and lists survivors. Each survivor is a concrete missing assertion — usually a boundary or a branch whose result nobody checks. Fix by adding the test, not by chasing 100%.
+
+<Note>Mutation testing is slow — it reruns your tests for every mutant. Run it on the modules where bugs are expensive (pricing, permissions, money) and in a nightly job, not on every commit.</Note>

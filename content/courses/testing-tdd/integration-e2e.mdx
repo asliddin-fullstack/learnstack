@@ -1,17 +1,133 @@
 ---
 title: "Integration & end-to-end tests"
-summary: "real databases in tests"
-stub: true
-minutes: 8
-xp: 20
+summary: "Test the parts that unit tests can't reach: integration tests against a real database (Docker or Testcontainers, transactions or truncation to isolate tests, migrations applied the same way as production), HTTP-level tests of your API, Playwright end-to-end tests of key user journeys with stable locators and auto-waiting — and the habits that keep a growing suite fast and free of flaky tests."
+minutes: 15
+xp: 50
+takeaways:
+  - "Integration tests run your code against real infrastructure — a real Postgres in Docker or Testcontainers, real HTTP through your framework. They catch wrong SQL, missing migrations, broken validation and serialisation bugs that mocks hide. Isolate them with a fresh schema, a transaction rolled back per test, or truncation between tests."
+  - "End-to-end tests drive the real app through a browser with Playwright. Keep them for a handful of critical journeys (sign-in, place an order, pay), use role- and text-based locators, rely on auto-waiting instead of sleeps, and seed data through the API rather than clicking through setup."
+  - "Flaky tests destroy trust. Remove the usual causes — fixed sleeps, shared state between tests, real clocks and random data, external services, test order dependence — quarantine and fix flaky tests quickly, and keep the suite fast with parallel runs and the right test at the right level."
+quiz:
+  - q: "Your API test passes with a mocked repository, but production fails because a migration was never applied. Which test would have caught it?"
+    options: ["A snapshot test", "An integration test that runs migrations against a real test database", "A unit test of the controller", "A linter"]
+    answer: 1
+  - q: "A Playwright test uses await page.waitForTimeout(3000) before clicking 'Pay'. It fails occasionally on CI. Better fix?"
+    options: ["Increase it to 10 seconds", "Use a locator like getByRole('button', { name: 'Pay' }) and rely on auto-waiting / expect(...).toBeVisible()", "Retry the whole suite until green", "Delete the test"]
+    answer: 1
+  - q: "Two integration tests pass alone but fail when run together. Most likely cause?"
+    options: ["The database is too slow", "Shared state — one test leaves data the other doesn't expect", "Vitest is broken", "The tests are too short"]
+    answer: 1
 cards:
   - q: "What makes a test flaky?"
     a: "It passes or fails without code changes — usually timing, shared state or external services."
+  - q: "How do you isolate database tests from each other?"
+    a: "Give each test a clean state: wrap it in a transaction that is rolled back, truncate tables between tests, or use a fresh schema/container per test file."
 ---
-<Draft />
 
-## What you'll learn
+Unit tests prove the pieces work. Integration and end-to-end tests prove the pieces work **together** — with the real database, the real HTTP layer and a real browser. They're slower, so you write fewer, but they catch the bugs users actually meet.
 
-- real databases in tests
-- Playwright end-to-end tests
-- keeping tests fast and reliable
+<Analogy title="a full dress rehearsal">
+
+Checking each espresso shot and each milk pitcher (unit tests) doesn't tell you whether a real order flows from till to barista to counter. So before launch, the café runs a full rehearsal with friends ordering real drinks (**end-to-end**), and every morning a quick run of "till prints the ticket the barista reads" (**integration**). Fewer runs, but they test what customers experience.
+
+</Analogy>
+
+## Real databases in tests
+
+Mocking the database tests your assumptions about SQL, not the SQL. Run a real Postgres:
+
+```yaml
+# docker-compose.test.yml
+services:
+  db:
+    image: postgres:17
+    environment: { POSTGRES_PASSWORD: test, POSTGRES_DB: cafe_test }
+    ports: ['5433:5432']
+    tmpfs: /var/lib/postgresql/data      # in memory: fast, thrown away
+```
+
+Or start one per test run from code with **Testcontainers**:
+
+```ts
+import { PostgreSqlContainer } from '@testcontainers/postgresql';
+
+let container: StartedPostgreSqlContainer;
+beforeAll(async () => {
+  container = await new PostgreSqlContainer('postgres:17').start();
+  process.env.DATABASE_URL = container.getConnectionUri();
+  await runMigrations();                  // the same migrations production uses
+}, 60_000);
+afterAll(() => container.stop());
+```
+
+Isolate tests so they can't see each other's data:
+
+```ts
+beforeEach(async () => { await db.query('truncate orders, order_items, customers restart identity cascade'); });
+```
+
+Or wrap each test in a transaction and roll it back — fastest, but it only works when the code under test uses the same connection. Prisma, Drizzle and SQLAlchemy all have patterns for this.
+
+## API-level integration tests
+
+Test through HTTP, with the real app and real database, but without a network port:
+
+```ts
+import request from 'supertest';
+import { buildApp } from '../src/app';
+
+it('creates an order and returns it', async () => {
+  const app = await buildApp({ db });
+  const res = await request(app.server)
+    .post('/orders')
+    .set('Authorization', `Bearer ${await tokenFor('ana')}`)
+    .send({ items: [{ drinkId: 'latte', qty: 2 }] });
+
+  expect(res.status).toBe(201);
+  expect(res.body).toMatchObject({ total: 700, status: 'new' });
+  const row = await db.query('select total from orders where id = $1', [res.body.id]);
+  expect(row.rows[0].total).toBe(700);
+});
+
+it('rejects quantity 0 with a 400', async () => { /* … */ });
+```
+
+One test covers routing, auth, validation, the service, SQL and serialisation. FastAPI has `TestClient`, Nest has `Test.createTestingModule` plus supertest, Django has its test client.
+
+## End-to-end tests with Playwright
+
+```ts
+import { test, expect } from '@playwright/test';
+
+test('a customer orders a latte', async ({ page, request }) => {
+  await request.post('/api/test/seed', { data: { menu: ['latte'] } });   // seed via API, not clicks
+
+  await page.goto('/menu');
+  await page.getByRole('button', { name: 'Add latte' }).click();
+  await page.getByRole('link', { name: 'Cart (1)' }).click();
+  await page.getByRole('button', { name: 'Place order' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Order received' })).toBeVisible();
+  await expect(page.getByText('Total: 3.50')).toBeVisible();
+});
+```
+
+- **Locators by role, label and text** — what users see — not CSS classes that change with styling.
+- **Auto-waiting** — Playwright waits for elements to be visible and enabled; `expect(...).toBeVisible()` retries until a timeout. Never `waitForTimeout`.
+- **Few, valuable journeys** — sign-up, sign-in, order, pay. Edge cases belong in lower-level tests.
+- **Traces** — `trace: 'on-first-retry'` records a step-by-step replay of failures in CI.
+
+## Keeping tests fast and reliable
+
+| Cause of flakiness | Fix |
+|---|---|
+| Fixed sleeps and timing races | wait for conditions (auto-waiting, `waitFor`, polling with a timeout) |
+| Shared state between tests | each test creates its own data; reset DB between tests |
+| Real clock, timezones, randomness | fake timers, fixed seeds, explicit `TZ=UTC` in CI |
+| External services | stubs at the boundary, or provider test modes with retries |
+| Test order dependence | run in random order / in parallel to expose it |
+| Resource leaks (open handles, ports) | close servers and pools in `afterAll` |
+
+<Warning>Never "fix" a flaky test by adding retries until it passes and moving on. A flaky test is either a test bug or a real race condition in your code — both deserve an answer. Quarantine it (skip with a ticket) so the suite stays trusted, then fix it this week.</Warning>
+
+<Note>Speed matters because slow suites stop being run. Run unit tests on every save, integration tests on every push, and end-to-end tests on every pull request — in parallel shards if needed.</Note>
