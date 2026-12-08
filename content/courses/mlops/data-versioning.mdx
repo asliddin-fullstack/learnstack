@@ -1,17 +1,108 @@
 ---
 title: "Data versioning"
-summary: "why data changes break models"
-stub: true
-minutes: 8
-xp: 20
+summary: "Treat data like code: why changing data silently breaks models, what a reproducible dataset needs, DVC for versioning large data and model files next to git, pipelines that record how each file was produced, alternatives like lakeFS and Delta tables, and practical rules for snapshots, schemas and lineage."
+minutes: 15
+xp: 50
+takeaways:
+  - "A model is the product of code and data. If the data changes — new rows, a fixed bug, a different filter — the same code produces a different model, and old results can't be reproduced. Data versioning records exactly which data each model was trained on."
+  - "DVC stores large files in remote storage (S3, GCS, a shared drive) and keeps small pointer files in git, so git checkout plus dvc pull restores matching code and data. dvc.yaml pipelines record which inputs, code and parameters produced each output and rerun only what changed."
+  - "For tables in a warehouse or lake, use dated snapshots, Delta or Iceberg time travel, or lakeFS branches. Whatever the tool: never overwrite training data in place, store a schema and row counts with each version, and log the data version with every experiment."
+quiz:
+  - q: "What does DVC version?"
+    options: ["Only Python code", "Data and model files, alongside code in git", "Docker images", "Database users"]
+    answer: 1
+  - q: "Someone fixed a bug in the orders export and overwrote last month's file. What problem appears?"
+    options: ["None; newer data is always better", "Models trained on the old file can no longer be reproduced or fairly compared", "Git becomes slower", "The model gets smaller"]
+    answer: 1
+  - q: "Why does DVC keep pointer files in git instead of the data itself?"
+    options: ["Git can't store text", "Git is slow and bloated with large binary files; pointers keep the repo small while linking each commit to exact data", "To hide the data from the team", "Pointer files train faster"]
+    answer: 1
 cards:
   - q: "What does DVC version?"
     a: "Data and model files, alongside code in git."
+  - q: "What makes a dataset reproducible?"
+    a: "An immutable version (snapshot or hash), the code and parameters that built it, its schema and row counts, and a record of which models used it."
 ---
-<Draft />
 
-## What you'll learn
+Your churn model's AUC dropped from 0.86 to 0.81 after retraining, and the code didn't change. What did? Someone re-exported the orders table with a new filter. Without data versioning, you can't even prove it — let alone go back.
 
-- why data changes break models
-- DVC basics
-- reproducible datasets
+<Analogy title="batch numbers on coffee beans">
+
+Every bag of beans the café buys has a batch number. If a week's espresso tastes off, the barista checks which batch was used and compares it with last week's. Without batch numbers, "the coffee changed" is a mystery. Data versions are batch numbers for training data.
+
+</Analogy>
+
+## Why data changes break models
+
+- **New rows**: more recent data shifts the distribution.
+- **Fixed bugs**: a corrected join changes labels for thousands of customers.
+- **Changed definitions**: "active customer" redefined from 30 to 60 days.
+- **Silent upstream changes**: a column renamed, a unit changed from sum to tiyin.
+
+Each makes old experiments incomparable — unless you know exactly which data each used.
+
+## DVC basics
+
+```bash
+pip install dvc dvc-s3
+dvc init
+dvc remote add -d storage s3://cafe-ml/dvc
+
+dvc add data/orders.parquet          # creates data/orders.parquet.dvc (a small pointer)
+git add data/orders.parquet.dvc data/.gitignore
+git commit -m "Add orders snapshot 2026-11"
+dvc push                              # uploads the actual file to S3
+```
+
+```bash
+git checkout v1.2          # old code and old pointers
+dvc pull                   # downloads the matching data
+```
+
+The pointer file holds a hash of the data. Same hash, same bytes — guaranteed.
+
+## Pipelines
+
+```yaml
+# dvc.yaml
+stages:
+  features:
+    cmd: python src/features.py
+    deps: [src/features.py, data/orders.parquet]
+    params: [features.window_days]
+    outs: [data/features.parquet]
+  train:
+    cmd: python src/train.py
+    deps: [src/train.py, data/features.parquet]
+    params: [train.learning_rate, train.max_depth]
+    outs: [models/churn.pkl]
+    metrics: [metrics.json]
+```
+
+```bash
+dvc repro          # reruns only stages whose inputs changed
+dvc metrics diff   # compare metrics with the last commit
+dvc exp run -S train.learning_rate=0.1    # a tracked experiment
+```
+
+Every output is linked to the exact code, data and parameters that produced it — that's **lineage**.
+
+## Beyond files
+
+| Tool | Good for |
+|---|---|
+| DVC | files (Parquet, images, models) in object storage, tied to git |
+| dated snapshots | `orders_2026_11_30` tables — simple and effective |
+| Delta Lake / Apache Iceberg | time travel on lake tables: `VERSION AS OF 42` |
+| lakeFS | git-like branches and commits over a whole data lake |
+| Hugging Face datasets | versioned datasets with revisions |
+
+## Rules that work
+
+- Training data is **immutable**: never overwrite a version; create a new one.
+- Store a **schema** and basic stats (row count, date range, null rates) with each version.
+- Put the data version in the experiment tracker and the model registry.
+- Keep personal data out of versioned copies where you can — or make sure deletions can propagate.
+- Small reference files (label maps, config) can live in git directly.
+
+<Warning>Versioning makes copies. If a dataset contains personal data, every stored version is subject to the same privacy rules — including requests to delete a customer's data. Plan retention and deletion before you start snapshotting.</Warning>

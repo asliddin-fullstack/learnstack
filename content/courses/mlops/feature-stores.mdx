@@ -1,17 +1,109 @@
 ---
 title: "Feature stores"
-summary: "training/serving skew"
-stub: true
-minutes: 8
-xp: 20
+summary: "Keep features consistent between training and production: training/serving skew and why it silently ruins models, point-in-time correct training data, offline and online stores, feature definitions shared across teams, Feast basics, and when a feature store is worth it versus simpler patterns."
+minutes: 15
+xp: 50
+takeaways:
+  - "Training/serving skew happens when features are computed one way for training (SQL over history) and another way in production (application code), so the model sees different inputs live than it learned on. Accuracy drops with no error message."
+  - "A feature store defines each feature once and serves it two ways: an offline store with full history for building point-in-time correct training sets, and an online store (a fast key-value database) with the latest values for low-latency predictions. Point-in-time joins make sure training never uses values from the future."
+  - "Feast is an open-source feature store: you declare entities, sources and feature views in Python, materialise them to an online store, and fetch them with get_historical_features for training and get_online_features for serving. For one model and one team, a shared feature library and a table may be enough."
+quiz:
+  - q: "What is training/serving skew?"
+    options: ["Training takes longer than serving", "Features computed differently in training and in production", "The model is too large for the server", "Serving uses a GPU"]
+    answer: 1
+  - q: "Why must training data be point-in-time correct?"
+    options: ["To make files smaller", "So each training example only uses feature values known at that moment, avoiding leakage from the future", "Because databases require it", "To speed up serving"]
+    answer: 1
+  - q: "What is the online store for?"
+    options: ["Storing raw logs forever", "Serving the latest feature values with low latency at prediction time", "Training deep learning models", "Versioning code"]
+    answer: 1
 cards:
   - q: "What is training/serving skew?"
     a: "Features computed differently in training and in production."
+  - q: "Offline vs online store?"
+    a: "Offline: full feature history for building training sets. Online: latest values in a fast key-value store for real-time predictions."
 ---
-<Draft />
 
-## What you'll learn
+The churn model scored 0.86 AUC offline, but after launch, its predictions look random. The cause: in training, "orders in the last 30 days" was computed in SQL from completed orders; in the app, a developer counted all orders including cancelled ones. Same name, different feature. This is training/serving skew, and feature stores exist to prevent it.
 
-- training/serving skew
-- online and offline features
-- Feast basics
+<Analogy title="one recipe card for kitchen and counter">
+
+If the kitchen makes syrup from one recipe and the counter staff mix drinks from a different memory of it, customers get inconsistent drinks. The fix is a single recipe card both use. A feature store is that single card: each feature is defined once, and both training and production read from it.
+
+</Analogy>
+
+## Where skew comes from
+
+- Two implementations: SQL for training, Python or JavaScript in the app.
+- Different data sources: the warehouse (complete, delayed) vs the live database (fresh, partial).
+- Different time windows or time zones.
+- Transformations fitted on training data (scaling, encoding) not applied the same way at serving.
+
+## Point-in-time correctness
+
+```text
+label: churned on 2026-10-15?            feature: orders_30d
+                                          ✗ value computed on 2026-11-30 (future!)
+                                          ✓ value as of 2026-10-01 (prediction time)
+```
+
+A training row must use feature values as they were **at prediction time**. Joining "latest" values leaks the future and inflates offline metrics — then the model disappoints in production.
+
+## Offline and online stores
+
+```text
+                    ┌── offline store (warehouse / Parquet) ── point-in-time joins ──→ training sets
+feature definitions ┤
+                    └── online store (Redis / DynamoDB) ── latest value per key ──→ API in ~5 ms
+```
+
+## Feast basics
+
+```python
+# features.py
+from datetime import timedelta
+from feast import Entity, FeatureView, Field, FileSource
+from feast.types import Float32, Int64
+
+customer = Entity(name='customer', join_keys=['customer_id'])
+
+source = FileSource(path='data/customer_stats.parquet', timestamp_field='event_timestamp')
+
+customer_stats = FeatureView(
+    name='customer_stats',
+    entities=[customer],
+    ttl=timedelta(days=2),
+    schema=[Field(name='orders_30d', dtype=Int64),
+            Field(name='avg_basket', dtype=Float32),
+            Field(name='days_since_last', dtype=Int64)],
+    source=source,
+)
+```
+
+```bash
+feast apply                                     # register definitions
+feast materialize-incremental $(date -u +%FT%T) # copy latest values to the online store
+```
+
+```python
+from feast import FeatureStore
+store = FeatureStore('.')
+feats = ['customer_stats:orders_30d', 'customer_stats:avg_basket', 'customer_stats:days_since_last']
+
+train_df = store.get_historical_features(entity_df=labels_df, features=feats).to_df()   # point-in-time
+
+online = store.get_online_features(features=feats,
+                                   entity_rows=[{'customer_id': 1042}]).to_dict()       # serving
+```
+
+## Do you need one?
+
+| Situation | Simpler option |
+|---|---|
+| one model, batch scoring | compute features in one SQL/dbt model used for both training and scoring |
+| one online model, one team | a shared Python feature module used by training and the API |
+| many models, many teams, real-time features | a feature store pays off |
+
+The principle matters more than the tool: **one definition per feature**, point-in-time joins for training, and monitoring that compares training and serving feature distributions.
+
+<Note>A cheap skew check: log the features your API actually used for each prediction, then compare their distributions with the training set every week. Big differences mean a bug before they mean drift.</Note>

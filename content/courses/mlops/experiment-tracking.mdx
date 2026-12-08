@@ -1,17 +1,114 @@
 ---
 title: "Experiment tracking"
-summary: "MLflow and Weights & Biases"
-stub: true
-minutes: 8
-xp: 20
+summary: "Stop losing results in notebooks: why ML needs experiment tracking, what to log for every run (parameters, metrics, code version, data version, artefacts), MLflow tracking and the model registry, Weights & Biases as a hosted alternative, comparing runs, and habits that make any result reproducible months later."
+minutes: 15
+xp: 50
+takeaways:
+  - "Machine learning is a series of experiments, and without records you can't say which settings produced your best model or reproduce it later. An experiment tracker stores, for every run, its parameters, metrics over time, the git commit, the data version, and artefacts such as plots and model files."
+  - "MLflow is open source: mlflow.start_run() opens a run, log_param, log_metric and log_artifact record it, autolog() captures most of it for popular libraries, and the UI compares runs side by side. Its model registry gives models names, versions and stages, so serving code can load 'the current production model' instead of a file path."
+  - "Weights & Biases offers the same ideas as a hosted service with richer dashboards and sweeps. Whatever the tool, log the commit and data version, fix random seeds, name runs meaningfully, and record failed runs too — a negative result saves someone from repeating it."
+quiz:
+  - q: "Why track experiments?"
+    options: ["To make models train faster", "To reproduce and compare results instead of guessing", "Because Python requires it", "To replace the test set"]
+    answer: 1
+  - q: "Your best model from last month can't be reproduced. What was most likely not logged?"
+    options: ["The model's file name", "The exact code commit, data version and random seed used for the run", "The GPU temperature", "The number of notebook cells"]
+    answer: 1
+  - q: "What does a model registry add on top of logged artefacts?"
+    options: ["Faster training", "Named, versioned models with stages, so deployments refer to a version instead of a file path", "Automatic feature engineering", "Data labelling"]
+    answer: 1
 cards:
   - q: "Why track experiments?"
     a: "To reproduce and compare results instead of guessing."
+  - q: "What should every run log?"
+    a: "Parameters, metrics, the git commit, the data version, the environment and artefacts such as plots and the model file."
 ---
-<Draft />
 
-## What you'll learn
+You trained twenty versions of the café's churn model last week. One had an AUC of 0.86 — but which one? Which features, which learning rate, which version of the data? If the answer is "somewhere in a notebook", you have a problem that experiment tracking solves.
 
-- MLflow and Weights & Biases
-- logging params, metrics and artefacts
-- comparing runs
+<Analogy title="the head barista's recipe log">
+
+When the head barista experiments with a new cold brew, they write down every batch: beans, grind, water ratio, steeping time, and how it tasted. Months later, when a customer asks for "that one from March", they can make it again exactly. An experiment tracker is that log for models — written automatically, every time.
+
+</Analogy>
+
+## What to log
+
+| Category | Examples |
+|---|---|
+| parameters | model type, learning rate, depth, features used |
+| metrics | validation AUC, F1, loss per epoch |
+| code | git commit hash, branch, uncommitted changes flag |
+| data | dataset version or hash, date range, row count |
+| environment | library versions, hardware |
+| artefacts | the model file, confusion matrix, feature importance plot |
+
+## MLflow tracking
+
+```python
+import mlflow
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.metrics import roc_auc_score
+
+mlflow.set_experiment('churn')
+
+params = dict(learning_rate=0.05, max_depth=6, max_iter=400)
+with mlflow.start_run(run_name='hgb-lr0.05'):
+    mlflow.log_params(params)
+    mlflow.set_tags({'data_version': 'orders-2026-11', 'git_commit': commit})
+    model = HistGradientBoostingClassifier(**params).fit(X_train, y_train)
+    auc = roc_auc_score(y_val, model.predict_proba(X_val)[:, 1])
+    mlflow.log_metric('val_auc', auc)
+    mlflow.sklearn.log_model(model, name='model', input_example=X_val.head(3))
+```
+
+```bash
+mlflow ui            # http://localhost:5000 — compare runs, plot metrics
+```
+
+- `mlflow.autolog()` logs parameters, metrics and models automatically for scikit-learn, PyTorch, XGBoost, LightGBM and more.
+- `log_metric('loss', value, step=epoch)` records curves.
+- A shared tracking server (`mlflow server` with a database and object storage) lets the whole team see every run.
+
+## The model registry
+
+```python
+result = mlflow.register_model(f'runs:/{run_id}/model', 'churn-model')
+client = mlflow.MlflowClient()
+client.set_registered_model_alias('churn-model', 'production', result.version)
+
+model = mlflow.pyfunc.load_model('models:/churn-model@production')   # serving code
+```
+
+The registry turns "the file in Dilnoza's Downloads folder" into "churn-model version 7, alias production, trained from run abc123 on data orders-2026-11". Promotion and rollback become a one-line change.
+
+## Weights & Biases
+
+```python
+import wandb
+run = wandb.init(project='churn', config=params)
+for epoch in range(epochs):
+    wandb.log({'train_loss': train_loss, 'val_auc': val_auc})
+run.finish()
+```
+
+A hosted alternative with polished dashboards, hyperparameter **sweeps**, reports and artefact lineage. TensorBoard and Neptune cover similar ground; pick one and use it consistently.
+
+## Comparing runs
+
+```python
+runs = mlflow.search_runs(experiment_names=['churn'], order_by=['metrics.val_auc DESC'])
+runs[['run_id', 'params.learning_rate', 'params.max_depth', 'metrics.val_auc']].head()
+```
+
+Look for patterns, not just the top row: does a deeper tree always help? Is the gain bigger than the noise between seeds?
+
+## Habits
+
+- Log the **commit** and refuse to train with uncommitted changes for "real" runs.
+- Log the **data version** (next lesson) — same code on different data is a different experiment.
+- Fix **seeds** and run important configurations with 2–3 seeds to see the variance.
+- Give runs **meaningful names** and tags.
+- Keep **failed** runs — they document what doesn't work.
+
+<Note>Tracking is cheap; a lost result is expensive. Add three lines of logging to your first experiment, not your twentieth.</Note>

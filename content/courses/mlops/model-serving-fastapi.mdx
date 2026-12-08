@@ -1,17 +1,122 @@
 ---
 title: "Serving models"
-summary: "a prediction API with FastAPI"
-stub: true
-minutes: 8
-xp: 20
+summary: "Turn a trained model into a service: a prediction API with FastAPI and Pydantic validation, loading the model once at startup, batching and async concerns, health checks and versioning, packaging everything in a Docker image, and options from a single container to managed serving platforms."
+minutes: 15
+xp: 50
+takeaways:
+  - "A prediction API takes validated input, turns it into the exact features the model was trained on, calls the model and returns the prediction with the model version. FastAPI with Pydantic models gives input validation, documentation and good performance with little code."
+  - "Load the model once at startup — in a lifespan handler — not on every request; loading can take seconds and gigabytes. Keep preprocessing in the same saved pipeline as the model so training and serving can't disagree, and expose health and version endpoints."
+  - "Package the API, model and pinned dependencies in a Docker image so it runs the same everywhere. Scale by running more containers behind a load balancer; for large models or GPUs consider dedicated servers (Triton, TorchServe, vLLM) or managed platforms."
+quiz:
+  - q: "Where should a model be loaded in an API?"
+    options: ["Inside every request handler", "Once at startup, not on every request", "In the client's browser", "In a database trigger"]
+    answer: 1
+  - q: "Why save preprocessing in the same pipeline as the model?"
+    options: ["It makes the file smaller", "So serving applies exactly the same transformations as training, avoiding skew", "FastAPI requires it", "It removes the need for validation"]
+    answer: 1
+  - q: "Why return the model version with each prediction?"
+    options: ["For decoration", "So predictions can be traced to the model that made them when debugging or monitoring", "To make responses larger", "It's required by HTTP"]
+    answer: 1
 cards:
   - q: "Where should a model be loaded in an API?"
     a: "Once at startup, not on every request."
+  - q: "What goes into a model's Docker image?"
+    a: "The API code, the model file (or a way to fetch a registered version), pinned dependency versions and a start command — nothing secret."
 ---
-<Draft />
 
-## What you'll learn
+A model in a notebook helps nobody. The café's app needs to ask "will this customer churn?" and get an answer in milliseconds. That means wrapping the model in a service: an HTTP API that validates input, runs the model and returns a prediction.
 
-- a prediction API with FastAPI
-- loading models once
-- Docker images for models
+<Analogy title="the espresso machine warmed up before opening">
+
+A café doesn't turn on and heat the espresso machine for every order — it warms up once before opening, then pulls shots all day. Loading a model is the warm-up: slow and done once. Each request is a shot: fast, using the machine that's already hot.
+
+</Analogy>
+
+## A prediction API
+
+```python
+# app/main.py
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
+from pydantic import BaseModel, Field
+import joblib, pandas as pd
+
+MODEL_VERSION = 'churn-model:7'
+state = {}
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    state['model'] = joblib.load('models/churn.pkl')     # loaded once
+    yield
+    state.clear()
+
+app = FastAPI(title='Churn API', lifespan=lifespan)
+
+class Customer(BaseModel):
+    orders_30d: int = Field(ge=0)
+    avg_basket: float = Field(ge=0)
+    days_since_last: int = Field(ge=0)
+    favourite_drink: str
+
+class Prediction(BaseModel):
+    churn_probability: float
+    model_version: str
+
+@app.post('/predict', response_model=Prediction)
+def predict(c: Customer):
+    X = pd.DataFrame([c.model_dump()])
+    p = float(state['model'].predict_proba(X)[0, 1])
+    return Prediction(churn_probability=round(p, 4), model_version=MODEL_VERSION)
+
+@app.get('/health')
+def health():
+    return {'status': 'ok', 'model_loaded': 'model' in state, 'model_version': MODEL_VERSION}
+```
+
+```bash
+uvicorn app.main:app --reload
+curl -X POST localhost:8000/predict -H 'Content-Type: application/json' \
+  -d '{"orders_30d": 2, "avg_basket": 31000, "days_since_last": 19, "favourite_drink": "latte"}'
+```
+
+- Pydantic rejects bad input with a clear 422 error before it reaches the model.
+- `/docs` gives interactive documentation for free.
+- The saved object is a **scikit-learn Pipeline** with preprocessing inside — the API sends raw fields.
+
+## Performance notes
+
+- Plain `def` endpoints run in a thread pool — right for CPU-bound model calls. Use `async def` only for awaiting I/O.
+- Add a `/predict_batch` endpoint taking a list — one model call for 100 rows is far faster than 100 calls.
+- Measure p50/p95 latency; most of it is often feature lookup or JSON, not the model.
+- For large models, run several worker processes (`uvicorn --workers 4` or gunicorn) only if memory allows a copy per worker.
+
+## Docker
+
+```dockerfile
+FROM python:3.12-slim
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY app/ app/
+COPY models/churn.pkl models/
+USER nobody
+EXPOSE 8000
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+```
+
+- Pin versions in `requirements.txt` — especially scikit-learn, since pickles depend on it.
+- Bigger models: download a registered version at startup instead of baking it in.
+- Never copy `.env` files or credentials into the image.
+
+## Serving options
+
+| Option | When |
+|---|---|
+| FastAPI container on Render, Fly.io, Cloud Run | most tabular and small models |
+| Kubernetes with autoscaling | many services, steady high traffic |
+| BentoML, MLflow serving | packaging helpers around the same idea |
+| Triton, TorchServe | many deep learning models, GPU batching |
+| vLLM, TGI | serving LLMs efficiently |
+| managed (SageMaker, Vertex AI) | the cloud handles scaling and endpoints |
+
+<Warning>An open prediction endpoint is an attack surface: add authentication, rate limits and input size limits, and log requests without storing personal data you don't need.</Warning>

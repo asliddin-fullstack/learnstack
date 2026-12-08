@@ -1,17 +1,110 @@
 ---
 title: "Capstone: an ML system in production"
-summary: "train, track, serve and monitor one model"
-stub: true
-minutes: 8
-xp: 20
+summary: "Practice: build a small but complete ML system — versioned data, a tracked and tested training pipeline, a registered model, a containerised prediction API, monitoring for inputs and predictions, automated retraining with quality gates — and write up its architecture and runbook."
+minutes: 20
+xp: 100
+takeaways:
+  - "A production ML system has four parts: a data pipeline, training, serving and monitoring. The capstone connects them end to end for one model, so a change in data flows through training and gates to a new deployed version without manual steps."
+  - "Every artefact is traceable: each prediction carries a model version, each model links to a run with its parameters and metrics, and each run links to a code commit and data version. That chain is what lets you debug, reproduce and roll back."
+  - "The write-up matters as much as the code: an architecture diagram, the decisions and trade-offs (batch or online, which metric, which thresholds), and a runbook explaining what to do when an alert fires. Keep the system small — one model done fully beats five half-finished."
+quiz:
+  - q: "Four parts of a production ML system?"
+    options: ["Notebook, laptop, GPU and slides", "Data pipeline, training, serving and monitoring", "Frontend, backend, CSS and tests", "Only the model file"]
+    answer: 1
+  - q: "A user asks why they got a churn offer last Tuesday. What lets you answer?"
+    options: ["Nothing; models are black boxes", "Logged predictions with model version, linked to the training run, code commit and data version", "Retraining the model now", "Asking the data scientist to remember"]
+    answer: 1
+  - q: "What belongs in a runbook?"
+    options: ["The full training code", "For each alert: what it means, how to check it, and what to do (e.g. roll back to the previous model)", "Marketing copy", "The team's holiday schedule"]
+    answer: 1
 cards:
   - q: "Four parts of a production ML system?"
     a: "Data pipeline, training, serving and monitoring."
+  - q: "What makes an ML system traceable?"
+    a: "Each prediction logs a model version; each model links to its run, parameters, metrics, code commit and data version."
 ---
-<Draft />
 
-## What you'll learn
+This capstone pulls the whole MLOps course together. You'll take one model — the café churn model or one from your Classical ML or Deep learning project — and give it everything a production system needs. The goal isn't a fancy model; it's a system someone else could run, trust and fix.
 
-- train, track, serve and monitor one model
-- automate retraining
-- write up the architecture
+<Analogy title="opening a second café branch">
+
+Opening a second branch tests whether your café runs on systems or on one person's memory. Recipes must be written down, suppliers scheduled, quality checked daily, and there must be a plan for when the machine breaks. If the new staff can run it from the manuals, you built a system. This capstone is your second branch.
+
+</Analogy>
+
+## The system
+
+```text
+raw data ─→ pipeline (Airflow/Prefect) ─→ features (versioned) ─→ training pipeline ─→ registry
+                    │ quality checks                │ tests + gates            │ alias: production
+                    ▼                               ▼                          ▼
+               alerts ◀──────── monitoring ◀──── prediction logs ◀──── FastAPI service (Docker)
+                                    │ drift / quality
+                                    └──────────→ retraining trigger
+```
+
+## 1. Data and features
+
+- Choose a dataset with a time column (orders, rides, tickets) so you can simulate new data arriving.
+- Version the raw snapshot with DVC or dated files.
+- Build features in one shared module used by training and serving.
+- Add data quality checks that fail the pipeline.
+
+## 2. Training pipeline
+
+```bash
+python pipelines/train.py --data-version 2026-11 --params params.yaml
+```
+
+- Steps: load → validate → split by time → train → evaluate → register.
+- Log everything to MLflow (or W&B), including commit and data version.
+- Gates: a minimum metric and "not worse than production"; fail the run otherwise.
+- Unit tests for features and a small end-to-end test in CI.
+
+## 3. Serving
+
+- FastAPI app loading `models:/your-model@production` at startup.
+- `/predict`, `/predict_batch`, `/health`, returning the model version.
+- Dockerfile with pinned dependencies; runs locally with one command.
+- Log each request's features, prediction, model version and timestamp (no unnecessary personal data).
+
+## 4. Monitoring
+
+```python
+# monitoring/weekly_report.py
+reference = load_training_sample()
+current = load_prediction_logs(days=7)
+report = Report([DataDriftPreset()])
+report.run(reference_data=reference, current_data=current).save_html('reports/drift.html')
+if max_feature_psi(reference, current) > 0.25:
+    notify('Drift detected — see reports/drift.html')
+```
+
+- Service metrics: latency, errors.
+- Input and prediction drift, weekly.
+- Real performance when labels arrive (simulate by replaying later data).
+
+## 5. Automated retraining
+
+- Simulate a month passing: add new data, run the pipeline, let the gates decide.
+- If the new model passes, move the alias; if not, keep the old one and alert.
+- Demonstrate a rollback in one command.
+
+## 6. Write-up
+
+Put this in the README:
+
+- **Architecture** diagram and a paragraph per component.
+- **Decisions**: batch or online and why; metric and thresholds; retraining schedule.
+- **Results**: baseline vs model, per-slice metrics, a drift experiment.
+- **Runbook**: for each alert — meaning, how to check, what to do.
+- **Limitations** and what you would do with more time.
+
+## Check your result
+
+- [ ] One command reproduces training from a given commit and data version.
+- [ ] The pipeline has data checks, model gates and tests that run in CI.
+- [ ] The API runs in Docker, loads a registered model once and returns its version.
+- [ ] Predictions are logged and a drift report can be generated from them.
+- [ ] A retrain can promote a better model and a rollback restores the old one.
+- [ ] The README explains the architecture, decisions and runbook clearly enough for a teammate.

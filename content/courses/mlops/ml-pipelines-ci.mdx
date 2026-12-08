@@ -1,17 +1,129 @@
 ---
 title: "ML pipelines & CI/CD"
-summary: "training pipelines (Airflow, Prefect)"
-stub: true
-minutes: 8
-xp: 20
+summary: "Automate the path from data to deployed model: training pipelines with Airflow or Prefect, tests for code, data and models, CI that runs them on every change, quality gates before deployment, automated retraining, and safe rollout with shadow mode, canaries and quick rollback."
+minutes: 15
+xp: 50
+takeaways:
+  - "A training pipeline turns the manual notebook steps into code that runs end to end: fetch versioned data, validate it, build features, train, evaluate, and register the model with its metrics. Orchestrators like Airflow or Prefect schedule it and retry failures, so retraining is one command or one trigger."
+  - "ML needs more tests than ordinary software: unit tests for feature code, data tests for schema and ranges, and model tests — performance thresholds on a held-out set, comparison with the current production model, checks on important slices and simple behavioural tests. CI runs fast versions on every pull request."
+  - "Deploy new models gradually: shadow mode (predict silently alongside the current model), canary releases to a small share of traffic, or A/B tests, with monitoring and a one-step rollback to the previous registered version. Automate retraining on a schedule or trigger, but keep the quality gates automatic too."
+quiz:
+  - q: "What should a model pass before deploy?"
+    options: ["Nothing; newer is better", "Data checks and metric thresholds on a held-out set", "Only a code style check", "A manual vote"]
+    answer: 1
+  - q: "What is shadow mode?"
+    options: ["Training at night", "Running the new model on live traffic without using its predictions, to compare it with the current one", "Hiding the model from users forever", "Deleting old models"]
+    answer: 1
+  - q: "Which test belongs in CI for a feature function?"
+    options: ["Training on the full dataset for 10 hours", "A fast unit test with a few hand-made rows and expected outputs", "Manual inspection in production", "No test; features are simple"]
+    answer: 1
 cards:
   - q: "What should a model pass before deploy?"
     a: "Data checks and metric thresholds on a held-out set."
+  - q: "What is a canary release?"
+    a: "Sending a small share of traffic to the new model first, watching its metrics, then increasing the share if it behaves well."
 ---
-<Draft />
 
-## What you'll learn
+So far, each step — get data, train, evaluate, deploy — has been something you run by hand. That works once. When the model must be retrained every week by whoever is on duty, manual steps become mistakes. ML pipelines and CI/CD make the whole path repeatable, tested and safe to roll back.
 
-- training pipelines (Airflow, Prefect)
-- tests for data and models
-- automated retraining and rollout
+<Analogy title="the café's opening checklist">
+
+Every café opens with the same checklist: machine cleaned, grinder calibrated, test shot tasted, milk dated. Nobody serves customers until the test shot passes. If a new bean blend tastes wrong, they switch back to the old one in a minute. A model pipeline is that checklist: every step automated, a tasting test before serving, and an easy way back.
+
+</Analogy>
+
+## A training pipeline
+
+```python
+# pipelines/train.py
+from prefect import flow, task
+
+@task(retries=2)
+def load_data(version: str):
+    return read_snapshot('orders', version)
+
+@task
+def validate(df):
+    check_schema(df); check_ranges(df); return df
+
+@task
+def train(df, params):
+    X_tr, X_val, y_tr, y_val = time_split(df)
+    model = build_pipeline(params).fit(X_tr, y_tr)
+    return model, evaluate(model, X_val, y_val)
+
+@task
+def register(model, metrics, data_version):
+    with mlflow.start_run():
+        mlflow.log_metrics(metrics); mlflow.set_tag('data_version', data_version)
+        info = mlflow.sklearn.log_model(model, name='model', registered_model_name='churn-model')
+    return info.registered_model_version
+
+@flow
+def training_pipeline(data_version: str, params: dict):
+    df = validate(load_data(data_version))
+    model, metrics = train(df, params)
+    return register(model, metrics, data_version)
+```
+
+The same steps as your notebook — but versioned, logged, retried and runnable by a scheduler, a CI job or a drift alert.
+
+## Tests for ML
+
+| Test type | Example | When |
+|---|---|---|
+| unit (code) | `orders_30d` counts only completed orders in a 5-row example | every commit |
+| data | schema, nulls, ranges, unique ids, row counts | every pipeline run |
+| model quality | val AUC ≥ 0.80 and ≥ production − 0.01 | every training run |
+| slices | AUC per city and per customer segment above a floor | every training run |
+| behavioural | more recent orders never increases churn risk, all else equal | every training run |
+| serving | the API loads the model and answers a sample request | every deploy |
+
+```python
+def test_orders_30d_counts_completed_only():
+    df = pd.DataFrame({'customer_id': [1, 1, 1], 'status': ['completed', 'cancelled', 'completed'],
+                       'order_date': pd.to_datetime(['2026-12-01', '2026-12-02', '2026-10-01'])})
+    out = orders_30d(df, as_of=pd.Timestamp('2026-12-08'))
+    assert out.loc[1] == 1
+```
+
+## CI/CD
+
+```yaml
+# .github/workflows/ml.yml
+on: [pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -r requirements.txt
+      - run: pytest tests/                          # unit + data tests on fixtures
+      - run: python pipelines/train.py --sample     # tiny end-to-end training run
+```
+
+- **CI** (every change): fast tests and a small end-to-end run on sample data.
+- **CT** (continuous training): the full pipeline on a schedule or trigger.
+- **CD**: if the registered model passes the gates, deploy it gradually.
+
+## Safe rollout
+
+```text
+register v8 → quality gates → shadow (v8 predicts silently) → canary 5% → 50% → 100%
+                                       ↘ any metric worse → keep v7, alias stays on v7
+```
+
+- **Shadow mode** compares predictions on real traffic with zero user risk.
+- **Canary** limits damage if something goes wrong.
+- **A/B test** measures business impact, not just offline metrics.
+- **Rollback**: point the `production` alias back to the previous version — no rebuild.
+
+## Automated retraining
+
+- Trigger: weekly schedule, drift alert, or enough new labels.
+- Same gates every time — an automated retrain that skips checks is how bad models reach production.
+- Notify a person when a new model is promoted, with its metrics against the old one.
+
+<Warning>Keep secrets for data sources, registries and deployment targets in the CI system's secret store, never in the repository or in pipeline logs. Give pipelines the least permissions they need — a training job rarely needs write access to production databases.</Warning>

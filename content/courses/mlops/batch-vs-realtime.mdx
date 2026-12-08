@@ -1,17 +1,103 @@
 ---
 title: "Batch vs real-time inference"
-summary: "scheduled batch jobs"
-stub: true
-minutes: 8
-xp: 20
+summary: "Choose how predictions reach users: scheduled batch jobs that score everyone ahead of time and store results, online prediction APIs that answer each request in milliseconds, streaming inference on events, the trade-offs in latency, cost, freshness and complexity, and hybrid designs that combine them."
+minutes: 15
+xp: 50
+takeaways:
+  - "Batch inference scores many rows on a schedule — nightly, hourly — and writes predictions to a table the application reads. It is simple, cheap, easy to retry and monitor, and fine whenever predictions can be computed before they're needed, such as daily churn scores or tomorrow's demand forecast."
+  - "Online inference computes a prediction per request through an API, needed when the input only exists at request time (a basket being built, a message just sent) or must be fresh to the second. It needs low latency, constant uptime, fast feature lookups and careful scaling."
+  - "Choose the simplest option that meets the freshness the product needs. Many systems are hybrid: batch-precompute heavy parts (embeddings, candidate lists) and do a light real-time step on top; streaming inference fits event flows such as fraud checks on each payment."
+quiz:
+  - q: "When is batch inference enough?"
+    options: ["Never; real-time is always better", "When predictions can be computed ahead, e.g. nightly recommendations", "Only for images", "Only when there is no database"]
+    answer: 1
+  - q: "The app must suggest an add-on while the customer is building their basket. What fits?"
+    options: ["A monthly batch job", "Online inference: the basket only exists at request time", "Manual scoring by staff", "Retraining on every request"]
+    answer: 1
+  - q: "What is a common hybrid design for recommendations?"
+    options: ["Retrain the model per request", "Precompute candidates and embeddings in batch, then rank a few in real time", "Use only random suggestions", "Send all data to the client"]
+    answer: 1
 cards:
   - q: "When is batch inference enough?"
     a: "When predictions can be computed ahead, e.g. nightly recommendations."
+  - q: "What does online inference need that batch doesn't?"
+    a: "Low-latency serving, high availability, real-time feature lookup and autoscaling for traffic peaks."
 ---
-<Draft />
 
-## What you'll learn
+The café's model is trained and works. Now: how do its predictions reach the app? Score all 40,000 customers every night and store the results? Or answer each request live? This choice shapes cost, complexity and what the product can do.
 
-- scheduled batch jobs
-- online prediction latency
-- choosing between them
+<Analogy title="pastries baked at dawn vs drinks made to order">
+
+The café bakes croissants at dawn: it knows roughly how many it will sell, baking in bulk is efficient, and customers get them instantly from the shelf. Drinks are made to order because each one depends on what the customer asks for right now. Batch inference is the dawn bake; online inference is the made-to-order drink.
+
+</Analogy>
+
+## Batch inference
+
+```python
+# score_customers.py — run nightly by a scheduler
+import pandas as pd, joblib, datetime as dt
+
+model = joblib.load('models/churn.pkl')
+customers = pd.read_parquet('s3://cafe/features/customers_latest.parquet')
+scores = customers[['customer_id']].assign(
+    churn_probability=model.predict_proba(customers.drop(columns='customer_id'))[:, 1],
+    model_version='churn-model:7',
+    scored_at=dt.datetime.now(dt.UTC),
+)
+scores.to_sql('churn_scores', engine, if_exists='append', index=False)
+```
+
+The app simply reads `SELECT churn_probability FROM churn_scores WHERE customer_id = ...`.
+
+- Scheduled with cron, Airflow (lesson 7) or a cloud scheduler.
+- Can run on cheap spot machines; easy to retry if it fails.
+- Predictions can be checked before anyone sees them.
+
+## Online inference
+
+```text
+app → POST /predict → fetch features (cache / feature store) → model → response (≈ 20–100 ms)
+```
+
+Needed when:
+
+- the input exists only at request time — a basket, a search query, a message;
+- the answer must reflect what just happened — fraud on this payment;
+- the set of possible inputs is too large to precompute.
+
+It brings: latency budgets, 24/7 uptime, autoscaling, and features that must be available in milliseconds (lesson 5).
+
+## Comparison
+
+| | Batch | Online |
+|---|---|---|
+| latency to user | instant (precomputed) | model + features per request |
+| freshness | as old as the last run | up to the second |
+| cost | low, bursty compute | always-on servers |
+| failure impact | rerun the job; serve yesterday's scores | users see errors or timeouts |
+| monitoring | check each run's output | track latency, errors, traffic |
+| complexity | low | higher |
+
+## Streaming inference
+
+```text
+payment events → Kafka → consumer scores each event → alerts / fraud flags
+```
+
+Between the two: predictions are triggered by events rather than user requests, with seconds of delay. Good for fraud, anomaly detection and IoT sensors.
+
+## Hybrid designs
+
+- **Recommendations**: batch computes embeddings and 200 candidates per customer; online re-ranks 10 using the current session.
+- **Fallbacks**: if the online model times out, return the last batch score.
+- **Precompute plus adjust**: nightly demand forecast per café, adjusted live for weather.
+
+## Choosing
+
+1. How fresh must the prediction be? Hours → batch.
+2. Does the input exist before the request? No → online.
+3. What does a failure cost? If high, the simpler batch path with a fallback is safer.
+4. Start with batch when in doubt — many "real-time" requirements turn out to be "updated every hour".
+
+<Note>Log batch outputs with the model version and timestamp just like API predictions. When someone asks why a customer got a discount offer, you need to know which model scored them and when.</Note>

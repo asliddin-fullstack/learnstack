@@ -1,18 +1,127 @@
 ---
 title: "Data pipelines: ETL, Airflow & Spark"
-summary: "Move and transform data reliably on a schedule, at any size"
-stub: true
-minutes: 12
-xp: 20
+summary: "Move and transform data reliably on a schedule, at any size: ETL versus ELT, batch pipelines built from small idempotent steps, Airflow DAGs with scheduling, retries and backfills, Spark DataFrames for data that does not fit in memory, and data quality checks that stop bad data before it reaches a model."
+minutes: 15
+xp: 50
+takeaways:
+  - "ETL extracts data, transforms it, then loads it into the target; ELT loads raw data into a warehouse first and transforms it there with SQL (often with dbt). Build pipelines from small steps that are idempotent — running a step twice for the same date gives the same result — so retries and backfills are safe."
+  - "Airflow describes a pipeline as a DAG of tasks with dependencies, runs it on a schedule, retries failures, keeps logs and lets you backfill past dates. Tasks should be thin: they trigger work in a warehouse, Spark or a container rather than processing large data inside Airflow itself."
+  - "Spark splits data across many machines and processes it in parallel with a DataFrame API similar to pandas, evaluating lazily until an action runs. Use it when data no longer fits on one machine; otherwise pandas, Polars or DuckDB are simpler. Add data quality checks — row counts, nulls, ranges, uniqueness — as pipeline steps that fail loudly."
+quiz:
+  - q: "What is an Airflow DAG?"
+    options: ["A database table", "A graph of tasks with dependencies that Airflow runs on a schedule, with retries and logs", "A Spark cluster", "A Python virtual environment"]
+    answer: 1
+  - q: "Why should pipeline steps be idempotent?"
+    options: ["To run faster", "So retrying or backfilling a date doesn't duplicate or corrupt data", "Airflow forbids other steps", "To save disk space"]
+    answer: 1
+  - q: "Your daily orders data is 3 GB. What is the simplest reasonable tool?"
+    options: ["A 50-node Spark cluster", "pandas, Polars or DuckDB on one machine", "Excel", "A GPU cluster"]
+    answer: 1
 cards:
   - q: "What is an Airflow DAG?"
     a: "A graph of tasks with dependencies that Airflow runs on a schedule, with retries and logs."
+  - q: "ETL vs ELT?"
+    a: "ETL transforms data before loading it into the target; ELT loads raw data into the warehouse first and transforms it there, usually with SQL."
 ---
-<Draft />
 
-## What you'll learn
+Every model in this course needs data that arrives on time, in the right shape, every day. Behind the scenes, pipelines collect orders from the POS system, join them with the app's events, compute features and hand them to training and scoring jobs. When pipelines break, models quietly train on garbage.
 
-- ETL vs ELT, batch pipelines
-- Airflow DAGs, scheduling and retries
-- Spark DataFrames for data that does not fit in memory
-- data quality checks
+<Analogy title="the café's morning supply run">
+
+Each morning: collect milk and beans from suppliers (extract), check dates and quality, portion and prepare them (transform), and stock the bar (load). It happens on a schedule, in order — you can't portion beans that haven't arrived — and if the dairy is late, you retry rather than skip. A data pipeline is that routine for data, and Airflow is the manager with the checklist.
+
+</Analogy>
+
+## ETL and ELT
+
+| | ETL | ELT |
+|---|---|---|
+| order | extract → transform → load | extract → load → transform |
+| where transforms run | a separate engine (Python, Spark) | inside the warehouse (SQL, dbt) |
+| typical today for | heavy processing, unstructured data | analytics in BigQuery, Snowflake, Postgres |
+
+```sql
+-- dbt model: models/customer_daily.sql
+select customer_id, order_date::date as day,
+       count(*) as orders, sum(total) as revenue
+from {{ ref('orders_clean') }}
+group by 1, 2
+```
+
+## Good pipeline habits
+
+- **Idempotent** steps: write to a partition for the run date (`day=2026-12-08`), overwriting it — rerunning gives the same result.
+- **Incremental**: process only new partitions, not all history every day.
+- **Small steps**: extract, validate, transform, publish — each can fail and retry on its own.
+- **Raw data kept**: land raw extracts unchanged so you can reprocess after fixing a bug.
+
+## Airflow DAGs
+
+```python
+# dags/daily_features.py
+from datetime import datetime, timedelta
+from airflow.decorators import dag, task
+
+@dag(schedule='0 3 * * *', start_date=datetime(2026, 1, 1), catchup=False,
+     default_args={'retries': 3, 'retry_delay': timedelta(minutes=10)})
+def daily_features():
+
+    @task
+    def extract_orders(ds=None):
+        return export_orders_to_lake(day=ds)          # writes s3://lake/orders/day=ds/
+
+    @task
+    def check_quality(path: str):
+        validate_orders(path)                           # raises on bad data → task fails
+        return path
+
+    @task
+    def build_features(path: str, ds=None):
+        run_spark_job('features.py', day=ds, input=path)
+
+    build_features(check_quality(extract_orders()))
+
+daily_features()
+```
+
+- `ds` is the logical date of the run — use it instead of "today" so backfills process the right day.
+- `airflow dags backfill -s 2026-11-01 -e 2026-11-30 daily_features` reruns past dates.
+- Keep heavy work outside Airflow workers: trigger SQL, Spark, Kubernetes jobs.
+- Alternatives: Prefect and Dagster (Python-first, asset-oriented), cloud schedulers for simple cases.
+
+## Spark for big data
+
+```python
+from pyspark.sql import SparkSession, functions as F
+
+spark = SparkSession.builder.appName('features').getOrCreate()
+orders = spark.read.parquet('s3://lake/orders/')                 # nothing read yet: lazy
+
+features = (orders
+    .where(F.col('status') == 'completed')
+    .groupBy('customer_id')
+    .agg(F.count('*').alias('orders_total'),
+         F.avg('total').alias('avg_basket'),
+         F.max('order_date').alias('last_order')))
+
+features.write.mode('overwrite').parquet('s3://lake/features/day=2026-12-08/')   # action: runs
+```
+
+- Transformations build a plan; actions (`write`, `count`, `collect`) execute it across the cluster.
+- Avoid `collect()` on big data — it pulls everything to one machine.
+- Partition output by date; prefer Parquet.
+- Managed options: Databricks, EMR, Dataproc. For data under ~50 GB, **DuckDB** or **Polars** on one machine is often faster and far simpler.
+
+## Data quality checks
+
+```python
+def validate_orders(df):
+    assert len(df) > 1000, 'too few rows — upstream export failed?'
+    assert df['order_id'].is_unique, 'duplicate orders'
+    assert df['total'].between(0, 5_000_000).all(), 'total out of range'
+    assert df['customer_id'].notna().mean() > 0.99, 'too many missing customer ids'
+```
+
+Tools such as Great Expectations, Soda, Pandera and dbt tests turn these into declarative checks with reports. A failed check should stop the pipeline — training on yesterday's good data beats training on today's broken data.
+
+<Note>Name an owner for each pipeline and each source table. When a check fails at 3 a.m., the alert should go to someone who can fix it, not to a channel nobody reads.</Note>

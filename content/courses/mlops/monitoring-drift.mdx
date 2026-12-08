@@ -1,17 +1,102 @@
 ---
 title: "Monitoring & drift"
-summary: "data drift and concept drift"
-stub: true
-minutes: 8
-xp: 20
+summary: "Notice when a deployed model goes wrong: why models degrade silently, data drift and concept drift, monitoring inputs, predictions, service health and — when labels arrive — real performance, drift statistics such as PSI and KS tests, dashboards and alerts, and deciding when to retrain."
+minutes: 15
+xp: 50
+takeaways:
+  - "Models degrade without errors: the world changes, so the data they see drifts away from what they were trained on. Data drift is a change in the input distribution; concept drift is a change in the relationship between inputs and the target, so even familiar inputs now mean something else."
+  - "Monitor four layers: service health (latency, errors, traffic), input data (missing values, ranges, distributions against training), predictions (distribution, share of each class), and model quality once true labels arrive. Statistics like the Population Stability Index and the Kolmogorov–Smirnov test quantify drift per feature."
+  - "Alert on what needs action, not every wiggle: broken inputs and service errors need immediate alerts, drift needs investigation, and quality drops below a threshold trigger retraining. Retrain on a schedule, on a trigger, or both — and always validate the new model against the current one before switching."
+quiz:
+  - q: "What is concept drift?"
+    options: ["The model file gets corrupted", "The relationship between inputs and the target changes over time", "The server runs out of memory", "Features are renamed"]
+    answer: 1
+  - q: "Labels for churn arrive only 60 days after a prediction. What can you monitor in the meantime?"
+    options: ["Nothing until the labels arrive", "Input distributions, prediction distributions and data quality as early warning signals", "Only the training loss", "Only GPU usage"]
+    answer: 1
+  - q: "A feature's PSI against training data jumps to 0.4 overnight. What should you check first?"
+    options: ["Immediately retrain on everything", "Whether an upstream data change or bug broke the feature before assuming real-world drift", "Delete the feature", "Ignore it; PSI is noisy"]
+    answer: 1
 cards:
   - q: "What is concept drift?"
     a: "The relationship between inputs and the target changes over time."
+  - q: "What is data drift?"
+    a: "The distribution of the model's inputs changes compared with the training data, e.g. new customer types or a new product mix."
 ---
-<Draft />
 
-## What you'll learn
+A deployed model doesn't throw an exception when it stops being right. The API keeps returning 200 OK with confident probabilities, while the world it learned from slowly — or suddenly — changes. Monitoring is how you find out before your users or your finance team do.
 
-- data drift and concept drift
-- monitoring predictions and inputs
-- alerts and retraining triggers
+<Analogy title="tasting the coffee every morning">
+
+Even with the same recipe, coffee changes: a new bean harvest, humid weather, a grinder slowly wearing out. A good barista tastes the first shot every morning and checks the grind, rather than waiting for complaints. Monitoring is that daily tasting for models — checking inputs, outputs and results against what "good" looked like.
+
+</Analogy>
+
+## Types of drift
+
+| Type | What changes | Café example |
+|---|---|---|
+| data drift (covariate shift) | input distribution | a new university nearby brings many young customers |
+| prediction drift | output distribution | share of "high churn risk" jumps from 10% to 30% |
+| concept drift | relationship input → target | a competitor opens: same habits now mean higher churn |
+| upstream data issue | a broken pipeline, not the world | a unit changes from sum to thousands of sum |
+
+Upstream issues are the most common cause of "drift" — check them first.
+
+## What to monitor
+
+1. **Service health**: request rate, p95 latency, error rate, memory.
+2. **Data quality**: missing values, out-of-range values, unseen categories, schema changes.
+3. **Input distributions**: each feature compared with the training set.
+4. **Predictions**: mean score, class shares, confidence distribution.
+5. **Model quality**: AUC, precision, MAE — once true labels arrive (often days or weeks later).
+6. **Business metrics**: retention, revenue from offers — the actual goal.
+
+## Measuring drift
+
+```python
+import numpy as np
+from scipy.stats import ks_2samp
+
+def psi(expected, actual, bins=10):
+    edges = np.quantile(expected, np.linspace(0, 1, bins + 1))
+    edges[0], edges[-1] = -np.inf, np.inf
+    e = np.histogram(expected, edges)[0] / len(expected) + 1e-6
+    a = np.histogram(actual, edges)[0] / len(actual) + 1e-6
+    return float(np.sum((a - e) * np.log(a / e)))
+
+psi(train['avg_basket'], last_week['avg_basket'])        # < 0.1 stable, 0.1–0.25 watch, > 0.25 investigate
+ks_2samp(train['days_since_last'], last_week['days_since_last']).pvalue
+```
+
+- With large samples, KS p-values flag tiny, harmless differences — look at effect size (PSI, distance) too.
+- Categorical features: compare category shares, or use chi-squared tests.
+- Tools: Evidently, NannyML, WhyLabs, or Prometheus + Grafana for the service side.
+
+```python
+from evidently import Report
+from evidently.presets import DataDriftPreset
+report = Report([DataDriftPreset()])
+report.run(reference_data=train_sample, current_data=last_week).save_html('drift.html')
+```
+
+## Alerts
+
+| Signal | Action |
+|---|---|
+| error rate or latency spike | page someone now |
+| schema change, many nulls | alert the data owner; consider falling back |
+| strong drift on important features | investigate within a day |
+| quality below threshold on labelled data | retrain and validate |
+
+Too many alerts get ignored. Start with a few, tune thresholds, and attach a runbook to each.
+
+## When to retrain
+
+- **Scheduled**: weekly or monthly on fresh data — simple and predictable.
+- **Triggered**: when quality or drift crosses a threshold.
+- **Both**: a schedule plus emergency triggers.
+
+Every retrain goes through the same pipeline (lesson 8): validate data, train, compare with the current production model on a recent holdout, and promote only if it's better — with a way to roll back.
+
+<Warning>Feedback loops can hide problems: if the model decides who gets a discount, you only see outcomes for the customers it chose. Keep a small random holdout group so you can still measure the true effect of the model.</Warning>
