@@ -1,0 +1,113 @@
+---
+title: "CIʼda baholash"
+summary: "Baholashni har bir oʻzgarishda ishlaydigan xavfsizlik toʻriga aylantiring: etalon maʼlumotlar toʻplamini yigʻing va versiyalang, aniq tekshiruvlarni LLM baholovchi bilan birlashtiring, har bir ishga tushirishni main tarmogʻi asosiy darajasi bilan solishtiring, regressiyali pull requestlarni bloklang, ishga tushirishlarni tez, arzon va barqaror saqlang va natijalarni toʻgʻridan-toʻgʻri pull requestda koʻrsating."
+takeaways:
+  - "Etalon maʼlumotlar toʻplami — oddiy holatlar, tillar, chegaraviy holatlar va oʻtgan nosozliklarni qamrab oladigan, kutilgan chiqishlar yoki rubrikalari bor haqiqiy kirishlarning versiyalangan toʻplami. U repozitoriyda promptlar yonida yashaydi va productiondagi har bir tuzatilgan nosozlik yangi holat qoʻshadi."
+  - "Prompt yoki model oʻzgarishi javoblarni jimgina yomonlashtira olmasligi uchun baholashni CIʼda ishga tushiring: avval aniq va kod tekshiruvlari, keyin ochiq sifat uchun LLM baholovchi, soʻng main asosiy darajasi bilan solishtirish va asosiy metrikalar belgilangan chegaradan koʻproq tushganda vazifani yiqitish."
+  - "CIʼdagi baholashni amaliy saqlang: promptlar, modellar, qidiruv yoki AI kodi oʻzgarganda ishga tushiring; har bir PR uchun tez smoke toʻplam, tunda toʻliq toʻplam; model versiyalari va baholovchi promptlarini qotiring; beqaror holatlarni takrorlang; xarajatni cheklang; natijalar jadvalini pull requestga joylang."
+quiz:
+  - q: "Nega baholashni CIʼda ishga tushirish kerak?"
+    options: ["Yigʻishni sekinlashtirish uchun", "Prompt yoki model oʻzgarishi javoblarni jimgina yomonlashtira olmasligi uchun", "Chunki unit testlar AI uchun ishlamaydi", "Modelni oʻqitish uchun"]
+  - q: "LLM baholovchi har safar biroz boshqacha baho beradi va PR lar tasodifan yiqiladi. Yaxshi yechim?"
+    options: ["Baholashni olib tashlash", "Ikkilik rubrika savollari, chegaraviy holatlarni bir necha marta ishga tushirish va faqat asosiy darajadan ruxsat etilgandan koʻp chetlashganda yiqitish", "Chegarani 0% ga tushirish", "Baholashni faqat jumada ishga tushirish"]
+  - q: "Har bir PR uchun 800 ta holatni baholovchi bilan ishga tushirish juda qimmat. Oqilona sxema?"
+    options: ["Hech narsa ishga tushirmaslik", "AI kodiga tegadigan PR lar uchun 60 holatli smoke toʻplam, tunda va relizdan oldin toʻliq toʻplam", "Har bir tarmoqdagi har bir commitda ishga tushirish", "Faqat oʻtgan safar oʻtgan holatlarni ishga tushirish"]
+cards:
+  - q: "Nega baholashni CIʼda ishga tushirish kerak?"
+    a: "Prompt yoki model oʻzgarishi javoblarni jimgina yomonlashtira olmasligi uchun."
+  - q: "Etalon maʼlumotlar toʻplami nima?"
+    a: "Funksiyaning har bir versiyasi oʻlchanadigan, kutilgan chiqishlar yoki baholash rubrikalari bor haqiqiy kirishlarning versiyalangan, saralangan toʻplami."
+---
+
+AI muhandisligi kursida baholash yozishni oʻrgandingiz. Bu dars ularni avtomatik qiladi — xuddi unit testlar oddiy kod uchun “mening kompyuterimda ishlagan edi” ga barham bergandek.
+
+<Analogy title="ertalabki tatib koʻrish">
+
+Kafe ochilishidan oldin katta barista har bir maydalagichdan bittadan shot oladi va taʼmini etalon bilan solishtiradi. Espresso notoʻgʻri boʻlsa, maydalagich mehmonlar kelishidan oldin sozlanadi — bir kunlik shikoyatlardan keyin emas. CIʼdagi baholash — AI funksiyangizdagi har bir oʻzgarish uchun shunday tekshiruv.
+
+</Analogy>
+
+## Etalon maʼlumotlar toʻplami
+
+```
+evals/
+  assistant/
+    cases.jsonl          # 240 cases: input, expected facts, language, tags
+    rubric.md            # what "good" means, used by the judge
+    smoke.txt            # ids of 60 fast, representative cases
+  extractor/
+    cases.jsonl          # inputs + exact expected JSON
+```
+
+- Natijalarni boʻlaklash uchun holatlarni teglang (`lang:uz`, `edge`, `injection`, `regression:#412`).
+- Toʻplamdagi oʻzgarishlarni kod kabi koʻrib chiqing — oʻzgargan kutish “oʻtdi” maʼnosini oʻzgartiradi.
+- Reliz qarorlari qabul qilinadigan ajratilgan qismda promptlarni hech qachon sozlamang.
+
+## Tekshiruvlar: avval eng arzonlari
+
+```ts
+async function grade(c: Case, output: string) {
+  const exact = {
+    schema: c.schema ? schemas[c.schema].safeParse(JSON.parse(output)).success : true,
+    contains: (c.mustContain ?? []).every((s) => output.toLowerCase().includes(s.toLowerCase())),
+    language: detectLang(output) === c.lang,
+  };
+  const judged = c.rubric ? await judge(c, output) : null;     // LLM-as-judge, binary criteria
+  return { ...exact, ...judged, pass: Object.values({ ...exact, ...judged }).every(Boolean) };
+}
+```
+
+## CI vazifasi
+
+```yaml
+# .github/workflows/evals.yml
+name: evals
+on:
+  pull_request:
+    paths: ["prompts/**", "src/ai/**", "evals/**"]
+  schedule:
+    - cron: "0 2 * * *"
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm run evals -- --set ${{ github.event_name == 'schedule' && 'full' || 'smoke' }} --compare-to main --max-cost-usd 3
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - uses: actions/upload-artifact@v4
+        with: { name: eval-results, path: eval-results/ }
+```
+
+## Asosiy daraja bilan solishtirish
+
+```
+metric              main     this PR   change   tolerance   result
+pass rate           91.2%    89.0%     −2.2     −1.0        FAIL
+faithful            96.0%    96.5%     +0.5     −1.0        ok
+uz pass rate        84.0%    88.0%     +4.0     −2.0        ok
+p95 latency         2.9 s    3.0 s     +0.1     +0.5        ok
+cost / 100 cases    $0.41    $0.43     +5%      +20%        ok
+newly failing: q17, q88, regression:#412
+```
+
+- Haqiqatan muhim boʻlgan bir nechta metrika boʻyicha bloklang; qolganlarini maʼlumot uchun koʻrsating.
+- **Yangi yiqilgan holatlarni** chiqaring — koʻrib chiquvchilar aynan ularni oʻqiydi.
+- Ongli murosalar uchun izohli aniq istisno belgisiga ruxsat bering.
+
+## Barqaror va arzon
+
+| Muammo | Yechim |
+|---|---|
+| baholovchining beqaror baholari | ikkilik rubrika savollari, qotirilgan baholovchi prompti va modeli, chegaraviy holatlar 3 marta |
+| model yangilanishlari natijalarni oʻzgartiradi | aniq model versiyalarini qotiring; alohida PR da yangilang |
+| narx | PR larda smoke toʻplam, tunda toʻliq, oʻzgarmagan javoblar keshi, xarajat limiti |
+| sekin ishga tushirishlar | chastota limitlari doirasida holatlarni parallel ishga tushirish |
+| sirlar | API kaliti CI siri sifatida; forklardan kelgan PR larda sirlar bilan baholashni hech qachon ishga tushirmang |
+
+<Warning>Doim oʻtadigan baholash toʻplami doim yiqiladigani kabi foydasiz. U haqiqiy muammolarni ushlashini muntazam tekshiring: xato productionga yetib borganda, tuzatishsiz biror holat endi yiqilishiga ishonch hosil qiling.</Warning>
+
+<Note>Solishtirish jadvalini PR ga izoh sifatida joylang. Koʻrib chiquvchilar prompt diffi yonida “uz pass rate +4, 3 ta yangi yiqilgan holat” ni koʻrganda, AI oʻzgarishlari kod kabi qatʼiy tekshiriladi.</Note>

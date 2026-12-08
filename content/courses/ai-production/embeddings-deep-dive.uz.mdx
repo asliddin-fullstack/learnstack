@@ -1,0 +1,98 @@
+---
+title: "Embeddinglar chuqurroq"
+summary: "Embedding API ni shunchaki chaqirishdan nariga oʻting: embedding modellari bogʻliq matnlar yonma-yon tushishi uchun kontrastiv usulda qanday oʻqitiladi, kosinus oʻxshashlik aslida nimani oʻlchaydi, modelni qanday tanlash (maʼlumotlaringizdagi sifat, tillar, oʻlchamlar, narx), vektorlarni kesish va kvantlash bilan kichraytirish, qidiruv sifatini belgilaydigan boʻlaklash va metamaʼlumot qarorlari va bularning hammasini oʻz soʻrovlaringizda recall@k bilan oʻlchash."
+takeaways:
+  - "Embedding modellari kontrastiv usulda oʻqitiladi: bir-biriga tegishli juftliklar (savol va javob, sarlavha va maqola) yaqinlashtiriladi, bogʻliq boʻlmagan matnlar uzoqlashtiriladi. Model oʻqitish juftliklarida “oʻxshash” nimani anglatgan boʻlsa, shuni oʻrganadi — bu foydalanuvchilaringiz uchun “relevant” degan maʼnoga mos kelishi ham, kelmasligi ham mumkin."
+  - "Kosinus oʻxshashlik uzunlikka qaramay vektorlar orasidagi burchakni oʻlchaydi; normallashtirilgan vektorlarda u skalyar koʻpaytmaga teng. Mutlaq qiymatlarni modellar orasida solishtirib boʻlmaydi, shuning uchun chegaralarni har bir model uchun sozlang. Modelni oʻz soʻrovlaringiz va tillaringizdagi recall boʻyicha tanlang, keyin sifatni oʻlchamlar, narx va kechikish bilan muvozanatlang."
+  - "Kichikroq boʻlaklar savollarga aniqroq mos keladi va kontekstga sigʻadi, lekin atrofdagi maʼnoni yoʻqotadi. Tuzilma boʻyicha boʻlaklang, kontekstli sarlavhalar qoʻshing, filtrlash va iqtibos uchun metamaʼlumot saqlang va model, boʻlaklash yoki indeksni oʻzgartirganda belgilangan toʻplamda recall@k ni oʻlchang."
+quiz:
+  - q: "Nega hujjatlarni embeddingdan oldin boʻlaklarga boʻlish kerak?"
+    options: ["Embedding API lari faqat bitta gapni qabul qiladi", "Kichikroq boʻlaklar savollarga aniqroq mos keladi va kontekstga sigʻadi", "Boʻlaklash vektorlarni qisqartiradi", "Saqlash uchun pul toʻlamaslik uchun"]
+  - q: "A model eng yaxshi moslikka 0,82 kosinus beradi, B model xuddi shu moslikka 0,45. Bu nimani bildiradi?"
+    options: ["A model yaxshiroq", "Oʻz-oʻzidan hech narsani — baho shkalalari modellarda turlicha; belgilangan soʻrovlarda recallni solishtiring", "B model buzilgan", "Baholarni oʻrtachalash kerak"]
+  - q: "Vektor omborini minimal sifat yoʻqotish bilan 4 baravar kamaytirish kerak. Yaxshi birinchi urinish?"
+    options: ["Faqat har toʻrtinchi hujjatni kodlash", "Qisqartirilgan (Matryoshka) oʻlchamlarni qoʻllaydigan model yoki int8 kvantlashdan foydalanib, recallni qayta oʻlchash", "Metamaʼlumotlarni oʻchirish", "Faqat kalit soʻzli qidiruvga oʻtish"]
+cards:
+  - q: "Nega hujjatlarni embeddingdan oldin boʻlaklarga boʻlish kerak?"
+    a: "Kichikroq boʻlaklar savollarga aniqroq mos keladi va kontekstga sigʻadi."
+  - q: "Kontrastiv oʻqitish nima?"
+    a: "Embedding modelini mos juftliklar vektor fazosida yaqin, mos boʻlmagan matnlar esa uzoq boʻladigan qilib oʻqitish."
+---
+
+AI muhandisligi kursida embeddinglardan qora quti sifatida foydalandingiz. Productiondagi qidiruv muammolari — “nega u notoʻgʻri qoidani topyapti?”, “50 million vektorni koʻtara olamizmi?” — qutining ichida nima borligini bilishni talab qiladi.
+
+<Analogy title="omborxonani tartiblash">
+
+Yangi omborxona mudiri mahsulotlarni birga ishlatiladiganlari yonma-yon turadigan qilib joylashtiradi: espresso doni maydalagich yonida, suli suti boshqa oʻsimlik sutlari yonida. Nima qayerda turishi unga nimani “mos keladi” deb oʻrgatilganiga bogʻliq. Agar novvoyxonada oʻrgangan boʻlsa, un shakar yonida; agar barda — hech narsaning yonida emas. Embedding modellari matnni xuddi shunday joylashtiradi — ular oʻqitilgan juftliklar boʻyicha.
+
+</Analogy>
+
+## Embedding modellari qanday oʻqitiladi
+
+```
+anchor:    "Is the honey cake gluten-free?"
+positive:  "Honey cake contains wheat flour and is not gluten-free."
+negatives: "Our terrace is dog-friendly." "Opening hours: 8–22."
+loss: pull anchor·positive up, push anchor·negatives down
+```
+
+- Oʻqitish maʼlumotlari: savol–javob juftliklari, sarlavha–matn, takroriy savollar, bosish jurnallari, tarjimalar.
+- **Qiyin negativlar** (oʻxshash koʻrinadigan, lekin notoʻgʻri matnlar) nozik farqlarni oʻrgatadi.
+- Natija: “oʻxshashlik” tushunchasi oʻqitish juftliklarini aks ettiradigan model — umumiy savol-javob uchun ajoyib, tor jargon, kodlar va mahalliy tillar uchun zaifroq.
+
+## Kosinus oʻxshashlik, aniq
+
+```
+cos(a, b) = (a · b) / (|a| |b|)       range −1 … 1
+```
+
+- Uzunlikni emas, yoʻnalishni oʻlchaydi; normallashtirilgan vektorlarda kosinus = skalyar koʻpaytma (tezroq).
+- Baholar **modelga bogʻliq**: 0,45 bir modelda kuchli moslik, boshqasida shovqin boʻlishi mumkin.
+- Alohida qiymatlardan koʻra taqsimot muhimroq — chegarani tanlash uchun relevant va relevant boʻlmagan juftliklar baholari grafigini chizing.
+
+## Model tanlash
+
+| Mezon | Nimani tekshirish |
+|---|---|
+| sifat | javobi maʼlum 50–200 ta haqiqiy soʻrovingizda recall@k |
+| tillar | foydalanuvchilar shunday yozsa, oʻzbekcha, ruscha va aralash soʻrovlar |
+| kirish turi | baʼzi modellar `query` va `document` ishoralarini qabul qiladi |
+| maksimal kirish | model boʻlakda nechta tokenni qabul qiladi |
+| oʻlchamlar | vektor boshiga saqlash va qidiruv narxi |
+| narx va xosting | API narxi yoki maxfiylik va hajm uchun oʻzingiz joylashtirish |
+
+Ochiq reytinglar — qisqa roʻyxat, qaror emas.
+
+## Vektorlarni kichraytirish
+
+| Usul | Taʼsir |
+|---|---|
+| qisqartirilgan oʻlchamlar (Matryoshka boʻyicha oʻqitilgan modellar) | 1024 ta qiymatdan birinchi 256 tasini qoldirish; ozgina sifat pasayishi |
+| int8 / ikkilik kvantlash | 4–32 baravar kam xotira; eng yaxshi natijalarni toʻliq vektorlar bilan qayta baholash |
+| kamroq, lekin yaxshiroq boʻlaklar | kodlashdan oldin shablon matn va takrorlarni olib tashlash |
+
+```
+1M chunks × 1024 dims × 4 bytes ≈ 4 GB      → int8: ≈ 1 GB     → 256 dims int8: ≈ 256 MB
+```
+
+## Boʻlaklash va metamaʼlumotlar, yana bir bor
+
+- Boʻlak oʻlchami — murosa: aniq moslik va javob uchun yetarli kontekst.
+- **Kontekstli sarlavhalar** (“Qoidalar › Qaytarish › Tortlar”) “u” va “bu” deb yozilgan boʻlaklarni tuzatadi.
+- **Ota–bola qidiruvi**: kichik boʻlaklar boʻyicha qidirish, lekin modelga kattaroq ota boʻlimni yuborish.
+- **Metamaʼlumotlar** (ijarachi, til, sana, ruxsatlar, manba URL) filtrlash va iqtibos keltirish imkonini beradi.
+
+## Oʻlchang
+
+```python
+def recall_at_k(queries, k=5):
+    hits = 0
+    for q in queries:
+        results = search(q["text"], k=k)
+        hits += any(r.id in q["relevant_ids"] for r in results)
+    return hits / len(queries)
+```
+
+Model, boʻlaklash, oʻlchamlar, kvantlash yoki indeks sozlamalarini oʻzgartirganda qayta ishga tushiring. Modelni almashtirganda hammasini qayta kodlang — turli modellar vektorlarini aralashtirib boʻlmaydi.
+
+<Note>Agar qidiruv soha soʻzlarida (taom nomlari, buyurtma kodlari, oʻzbekcha jargon) ishlamasa, embedding modelini qoʻshimcha oʻqitishga shoshilmang. Kalit soʻzli gibrid qidiruv, boʻlaklarning yaxshiroq matni va reranker odatda muammoni tezroq va arzonroq hal qiladi.</Note>

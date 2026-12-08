@@ -1,0 +1,110 @@
+---
+title: "ML asoslari"
+summary: "Siz chaqiradigan har bir model ortidagi mashinali oʻqitish gʻoyalari: qoidalar oʻrniga misollardan oʻrganish, parametrli funksiya sifatidagi model, uning qanchalik xato qilishini oʻlchaydigan yoʻqotish funksiyasi, uni kamaytirish uchun parametrlarni asta-sekin suradigan gradient tushish, modelning umumlashtirishini koʻrsatadigan train/validation/test boʻlinishi hamda ortiqcha moslashish, kam moslashish va maʼlumotlar sizib chiqishi — modelni testda ajoyib koʻrsatib, productionda barbod qiladigan xatolar."
+takeaways:
+  - "Mashinali oʻqitish qoidalarni qoʻlda yozish oʻrniga funksiyani misollarga moslaydi. Modelning parametrlari (vaznlari) bor; yoʻqotish funksiyasi oʻqitish maʼlumotlarida bashoratlar qanchalik xato ekanini baholaydi; gradient tushish har bir parametrni yoʻqotishni kamaytiradigan tomonga qayta-qayta suradi. LLM lar — xuddi shu gʻoya, faqat ulkan miqyosda."
+  - "Maʼlumotlarni boʻling: bir qismida oʻqiting, qarorlarni (belgilar, model hajmi, prompt) validatsiya toʻplamida tanlang va yakuniy raqamni model hech qanday taʼsir koʻrsatmagan test toʻplamida bir marta ayting. Boʻlinish haqiqatga mos boʻlishi kerak — yangi maʼlumotlar vaqt yoki mijozlar boʻyicha kelsa, shunday boʻling."
+  - "Ortiqcha moslashish — model oʻqitish maʼlumotlarini yodlab olgan va yangi maʼlumotlarda yomonroq ishlaydi (oʻqitishda yuqori, validatsiyada past natija); kam moslashish — model hatto oʻqitish maʼlumotlarini ham tasvirlash uchun juda oddiy. Maʼlumotlar sizib chiqishi — javob haqidagi maʼlumot kirishlarga oʻtib qolishi — haqiqat boʻlishi uchun juda yaxshi natijalar beradi."
+quiz:
+  - q: "Ortiqcha moslashish (overfitting) nima?"
+    options: ["Model biror narsani oʻrganish uchun juda kichik", "Model oʻqitish maʼlumotlarini yodlaydi va yangi maʼlumotlarda yomonroq ishlaydi", "Oʻqitish juda uzoq davom etadi", "Oʻqitish tezligi juda past"]
+  - q: "Ertangi kruassan savdosini bashorat qilyapsiz. Qaysi boʻlinish toʻgʻri?"
+    options: ["Barcha kunlarni tasodifiy train va testga aralashtirish", "Oldingi sanalarda oʻqitish, keyingi sanalarda validatsiya va test qilish", "Oʻqitish maʼlumotlarida test qilish", "Faqat dam olish kunlarini olish"]
+  - q: "Mijoz ketishi modeli 99% aniqlik beradi. Kirishlardan biri — “akkaunt yopilganidan beri oʻtgan kunlar”. Nima notoʻgʻri?"
+    options: ["Hech narsa — ajoyib model", "Maʼlumotlar sizib chiqishi: kirish javobni ochib beradi va bashorat paytida mavjud boʻlmaydi", "Model kam moslashgan", "Aniqlik 95% dan oshmaydi"]
+cards:
+  - q: "Ortiqcha moslashish (overfitting) nima?"
+    a: "Model oʻqitish maʼlumotlarini yodlaydi va yangi maʼlumotlarda yomonroq ishlaydi."
+  - q: "Gradient tushish nima qiladi?"
+    a: "Yoʻqotish funksiyasining gradientidan (qiyaligidan) foydalanib, har bir parametrni yoʻqotishni kamaytiradigan tomonga kichik qadam bilan qayta-qayta suradi."
+---
+
+AI funksiyalarini modellarni oʻqitmasdan ham qurish mumkin — lekin oʻqitish aslida nima qilishini bilsangiz, qarorlaringiz (qoʻshimcha oʻqitish kerakmi, qaysi metrika, nega baholash ortiqcha moslashadi) yaxshiroq boʻladi. Bu yerda butun gʻoya bitta darsda.
+
+<Analogy title="yangi barista latte-art oʻrganmoqda">
+
+Hech kim yangi baristaga qoʻl burchaklari yozilgan qoidalar kitobini bermaydi. U quyadi, ustoz yurakcha idealdan qanchalik uzoq ekanini aytadi (yoʻqotish), barista harakatini biroz oʻzgartiradi (gradient qadami) va yana quyadi — yuzlab marta. Agar faqat bitta idish va bitta chashkada mashq qilsa, ularda yurakchalar mukammal chiqadi, boshqa chashkada esa yoʻq (ortiqcha moslashish). Haqiqiy sinov — u hech ishlatmagan chashkalar bilan gavjum shanba kuni (test toʻplami).
+
+</Analogy>
+
+## Qoidalar va oʻrganish
+
+| Yondashuv | Misol |
+|---|---|
+| qoʻlda yozilgan qoidalar | `if (review.includes('cold')) sentiment = 'negative'` |
+| mashinali oʻqitish | 10 000 ta belgilangan sharhni koʻrsatib, qonuniyatni modelga topdirish |
+
+Qonuniyatni yozib boʻlmaydigan darajada noaniq, lekin misollar bor boʻlsa, ML yutadi.
+
+## Model — parametrli funksiya
+
+```python
+# the simplest model: predict croissant sales from temperature
+def predict(temp_c, w, b):
+    return w * temp_c + b          # w and b are the parameters
+```
+
+LLM ham mohiyatan shunday: tokenlardan keyingi token ehtimollariga funksiya, faqat ikkita emas, yuzlab milliard parametr bilan.
+
+## Yoʻqotish va gradient tushish
+
+```python
+import numpy as np
+
+temps = np.array([5, 10, 15, 20, 25])
+sales = np.array([120, 105, 90, 70, 60])
+w, b, lr = 0.0, 0.0, 0.001
+
+for step in range(5000):
+    pred = w * temps + b
+    error = pred - sales
+    loss = (error ** 2).mean()                 # mean squared error
+    w -= lr * 2 * (error * temps).mean()       # gradient of loss w.r.t. w
+    b -= lr * 2 * error.mean()                 # gradient of loss w.r.t. b
+
+print(round(w, 2), round(b, 1), round(loss, 1))   # w ≈ -3.1, b ≈ 135
+```
+
+- **Yoʻqotish**: model qanchalik xato qilishini koʻrsatadigan bitta raqam (sonlar uchun kvadratik xato, sinflar va keyingi tokenlar uchun kross-entropiya).
+- **Gradient**: yoʻqotishni kamaytirish uchun har bir parametrni qaysi tomonga surish kerak.
+- **Oʻqitish tezligi**: qadam oʻlchami — juda katta boʻlsa oʻqitish tarqalib ketadi, juda kichik boʻlsa sudraladi.
+- **Epoxa**: oʻqitish maʼlumotlari boʻylab bitta oʻtish; amalda mini-batchlar bilan oʻqitiladi.
+
+## Train / validation / test
+
+| Toʻplam | Nima uchun | Odatiy ulush |
+|---|---|---|
+| train | parametrlarni moslash | 70–80% |
+| validation | sozlamalarni tanlash (model hajmi, belgilar, prompt, chegara) | 10–15% |
+| test | yakuniy halol raqam, bir marta ishlatiladi | 10–15% |
+
+Haqiqiy dunyo qanday ishlasa, shunday boʻling:
+
+- **Vaqt qatorlari** (savdo, talab): oʻtmishda oʻqiting, kelajakda test qiling — hech qachon aralashtirmang.
+- **Mijoz yoki hujjat boʻyicha**: bitta mijozning barcha satrlarini bitta toʻplamda saqlang, aks holda model ularni “taniydi”.
+
+## Ortiqcha va kam moslashish
+
+| | Oʻqitishdagi natija | Validatsiyadagi natija | Nima qilish kerak |
+|---|---|---|---|
+| kam moslashish | past | past | kattaroq model, yaxshiroq belgilar, uzoqroq oʻqitish |
+| yaxshi moslik | yuqori | oʻqitishga yaqin | chiqarish |
+| ortiqcha moslashish | juda yuqori | ancha past | koʻproq maʼlumot, soddaroq model, regulyarizatsiya, erta toʻxtatish |
+
+## Maʼlumotlar sizib chiqishi
+
+Sizib chiqish — kirishlarda bashorat paytida mavjud boʻlmaydigan yoki javobni kodlaydigan maʼlumot boʻlishi:
+
+- “qaytarish rasmiylashtirildi” orqali “mijoz shikoyat qiladimi” ni bashorat qilish.
+- Butun maʼlumotlar toʻplami, jumladan test toʻplami statistikasi boʻyicha normallashtirish.
+- Takroriy satrlarning ham train, ham testga tushishi.
+
+<Warning>Model natijasi haqiqat boʻlishi uchun juda yaxshi koʻrinsa, aksini isbotlamaguningizcha buni sizib chiqish deb hisoblang. Qaysi kirishlar eng katta vaznga ega ekanini koʻring va soʻrang: “Bashorat qilayotgan paytda buni haqiqatan bilamanmi?”</Warning>
+
+## Bu LLM bilan ishlash uchun nega muhim
+
+- **Baholash toʻplamingiz** — test toʻplami: promptlarni ishchi toʻplamda sozlang va ajratilgan toʻplamni saqlang, aks holda baholar ortiqcha moslashadi.
+- **Qoʻshimcha oʻqitish** — misollaringizdagi gradient tushish, ortiqcha moslashish qoidalari ham xuddi shunday.
+- **Embedding modellari** bogʻliq matnlarni yaqinlashtiradigan yoʻqotish bilan oʻqitiladi — bu haqda keyingi dars.
+
+<Note>Bu gʻoyalardan foydalanish uchun matematik tahlil shart emas. Uchta savol koʻp xatolarni ushlaydi: yoʻqotish funksiyasi nima (nimani optimallashtiryapmiz)? Test maʼlumotlari haqiqatan koʻrilmagan va realistikmi? Har bir kirish bashorat paytida mavjud boʻladimi?</Note>

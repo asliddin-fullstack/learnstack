@@ -1,0 +1,112 @@
+---
+title: "Kuzatuvchanlik, narx va kechikish"
+summary: "AI funksiyalarini koʻzingizni ochib ishlating: har bir model chaqiruvi va vosita qadamini soʻrov IDʼsi bilan kuzating, tokenlar, kechikish, toʻxtash sabablari va model versiyalarini yozib boring, narxni har bir funksiya va foydalanuvchiga taqsimlang, muhim raqamlar uchun dashboard va ogohlantirishlar quring va maʼlumotlardan foydalanib kechikishni oqim, keshlash va kichikroq modellar bilan kamaytiring — sifatni koʻzdan qochirmasdan."
+takeaways:
+  - "Har bir chaqiruvni kuzating: foydalanuvchi soʻrovi boshiga bitta trassa, qidiruv, har bir model chaqiruvi va har bir vosita chaqiruvi uchun spanlar bilan. Model, prompt versiyasi, kirish/chiqish/keshlangan tokenlar, birinchi tokengacha vaqt, umumiy kechikish, toʻxtash sababi va xatolarni yozing — promptlar va javoblarni esa faqat maxfiylik qoidalaringiz ruxsat bergan darajada saqlang."
+  - "Narx (tokenlar) va kechikish — sifat bilan birga har bir AI funksiyasi uchun kuzatiladigan ikki raqam. Har bir chaqiruvni funksiya, foydalanuvchi va ijarachi bilan belgilang, shunda “suhbat qancha turadi?”, “kim eng koʻp sarflaydi?” va “hisob ikki baravar oshganda nima oʻzgardi?” savollariga javob bera olasiz."
+  - "Faqat chegaralar haqida emas, oʻzgarishlar haqida ogohlantiring: soatlik xarajat, p95 kechikish, xatolar va rad etishlar ulushi, keshga tushish ulushi. Keyin trassalar orqali kechikishni tuzating: oqim, barqaror prefikslarni keshlash, qadamlarni parallellashtirish, kontekstni qisqartirish va baholash ruxsat bergan joyda oddiy soʻrovlarni kichikroq modellarga yoʻnaltirish."
+quiz:
+  - q: "Har bir AI funksiyasi uchun qaysi ikki raqamni kuzatish kerak?"
+    options: ["Kod qatorlari va testlar soni", "Narx (tokenlar) va kechikish", "Prompt uzunligi va model nomi", "Foydalanuvchilar va sessiyalar soni"]
+  - q: "Kechagi AI hisobi ikki baravar oshdi, trafik esa oshmadi. Trassalar avvalo nimani topishga yordam beradi?"
+    options: ["Hech narsani — hisob-fakturani koʻring", "Qaysi funksiya, prompt versiyasi yoki foydalanuvchi ortiqcha tokenlarga sabab boʻlgan (masalan, kontekstdagi xato yoki ishlamay qolgan kesh)", "Qaysi GPU ishlatilgan", "Promptni kim yozgan"]
+  - q: "Tizim promptining boshiga joriy vaqtni qoʻygan prompt oʻzgarishidan keyin birinchi tokengacha vaqt p95 0,9 s dan 3 s ga oshdi. Ehtimoliy sabab?"
+    options: ["Model sekinlashdi", "Oʻzgaruvchan prefiks prompt keshlashni buzdi va har bir soʻrov butun promptni qaytadan qayta ishlaydi", "Oqim ishlamay qoldi", "Tarmoq kechikishi"]
+cards:
+  - q: "Har bir AI funksiyasi uchun qaysi ikki raqamni kuzatish kerak?"
+    a: "Narx (tokenlar) va kechikish."
+  - q: "Trassa nima?"
+    a: "Bitta soʻrov yoʻlining yozuvi — qidiruv, model chaqiruvlari, vosita chaqiruvlari — bitta ID bilan bogʻlangan vaqtli spanlar koʻrinishida, shunda vaqt, tokenlar va xatolar qayerdan kelganini koʻrasiz."
+---
+
+Oddiy endpoint yo ishlaydi, yo xato tashlaydi. AI endpointi esa 200 qaytarib turib sekin, qimmat yoki jimgina notoʻgʻri boʻlishi mumkin. Kuzatuvchanlik — buni foydalanuvchilaringiz yoki moliya boʻlimidan oldin payqash usuli.
+
+<Analogy title="kafening kassa lentasi">
+
+Yopilish paytida menejer kassa lentasini oʻqiydi: nima sotildi, qachon, kim xizmat qildi, navbat qancha boʻldi va nima isrof boʻldi. Usiz siz faqat “kun yomon oʻtdi” deb bilasiz. Trassalar — AI uchun kassa lentasi: har bir chaqiruv, uning narxi, vaqti va nima sodir boʻlgani.
+
+</Analogy>
+
+## Har bir chaqiruv uchun nimani yozish kerak
+
+| Maydon | Nima uchun |
+|---|---|
+| soʻrov IDʼsi, trassa IDʼsi | bitta foydalanuvchi harakatining model chaqiruvlari, vosita chaqiruvlari va jurnallarini bogʻlash |
+| funksiya, foydalanuvchi, ijarachi | narxni taqsimlash va suiisteʼmolni aniqlash |
+| model, prompt versiyasi | xatti-harakat oʻzgarishlarini tushuntirish |
+| kirish, chiqish, keshlangan tokenlar | narx va kesh samaradorligi |
+| birinchi tokengacha vaqt, umumiy kechikish | his qilinadigan va haqiqiy tezlik |
+| toʻxtash sababi, xatolar, qayta urinishlar | kesilish, rad etishlar, chastota limitlari |
+| topilgan boʻlak IDʼlari, vosita nomlari | notoʻgʻri javoblarni tuzatish |
+| prompt va javob matni | faqat ruxsat boʻlsa — yashirish, tanlab olish, saqlash muddatini belgilash |
+
+## Spanlar bilan kuzatish
+
+```ts
+import { trace } from '@opentelemetry/api';
+const tracer = trace.getTracer('cafe-assistant');
+
+export async function answerWithTrace(question: string, user: User) {
+  return tracer.startActiveSpan('assistant.answer', async (span) => {
+    span.setAttributes({ 'app.feature': 'assistant', 'app.user_id': user.id, 'app.prompt_version': 'p8' });
+    const chunks = await tracer.startActiveSpan('retrieve', async (s) => {
+      const r = await retrieve(question, user.cafeId);
+      s.setAttribute('retrieval.count', r.length);
+      s.end();
+      return r;
+    });
+    const res = await client.messages.create({ model: 'claude-opus-5-5', max_tokens: 800, system: buildSystem(chunks), messages: [{ role: 'user', content: question }] });
+    span.setAttributes({
+      'gen_ai.request.model': 'claude-opus-5-5',
+      'gen_ai.usage.input_tokens': res.usage.input_tokens,
+      'gen_ai.usage.output_tokens': res.usage.output_tokens,
+      'app.cache_read_tokens': res.usage.cache_read_input_tokens ?? 0,
+      'app.stop_reason': res.stop_reason ?? 'unknown',
+    });
+    span.end();
+    return res;
+  });
+}
+```
+
+Trassalarni istalgan OpenTelemetry backendiga yuboring yoki promptlar va baholash koʻrinishlarini qoʻshadigan LLM kuzatuvchanlik vositasidan (Langfuse, Helicone, Braintrust, Arize Phoenix va boshqalar) foydalaning.
+
+## Narxni taqsimlash
+
+```sql
+select feature,
+       count(*)                                   as calls,
+       sum(input_tokens) / 1e6 * 4.0
+     + sum(output_tokens) / 1e6 * 20.0            as usd,
+       sum(cache_read_tokens)::float / nullif(sum(input_tokens + cache_read_tokens), 0) as cache_hit
+from llm_calls
+where created_at > now() - interval '1 day'
+group by feature
+order by usd desc;
+```
+
+Foydali koʻrinishlar: kunlik funksiya boʻyicha narx, suhbat narxi, xarajat boʻyicha top-20 foydalanuvchi, chaqiruv emas, muvaffaqiyatli hal qilingan vazifa narxi.
+
+## Dashboard va ogohlantirishlar
+
+| Panel | Qachon ogohlantirish |
+|---|---|
+| soatlik xarajat | oʻtgan haftaning xuddi shu soatidan 2 baravar koʻp |
+| birinchi tokengacha vaqt va umumiy kechikish p50 / p95 | p95 15 daqiqa byudjetdan yuqori |
+| xatolar ulushi, limitga urilish ulushi | 2% dan yuqori |
+| rad etish va “bilmayman” ulushi | keskin sakrash |
+| keshga tushish ulushi | deploydan keyin tushib ketadi |
+| oʻtgan baholar ulushi (tungi) | reliz chegarasidan past |
+
+## Maʼlumotlar boʻyicha kechikishni kamaytirish
+
+1. Sekin spanni toping: qidiruvmi, vositami yoki modelmi?
+2. Foydalanuvchilar matnni taxminan bir soniyada koʻrishi uchun **oqim** bilan uzating.
+3. Barqaror prefikslarni **keshlang** — vaqt belgilari va foydalanuvchi maʼlumotlarini ulardan keyin qoʻying.
+4. Mustaqil qadamlarni **parallellashtiring** (qidiruv va foydalanuvchi profilini bir vaqtda yuklash).
+5. Kontekstni **qisqartiring**: kamroq, lekin yaxshiroq boʻlaklar; qisqartirilgan tarix.
+6. Oddiy soʻrovlarni kichikroq modelga yoki pastroq mulohaza darajasiga **yoʻnaltiring** — faqat baholash buni koʻtaradigan joyda.
+
+<Warning>Promptlar va javoblarda koʻpincha shaxsiy maʼlumotlar boʻladi. Matnni faqat kerakli joyda jurnallang, telefon va emaillarni yashiring, kirishni cheklang va saqlash muddatini belgilang — kuzatuvchanlik maʼlumotlari ham foydalanuvchi maʼlumotlaridir.</Warning>
+
+<Note>Sifatni narx va kechikish yoniga, bitta dashboardga chiqaring. Narxni ikki baravar kamaytirib, oʻtgan baholar ulushini 5 punktga tushiradigan oʻzgarish — bir oydan keyin kashf qilishni istamaydigan gʻalaba.</Note>
