@@ -1,17 +1,113 @@
 ---
 title: "Multimodal & voice"
-summary: "images as model input"
-stub: true
-minutes: 8
-xp: 20
+summary: "Go beyond text: send images and PDFs to a vision-capable model (receipts, menus, screenshots), turn speech into text with a speech-to-text model, turn text into natural speech with text-to-speech, and combine them into voice assistants — from simple record-transcribe-answer-speak pipelines to realtime voice agents — while handling latency, accuracy, languages and privacy."
+minutes: 15
+xp: 50
+takeaways:
+  - "Vision models accept images (and often PDFs) alongside text: read a handwritten order, extract items from a supplier invoice, describe a screenshot. Send reasonably sized images, say exactly what to extract, and use structured output — then validate, because reading errors happen."
+  - "Speech-to-text returns a transcript (text) of the audio; text-to-speech turns text into audio with a chosen voice. A voice feature is usually a pipeline: record → transcribe → LLM (with tools) → synthesise → play. Check transcription quality for your languages and accents early."
+  - "Latency is the main voice challenge: stream every stage, keep answers short and speakable, and use voice activity detection for turn-taking. Realtime voice agents do this end to end. Treat recordings as personal data: ask consent, minimise retention."
+quiz:
+  - q: "What does speech-to-text return?"
+    options: ["An audio file", "A transcript (text) of the audio", "A list of emotions", "A voice clone"]
+    answer: 1
+  - q: "You want to extract line items from photos of supplier invoices. What's the best setup?"
+    options: ["OCR the image, then regex", "Send the image to a vision-capable model with a precise instruction and a structured-output schema, then validate totals", "Ask the supplier to email text instead", "Use text-to-speech"]
+    answer: 1
+  - q: "Your voice ordering assistant feels slow: users wait 4 seconds after speaking. What helps most?"
+    options: ["Longer, more detailed answers", "Streaming each stage (transcription, LLM, speech) and starting playback as soon as the first sentence is ready", "A bigger microphone", "Recording at a higher sample rate"]
+    answer: 1
 cards:
   - q: "What does speech-to-text return?"
     a: "A transcript (text) of the audio."
+  - q: "What is voice activity detection (VAD)?"
+    a: "Detecting when someone starts and stops speaking, so a voice app knows when the user's turn has ended (and when they interrupt)."
 ---
-<Draft />
 
-## What you'll learn
+Real cafés deal with photos of receipts, handwritten notes and customers who'd rather talk than type. Multimodal models and speech services let your app handle all of these with the same LLM skills you already have.
 
-- images as model input
-- speech-to-text and text-to-speech
-- realtime voice agents
+<Analogy title="a barista with eyes and ears">
+
+A good barista reads the handwritten note a regular passes over the counter, listens to a customer ordering over the noise of the grinder, and answers out loud. They don't need the customer to type anything — but they do sometimes misread handwriting or mishear "oat" as "goat", so they repeat the order back before making it.
+
+</Analogy>
+
+## Images as input
+
+```ts
+import fs from 'node:fs';
+
+const image = fs.readFileSync('invoice.jpg').toString('base64');
+
+const response = await client.messages.parse({
+  model: 'claude-opus-5-5',
+  max_tokens: 2000,
+  messages: [{
+    role: 'user',
+    content: [
+      { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: image } },
+      { type: 'text', text: 'Extract every line item from this supplier invoice. Use null for unreadable values.' },
+    ],
+  }],
+  output_config: { format: zodOutputFormat(Invoice) },
+});
+```
+
+Tips:
+
+- Put the image before the question.
+- Resize very large photos (around 1–2 megapixels is plenty for documents); crop to the relevant part.
+- Ask for exactly what you need and a schema; validate (do line items sum to the total?).
+- Many models also accept PDFs directly — useful for multi-page documents with tables and charts.
+
+Use cases: menu photos → structured menu, handwritten orders, receipts and invoices, screenshots in support tickets, checking shelf photos for empty slots.
+
+## Speech-to-text (STT)
+
+```ts
+// transcribe() wraps your STT provider (e.g. Whisper, Deepgram, AssemblyAI, Google)
+const { text, language, words } = await transcribe(audioBuffer, {
+  language: 'uz',                       // or auto-detect
+  vocabulary: ['latte', 'flat white', 'Café Nur'],
+});
+```
+
+- Batch STT for recordings; streaming STT for live conversations (partial transcripts as you speak).
+- Test with your real users' languages, accents and noise — quality varies a lot, especially for Uzbek and code-switching between Uzbek and Russian.
+- Word timestamps enable captions and highlighting.
+
+## Text-to-speech (TTS)
+
+```ts
+const audio = await synthesize('Your large oat latte will be ready in five minutes.', {
+  voice: 'warm-female-uz',
+  format: 'mp3',
+});
+```
+
+- Write for the ear: short sentences, no tables or markdown, spell out numbers and abbreviations as you want them read.
+- Stream audio so playback starts before the whole answer is synthesised.
+
+## Voice assistants
+
+```
+mic → VAD → streaming STT → LLM (tools: menu, place_order) → sentence splitter → streaming TTS → speaker
+```
+
+| Concern | Approach |
+|---|---|
+| latency | stream every stage; start speaking after the first sentence; keep replies short |
+| turn-taking | VAD to detect end of speech; allow barge-in (user interrupts) |
+| errors | confirm important details ("Two large oat lattes — correct?") |
+| tools | same tool-use loop as text; keep tool calls fast |
+| channels | web (WebRTC), phone (SIP/telephony providers), Telegram voice messages |
+
+**Realtime voice agents** run speech-in, speech-out over a persistent connection (WebRTC or WebSocket), often with built-in VAD and interruption handling — the lowest latency, at the cost of less control over each stage.
+
+## Privacy
+
+- Tell users they're talking to an AI and that audio is processed.
+- Don't store recordings unless you need them; set retention limits.
+- Strip personal data from logs; check where providers process and store audio.
+
+<Note>For voice, perceived speed is everything. Measure "time to first audio" from when the user stops speaking — aim for under about a second — and optimise that number before adding features.</Note>

@@ -1,17 +1,161 @@
 ---
 title: "AI frameworks & MCP"
-summary: "Vercel AI SDK"
-stub: true
-minutes: 8
-xp: 20
+summary: "Know when frameworks help and how to connect AI apps to your services: the Vercel AI SDK for streaming chat UIs and tool calls in Next.js, LangGraph for stateful, multi-step agents with checkpoints and human approval, and the Model Context Protocol (MCP) — a standard way to give AI apps tools and data from your services — including building a small MCP server for the café."
+minutes: 16
+xp: 50
+takeaways:
+  - "Frameworks save boilerplate but add abstraction. Use the provider's SDK for simple calls; the Vercel AI SDK for streaming chat UIs, tools and provider switching in TypeScript web apps; LangGraph when an agent needs explicit state, branches, checkpoints and human-approval steps."
+  - "MCP is a standard way to give AI apps tools and data from your services. You build one MCP server that exposes tools (actions), resources (data) and prompts; any MCP client — Claude apps, IDEs, agent frameworks — can then use it without custom integration."
+  - "Treat MCP servers like APIs: authenticate users (OAuth for remote servers), expose narrow tools with clear descriptions and schemas, validate inputs, scope data to the user, and only install third-party servers you trust — they can see data and run actions."
+quiz:
+  - q: "What is MCP for?"
+    options: ["Compressing model weights", "A standard way to give AI apps tools and data from your services", "Measuring model cost", "Training custom models"]
+    answer: 1
+  - q: "You're building a Next.js chat page that streams answers and calls two tools. Which is a good fit?"
+    options: ["LangGraph with a distributed checkpointer", "The Vercel AI SDK (or the provider SDK directly)", "Writing your own HTTP/2 framework", "An MCP server only"]
+    answer: 1
+  - q: "You want the café's order lookup to work in Claude Desktop, your IDE assistant and your own agent. What's the most reusable approach?"
+    options: ["Copy the integration into each app", "Build one MCP server exposing a get_order_status tool", "Paste order data into each chat", "Fine-tune a model on orders"]
+    answer: 1
 cards:
   - q: "What is MCP for?"
     a: "A standard way to give AI apps tools and data from your services."
+  - q: "What are MCP's three main building blocks?"
+    a: "Tools (actions the model can call), resources (data the app can read into context) and prompts (reusable prompt templates)."
 ---
-<Draft />
 
-## What you'll learn
+You can build everything in this course with a plain SDK. Frameworks and protocols become valuable when you repeat the same plumbing — streaming UIs, agent state, integrations — across many features and apps.
 
-- Vercel AI SDK
-- LangGraph for stateful agents
-- building an MCP server
+<Analogy title="standard cups and lids">
+
+A café could design its own cup for every drink — or use standard sizes that fit every lid, sleeve and cup holder. MCP is the standard cup size for AI integrations: build your service's "cup" once, and every compatible app can hold it. Frameworks are the pre-assembled coffee station: faster to set up, but you work the way it was designed.
+
+</Analogy>
+
+## Do you need a framework?
+
+| Situation | Choice |
+|---|---|
+| one or two model calls, scripts, backends | provider SDK |
+| streaming chat UI in React/Next.js, tools, switching providers | Vercel AI SDK |
+| complex agent with state, branches, retries, human approval, resumable runs | LangGraph (or a hosted agent platform) |
+| exposing your service to many AI apps | MCP server |
+
+## Vercel AI SDK
+
+```ts
+// app/api/chat/route.ts
+import { streamText, tool, convertToModelMessages } from 'ai';
+import { anthropic } from '@ai-sdk/anthropic';
+import { z } from 'zod';
+
+export async function POST(req: Request) {
+  const { messages } = await req.json();
+  const result = streamText({
+    model: anthropic('claude-opus-5-5'),
+    system: 'You help customers of Café Nur. Keep answers short.',
+    messages: convertToModelMessages(messages),
+    tools: {
+      checkStock: tool({
+        description: 'Check whether a menu item is available now',
+        inputSchema: z.object({ item: z.string() }),
+        execute: async ({ item }) => ({ available: await stock.isAvailable(item) }),
+      }),
+    },
+  });
+  return result.toUIMessageStreamResponse();
+}
+```
+
+```tsx
+// app/chat/page.tsx
+'use client';
+import { useChat } from '@ai-sdk/react';
+
+export default function Chat() {
+  const { messages, sendMessage, status } = useChat();
+  // render messages, an input that calls sendMessage({ text }), and a spinner while status === 'streaming'
+}
+```
+
+It handles streaming protocol, message state and the tool loop; you keep auth, limits and validation in the route.
+
+## LangGraph for stateful agents
+
+```python
+from langgraph.graph import StateGraph, END
+
+graph = StateGraph(RefundState)
+graph.add_node("investigate", investigate_order)     # model + read-only tools
+graph.add_node("propose", propose_refund)
+graph.add_node("approve", wait_for_human)            # interrupt: pauses until a person decides
+graph.add_node("execute", issue_refund)
+
+graph.set_entry_point("investigate")
+graph.add_edge("investigate", "propose")
+graph.add_conditional_edges("propose", lambda s: "approve" if s.amount > 0 else END)
+graph.add_edge("approve", "execute")
+graph.add_edge("execute", END)
+
+app = graph.compile(checkpointer=postgres_checkpointer)   # resumable, auditable runs
+```
+
+Useful when the flow has explicit states, needs to pause for days waiting for approval, or must resume after a crash.
+
+## MCP: Model Context Protocol
+
+```
+AI app (MCP client: Claude, IDE, agent)  ⇄  MCP server (your service)  ⇄  your DB/API
+```
+
+| Building block | Example |
+|---|---|
+| tools | `get_order_status`, `check_stock`, `create_reservation` |
+| resources | `menu://today`, `policy://refunds` |
+| prompts | "summarise yesterday's sales" template |
+
+Transports: **stdio** for local servers (the app starts your server as a process) and **streamable HTTP** for remote servers.
+
+## Building a café MCP server
+
+```ts
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
+
+const server = new McpServer({ name: 'cafe-nur', version: '1.0.0' });
+
+server.registerTool(
+  'check_stock',
+  {
+    title: 'Check stock',
+    description: 'Check whether a menu item is available right now at Café Nur.',
+    inputSchema: { item: z.string().describe('Menu item name, e.g. "honey cake"') },
+  },
+  async ({ item }) => {
+    const available = await stock.isAvailable(item);
+    return { content: [{ type: 'text', text: available ? `${item} is available.` : `${item} is sold out.` }] };
+  },
+);
+
+server.registerResource(
+  'menu',
+  'menu://today',
+  { title: "Today's menu", mimeType: 'text/markdown' },
+  async (uri) => ({ contents: [{ uri: uri.href, text: await renderMenuMarkdown() }] }),
+);
+
+await server.connect(new StdioServerTransport());
+```
+
+Test it with the MCP Inspector, then add it to an MCP-capable app's configuration.
+
+## Security
+
+- Remote servers: authenticate users (OAuth) and scope every tool to that user's data.
+- Narrow tools with schemas beat a generic `run_sql`.
+- Validate inputs and rate-limit like any API.
+- Tool descriptions and resource contents are read by the model — keep them accurate and never put secrets in them.
+- Only install MCP servers you trust; a malicious server can read what it's given and trigger actions.
+
+<Note>Frameworks change fast; concepts don't. If you understand the raw loop — messages, tools, results, streaming — you can pick up any framework in an afternoon and debug it when its abstraction leaks.</Note>

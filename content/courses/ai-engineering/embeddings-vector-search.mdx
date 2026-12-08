@@ -1,17 +1,123 @@
 ---
 title: "Embeddings & vector search"
-summary: "what an embedding is"
-stub: true
-minutes: 8
-xp: 20
+summary: "Search by meaning instead of exact words: what an embedding is (a list of numbers that places text in 'meaning space'), how similar texts end up close together, measuring similarity with cosine distance, generating embeddings with an embedding model, storing and querying them in Postgres with pgvector, and the practical limits of semantic search."
+minutes: 15
+xp: 50
+takeaways:
+  - "An embedding is a vector — a list of hundreds or thousands of numbers — produced by an embedding model so that texts with similar meaning get similar vectors. Embeddings let you search by meaning, not exact words: 'dairy-free drinks' finds 'oat milk latte'."
+  - "Similarity search embeds the query with the same model, then finds the stored vectors closest to it (usually by cosine distance). Always use the same model and settings for documents and queries, and store which model produced each vector."
+  - "pgvector adds a vector column type, distance operators and indexes to Postgres, so you can keep embeddings next to your normal data and filter with SQL. Semantic search is fuzzy — it misses exact codes and names, so combine it with keyword search when those matter."
+quiz:
+  - q: "What do embeddings let you search by?"
+    options: ["Exact spelling", "Meaning, not exact words", "File size", "Upload date"]
+    answer: 1
+  - q: "You embedded your menu with model A and the user's queries with model B. Results are random. Why?"
+    options: ["pgvector is broken", "Vectors from different models live in different spaces and can't be compared", "The menu is too short", "Cosine distance only works in English"]
+    answer: 1
+  - q: "A customer searches for order code 'A-1042'. Which search finds it most reliably?"
+    options: ["Vector search only", "Keyword/exact search (or hybrid search including keywords)", "Asking the LLM to guess", "Sorting by date"]
+    answer: 1
 cards:
   - q: "What do embeddings let you search by?"
     a: "Meaning, not exact words."
+  - q: "What is cosine similarity?"
+    a: "A measure of how closely two vectors point in the same direction (1 = same meaning, ~0 = unrelated); cosine distance = 1 − similarity."
 ---
-<Draft />
 
-## What you'll learn
+Keyword search fails the moment users use different words from your documents. Embeddings fix that by turning text into numbers that capture meaning — the foundation of semantic search, recommendations and RAG.
 
-- what an embedding is
-- similarity search
-- pgvector
+<Analogy title="a map of the menu">
+
+Imagine laying every menu item on a big map where similar things sit close together: all the cold drinks in one corner, chocolate desserts in another, oat-milk drinks near the dairy-free pastries. A customer's wish ("something cold and not too sweet") is placed on the same map, and you simply look at what's nearby. Embeddings are the coordinates on that map — just with hundreds of dimensions instead of two.
+
+</Analogy>
+
+## What an embedding looks like
+
+```
+"iced oat latte"        → [ 0.021, -0.113,  0.087, …  ]   (e.g. 1024 numbers)
+"cold dairy-free coffee" → [ 0.019, -0.108,  0.091, …  ]   ← close
+"chocolate cake"        → [-0.140,  0.052, -0.033, …  ]   ← far
+```
+
+- Produced by an **embedding model** (a different, cheaper model than the chat model) — from providers such as Voyage AI or OpenAI, or open models you run yourself.
+- Same model in → comparable vectors out. Different models → incomparable.
+- Typical sizes: 256–3072 dimensions.
+
+## Similarity
+
+```ts
+function cosine(a: number[], b: number[]) {
+  let dot = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] ** 2; nb += b[i] ** 2; }
+  return dot / (Math.sqrt(na) * Math.sqrt(nb));   // 1 = same direction
+}
+```
+
+Many providers return normalised vectors (length 1), so cosine similarity equals the dot product.
+
+## Generating embeddings
+
+```ts
+// embed() wraps your embedding provider's SDK
+const docs = menu.map((d) => `${d.name}. ${d.description}. Allergens: ${d.allergens.join(', ') || 'none'}`);
+const vectors = await embed(docs, { inputType: 'document' });
+const [queryVector] = await embed(['something cold without milk'], { inputType: 'query' });
+```
+
+- Embed a meaningful text: name plus description plus key attributes, not just an ID.
+- Batch requests (dozens to hundreds of texts per call).
+- Some models distinguish `document` and `query` inputs — use the right one.
+- Re-embed when the text changes; store a content hash to skip unchanged rows.
+
+## pgvector
+
+```sql
+create extension if not exists vector;
+
+create table menu_items (
+  id          serial primary key,
+  name        text not null,
+  description text not null,
+  active      boolean not null default true,
+  embedding   vector(1024),          -- must match the model's dimension
+  embed_model text not null
+);
+
+-- nearest neighbours by cosine distance (<=>)
+select id, name, 1 - (embedding <=> $1) as similarity
+from menu_items
+where active
+order by embedding <=> $1
+limit 5;
+```
+
+| Operator | Distance |
+|---|---|
+| `<=>` | cosine distance |
+| `<->` | Euclidean (L2) distance |
+| `<#>` | negative inner product |
+
+Because it's Postgres, you can filter (`where active`, `where cafe_id = …`) and join in the same query.
+
+## From Node
+
+```ts
+import { toSql } from 'pgvector';     // helper that formats arrays as vectors
+
+const rows = await sql`
+  select id, name, 1 - (embedding <=> ${toSql(queryVector)}) as similarity
+  from menu_items
+  where active
+  order by embedding <=> ${toSql(queryVector)}
+  limit 5`;
+```
+
+## Limits of semantic search
+
+- **Exact tokens**: order codes, SKUs, phone numbers, rare names — keyword search is better.
+- **Negation**: "drinks without caffeine" may still match caffeinated drinks; add filters.
+- **Threshold tuning**: there's always a "nearest" result, even if it's irrelevant — set a minimum similarity or let the LLM judge relevance.
+- **Domain words**: local or very new terms may embed poorly; test with real queries.
+
+<Note>Before building anything big, embed 50 real items and try 20 real queries by hand. Looking at what comes back — and what doesn't — tells you quickly whether semantic search fits your problem and what text to embed.</Note>

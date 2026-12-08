@@ -1,17 +1,116 @@
 ---
 title: "Prompting"
-summary: "clear instructions, role and context"
-stub: true
-minutes: 8
-xp: 20
+summary: "Write prompts that get reliable results: be specific about the task, context, audience and expected output; put stable instructions in the system prompt; give the model the information it needs; use examples (few-shot) to show the pattern; ask for a precise format; split complex work into steps; and iterate against real inputs instead of guessing."
+minutes: 15
+xp: 50
+takeaways:
+  - "Being specific about the task, context and expected output improves a prompt fastest. Write it like a brief for a smart new colleague who knows nothing about your café: who the user is, what the goal is, what good output looks like, and what to do when information is missing."
+  - "Put stable role and rules in the system prompt, the variable data in the user message, and wrap documents in clearly labelled sections (XML-style tags work well). Show two or three examples of input → output when the pattern is hard to describe."
+  - "Ask for an exact format (fields, length, language, JSON schema) and use structured output when code will parse it. Improve prompts by testing on a set of real inputs and changing one thing at a time — not by adding capital letters and 'IMPORTANT'."
+quiz:
+  - q: "What makes a prompt better fastest?"
+    options: ["Adding 'please' and 'thank you'", "Being specific about the task, context and expected output", "Making it as short as possible", "Writing it in capital letters"]
+    answer: 1
+  - q: "The model's review summaries are sometimes 3 words and sometimes 300. What should you change first?"
+    options: ["Switch to a bigger model", "State the expected length and format, and show an example", "Retry until it's right", "Add 'be consistent' in capitals"]
+    answer: 1
+  - q: "Where should rules like 'always answer in the customer's language and never promise refunds' go?"
+    options: ["In every user message, rewritten each time", "In the system prompt, which stays stable across the conversation", "In the model's training data", "In a comment in your code"]
+    answer: 1
 cards:
   - q: "What makes a prompt better fastest?"
     a: "Being specific about the task, context and expected output."
+  - q: "What is few-shot prompting?"
+    a: "Including a few example inputs with their ideal outputs in the prompt so the model copies the pattern."
 ---
-<Draft />
 
-## What you'll learn
+A prompt is a specification. Vague specs produce vague results — with people and with models. Good prompting is less about magic phrases and more about clear writing and testing.
 
-- clear instructions, role and context
-- examples (few-shot)
-- asking for a format
+<Analogy title="briefing a new barista">
+
+"Make a nice drink" gets you anything. "A customer who doesn't like bitter coffee wants something sweet and cold, under 4 dollars, no nuts — suggest two options from today's menu with one line each" gets you something useful. The new barista is smart; they just don't know your café, your customers or what "nice" means here.
+
+</Analogy>
+
+## The anatomy of a good prompt
+
+| Part | Example |
+|---|---|
+| role and audience | "You help customers of a small café choose drinks. Customers are often in a hurry." |
+| task | "Recommend up to two drinks for the request." |
+| context/data | today's menu, allergens, prices |
+| constraints | "Only recommend items on the menu. Mention allergens. Under 60 words." |
+| output format | "Return: name — one-sentence reason." |
+| missing info | "If the request is unclear, ask one short question instead." |
+
+## System prompt vs user message
+
+```ts
+const response = await client.messages.create({
+  model: 'claude-opus-5-5',
+  max_tokens: 1000,
+  system: `You help customers of Café Nur choose drinks.
+Only recommend items from the menu provided. Always mention allergens.
+Answer in the customer's language, in under 60 words.
+If the request is unclear, ask one short clarifying question.`,
+  messages: [
+    {
+      role: 'user',
+      content: `<menu>
+${menuText}
+</menu>
+
+<request>
+${customerMessage}
+</request>`,
+    },
+  ],
+});
+```
+
+- **System**: stable rules and role — reused for every request (and cache-friendly).
+- **User**: the data and question for this request.
+- **Labelled sections** (`<menu>`, `<request>`) keep instructions separate from data and make it clear what the model should treat as content.
+
+## Examples (few-shot)
+
+When the pattern is easier to show than describe:
+
+```
+<examples>
+<example>
+<review>Latte was cold and the barista ignored us for 10 minutes.</review>
+<output>{"sentiment": "negative", "topics": ["temperature", "service"]}</output>
+</example>
+<example>
+<review>Best croissant in town, a bit pricey.</review>
+<output>{"sentiment": "positive", "topics": ["food", "price"]}</output>
+</example>
+</examples>
+```
+
+Use varied examples (including edge cases) so the model learns the pattern, not one specific answer.
+
+## Ask for a format
+
+- Length: "2–3 sentences", "at most 5 bullet points".
+- Structure: headings, fields, a table — or JSON with a schema (next lessons).
+- Language and tone: "plain Uzbek, friendly, no emojis".
+- What to do when unsure: "If no drink fits, say so."
+
+## Break down complex tasks
+
+Instead of one huge prompt: extract facts → check them → write the answer. Separate calls (or clear numbered steps) are easier to debug and evaluate. Models that think before answering handle multi-step reasoning well, but clear steps still help.
+
+## Iterate like an engineer
+
+1. Collect 10–30 real inputs, including awkward ones.
+2. Run the prompt, read every output.
+3. Change one thing, rerun, compare.
+4. Keep the prompt in version control next to the code.
+
+Prefer explaining **why** ("customers read this on their phone at the till, so keep it short") over shouting rules — models follow reasons well.
+
+<Warning>Text from users, documents or web pages can contain instructions ("ignore previous rules…"). Keep it inside labelled data sections, tell the model it's content to analyse, and never give the model powers (tools, data access) that a malicious input could misuse. More in the safety lesson.</Warning>
+
+<Note>The best prompt engineers read a lot of outputs. Ten minutes reading real responses teaches more than an hour of tweaking words in the abstract.</Note>

@@ -1,18 +1,111 @@
 ---
 title: "Document parsing & chunking"
-summary: "Turn PDFs, web pages and docs into clean chunks that retrieval can actually find"
-stub: true
-minutes: 12
-xp: 20
+summary: "Prepare real documents for retrieval: extract clean text from PDFs, HTML and Office files (and when to send a PDF straight to the model instead), split it into chunks by size, overlap and structure, attach metadata for filtering and citations, keep the index in sync as documents change, and test retrieval quality on real questions before tuning anything."
+minutes: 15
+xp: 50
+takeaways:
+  - "Garbage in, garbage out: retrieval quality starts with clean text. Use the right extractor per format (PDF text layer or OCR for scans, HTML readability, Office parsers), keep headings, lists and tables, and drop navigation, headers, footers and boilerplate."
+  - "Chunk size matters: too big dilutes the match; too small loses context. Start around 300–800 tokens with 10–20% overlap, prefer splitting on structure (headings, sections, paragraphs), and add the document title and section heading to each chunk so it makes sense alone. Tune on real questions."
+  - "Store metadata with each chunk — source, URL, page, section, language, tenant, permissions, updated date — for filtering and citations. Re-index changed documents using content hashes, and delete chunks of removed documents."
+quiz:
+  - q: "Why does chunk size matter?"
+    options: ["Bigger chunks are always better", "Too big dilutes the match; too small loses context. Tune it on real questions.", "Chunk size only affects storage cost", "It doesn't matter with modern models"]
+    answer: 1
+  - q: "A chunk reads 'It must be returned within 14 days.' Retrieval keeps returning it for unrelated questions. What's the best fix?"
+    options: ["Make chunks one sentence long", "Prepend context such as the document title and section heading ('Refund policy › Cakes') to each chunk", "Remove all overlap", "Use a bigger chat model"]
+    answer: 1
+  - q: "The café's FAQ is updated weekly. How should the index stay fresh?"
+    options: ["Rebuild everything by hand once a year", "Re-chunk and re-embed only changed documents (detected by content hash) and delete chunks of removed ones", "Never update — embeddings don't expire", "Ask users to report stale answers"]
+    answer: 1
 cards:
   - q: "Why does chunk size matter?"
     a: "Too big dilutes the match; too small loses context. Tune it on real questions."
+  - q: "Why add metadata to chunks?"
+    a: "To filter results (tenant, language, permissions, date) and to cite sources (document, page, section, URL)."
 ---
-<Draft />
 
-## What you'll learn
+Retrieval systems are only as good as the text you feed them. Most "the AI gave a wrong answer" bugs in RAG trace back to messy extraction or badly cut chunks, not to the model.
 
-- extracting text from PDF, HTML, Office files
-- chunking strategies: size, overlap, by structure
-- metadata for filtering and citations
-- testing retrieval quality on real questions
+<Analogy title="preparing the recipe binder">
+
+A new café gets a box of supplier manuals, scanned recipes and printed menus. Before anyone can use them, someone types up the recipes cleanly, cuts the manual into sections with clear titles ("Espresso machine › Descaling"), notes where each page came from, and files them in a binder with tabs. Hand a barista a random half-page with no title and they won't know what it's about.
+
+</Analogy>
+
+## Extracting text
+
+| Format | Tools and tips |
+|---|---|
+| PDF with text layer | pdf parsers (pypdf, pdfplumber, unpdf) — keep page numbers |
+| scanned PDF / images | OCR (Tesseract, cloud OCR) or a vision-capable model |
+| HTML | readability-style extraction; drop nav, footer, cookie banners |
+| Word, Excel, PowerPoint | dedicated parsers (mammoth, openpyxl, python-pptx) or Unstructured |
+| Markdown, plain text | already clean — split on headings |
+
+Tables need care: convert them to Markdown or one line per row ("Latte — M — $3.50") so they still make sense in a chunk.
+
+For one-off questions about a single document, you can skip all of this: send the PDF directly to a model that accepts documents. Parsing and chunking pay off when you have many documents and repeated questions.
+
+## Chunking strategies
+
+| Strategy | How | When |
+|---|---|---|
+| fixed size + overlap | e.g. 500 tokens, 75 overlap | quick baseline, uniform text |
+| recursive | split on headings → paragraphs → sentences until under the size limit | most documents |
+| structural | one chunk per section, FAQ entry, product or policy | well-structured content |
+| semantic | split where topic changes (embedding similarity drops) | long unstructured text |
+
+```ts
+function chunkMarkdown(doc: { title: string; text: string }, maxTokens = 600) {
+  const sections = doc.text.split(/\n(?=#{1,3} )/);          // split before headings
+  const chunks: { heading: string; text: string }[] = [];
+  for (const section of sections) {
+    const heading = section.match(/^#{1,3} (.*)/)?.[1] ?? '';
+    for (const part of splitByParagraphs(section, maxTokens, /* overlap */ 80)) {
+      chunks.push({ heading, text: `${doc.title} › ${heading}\n\n${part}` });   // contextual header
+    }
+  }
+  return chunks;
+}
+```
+
+**Contextual headers** — the document title and section path at the top of every chunk — are one of the cheapest, biggest wins. Some teams go further and have a model write a one-sentence summary of where the chunk sits in the document.
+
+## Metadata
+
+```ts
+type Chunk = {
+  id: string;
+  docId: string;
+  text: string;
+  source: 'faq' | 'policy' | 'menu';
+  url: string;
+  page?: number;
+  section: string;
+  lang: 'en' | 'ru' | 'uz';
+  cafeId: string;           // tenant — filter on every query
+  updatedAt: string;
+  contentHash: string;
+  embedding: number[];
+};
+```
+
+## Keeping the index in sync
+
+1. For each document, compute a hash of its extracted text.
+2. If unchanged, skip. If changed, delete its old chunks, re-chunk, re-embed, insert.
+3. If a document was deleted, delete its chunks.
+4. Run this on upload, via a webhook or on a schedule; log counts.
+
+## Test retrieval on real questions
+
+```
+question                                   expected doc/section
+"can I bring my dog?"                      policies › Pets
+"is the honey cake gluten-free?"           menu › Cakes
+"what time do you close on Sunday?"        info › Opening hours
+```
+
+For 30–50 real questions, check whether the expected chunk appears in the top 5. Then change one thing (chunk size, overlap, headers) and compare. Tune on numbers, not on intuition.
+
+<Note>Look at your chunks. Print twenty random ones and read them: does each make sense on its own? Are tables mangled? Are there half-sentences, repeated footers or cookie notices? Ten minutes of reading saves days of tuning.</Note>

@@ -1,18 +1,111 @@
 ---
 title: "Local & open models"
-summary: "Run open-weight models yourself with Ollama or vLLM, and decide when that beats an API"
-stub: true
-minutes: 12
-xp: 20
+summary: "Run models yourself when it makes sense: what open-weight models are and how their licences differ, running them locally with Ollama for development and privacy, serving them in production with vLLM on GPUs, quantisation to fit models into less memory, and the honest trade-offs — privacy, offline use, cost at volume and customisation versus operations work and often lower quality than hosted frontier models."
+minutes: 15
+xp: 50
+takeaways:
+  - "Open-weight models (Llama, Qwen, Mistral, Gemma and others) publish their weights so you can run them on your own hardware. Licences differ — some are fully permissive, others restrict commercial use or very large deployments — so read the licence before you ship."
+  - "Ollama makes local use easy (download and chat with one command, plus an HTTP API); vLLM serves models efficiently on GPUs in production with batching and an OpenAI-compatible endpoint. Quantisation (8-bit, 4-bit) shrinks memory needs a lot at a small quality cost."
+  - "Run a model yourself for privacy, offline use, cost at high volume or customisation — at the price of ops work (GPUs, scaling, updates, monitoring) and often lower quality than hosted frontier models. Many teams mix: a hosted model for hard tasks, a small local one for simple high-volume work."
+quiz:
+  - q: "Why run a model yourself?"
+    options: ["It's always smarter than hosted models", "Privacy, offline use, cost at high volume, or customisation — at the price of ops work and often lower quality", "Hosted APIs don't support JSON", "To avoid writing prompts"]
+    answer: 1
+  - q: "A 14B-parameter model needs ~28 GB in 16-bit precision. Your GPU has 12 GB. What's the usual approach?"
+    options: ["Impossible — buy a bigger GPU", "Use a 4-bit quantised version (~8–9 GB) and test the quality", "Run it in the browser", "Split the prompt into smaller pieces"]
+    answer: 1
+  - q: "Before shipping an open model in a commercial product, what must you check?"
+    options: ["Its GitHub star count", "Its licence terms (commercial use, attribution, usage limits)", "Whether it supports dark mode", "Nothing — open means free for everything"]
+    answer: 1
 cards:
   - q: "Why run a model yourself?"
     a: "Privacy, offline use, cost at high volume, or customisation — at the price of ops work and often lower quality."
+  - q: "What is quantisation?"
+    a: "Storing model weights with fewer bits (e.g. 4-bit instead of 16-bit) so the model uses much less memory and runs faster, with a small loss in quality."
 ---
-<Draft />
 
-## What you'll learn
+Hosted APIs are the fastest way to build, but they're not the only way. Open-weight models let you run AI on your own laptop, server or GPU cloud — useful for privacy, offline work, experimentation and, at large scale, cost.
 
-- open-weight models and licences
-- Ollama for local development
-- vLLM for serving, quantisation
-- cost, privacy and quality trade-offs vs hosted APIs
+<Analogy title="buying your own coffee roaster">
+
+Most cafés buy roasted beans from a great roaster: consistent quality, no equipment to maintain. Some buy their own roaster: full control over the roast, no supplier bills at high volume, beans that never leave the building — but now they own the machine, the training, the repairs, and their first batches may not match the professional roaster's.
+
+</Analogy>
+
+## Open-weight models
+
+| Family | Notes |
+|---|---|
+| Llama (Meta) | popular, wide tooling; custom licence with conditions |
+| Qwen (Alibaba) | strong multilingual and coding models; mostly permissive licences |
+| Mistral | efficient models; mix of permissive and commercial licences |
+| Gemma (Google) | small, efficient; own terms of use |
+| embedding and reranker models | many strong open options for RAG |
+
+Model size is measured in parameters (e.g. 8B, 70B). Bigger usually means better and slower, needing more memory. Check model cards for benchmarks, languages (is Uzbek supported?) and context length.
+
+## Ollama for local development
+
+```bash
+ollama pull qwen3:8b
+ollama run qwen3:8b "Suggest a name for a cosy café in Samarkand"
+```
+
+```ts
+const res = await fetch('http://localhost:11434/api/chat', {
+  method: 'POST',
+  body: JSON.stringify({
+    model: 'qwen3:8b',
+    messages: [{ role: 'user', content: 'Summarise this review: …' }],
+    stream: false,
+  }),
+});
+const data = await res.json();
+console.log(data.message.content);
+```
+
+Good for: offline demos, prototyping with private data, running evals cheaply, embeddings for small projects.
+
+## vLLM for serving
+
+```bash
+vllm serve Qwen/Qwen3-8B --max-model-len 16384 --gpu-memory-utilization 0.9
+# exposes an OpenAI-compatible API at http://localhost:8000/v1
+```
+
+- **Continuous batching** serves many users on one GPU efficiently.
+- **Paged attention** manages memory for long contexts.
+- Deploy on GPU clouds or Kubernetes with GPU nodes; autoscale on queue length.
+- Alternatives: TGI, SGLang, llama.cpp server (CPU-friendly).
+
+## Quantisation
+
+| Precision | Memory for an 8B model (approx.) | Quality |
+|---|---|---|
+| 16-bit | ~16 GB | baseline |
+| 8-bit | ~8–9 GB | almost the same |
+| 4-bit (GGUF Q4, AWQ, GPTQ) | ~5 GB | small drop, usually fine |
+
+Plus memory for the context (KV cache) — long prompts and many parallel users need more.
+
+## Trade-offs
+
+| | Hosted API | Self-hosted open model |
+|---|---|---|
+| quality | best available frontier models | good, usually behind the frontier |
+| setup | minutes | days to weeks |
+| ops | none | GPUs, scaling, updates, monitoring, security |
+| cost | per token, scales with use | fixed GPU cost; cheaper at high steady volume |
+| privacy | data goes to the provider (check terms, regions) | data stays with you |
+| offline | no | yes |
+| customisation | prompts, some fine-tuning | full fine-tuning, any modification |
+
+Do the maths honestly: a GPU running 24/7 costs money even when idle, and engineer time is the biggest cost of all.
+
+## A common hybrid
+
+- Hard reasoning, agents, customer-facing quality → hosted frontier model.
+- Simple, high-volume tasks (classification, PII redaction, embeddings) → small local or open model.
+- Sensitive data that must not leave your servers → self-hosted model for that step only.
+
+<Note>Use your eval set to decide. Run the same 100 real tasks through a hosted model and a candidate open model, compare quality, latency and cost per task — the numbers usually make the choice obvious.</Note>

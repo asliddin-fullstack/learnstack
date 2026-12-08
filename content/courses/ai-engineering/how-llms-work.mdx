@@ -1,17 +1,100 @@
 ---
 title: "How LLMs work"
-summary: "tokens and context windows"
-stub: true
-minutes: 8
-xp: 20
+summary: "Build a working mental model of large language models: text becomes tokens, the model predicts the next token over and over, everything it sees must fit in the context window, sampling turns probabilities into text, and training plus instruction tuning shape what it knows and how it behaves — so you can predict what models are good at, where they fail, and how that affects cost and design."
+minutes: 15
+xp: 50
+takeaways:
+  - "A token is a piece of text (often part of a word) the model reads and writes. Models generate one token at a time, each chosen from a probability distribution conditioned on everything before it. You pay per token in and out, and latency grows with output length."
+  - "The context window is the model's whole working memory for one request: system prompt, conversation, documents and its own output. The model has no memory between requests — your app sends the history every time, and anything not in the context simply doesn't exist for the model."
+  - "Models are strong at language, summarising, extracting, transforming, coding and reasoning over what you give them; weak at exact arithmetic on long numbers, facts after their training cutoff, and anything they must 'remember' that isn't in context. They can produce fluent, confident, wrong answers — design for verification."
+quiz:
+  - q: "What is a token?"
+    options: ["A login credential", "A piece of text (often part of a word) the model reads and writes", "One full sentence", "A database row"]
+    answer: 1
+  - q: "A chatbot 'forgets' what the user said ten minutes ago. What's the most likely cause?"
+    options: ["The model is broken", "The app stopped sending that part of the conversation in the context", "Tokens expire after ten minutes", "The temperature is too high"]
+    answer: 1
+  - q: "Which task should you NOT trust a bare model call to do reliably?"
+    options: ["Summarise a support ticket", "Classify an email as billing, bug or other", "Report today's café sales total from memory", "Rewrite a paragraph more politely"]
+    answer: 2
 cards:
   - q: "What is a token?"
     a: "A piece of text (often part of a word) the model reads and writes."
+  - q: "What is the context window?"
+    a: "The maximum amount of text (in tokens) a model can see in one request — prompt, history, documents and its own output together."
 ---
-<Draft />
 
-## What you'll learn
+You don't need the maths of transformers to build good AI features. You do need an accurate picture of what the model is doing, because almost every design decision — prompts, cost, retrieval, evals — follows from it.
 
-- tokens and context windows
-- temperature and sampling
-- what models are good and bad at
+<Analogy title="the barista who has read every recipe book">
+
+Imagine a barista who has read millions of recipe books and café conversations but has never seen your café. Given the start of an order, they're excellent at guessing the most likely next words. They only know what's on the order slip you hand them right now (the context), they don't remember yesterday's customers unless you write it on the slip, and if a question is outside what they've read, they may still answer confidently.
+
+</Analogy>
+
+## Tokens
+
+Text is split into tokens — common words are often one token, rare words several.
+
+```
+"Oat milk latte, please"  →  ["O", "at", " milk", " lat", "te", ",", " please"]
+```
+
+- Rough rule for English: 1 token ≈ 4 characters ≈ ¾ of a word. Russian and Uzbek usually take more tokens for the same meaning.
+- **Pricing** is per million input and output tokens; output tokens cost more.
+- **Latency** grows with the number of output tokens, because they're generated one at a time.
+- Count tokens with the provider's token-counting endpoint, not by guessing.
+
+## Next-token prediction
+
+The model takes all the tokens so far and outputs a probability for every possible next token:
+
+```
+"The café opens at"  →  " 8" 41%   " 7" 22%   " 9" 15%   " noon" 3% …
+```
+
+One token is chosen, appended, and the process repeats until a stop condition. Everything — chatting, writing code, calling tools — is this loop.
+
+## The context window
+
+| In the context | Notes |
+|---|---|
+| system prompt | your instructions and rules |
+| conversation history | every earlier message your app resends |
+| documents, tool results | retrieved text, API responses |
+| the model's output | counts towards the limit too |
+
+- Modern models have large windows (hundreds of thousands to a million tokens), but more context costs more and can dilute attention.
+- **No memory between calls**: the API is stateless; your app owns history.
+- If something isn't in the context, the model can only guess.
+
+## Sampling
+
+Turning probabilities into text:
+
+- **Greedy/low randomness**: pick the most likely tokens → consistent, sometimes repetitive.
+- **Higher randomness**: sample more broadly → varied, sometimes off-track.
+
+Older APIs exposed `temperature`, `top_p` and `top_k`. The newest Claude models manage sampling themselves and reject those parameters; you shape output with clear instructions, examples and structured output instead. Either way, the same prompt can give different answers — which is why AI features need evals.
+
+## Training in one minute
+
+1. **Pre-training** on huge text corpora → general knowledge of language, facts and code up to a **training cutoff**.
+2. **Instruction tuning and feedback** → follows instructions, refuses harmful requests, writes in a helpful style.
+3. Some models also **think** before answering (an internal reasoning phase), which helps on multi-step problems at the cost of tokens and time.
+
+## Good at / bad at
+
+| Good at | Weak at |
+|---|---|
+| summarising, rewriting, translating | exact arithmetic on long numbers |
+| extracting fields from messy text | facts after the training cutoff |
+| classifying and routing | your private data (unless you provide it) |
+| writing and explaining code | guaranteeing correctness without checks |
+| reasoning over provided documents | knowing when it doesn't know |
+
+The fixes for the right column are the rest of this course: give it tools (calculator, database), give it your data (RAG), constrain the format (structured output) and measure (evals).
+
+<Warning>Models can **hallucinate**: produce fluent, confident, wrong statements. Never show a model's factual claims to users as truth without grounding them in your data or letting users check sources.</Warning>
+
+<Note>A useful habit: when an AI feature misbehaves, ask "what exactly was in the context?" Log the full request. Most bugs are missing context, contradictory instructions or truncated output — not a "dumb model".</Note>

@@ -1,17 +1,108 @@
 ---
 title: "Ship an AI feature"
-summary: "pick a real use case"
-stub: true
-minutes: 8
-xp: 20
+summary: "Practice: take one real use case from idea to production — pick a problem where AI clearly helps, write the eval set first, build the simplest version (one call, RAG or tools), iterate against the eval, add guardrails, deploy behind a server route with streaming, logging and limits, then monitor quality, latency, cost and user feedback after launch."
+minutes: 40
+xp: 100
+takeaways:
+  - "Pick a narrow, real use case where AI clearly helps and errors are tolerable or checkable — for example a menu and policy Q&A assistant for the café. Write 30–50 eval cases from real questions before building, with the expected answers or behaviour."
+  - "Build the simplest version that could work (a single call with the data in the prompt, then RAG or tools only if needed), iterate one change at a time against the eval, and add guardrails: scoped data, validation, refusal and 'I don't know' handling, rate limits."
+  - "Ship it like any production feature — server-side API key, streaming, logging, error handling, feature flag — and after launch measure quality, latency, cost and user feedback, turning real failures into new eval cases."
+quiz:
+  - q: "What should you measure after launch?"
+    options: ["Only the number of users", "Quality, latency, cost and user feedback", "Only the model's benchmark scores", "Nothing — the eval passed"]
+    answer: 1
+  - q: "The café menu and policies fit in 6,000 tokens. What's the simplest first version of the Q&A assistant?"
+    options: ["A vector database with hybrid search and reranking", "One call with the menu and policies in a cached system prompt", "Fine-tune an open model", "A multi-agent system"]
+    answer: 1
+  - q: "After launch, users report the bot recommends a drink that was removed from the menu last week. What's the right response?"
+    options: ["Add 'don't recommend removed drinks' in capitals", "Fix the data freshness (load the live menu), add the case to the eval set, and re-run it", "Switch to a bigger model", "Turn off the feature"]
+    answer: 1
 cards:
   - q: "What should you measure after launch?"
     a: "Quality, latency, cost and user feedback."
+  - q: "Why write the eval set before building?"
+    a: "It defines what 'good' means, gives a baseline, and lets every later change be judged by numbers instead of impressions."
 ---
-<Draft />
 
-## What you'll learn
+This practice brings the whole course together. You'll ship one AI feature properly — not a demo, but something real users can rely on, with numbers that show it works.
 
-- pick a real use case
-- build, eval, deploy
-- monitor quality and cost
+<Analogy title="adding a new drink to the menu">
+
+Before a new drink joins the menu, the café decides who it's for, makes test batches, has staff taste and score them, writes the recipe card, trains the baristas, launches it with a small sign — and then watches sales and listens to comments, adjusting the recipe in the first weeks.
+
+</Analogy>
+
+## 1. Pick the use case
+
+Good first features:
+
+- **Menu & policy assistant**: answers "is it vegan?", "can I bring my dog?", "what time do you close?" from the café's own data.
+- **Review analyser**: classifies reviews by topic and sentiment and drafts replies for the owner.
+- **Invoice reader**: extracts line items from supplier invoice photos into the stock system.
+
+Write one paragraph: user, problem, what the AI does, what happens when it's wrong.
+
+## 2. Write the eval first
+
+```
+data/evals/assistant.jsonl     40 cases: 25 normal, 5 multilingual (ru/uz), 5 "should say I don't know", 5 adversarial
+scripts/run-evals.ts           runs the feature on every case, applies checks, prints a score table
+```
+
+Checks: correct facts (expected keywords or a grader), cites a source, answers in the user's language, under 80 words, declines out-of-scope requests.
+
+## 3. Build the simplest version
+
+```ts
+// lib/assistant.ts
+export async function answer(question: string, history: Anthropic.MessageParam[]) {
+  const context = await loadMenuAndPolicies();              // live data, ~6k tokens
+  const stream = client.messages.stream({
+    model: 'claude-opus-5-5',
+    max_tokens: 800,
+    cache_control: { type: 'ephemeral' },
+    system: `${ASSISTANT_RULES}\n\n<cafe_data>\n${context}\n</cafe_data>`,
+    messages: [...history, { role: 'user', content: question }],
+  });
+  return stream;
+}
+```
+
+Run the eval → read failures → change one thing → re-run. Only add RAG (data too big) or tools (live data such as order status) when the eval shows you need them.
+
+## 4. Guardrails
+
+- [ ] Answers only from the provided data; says "I don't know" otherwise.
+- [ ] Out-of-scope and abusive requests handled politely.
+- [ ] `stop_reason` checked (`max_tokens`, `refusal`) with friendly fallbacks.
+- [ ] Rate limits per user/IP; max tokens per request; daily budget alert.
+- [ ] No personal data sent that the task doesn't need.
+
+## 5. Ship it
+
+- [ ] Server route with auth/limits; API key only in server environment variables.
+- [ ] Streaming UI with loading and error states; "AI assistant" label; feedback buttons.
+- [ ] Logs per request: model, tokens, latency, stop reason, feedback, request ID.
+- [ ] Behind a feature flag; roll out to staff first, then a share of users.
+- [ ] Eval runs in CI on changes to prompts, data loading or model.
+
+## 6. Monitor
+
+| Metric | Target example |
+|---|---|
+| eval pass rate | ≥ 90% before release, no regressions |
+| thumbs-down rate | < 10% |
+| time to first token p95 | < 1.5 s |
+| cost per conversation | < $0.02 |
+| "I don't know" rate | watch for spikes (missing data) |
+
+Review a sample of real conversations weekly. Every real failure becomes a new eval case.
+
+## Deliverables
+
+- [ ] One-paragraph use case and success metrics.
+- [ ] Eval set (30–50 cases) and runner script with a results table for at least three iterations.
+- [ ] Deployed feature with streaming, logging, limits and a feature flag.
+- [ ] A short write-up: what you tried, what the numbers showed, cost and latency, what you'd do next.
+
+<Note>The skill employers look for isn't calling an API — it's shipping AI features that are measured, safe and affordable. A small assistant with an eval table and a monitoring dashboard is a stronger portfolio piece than a flashy demo nobody can trust.</Note>

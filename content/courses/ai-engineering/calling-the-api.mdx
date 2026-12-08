@@ -1,18 +1,161 @@
 ---
 title: "Calling a model API"
-summary: "the Claude Messages API"
-stub: true
-minutes: 8
-xp: 20
+summary: "Call Claude from your own server with the official SDK: install and authenticate, send a Messages API request with a system prompt and conversation history, read the response content blocks and stop reason, stream tokens to the browser for a fast-feeling UI, handle errors, retries and timeouts, and keep API keys on the server where users can't steal them."
+minutes: 16
+xp: 50
+takeaways:
+  - "Call the model from your server, not the browser, so the API key stays secret. The browser calls your own API route, which checks the user, applies limits, calls the model and returns or streams the result."
+  - "The Messages API is stateless: each request sends a system prompt plus the full list of messages (user/assistant turns). The response contains content blocks and a stop_reason — check it (end_turn, max_tokens, tool_use, refusal) before using the text."
+  - "Stream long answers so users see text immediately, set sensible max_tokens and timeouts, rely on the SDK's built-in retries for rate limits and overloads, catch typed errors, and log token usage for every call so you can track cost."
+quiz:
+  - q: "Why call the model from your server, not the browser?"
+    options: ["Browsers can't make HTTP requests", "To keep the API key secret", "Servers have faster internet", "The model only accepts server IPs"]
+    answer: 1
+  - q: "Your chat app sends only the latest user message each time. What happens?"
+    options: ["It works perfectly — the API remembers the conversation", "The model has no idea what was said before, because the API is stateless", "The API returns an error", "The model guesses the history from the user ID"]
+    answer: 1
+  - q: "A response comes back with stop_reason 'max_tokens'. What does it mean?"
+    options: ["The answer is complete", "The output was cut off at the token limit — raise max_tokens or ask for shorter output", "The user ran out of credits", "The model refused"]
+    answer: 1
 cards:
   - q: "Why call the model from your server, not the browser?"
     a: "To keep the API key secret."
+  - q: "Why stream responses?"
+    a: "Users see the first words in about a second instead of waiting for the whole answer — the same total time feels much faster."
 ---
-<Draft />
 
-## What you'll learn
+Every AI feature starts with one HTTP call. Getting this layer right — security, streaming, errors, logging — makes everything built on top of it easier.
 
-- the Claude Messages API
-- system prompts and conversation history
-- streaming responses
-- keeping API keys on the server
+<Analogy title="the kitchen hatch">
+
+Customers don't walk into the kitchen and talk to the chef directly. They order at the counter; the counter staff check the order, pass it through the hatch and bring the plate back. Your server is the counter: it holds the keys to the kitchen (the API key), checks who's ordering and how much, and passes requests to the model.
+
+</Analogy>
+
+## Setup
+
+```bash
+npm install @anthropic-ai/sdk
+```
+
+```bash
+# .env.local — never commit this file
+ANTHROPIC_API_KEY=sk-ant-...
+```
+
+The SDK reads `ANTHROPIC_API_KEY` from the environment automatically. On your own machine you can also sign in with `ant auth login` instead of creating a key. In production, set the key in your host's environment variables (Vercel, Render) — never in client code.
+
+## A basic request
+
+```ts
+import Anthropic from '@anthropic-ai/sdk';
+
+const client = new Anthropic();
+
+const response = await client.messages.create({
+  model: 'claude-opus-5-5',
+  max_tokens: 1000,
+  system: 'You are a friendly assistant for Café Nur. Keep answers short.',
+  messages: [{ role: 'user', content: 'Do you have oat milk?' }],
+});
+
+for (const block of response.content) {
+  if (block.type === 'text') console.log(block.text);
+}
+console.log(response.stop_reason, response.usage);   // e.g. end_turn { input_tokens: 31, output_tokens: 18, … }
+```
+
+| `stop_reason` | Meaning |
+|---|---|
+| `end_turn` | finished normally |
+| `max_tokens` | cut off — the text is incomplete |
+| `tool_use` | the model wants to call a tool (later lesson) |
+| `refusal` | the model declined for safety reasons |
+
+## Conversation history
+
+The API remembers nothing. Send the whole conversation each time:
+
+```ts
+const messages: Anthropic.MessageParam[] = [
+  { role: 'user', content: 'Do you have oat milk?' },
+  { role: 'assistant', content: 'Yes! Oat milk is 50 cents extra.' },
+  { role: 'user', content: 'Then a large oat latte, please. How much?' },
+];
+```
+
+Store history in your database per conversation. For long chats, trim or summarise old turns to control cost.
+
+## A server route with streaming
+
+```ts
+// app/api/chat/route.ts (Next.js)
+import Anthropic from '@anthropic-ai/sdk';
+const client = new Anthropic();
+
+export async function POST(req: Request) {
+  const user = await requireUser(req);                 // your auth
+  await checkRateLimit(user.id);                       // your limits
+  const { messages } = await req.json();               // validate with zod in real code
+
+  const stream = client.messages.stream({
+    model: 'claude-opus-5-5',
+    max_tokens: 2000,
+    system: SYSTEM_PROMPT,
+    messages,
+  });
+
+  const encoder = new TextEncoder();
+  const body = new ReadableStream({
+    async start(controller) {
+      for await (const event of stream) {
+        if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+          controller.enqueue(encoder.encode(event.delta.text));
+        }
+      }
+      const final = await stream.finalMessage();
+      await logUsage(user.id, final.usage);            // track cost per user
+      controller.close();
+    },
+  });
+
+  return new Response(body, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+}
+```
+
+On the client, read the response body as a stream and append text as it arrives.
+
+## Errors, retries and timeouts
+
+```ts
+try {
+  const res = await client.messages.create({ /* … */ });
+} catch (err) {
+  if (err instanceof Anthropic.RateLimitError) {
+    // 429: the SDK already retried; tell the user to try again shortly
+  } else if (err instanceof Anthropic.BadRequestError) {
+    // 400: your request is wrong — log it, don't retry
+  } else if (err instanceof Anthropic.APIError) {
+    console.error(err.status, err.message);
+  } else {
+    throw err;
+  }
+}
+```
+
+- The SDK retries rate limits, overloads and network errors with backoff (2 retries by default) — don't add your own retry loop on top.
+- Set a request timeout that fits your UX; stream anything long.
+- Show a friendly fallback message; never leak raw errors to users.
+
+## Choosing a model
+
+| Need | Choice |
+|---|---|
+| default, best quality | `claude-opus-5-5` |
+| high-volume, simple tasks | a smaller, cheaper model such as `claude-haiku-5-5` |
+
+Start with the strongest model to see what's possible, build an eval, then test whether a cheaper model holds quality for each route.
+
+<Warning>Never put the API key in frontend code, a mobile app or a public repository — anyone can extract it and spend your money. If a key leaks, revoke it immediately in the console and create a new one.</Warning>
+
+<Note>Log every call: model, input and output tokens, latency, stop reason and a request ID. These logs are how you'll debug odd answers, explain your bill and build evals later.</Note>

@@ -1,17 +1,165 @@
 ---
 title: "Structured output & tool use"
-summary: "JSON output with a schema"
-stub: true
-minutes: 8
-xp: 20
+summary: "Make model output safe for code to use and let the model act: get JSON that matches a schema with structured outputs, validate it with Zod, define tools with names, descriptions and input schemas, run the tool-use loop (the model asks, your code executes, you return the result), handle errors and parallel calls, and decide which actions need human approval."
+minutes: 16
+xp: 50
+takeaways:
+  - "When code will parse the output, don't ask for 'JSON please' and hope — use structured outputs: give a schema (for example with Zod) and the response is constrained to match it. Still validate at your boundary and handle refusals and truncation."
+  - "Tool use: the model asks your code to run a function and uses the result. You describe each tool (name, clear description, JSON-schema input); when the response stops with tool_use, your code runs the function and sends back a tool_result; the loop continues until the model gives a final answer."
+  - "Your code stays in control: validate every tool input, check permissions for the current user, return errors as tool results instead of crashing, cap the number of loop iterations, and require human confirmation for actions with real-world effects (payments, refunds, sending messages)."
+quiz:
+  - q: "What is tool use?"
+    options: ["The model runs code on your server by itself", "The model asks your code to run a function and uses the result", "A plugin for your IDE", "Fine-tuning the model on tools"]
+    answer: 1
+  - q: "You need to extract {name, phone, items[]} from order messages and save them to the database. What's the most reliable approach?"
+    options: ["Ask for JSON in the prompt and JSON.parse whatever comes back", "Use structured outputs with a schema and validate the parsed result", "Use a regular expression on the model's text", "Ask the model to be careful"]
+    answer: 1
+  - q: "The model calls a refund_order tool with an order ID the current user doesn't own. What should happen?"
+    options: ["Execute it — the model decided", "Your code checks permissions, refuses, and returns an error tool_result", "Crash the request", "Ask the model to double-check"]
+    answer: 1
 cards:
   - q: "What is tool use?"
     a: "The model asks your code to run a function and uses the result."
+  - q: "What does a tool definition contain?"
+    a: "A name, a clear description of when and how to use it, and an input schema (JSON Schema) for its arguments."
 ---
-<Draft />
 
-## What you'll learn
+Plain text is great for people and terrible for programs. This lesson turns the model into a component your code can rely on: it returns data in an exact shape, and it can ask your code to look things up or take actions.
 
-- JSON output with a schema
-- tools: letting the model call your functions
-- validating model output
+<Analogy title="order forms and the kitchen phone">
+
+Instead of letting waiters write orders however they like, the café uses a printed form: drink, size, milk, quantity — the kitchen can read it every time (structured output). And when a customer asks "is the cheesecake still available?", the waiter calls the kitchen phone (a tool), gets the answer, and then replies. The waiter decides when to call; the kitchen decides what's true.
+
+</Analogy>
+
+## Structured outputs
+
+```ts
+import Anthropic from '@anthropic-ai/sdk';
+import { z } from 'zod';
+import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
+
+const Order = z.object({
+  customerName: z.string(),
+  phone: z.string().nullable(),
+  items: z.array(z.object({ drink: z.string(), size: z.enum(['S', 'M', 'L']), qty: z.number().int() })),
+  pickupTime: z.string().nullable(),
+});
+
+const client = new Anthropic();
+
+const response = await client.messages.parse({
+  model: 'claude-opus-5-5',
+  max_tokens: 2000,
+  system: 'Extract the order from the customer message. Use null when a field is not mentioned.',
+  messages: [{ role: 'user', content: 'Hi, Aziz here, 2 large lattes and a small cappuccino at 9:30, +998901234567' }],
+  output_config: { format: zodOutputFormat(Order) },
+});
+
+const order = response.parsed_output;   // typed as z.infer<typeof Order>
+```
+
+- The response is constrained to the schema — no stray prose, no missing brackets.
+- Still check `stop_reason` (a `max_tokens` cut-off or a refusal means no valid data) and apply business validation (is "latte" on the menu?).
+- Use `null`/optional fields for information that may be missing, so the model doesn't invent it.
+
+## Defining tools
+
+```ts
+const tools: Anthropic.Tool[] = [
+  {
+    name: 'get_order_status',
+    description: 'Look up the current status of one of the customer\'s orders by order number. Use when the customer asks where their order is.',
+    input_schema: {
+      type: 'object',
+      properties: { orderId: { type: 'string', description: 'Order number, e.g. "A-1042"' } },
+      required: ['orderId'],
+      additionalProperties: false,
+    },
+    strict: true,
+  },
+  {
+    name: 'check_stock',
+    description: 'Check whether a menu item is available right now.',
+    input_schema: {
+      type: 'object',
+      properties: { item: { type: 'string' } },
+      required: ['item'],
+      additionalProperties: false,
+    },
+    strict: true,
+  },
+];
+```
+
+Descriptions matter as much as prompts: say what the tool does, when to use it and what the arguments mean. `strict: true` guarantees the arguments match the schema.
+
+## The tool-use loop
+
+```ts
+const messages: Anthropic.MessageParam[] = [{ role: 'user', content: userText }];
+
+for (let step = 0; step < 5; step++) {                  // cap the loop
+  const response = await client.messages.create({
+    model: 'claude-opus-5-5',
+    max_tokens: 2000,
+    system: SYSTEM_PROMPT,
+    tools,
+    messages,
+  });
+  messages.push({ role: 'assistant', content: response.content });
+
+  if (response.stop_reason !== 'tool_use') {
+    return response.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+  }
+
+  const results: Anthropic.ToolResultBlockParam[] = [];
+  for (const block of response.content) {
+    if (block.type !== 'tool_use') continue;
+    try {
+      const output = await runTool(block.name, block.input, currentUser);   // validates + checks permissions
+      results.push({ type: 'tool_result', tool_use_id: block.id, content: JSON.stringify(output) });
+    } catch (e) {
+      results.push({ type: 'tool_result', tool_use_id: block.id, content: String(e), is_error: true });
+    }
+  }
+  messages.push({ role: 'user', content: results });    // all results in one message
+}
+throw new Error('Too many tool steps');
+```
+
+Key rules:
+
+- Append the assistant's full `content` (not just its text) before adding results.
+- Return **all** tool results from one turn in a **single** user message; the model may call several tools in parallel.
+- Return errors as `tool_result` with `is_error: true` — the model can often recover ("that order number doesn't exist, could you check it?").
+- The SDK also has a tool runner helper that drives this loop for you; writing it once by hand shows what happens underneath.
+
+## Your code is in charge
+
+```ts
+async function runTool(name: string, input: unknown, user: User) {
+  switch (name) {
+    case 'get_order_status': {
+      const { orderId } = z.object({ orderId: z.string() }).parse(input);
+      const order = await db.order.findFirst({ where: { id: orderId, customerId: user.id } });   // ownership check
+      if (!order) throw new Error('No such order for this customer');
+      return { status: order.status, readyAt: order.readyAt };
+    }
+    case 'check_stock':
+      return { available: await stock.isAvailable(z.object({ item: z.string() }).parse(input).item) };
+    default:
+      throw new Error(`Unknown tool ${name}`);
+  }
+}
+```
+
+| Tool kind | Approval |
+|---|---|
+| read-only lookups (menu, order status) | automatic |
+| reversible changes (add to cart) | automatic, logged |
+| real-world effects (refund, charge, send SMS to all customers) | show the user what will happen and ask for confirmation |
+
+<Warning>The model chooses tool calls based on text it read — including text from users and documents, which may be malicious. Treat tool inputs like any untrusted request: validate, authorise for the current user, and limit what each tool can do.</Warning>
+
+<Note>Start with read-only tools. A support bot that can look up orders and menus is already very useful — and it can't do damage if someone talks it into misbehaving.</Note>

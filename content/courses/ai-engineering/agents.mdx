@@ -1,17 +1,126 @@
 ---
 title: "Agents"
-summary: "the agent loop: think, call tools, repeat"
-stub: true
-minutes: 8
-xp: 20
+summary: "Understand and build AI agents: the agent loop (the model reasons, calls tools, reads results and repeats until the task is done), when an agent is worth it versus a fixed workflow, designing a small set of good tools, giving the agent a clear goal and stopping conditions, keeping a human in the loop for risky actions, and limiting steps, cost and permissions."
+minutes: 16
+xp: 50
+takeaways:
+  - "An agent loop is the model calling tools repeatedly until the task is done: it decides the next step from what it has seen so far. That flexibility suits open-ended tasks with unpredictable steps; fixed workflows (your code decides the steps) are cheaper, faster and more reliable when the steps are known."
+  - "Agent quality depends mostly on tools and context: a few well-described tools with clear inputs and helpful error messages, a precise goal with success criteria, and results small enough to fit the context. Let the agent check its own work (run tests, re-query data) before finishing."
+  - "Put limits around the loop: maximum steps and budget, least-privilege tools scoped to the current user, human approval for irreversible or external actions, and full logging of every step. Start read-only and add powers gradually."
+quiz:
+  - q: "What is an agent loop?"
+    options: ["A while loop that retries failed requests", "The model calls tools repeatedly until the task is done", "A chatbot with a long system prompt", "A model fine-tuned on tools"]
+    answer: 1
+  - q: "Every new order email must be parsed, saved and confirmed by SMS — always the same three steps. What should you build?"
+    options: ["An autonomous agent with broad tools", "A fixed workflow: one structured-output call, then your code saves and sends", "A multi-agent team", "A voice agent"]
+    answer: 1
+  - q: "Your agent can issue refunds. What's the safest design?"
+    options: ["Let it refund freely — the model is smart", "It proposes the refund; a human approves before your code executes it, with amount limits and logs", "Give it the database admin password", "Hide refunds in the system prompt"]
+    answer: 1
 cards:
   - q: "What is an agent loop?"
     a: "The model calls tools repeatedly until the task is done."
+  - q: "Workflow vs agent?"
+    a: "In a workflow your code decides the steps; in an agent the model decides the next step at each turn. Use workflows when steps are known, agents when they aren't."
 ---
-<Draft />
 
-## What you'll learn
+"Agent" is the most hyped word in AI — and also a simple, useful pattern: a model in a loop with tools. Knowing when to use it, and how to keep it safe, is a core AI-engineering skill.
 
-- the agent loop: think, call tools, repeat
-- when an agent is worth it
-- limits and human approval
+<Analogy title="a shift manager versus a checklist">
+
+Opening the café follows a checklist: lights, machine, grinder, till — the same every day, no thinking needed (a workflow). But when a supplier delivery is missing, the shift manager investigates: calls the supplier, checks stock, adjusts the menu, tells the staff (an agent). You'd never hand the shift manager the safe keys without limits, and you'd want a log of what they did.
+
+</Analogy>
+
+## The loop
+
+```
+goal → model thinks → calls a tool → reads result → thinks → calls another tool → … → final answer
+```
+
+```ts
+async function runAgent(goal: string, user: User) {
+  const messages: Anthropic.MessageParam[] = [{ role: 'user', content: goal }];
+  for (let step = 1; step <= 15; step++) {
+    const res = await client.messages.create({
+      model: 'claude-opus-5-5',
+      max_tokens: 4000,
+      system: AGENT_SYSTEM_PROMPT,
+      tools: AGENT_TOOLS,
+      messages,
+    });
+    messages.push({ role: 'assistant', content: res.content });
+    await logStep(user.id, step, res);
+
+    if (res.stop_reason !== 'tool_use') return finalText(res);
+
+    const results = await Promise.all(
+      res.content.filter((b) => b.type === 'tool_use').map((call) => executeWithPolicy(call, user)),
+    );
+    messages.push({ role: 'user', content: results });
+  }
+  return 'Stopped: step limit reached. Here is what I found so far…';
+}
+```
+
+The SDK's tool runner can drive this loop for you, and hosted agent platforms (such as Claude Managed Agents) run the loop and a sandbox for tools on the provider's side — useful when you don't want to host it yourself.
+
+## Workflow or agent?
+
+| Use a workflow when | Use an agent when |
+|---|---|
+| steps are known and fixed | steps depend on what's discovered |
+| high volume, low cost needed | tasks are varied and valuable |
+| errors must be very rare | errors can be caught and corrected (tests, review) |
+| e.g. parse order → save → confirm | e.g. "find out why yesterday's revenue dropped" |
+
+Common workflow patterns in between: **chaining** (step A's output feeds step B), **routing** (classify, then send to a specialised prompt), **parallelisation** (several calls at once, then combine), **evaluator–optimiser** (one call drafts, another critiques).
+
+## Designing tools for agents
+
+- **Few and clear**: 3–10 tools with distinct purposes beat 40 overlapping ones.
+- **Descriptions** say when to use the tool, what it returns and its limits.
+- **Helpful errors**: "No order A-1042 for this customer. Recent orders: A-1039, A-1040" lets the agent recover.
+- **Small results**: return the fields needed, paginate, summarise — big dumps fill the context.
+- **Idempotent actions** where possible, so retries are safe.
+
+## Clear goal and stopping
+
+```
+Goal: Find out why Tuesday's revenue was 30% below a normal Tuesday.
+Use the sales, staff_schedule and weather tools.
+Done when you can name the most likely causes with numbers that support them.
+If the data can't explain it, say so and list what extra data would help.
+Do not change any data.
+```
+
+Let the agent **verify**: re-check numbers, run tests after code changes, compare with another source.
+
+## Human in the loop
+
+| Action | Policy |
+|---|---|
+| read data, search, calculate | automatic |
+| draft emails, prepare refunds | automatic draft → human sends/approves |
+| send messages to customers, refund, delete, pay | require explicit approval in the UI |
+
+```ts
+async function executeWithPolicy(call: Anthropic.ToolUseBlock, user: User) {
+  if (NEEDS_APPROVAL.has(call.name)) {
+    const approved = await requestApproval(user, call);         // shows the exact action
+    if (!approved) return { type: 'tool_result', tool_use_id: call.id, content: 'User declined this action.', is_error: true } as const;
+  }
+  return runTool(call, user);
+}
+```
+
+## Limits
+
+- **Steps and budget**: max iterations, max tokens or cost per task, timeouts.
+- **Least privilege**: tools act only on the current user's data; no raw SQL or shell unless sandboxed.
+- **Prompt injection**: web pages, emails and documents the agent reads can contain instructions — never let content alone trigger high-impact actions.
+- **Observability**: log every step (input, tool calls, results, tokens) so you can replay and debug.
+
+<Warning>An agent with broad tools and no approvals is a security hole with a friendly interface. Start read-only, add one write action at a time behind approval, and review real logs before removing any guard.</Warning>
+
+<Note>Many "agent" products are mostly good workflows with one or two agentic steps. Build the simplest thing that works, measure it, and add autonomy only where it clearly pays for itself.</Note>

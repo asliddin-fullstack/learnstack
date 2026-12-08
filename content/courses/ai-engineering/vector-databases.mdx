@@ -1,17 +1,114 @@
 ---
 title: "Vector databases"
-summary: "pgvector and hosted vector DBs"
-stub: true
-minutes: 8
-xp: 20
+summary: "Store and search millions of embeddings fast: when pgvector in your existing Postgres is enough and when a hosted vector database (Pinecone, Qdrant, Weaviate) makes sense, how approximate nearest neighbour indexes (HNSW, IVF) trade recall for speed, metadata filtering, hybrid search that merges keyword and vector results, and reranking the top results for better relevance."
+minutes: 15
+xp: 50
+takeaways:
+  - "Start with pgvector in the Postgres you already run: one database, transactions, joins and SQL filters. Move to a dedicated vector database when you have very large collections, heavy query load or need features it does better — not by default."
+  - "Exact search compares the query with every vector, which gets slow at scale. ANN indexes (HNSW, IVF) find approximately nearest neighbours much faster, trading a little recall for speed; tune parameters like ef_search and lists/probes against measured recall."
+  - "Hybrid search combines keyword search with vector search, then merges results (for example with reciprocal rank fusion) — it handles both exact terms and meaning. A reranker model then reorders the top 20–50 candidates by true relevance before you show them or pass them to an LLM."
+quiz:
+  - q: "What is hybrid search?"
+    options: ["Searching two databases at once", "Combining keyword search with vector search, then merging results", "Using CPU and GPU together", "Searching in two languages"]
+    answer: 1
+  - q: "Your café app has 3,000 menu items and FAQ entries and already uses Postgres. What's the sensible choice?"
+    options: ["A dedicated distributed vector database cluster", "pgvector in the existing Postgres", "Store vectors in localStorage", "Build your own ANN index in JavaScript"]
+    answer: 1
+  - q: "After adding an HNSW index, some relevant results stop appearing. What's going on?"
+    options: ["The data was deleted", "ANN indexes are approximate; recall dropped — tune ef_search (or similar) and measure", "HNSW only supports English", "Cosine distance stopped working"]
+    answer: 1
 cards:
   - q: "What is hybrid search?"
     a: "Combining keyword search with vector search, then merging results."
+  - q: "What does a reranker do?"
+    a: "Takes the query and a short list of candidate documents and scores each pair for relevance with a stronger model, reordering them before use."
 ---
-<Draft />
 
-## What you'll learn
+Embeddings are only useful if you can search them quickly, filter them by your business rules and get the truly relevant results to the top. That's the job of the vector storage layer.
 
-- pgvector and hosted vector DBs
-- ANN indexes: HNSW, IVF
-- hybrid search and reranking
+<Analogy title="finding a book in a big library">
+
+Checking every book on every shelf (exact search) always finds the best match but takes all day. A good library groups books by topic and has signposts (an ANN index): you walk to the right area and check nearby shelves — almost always finding the best book, much faster. Asking the librarian to compare the ten best candidates with your question (reranking) gets the best one onto the top.
+
+</Analogy>
+
+## Options
+
+| Option | Good for | Trade-offs |
+|---|---|---|
+| pgvector (Postgres) | most apps, up to millions of vectors, data already in Postgres | tuning needed at very large scale |
+| hosted vector DBs (Pinecone, Qdrant Cloud, Weaviate Cloud) | very large collections, high QPS, managed scaling | another system to sync, extra cost |
+| self-hosted Qdrant/Weaviate/Milvus | control, on-premise | operations work |
+| search engines with vectors (Elasticsearch, OpenSearch) | already using them for keyword search | heavier to run |
+
+Keep the **source of truth** in your main database; treat a separate vector store as an index you can rebuild.
+
+## ANN indexes
+
+```sql
+-- HNSW: graph-based, great recall and speed, more memory, slower to build
+create index on menu_items using hnsw (embedding vector_cosine_ops) with (m = 16, ef_construction = 64);
+set hnsw.ef_search = 80;       -- higher = better recall, slower queries
+
+-- IVFFlat: clusters vectors into lists; faster to build, needs data before creating
+create index on docs using ivfflat (embedding vector_cosine_ops) with (lists = 100);
+set ivfflat.probes = 10;       -- more probes = better recall, slower
+```
+
+| | HNSW | IVF |
+|---|---|---|
+| build time | slower | faster |
+| memory | higher | lower |
+| recall/speed | usually best | good with tuning |
+| inserts | handled well | may need rebuilding as data shifts |
+
+Measure **recall@k**: for a set of test queries, compare the ANN results with exact search results.
+
+## Metadata filtering
+
+```sql
+select id, title
+from docs
+where cafe_id = $2 and lang = 'uz' and published
+order by embedding <=> $1
+limit 10;
+```
+
+- Filter by tenant, language, permissions and freshness — never let one café's search return another café's documents.
+- Very selective filters can reduce ANN recall; pgvector's iterative index scans or a larger `ef_search` help.
+
+## Hybrid search
+
+```sql
+with semantic as (
+  select id, row_number() over (order by embedding <=> $1) as rank
+  from docs order by embedding <=> $1 limit 50
+),
+keyword as (
+  select id, row_number() over (order by ts_rank(tsv, query) desc) as rank
+  from docs, websearch_to_tsquery('simple', $2) query
+  where tsv @@ query
+  order by ts_rank(tsv, query) desc limit 50
+)
+select id, sum(1.0 / (60 + rank)) as score       -- reciprocal rank fusion
+from (select * from semantic union all select * from keyword) r
+group by id
+order by score desc
+limit 20;
+```
+
+Keyword search catches exact codes and names; vector search catches paraphrases. RRF merges by rank, so you don't need to compare incompatible scores.
+
+## Reranking
+
+```ts
+const candidates = await hybridSearch(query, 30);
+const ranked = await rerank(query, candidates.map((c) => c.text));   // a reranker model or API
+const top = ranked.slice(0, 5);
+```
+
+- Rerankers (cross-encoders) read query and document together — slower but much more accurate than vector similarity.
+- Use them on a short list (20–50), never on the whole collection.
+- An LLM can also judge relevance, but dedicated rerankers are cheaper and faster.
+
+<Note>Measure before optimising. Build a small set of real questions with the documents that should be found, and track recall@5 as you change chunking, indexes, hybrid weights and reranking. Without that number, retrieval tuning is guesswork.</Note>
