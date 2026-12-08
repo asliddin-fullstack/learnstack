@@ -1,15 +1,132 @@
 ---
-title: Architecture & clean code
-summary: 'Layers, SOLID, separation of concerns, ADRs'
-stub: true
-minutes: 6
-xp: 20
+title: "Architecture & clean code"
+summary: "Write code that stays easy to change: layers and separation of concerns, dependency direction and the ports-and-adapters idea, SOLID principles explained with practical examples, cohesion and coupling, naming, small functions and clear error handling, refactoring with tests as a safety net, and recording important decisions as Architecture Decision Records (ADRs)."
+minutes: 15
+xp: 50
+takeaways:
+  - "Separate concerns into layers — transport (HTTP/bot handlers), application/services (use cases), domain (business rules) and infrastructure (DB, email, payment adapters). Dependencies point inward: business rules don't import the framework or database, which makes them easy to test and change."
+  - "SOLID in practice: one reason to change per module, extend with new code rather than editing everything, honour contracts in subtypes, keep interfaces small, and depend on abstractions you pass in. Aim for high cohesion and low coupling, clear names and small functions — and don't add abstractions until you need them."
+  - "An ADR is a short record of an architecture decision and why it was made: context, decision, consequences. ADRs live in the repo, so future teammates understand trade-offs instead of guessing or repeating old debates."
+quiz:
+  - q: "What is an ADR?"
+    options: ["A type of database", "A short record of an architecture decision and why it was made", "An automated deploy rule", "A linter configuration"]
+    answer: 1
+  - q: "Where should the rule 'every 10th coffee is free' live?"
+    options: ["In the React component", "In the domain/service layer, independent of HTTP and the database", "In a SQL trigger only", "In the API gateway"]
+    answer: 1
+  - q: "A service function creates an order, charges the card, sends email, writes analytics and formats the HTTP response. Which principle does it break most?"
+    options: ["Liskov substitution", "Single responsibility — it has many reasons to change", "DRY", "YAGNI"]
+    answer: 1
 cards:
-  - q: What is an ADR?
-    a: A short record of an architecture decision and why it was made.
+  - q: "What is an ADR?"
+    a: "A short record of an architecture decision and why it was made."
+  - q: "Cohesion vs coupling?"
+    a: "Cohesion: how closely the things inside a module belong together (want high). Coupling: how much modules depend on each other's details (want low)."
 ---
-<Draft />
 
-## What you'll learn
+Most of a codebase's cost comes after it's written: reading it, changing it, debugging it. Clean architecture isn't about patterns for their own sake — it's about making the next change cheap and safe.
 
-- Layers, SOLID, separation of concerns, ADRs
+<Analogy title="a well-organised kitchen">
+
+In a good kitchen, the cashier takes orders (transport), the head barista decides how each drink is made (business rules), and the suppliers deliver milk and beans (infrastructure). You can change milk supplier without retraining the baristas, and change the till without changing the recipes. Each station has one job and a clear handover.
+
+</Analogy>
+
+## Layers
+
+```
+handlers (HTTP routes, bot commands, CLI)      ← parse input, call a use case, format output
+   ↓
+services / use cases                           ← orchestrate: load, apply rules, save, publish
+   ↓
+domain                                         ← business rules, pure and testable
+   ↑ (implemented by)
+infrastructure (repositories, email, payments) ← talk to the outside world
+```
+
+```python
+# domain/loyalty.py — no framework, no DB
+REWARD_EVERY = 10
+
+def add_stamp(card: LoyaltyCard) -> LoyaltyCard:
+    stamps = card.stamps + 1
+    return card.with_(stamps=stamps, reward_ready=stamps % REWARD_EVERY == 0)
+
+# services/orders.py — orchestrates through interfaces
+class PlaceOrder:
+    def __init__(self, orders: OrderRepo, cards: CardRepo, payments: PaymentGateway, events: EventBus):
+        self.orders, self.cards, self.payments, self.events = orders, cards, payments, events
+
+    def __call__(self, customer_id: int, items: list[Item]) -> Order:
+        order = Order.create(customer_id, items)
+        self.payments.charge(order.total, order.id)
+        self.orders.save(order)
+        self.cards.save(add_stamp(self.cards.get(customer_id)))
+        self.events.publish(OrderPlaced(order.id))
+        return order
+
+# handlers/http.py — thin
+@app.post("/orders")
+def create_order(body: OrderIn, user=Depends(current_user)):
+    order = place_order(user.id, body.items)
+    return OrderOut.from_domain(order)
+```
+
+**Ports and adapters**: the service depends on `PaymentGateway` (a port); `StripeGateway` and `FakeGateway` are adapters. Tests pass the fake; production passes Stripe.
+
+## SOLID in practice
+
+| Principle | Meaning | Café example |
+|---|---|---|
+| **S**ingle responsibility | one reason to change | receipt formatting separate from payment logic |
+| **O**pen/closed | extend without editing core code | add a new reward rule as a new class/function in a list |
+| **L**iskov substitution | subtypes honour the contract | every `PaymentGateway` returns the same result shape and errors |
+| **I**nterface segregation | small, focused interfaces | `Notifier.send()` rather than a 20-method "Messaging" interface |
+| **D**ependency inversion | depend on abstractions passed in | `PlaceOrder(payments=...)` instead of importing Stripe inside |
+
+## Clean code habits
+
+- **Names** that say what and why: `reward_ready`, not `flag2`.
+- **Small functions** that do one thing at one level of abstraction.
+- **Explicit errors**: raise domain errors (`OutOfStock`) and translate them at the edge to HTTP 409.
+- **No hidden side effects**: a function named `get_` shouldn't send emails.
+- **Comments explain why**, code explains what.
+- **Consistency** beats personal preference — follow the codebase's conventions; let formatters and linters settle style.
+- **YAGNI**: don't build abstractions for imagined futures; three similar cases before generalising.
+
+## Cohesion and coupling
+
+- Group code that changes together (by feature/domain, not by type: `orders/` instead of `models/`, `views/`, `utils/`).
+- Hide details behind module interfaces; avoid reaching into other modules' internals.
+- Watch for "shotgun surgery": one small change touching ten files is a coupling smell.
+
+## Refactoring safely
+
+1. Make sure tests cover the behaviour.
+2. Make one small, behaviour-preserving change (rename, extract function, move module).
+3. Run tests; commit.
+4. Repeat. Separate refactoring commits from feature commits.
+
+## ADRs
+
+```markdown
+# ADR 007: Keep loyalty rules in the domain layer
+
+Status: accepted — 2026-12-08
+
+## Context
+Reward rules are changing often (seasonal promos). They were spread across the
+React app, API handlers and a SQL view, and diverged twice.
+
+## Decision
+All reward calculations live in `domain/loyalty.py`. Handlers and SQL call or
+read its results; no other place computes rewards.
+
+## Consequences
++ One place to change and test rules; fast unit tests.
+− Reports must call the service or a materialised table instead of ad hoc SQL.
+```
+
+Keep ADRs short, numbered, in `docs/adr/`, and never edit old ones — supersede them with a new ADR.
+
+<Note>Architecture is the set of decisions that are expensive to change. Spend your care there — boundaries, data ownership, dependency direction — and stay pragmatic everywhere else.</Note>

@@ -1,17 +1,110 @@
 ---
-title: Monolith vs microservices
-summary: Start with a monolith
-stub: true
-minutes: 6
-xp: 20
+title: "Monolith vs microservices"
+summary: "Choose an architecture for the team and product you actually have: what monoliths and microservices are, the real costs of distribution (network failures, data consistency, deployment and observability), the modular monolith as a strong default, splitting by business domain (bounded contexts) when teams or scaling demand it, the strangler-fig migration, communication patterns, and the role of an API gateway."
+minutes: 15
+xp: 50
+takeaways:
+  - "Start with a monolith: one deployable app with one database is simpler to build, test, deploy and debug. Make it a modular monolith — clear internal modules by business domain with explicit interfaces — so it can be split later if needed."
+  - "Split into microservices when independent teams or scaling needs justify the complexity — not because it's fashionable. Each service brings network calls that fail, data spread across databases, distributed transactions (sagas), versioned APIs, and the need for tracing, CI/CD and on-call per service."
+  - "When you do split, cut along business domains (bounded contexts) that own their data, migrate gradually with the strangler-fig pattern, prefer asynchronous events between services, and put an API gateway in front for routing, auth and rate limits."
+quiz:
+  - q: "When should you split into microservices?"
+    options: ["On day one, to be scalable", "When independent teams or scaling needs justify the complexity", "When the codebase passes 1,000 lines", "Whenever a new framework comes out"]
+    answer: 1
+  - q: "Which split boundary is best for the café platform?"
+    options: ["One service per database table", "By business domain: ordering, payments, loyalty, notifications — each owning its data", "Frontend service and backend service only", "One service per developer"]
+    answer: 1
+  - q: "Two services share one database and both write to the orders table. What's the main problem?"
+    options: ["It's faster", "They're coupled through the schema — neither can change it or deploy independently; it's a distributed monolith", "Databases can't have two clients", "Nothing"]
+    answer: 1
 cards:
-  - q: When should you split into microservices?
-    a: When independent teams or scaling needs justify the complexity.
+  - q: "When should you split into microservices?"
+    a: "When independent teams or scaling needs justify the complexity."
+  - q: "What is the strangler-fig pattern?"
+    a: "Gradually replacing parts of a monolith: route one feature at a time to a new service behind a proxy/gateway until the old code can be removed."
 ---
-<Draft />
 
-## What you'll learn
+"Should we use microservices?" is one of the most common architecture questions — and the honest answer for most teams is "not yet". Understanding why makes you the person who saves a team months of unnecessary complexity.
 
-- Start with a monolith
-- split by domain when teams or scale require
-- API gateway
+<Analogy title="one kitchen or a food court">
+
+A single café kitchen is one team sharing one space: fast coordination, one fridge, easy to change the menu. A food court has separate stalls — each with its own staff, fridge and till — which lets many teams work independently and scale the popular stall. But now an order with a burger and a smoothie needs two queues, two payments and someone to bring them together.
+
+</Analogy>
+
+## Definitions
+
+| | Monolith | Microservices |
+|---|---|---|
+| deploy | one app | many independently deployable services |
+| data | one database | each service owns its data |
+| calls | function calls | network calls (HTTP/gRPC/events) |
+| team fit | one or a few teams | many teams with clear ownership |
+
+## The real cost of distribution
+
+- **Network failures**: every call can time out, fail or be slow → retries, timeouts, circuit breakers.
+- **Data consistency**: no cross-service transactions → sagas, outbox, eventual consistency.
+- **Testing**: contract tests, integration environments.
+- **Operations**: CI/CD, monitoring, logs, alerts and on-call per service; distributed tracing to follow one request.
+- **Versioning**: changing an API requires coordinating consumers.
+- **Latency**: a page that needs five services waits for the slowest.
+
+A team of five with twelve services spends its time on plumbing, not product.
+
+## The modular monolith (default)
+
+```
+app/
+  ordering/     api.py  service.py  models.py   ← owns orders, order_items
+  payments/     api.py  service.py  models.py   ← owns payments
+  loyalty/      api.py  service.py  models.py   ← owns stamps, rewards
+  notifications/
+  shared/       db.py   auth.py
+```
+
+Rules:
+
+- Modules talk only through their public interface (`loyalty.service.add_stamp(...)`), never by reaching into another module's tables.
+- Each module owns its tables.
+- Cross-module side effects through in-process events (`OrderPaid` → loyalty adds a stamp).
+- Enforce boundaries with lint rules or import checks.
+
+This gives most of the clarity of microservices with none of the network cost — and makes a later split straightforward.
+
+## When to split
+
+Good reasons:
+
+- **Team autonomy**: several teams block each other in one codebase and release train.
+- **Different scaling**: one part (image processing, search) needs very different resources.
+- **Different reliability or compliance**: payments isolated with stricter controls.
+- **Different technology**: an ML service in Python next to a Node app.
+
+Bad reasons: "Netflix does it", résumé-driven design, a messy codebase (splitting a mess gives a distributed mess).
+
+## How to split
+
+- **By business domain (bounded context)**, not by technical layer: ordering, payments, loyalty — each with its own data.
+- **Strangler fig**: put a gateway in front, move one capability at a time, route its traffic to the new service, then remove the old code.
+- **Database per service**: other services get data through APIs or events, never direct table access.
+- **Prefer async events** for side effects (`OrderPlaced`, `PaymentCaptured`); use synchronous calls only when the answer is needed immediately.
+
+## API gateway
+
+```
+clients ──► gateway ──► /orders/*   → ordering service
+                    ├──► /payments/* → payments service
+                    └──► /loyalty/*  → loyalty service
+```
+
+Single entry point for routing, authentication, rate limits, TLS and request logging; can also aggregate responses for a page (backend-for-frontend). Keep business logic out of it.
+
+## Anti-patterns
+
+- **Distributed monolith**: services that must be deployed together or share a database.
+- **Nano-services**: a service per function — all overhead, no benefit.
+- **Chatty services**: one page triggers dozens of synchronous calls.
+- **No ownership**: services without a clear owning team rot.
+
+<Note>Architecture follows the organisation (Conway's law). Choose the structure that lets your current team ship safely, keep module boundaries clean, and let real pain — not prediction — tell you when to split.</Note>

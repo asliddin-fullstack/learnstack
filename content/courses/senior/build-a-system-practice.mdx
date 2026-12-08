@@ -1,17 +1,182 @@
 ---
 title: "Assemble a system (practice)"
-summary: "frontend, API, database, cache, queue and bot in one project"
-stub: true
-minutes: 8
-xp: 20
+summary: "Practice: assemble a small but complete system that uses the parts you've learned — a Next.js frontend, an API, Postgres, a Redis cache, a background queue and a Telegram bot — draw its architecture and data flows, write down the trade-offs, run it with Docker Compose, then load test it, find the bottleneck and fix it with evidence."
+minutes: 40
+xp: 100
+takeaways:
+  - "Start every system with a diagram: the main components and how data flows between them for the two or three most important requests. Decide what's synchronous (inside the request) and what's asynchronous (queued), and where the source of truth lives."
+  - "Wire the pieces with boring, well-understood tools — Postgres as the source of truth, Redis for cache and the job queue, a worker for slow tasks, the bot as just another client of the API — and run everything locally with one docker compose up."
+  - "Load test before you guess: measure throughput, p95 latency and error rate under realistic load (k6), find the bottleneck with metrics and EXPLAIN, change one thing, and measure again. Write the trade-offs and results in short ADRs."
+quiz:
+  - q: "What do you draw first when designing a system?"
+    options: ["The colour palette", "The main components and how data flows between them", "The CI pipeline", "The class hierarchy"]
+    answer: 1
+  - q: "Sending the order-ready notification through Telegram takes 1–2 seconds. Where should it run?"
+    options: ["Inside the HTTP request that marks the order ready", "In a background worker that takes a job from the queue", "In the browser", "In a database trigger that calls Telegram"]
+    answer: 1
+  - q: "Under load, p95 latency jumps from 80 ms to 2 s. What's the best next step?"
+    options: ["Add more servers immediately", "Look at metrics and slow queries to find the bottleneck, change one thing, and re-run the test", "Rewrite the API in another language", "Disable logging"]
+    answer: 1
 cards:
   - q: "What do you draw first when designing a system?"
     a: "The main components and how data flows between them."
+  - q: "What does a load test tell you?"
+    a: "How throughput, latency (p95/p99) and error rate behave as load grows — and where the system breaks first."
 ---
-<Draft />
 
-## What you'll learn
+Senior engineers are trusted with whole systems, not just features. This practice puts the route's pieces together into one working system, then asks you to prove how it behaves under load.
 
-- frontend, API, database, cache, queue and bot in one project
-- diagrams and trade-offs
-- load test it
+<Analogy title="opening a café that also delivers">
+
+One café now runs a counter, an online menu, a kitchen ticket rail, a delivery bot and a pastry display. The owner sketches how an order moves: website → till → ticket rail → barista → bot message to the customer. Before the grand opening they invite fifty friends at once to see where the queue jams — that's the load test.
+
+</Analogy>
+
+## The system: "Café Orders"
+
+- Customers browse the menu and place orders on the web app.
+- Baristas see new orders and mark them ready.
+- Customers get a Telegram message when their order is ready.
+- The owner sees a daily summary.
+
+## Architecture
+
+```
+ browser ──► Next.js (web) ──► API (FastAPI or Node) ──► Postgres  (source of truth)
+                                   │        │
+                                   │        └──► Redis cache  (menu, 60 s TTL)
+                                   └──► Redis queue ──► worker ──► Telegram Bot API
+ Telegram user ──► bot (webhook) ──► API  (link chat to customer, /status)
+```
+
+Write the flow for the three key requests:
+
+| Request | Path | Sync / async |
+|---|---|---|
+| GET /menu | web → API → Redis (hit) or Postgres (miss) | sync |
+| POST /orders | web → API → Postgres (transaction) → enqueue "notify barista" | sync write, async notify |
+| PATCH /orders/:id ready | API → Postgres → enqueue "notify customer" → worker → Telegram | sync update, async message |
+
+## Run it with Docker Compose
+
+```yaml
+services:
+  db:
+    image: postgres:16
+    environment: { POSTGRES_PASSWORD: dev, POSTGRES_DB: cafe }
+    volumes: [db:/var/lib/postgresql/data]
+  redis:
+    image: redis:7
+  api:
+    build: ./api
+    environment:
+      DATABASE_URL: postgres://postgres:dev@db:5432/cafe
+      REDIS_URL: redis://redis:6379
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+    depends_on: [db, redis]
+    ports: ["8000:8000"]
+  worker:
+    build: ./api
+    command: python -m app.worker
+    environment:
+      DATABASE_URL: postgres://postgres:dev@db:5432/cafe
+      REDIS_URL: redis://redis:6379
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+    depends_on: [db, redis]
+  web:
+    build: ./web
+    environment: { API_URL: http://api:8000 }
+    ports: ["3000:3000"]
+volumes:
+  db:
+```
+
+Keep the bot token in a local `.env` that is git-ignored.
+
+## Key pieces of code
+
+```python
+# api: cache-aside menu
+@app.get("/menu")
+async def menu():
+    if cached := await redis.get("menu:v1"):
+        return json.loads(cached)
+    rows = await db.fetch("SELECT id, name, price FROM drinks WHERE active ORDER BY name")
+    data = [dict(r) for r in rows]
+    await redis.set("menu:v1", json.dumps(data, default=str), ex=60)
+    return data
+
+# api: mark ready, notify asynchronously
+@app.patch("/orders/{order_id}/ready")
+async def ready(order_id: int):
+    await db.execute("UPDATE orders SET status = 'ready' WHERE id = $1", order_id)
+    await queue.enqueue("notify_ready", {"order_id": order_id})
+    return {"ok": True}
+```
+
+```python
+# worker: idempotent, retries on failure
+async def notify_ready(job):
+    order = await db.fetchrow("SELECT id, chat_id, notified FROM orders WHERE id = $1", job["order_id"])
+    if not order or order["notified"] or not order["chat_id"]:
+        return
+    await telegram.send_message(order["chat_id"], f"Order #{order['id']} is ready ☕")
+    await db.execute("UPDATE orders SET notified = true WHERE id = $1", order["id"])
+```
+
+## Trade-offs (write them as ADRs)
+
+```
+# ADR 003: Use a Redis-backed queue for notifications
+Status: accepted
+Context: Telegram calls take 0.5–2 s and sometimes fail; baristas shouldn't wait.
+Decision: enqueue jobs in Redis, process in a worker with retries and backoff.
+Consequences: + fast API, retries; − another process to run, eventual delivery.
+```
+
+Other decisions to record: why one Postgres (not microservices), the cache TTL, how the bot links a Telegram chat to a customer.
+
+## Load test it
+
+```js
+// load.js — k6 run load.js
+import http from 'k6/http';
+import { check } from 'k6';
+
+export const options = {
+  stages: [
+    { duration: '30s', target: 50 },
+    { duration: '1m', target: 200 },
+    { duration: '30s', target: 0 },
+  ],
+  thresholds: { http_req_duration: ['p(95)<300'], http_req_failed: ['rate<0.01'] },
+};
+
+export default function () {
+  const res = http.get('http://localhost:8000/menu');
+  check(res, { 'status 200': (r) => r.status === 200 });
+  http.post('http://localhost:8000/orders', JSON.stringify({ items: [{ drinkId: 1, qty: 1 }] }),
+    { headers: { 'Content-Type': 'application/json' } });
+}
+```
+
+Record a results table:
+
+| Run | Change | Req/s | p95 | Errors |
+|---|---|---|---|---|
+| 1 | baseline, no cache | 310 | 820 ms | 0.4% |
+| 2 | menu cache in Redis | 900 | 140 ms | 0% |
+| 3 | index on orders(status, created_at) | 950 | 95 ms | 0% |
+
+Look at database CPU, slow query logs (`EXPLAIN ANALYZE`), connection pool limits and queue depth to explain each result.
+
+## Deliverables
+
+- [ ] Architecture diagram with data flows for the three key requests.
+- [ ] Working system: `docker compose up` starts web, API, worker, Postgres and Redis.
+- [ ] Telegram bot sends "order ready" messages through the queue.
+- [ ] At least three ADRs with trade-offs.
+- [ ] k6 script, a results table with at least two improvements, and a paragraph explaining the bottleneck.
+- [ ] README with how to run, test and load test.
+
+<Note>The goal isn't the highest number in the load test — it's being able to explain why the number is what it is, and what you'd change next. That explanation is what senior interviews and design reviews look for.</Note>
