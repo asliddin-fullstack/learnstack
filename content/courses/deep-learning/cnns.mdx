@@ -1,17 +1,125 @@
 ---
 title: "Convolutional networks"
-summary: "convolutions and pooling"
-stub: true
-minutes: 8
-xp: 20
+summary: "See how networks understand images: images as tensors of pixels, convolutions that slide small learned filters to detect local patterns, stride, padding and pooling, stacking layers into a hierarchy from edges to objects, a small image classifier in PyTorch, and classic architectures from LeNet to ResNet and what replaced them."
+minutes: 15
+xp: 50
+takeaways:
+  - "An image is a tensor of shape channels × height × width. A convolution slides a small filter (for example 3 × 3) over it, computing a weighted sum at each position; the same filter is reused everywhere, so a CNN needs far fewer weights than a fully connected layer and recognises a pattern wherever it appears."
+  - "Stacked convolutions build a hierarchy: early layers detect edges and colours, middle layers textures and parts, deep layers whole objects. Stride and pooling shrink the spatial size while channels grow, and a final global pooling and linear layer produce class scores."
+  - "Classic architectures introduced key ideas — LeNet (conv + pool), AlexNet (GPUs, ReLU, dropout), VGG (deep 3 × 3 stacks), ResNet (skip connections that make very deep nets trainable). Today you usually fine-tune a pretrained ResNet, EfficientNet, ConvNeXt or vision transformer instead of training from scratch."
+quiz:
+  - q: "Why are CNNs good for images?"
+    options: ["They ignore spatial structure", "Convolutions reuse the same filters across the image to find local patterns", "They need no training", "They only work in black and white"]
+    answer: 1
+  - q: "An input of shape (3, 32, 32) passes through Conv2d(3, 16, kernel_size=3, padding=1). What is the output shape?"
+    options: ["(3, 30, 30)", "(16, 32, 32)", "(16, 30, 30)", "(3, 32, 32)"]
+    answer: 1
+  - q: "What problem did ResNet's skip connections solve?"
+    options: ["Images were too large", "Very deep networks were hard to train because gradients faded", "Colour images were not supported", "Training needed too much data"]
+    answer: 1
 cards:
   - q: "Why are CNNs good for images?"
     a: "Convolutions reuse the same filters across the image to find local patterns."
+  - q: "What does a pooling layer do?"
+    a: "Shrinks the spatial size, e.g. taking the max of each 2 × 2 block, keeping the strongest signals and making the network more tolerant of small shifts."
 ---
-<Draft />
 
-## What you'll learn
+Suppose the café wants an app that recognises a drink from a photo, or checks that a latte has the right foam art. Images are big — a 224 × 224 colour photo has over 150,000 numbers — and the same object can appear anywhere in the frame. Convolutional networks were built for exactly this.
 
-- convolutions and pooling
-- image classification
-- classic architectures
+<Analogy title="the inspector with a small stencil">
+
+A quality inspector checks latte art with a small stencil of a heart's tip. They slide it across the whole cup, noting where it matches. Another stencil looks for leaf veins, another for the cup's rim. They don't need a different stencil for every position — one stencil, slid everywhere. A convolution is that stencil, and the network learns which stencils are useful.
+
+</Analogy>
+
+## Images as tensors
+
+```python
+from torchvision.io import read_image
+img = read_image('latte.jpg')          # uint8 tensor, shape (3, H, W): red, green, blue channels
+img.shape                               # e.g. torch.Size([3, 480, 640])
+batch = torch.stack([img_a, img_b])     # (N, C, H, W) — the layout PyTorch expects
+```
+
+## Convolutions
+
+```text
+input patch (3×3)      filter (3×3)        output value
+ 10  10  10            -1  0  1
+ 10  50  90     ×      -1  0  1      →   sum of products = strong "vertical edge"
+ 10  90  90            -1  0  1
+```
+
+The filter slides over every position (and across all input channels), producing a **feature map**. A layer has many filters, each producing its own output channel.
+
+```python
+from torch import nn
+conv = nn.Conv2d(in_channels=3, out_channels=16, kernel_size=3, stride=1, padding=1)
+conv(torch.randn(8, 3, 32, 32)).shape    # torch.Size([8, 16, 32, 32])
+sum(p.numel() for p in conv.parameters())  # 16·3·3·3 + 16 = 448 weights
+```
+
+| Setting | Effect |
+|---|---|
+| `kernel_size` | filter size; 3 × 3 is the standard |
+| `padding` | adds a border so the output keeps the input size (padding=1 for 3 × 3) |
+| `stride` | step between positions; stride 2 halves height and width |
+
+Output size = (input + 2·padding − kernel) / stride + 1.
+
+## Pooling and the hierarchy
+
+```python
+nn.MaxPool2d(2)           # (C, 32, 32) → (C, 16, 16): keep the max of each 2×2 block
+nn.AdaptiveAvgPool2d(1)   # (C, H, W) → (C, 1, 1): one number per channel
+```
+
+```text
+image → [conv → ReLU → pool] → [conv → ReLU → pool] → [conv → ReLU] → global pool → linear → classes
+          edges, colours          textures, parts        objects
+  3×224×224   →   64×112×112   →   128×56×56   →   256×28×28   →   256   →   12 drinks
+```
+
+Spatial size shrinks, channels grow: the network trades "where" for "what".
+
+## A small classifier
+
+```python
+class DrinkNet(nn.Module):
+    def __init__(self, n_classes=12):
+        super().__init__()
+        def block(cin, cout):
+            return nn.Sequential(nn.Conv2d(cin, cout, 3, padding=1), nn.BatchNorm2d(cout),
+                                 nn.ReLU(), nn.MaxPool2d(2))
+        self.features = nn.Sequential(block(3, 32), block(32, 64), block(64, 128))
+        self.head = nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten(),
+                                  nn.Dropout(0.3), nn.Linear(128, n_classes))
+
+    def forward(self, x):
+        return self.head(self.features(x))
+
+DrinkNet()(torch.randn(4, 3, 128, 128)).shape     # torch.Size([4, 12])
+```
+
+Train it with `nn.CrossEntropyLoss` and the loop from lesson 3, using augmentation from lesson 4.
+
+## Classic architectures
+
+| Year | Model | Idea it introduced |
+|---|---|---|
+| 1998 | LeNet | convolution + pooling for digits |
+| 2012 | AlexNet | deep CNN on GPUs, ReLU, dropout — the start of the deep learning boom |
+| 2014 | VGG | simple deep stacks of 3 × 3 convolutions |
+| 2015 | ResNet | **skip connections**: output = x + f(x), training 100+ layers |
+| 2019 | EfficientNet | scaling depth, width and resolution together |
+| 2020+ | Vision Transformer, ConvNeXt | attention on image patches; modernised CNNs |
+
+Skip connections let gradients flow straight through many layers, solving the "deeper is worse" problem — and they appear in transformers too.
+
+## Beyond classification
+
+- **Object detection** (where are the cups?) — YOLO, DETR.
+- **Segmentation** (which pixels are foam?) — U-Net, Mask R-CNN.
+- **Embeddings** for image search ("find similar latte art") — the output of the global pooling layer.
+
+<Note>Unless you have hundreds of thousands of labelled images, don't train a CNN from scratch. Fine-tuning a pretrained model (lesson 8) on a few hundred photos per class usually beats a from-scratch network trained on far more.</Note>

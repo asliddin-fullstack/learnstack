@@ -1,17 +1,141 @@
 ---
 title: "Training on GPUs"
-summary: "CUDA and devices"
-stub: true
-minutes: 8
-xp: 20
+summary: "Make training fast and affordable: why GPUs suit deep learning, CUDA and devices in PyTorch, keeping the GPU busy with good data loading, mixed precision with bfloat16 and float16, fitting bigger models with gradient accumulation and checkpointing, multi-GPU training, measuring memory and speed, and choosing cloud GPUs without wasting money."
+minutes: 15
+xp: 50
+takeaways:
+  - "GPUs run thousands of simple arithmetic operations in parallel, which is exactly what matrix multiplications need. In PyTorch, move the model and each batch to the same device; check torch.cuda.is_available() and watch nvidia-smi for utilisation and memory. If utilisation is low, the bottleneck is usually data loading, not the model."
+  - "Mixed precision computes most operations in 16-bit numbers (bfloat16 on modern GPUs, or float16 with a gradient scaler), saving memory and time where it is safe while keeping sensitive parts in 32-bit. Gradient accumulation simulates big batches on small GPUs, and activation checkpointing trades compute for memory."
+  - "Scale out with DistributedDataParallel across GPUs, or with libraries like Accelerate. Cloud GPUs are billed by the hour, so start on a small slice of data, use the smallest GPU that fits, use spot instances with checkpoints, shut machines down when idle, and set a budget alert."
+quiz:
+  - q: "What does mixed precision save?"
+    options: ["Nothing; it only changes the accuracy", "Memory and time, by using 16-bit numbers where safe", "Disk space for the dataset", "The need for a validation set"]
+    answer: 1
+  - q: "nvidia-smi shows the GPU at 25% utilisation during training. What is the most likely bottleneck?"
+    options: ["The GPU is too fast", "Data loading — too few DataLoader workers or slow preprocessing", "The learning rate", "The loss function"]
+    answer: 1
+  - q: "Your batch of 64 doesn't fit in GPU memory, but 16 does. How can you keep an effective batch of 64?"
+    options: ["Use a smaller model only", "Gradient accumulation: run 4 batches of 16, then take one optimiser step", "Train on CPU", "Skip the backward pass"]
+    answer: 1
 cards:
   - q: "What does mixed precision save?"
     a: "Memory and time, by using 16-bit numbers where safe."
+  - q: "What is gradient accumulation?"
+    a: "Summing gradients over several small batches before one optimiser step, to simulate a larger batch than fits in memory."
 ---
-<Draft />
 
-## What you'll learn
+A model that trains for a day on a laptop CPU may take ten minutes on a GPU. For anything beyond small tabular networks, GPUs are what makes deep learning practical — and in the cloud they are also the main cost. This lesson is about using them well.
 
-- CUDA and devices
-- mixed precision
-- cloud GPUs and costs
+<Analogy title="one master barista vs a line of assistants">
+
+A CPU is a master barista: few hands, each very skilled, great at complicated drinks one after another. A GPU is a long line of assistants who can each only do simple steps, but thousands at once — perfect when you need 5,000 identical lattes. Neural networks are mostly identical multiply-and-add steps, so the assistant line wins. The trick is keeping the line supplied with cups.
+
+</Analogy>
+
+## Devices
+
+```python
+import torch
+torch.cuda.is_available(), torch.cuda.device_count(), torch.cuda.get_device_name(0)
+
+device = torch.device('cuda')
+model = model.to(device)
+for X, y in train_dl:
+    X, y = X.to(device, non_blocking=True), y.to(device, non_blocking=True)
+```
+
+```bash
+nvidia-smi                 # utilisation, memory, processes
+watch -n 1 nvidia-smi      # refresh every second while training
+```
+
+Apple Silicon uses `mps`; the code is the same apart from the device name.
+
+## Keep the GPU busy
+
+| Symptom | Fix |
+|---|---|
+| low GPU utilisation | more `num_workers`, `pin_memory=True`, `persistent_workers=True` |
+| slow image decoding | resize images once and cache, use faster formats |
+| tiny batches | larger `batch_size` if memory allows |
+| Python overhead in small models | `torch.compile(model)` |
+
+```python
+train_dl = DataLoader(ds, batch_size=128, shuffle=True, num_workers=8,
+                      pin_memory=True, persistent_workers=True)
+model = torch.compile(model)            # fuses operations; first step is slower
+```
+
+## Mixed precision
+
+```python
+use_bf16 = torch.cuda.is_bf16_supported()
+dtype = torch.bfloat16 if use_bf16 else torch.float16
+scaler = torch.amp.GradScaler(enabled=not use_bf16)     # float16 needs loss scaling
+
+for X, y in train_dl:
+    with torch.autocast(device_type='cuda', dtype=dtype):
+        loss = loss_fn(model(X), y)
+    optimizer.zero_grad()
+    scaler.scale(loss).backward()
+    scaler.step(optimizer)
+    scaler.update()
+```
+
+- **bfloat16** keeps float32's range, so it rarely needs tricks — the default on modern GPUs.
+- **float16** has a smaller range; the gradient scaler prevents small gradients from becoming zero.
+- Typical gain: around half the activation memory and a large speed-up on tensor-core GPUs.
+
+## Fitting bigger models
+
+```python
+accum = 4
+for i, (X, y) in enumerate(train_dl):
+    with torch.autocast('cuda', dtype=torch.bfloat16):
+        loss = loss_fn(model(X), y) / accum
+    loss.backward()
+    if (i + 1) % accum == 0:
+        optimizer.step()
+        optimizer.zero_grad()
+```
+
+| Technique | Saves | Costs |
+|---|---|---|
+| mixed precision | memory, time | little |
+| gradient accumulation | memory (smaller batches) | nothing but wall time per step |
+| activation checkpointing | activation memory | ~30% more compute |
+| LoRA / freezing layers | optimiser memory | some flexibility |
+| 8-bit optimisers, quantised base models | memory | small accuracy risk |
+
+`torch.cuda.max_memory_allocated() / 1e9` tells you peak memory in GB.
+
+## Multiple GPUs
+
+```bash
+torchrun --nproc_per_node=4 train.py        # one process per GPU
+```
+
+```python
+from torch.nn.parallel import DistributedDataParallel as DDP
+model = DDP(model.to(local_rank), device_ids=[local_rank])
+sampler = torch.utils.data.distributed.DistributedSampler(ds)
+```
+
+Each GPU gets a slice of every batch and gradients are averaged. Hugging Face **Accelerate** and the **Trainer** handle this setup for you; FSDP or DeepSpeed split the model itself when it doesn't fit on one GPU.
+
+## Cloud GPUs and cost
+
+| Option | Good for |
+|---|---|
+| Google Colab / Kaggle notebooks | learning, small experiments, free tiers |
+| on-demand cloud GPUs | reliable runs, billed per hour |
+| spot / preemptible GPUs | much cheaper; can be stopped — resume from checkpoints |
+| GPU marketplaces | cheap consumer GPUs for experiments |
+
+- Debug on CPU or a small GPU with a tiny subset; rent big GPUs only for real runs.
+- Pick the smallest GPU whose memory fits the model.
+- Save checkpoints regularly so a stopped spot instance costs minutes, not hours.
+- Stop idle machines and storage; set a budget alert.
+- Log GPU hours per experiment — it's part of the result.
+
+<Warning>Never put cloud API keys or tokens in notebooks or code you push. Use environment variables or the provider's secret manager, and revoke keys you no longer need — leaked GPU credentials are mined for crypto within hours.</Warning>

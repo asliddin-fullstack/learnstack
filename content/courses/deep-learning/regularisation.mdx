@@ -1,17 +1,128 @@
 ---
 title: "Regularisation"
-summary: "dropout and weight decay"
-stub: true
-minutes: 8
-xp: 20
+summary: "Keep big networks from memorising their training data: weight decay, dropout, batch and layer normalisation, data augmentation, early stopping, label smoothing and smaller or pretrained models — with how to read train and validation curves to decide which one you need."
+minutes: 15
+xp: 50
+takeaways:
+  - "Neural networks have enough parameters to memorise the training set, so the gap between training and validation loss is the thing to watch. Regularisation trades a little training accuracy for better performance on new data."
+  - "Weight decay (in AdamW) keeps weights small; dropout randomly zeroes activations during training so the network can't rely on any single neuron; batch norm and layer norm stabilise training and add mild regularisation. All of them behave differently in train and eval mode."
+  - "Often the strongest regularisers are about data and time: augmentation creates realistic variations of each example (flips, crops, colour shifts, noise), early stopping keeps the checkpoint with the best validation score, and starting from a pretrained model needs far less data than training from scratch."
+quiz:
+  - q: "What does dropout do?"
+    options: ["Removes bad training examples", "Randomly zeroes activations during training to reduce overfitting", "Lowers the learning rate", "Deletes layers"]
+    answer: 1
+  - q: "Training loss keeps falling while validation loss has risen for 5 epochs. What should you do first?"
+    options: ["Train for longer", "Stop early at the best validation checkpoint and add regularisation or augmentation", "Increase the learning rate", "Remove the validation set"]
+    answer: 1
+  - q: "Which augmentation is wrong for photos of menu boards with text?"
+    options: ["Small rotations", "Horizontal flips, which mirror the text", "Brightness changes", "Random crops that keep the text"]
+    answer: 1
 cards:
   - q: "What does dropout do?"
     a: "Randomly zeroes activations during training to reduce overfitting."
+  - q: "What does early stopping do?"
+    a: "Stops training (or keeps the best checkpoint) when the validation score stops improving."
 ---
-<Draft />
 
-## What you'll learn
+A network with millions of weights can learn the training set by heart — every photo, every label — and still fail on the next photo it sees. Regularisation is the set of techniques that push it towards patterns that generalise.
 
-- dropout and weight decay
-- batch normalisation
-- data augmentation and early stopping
+<Analogy title="training baristas for the real rush">
+
+A barista who only ever practised one machine, one cup and one regular customer will panic on a busy Saturday. So the café trains them with variety: different cups, different milks, a colleague randomly called away mid-order so others must cover. Regularisation does the same for networks: varied data (augmentation), random missing helpers (dropout), and stopping practice before habits become rigid (early stopping).
+
+</Analogy>
+
+## Diagnose first
+
+```text
+loss
+ │ ╲  train
+ │  ╲______________
+ │   ╲   ╱ validation (rising: overfitting)
+ │    ╲_╱
+ └───────────────── epochs
+          ↑ best checkpoint
+```
+
+| Situation | Do |
+|---|---|
+| train ≈ val, both poor | underfitting: bigger model, longer training, higher lr |
+| train much better than val | overfitting: regularise, augment, more data, stop early |
+| both good | ship it, then check the test set |
+
+## Weight decay
+
+```python
+optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=0.01)
+```
+
+Weight decay shrinks every weight a little each step — the neural-network version of Ridge regression. Typical values: 0.01–0.1 for AdamW. Biases and normalisation weights are often excluded.
+
+## Dropout
+
+```python
+self.net = nn.Sequential(
+    nn.Linear(128, 256), nn.ReLU(), nn.Dropout(p=0.3),
+    nn.Linear(256, 10),
+)
+```
+
+- In `model.train()`, each activation is zeroed with probability `p` and the rest are scaled up to keep the average the same.
+- In `model.eval()`, dropout does nothing.
+- Typical `p`: 0.1 in transformers, 0.2–0.5 in fully connected layers.
+
+## Normalisation layers
+
+| Layer | Normalises over | Used in |
+|---|---|---|
+| `BatchNorm` | the batch, per channel | CNNs |
+| `LayerNorm` | the features of each example | transformers, RNNs |
+
+Both rescale activations to a stable range, which allows higher learning rates and faster training. BatchNorm keeps running averages for eval mode, so small or unshuffled batches can hurt it — another reason to always call `model.eval()`.
+
+## Data augmentation
+
+```python
+from torchvision.transforms import v2
+
+train_tf = v2.Compose([
+    v2.RandomResizedCrop(224, scale=(0.7, 1.0)),
+    v2.RandomHorizontalFlip(),
+    v2.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2),
+    v2.ToImage(), v2.ToDtype(torch.float32, scale=True),
+    v2.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+])
+val_tf = v2.Compose([v2.Resize(256), v2.CenterCrop(224), v2.ToImage(),
+                     v2.ToDtype(torch.float32, scale=True),
+                     v2.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])])
+```
+
+- Augment the **training** set only; validation and test stay clean.
+- Augmentations must keep the label true: flipping a latte photo is fine, flipping text or a digit "6" is not.
+- Text: random word dropout, back-translation, synonym swaps. Audio: noise, time shifts. Tabular: rarely useful.
+
+## Early stopping
+
+```python
+patience, bad = 5, 0
+for epoch in range(100):
+    train_one_epoch(...)
+    val_loss, _ = evaluate(model, val_dl)
+    if val_loss < best:
+        best, bad = val_loss, 0
+        torch.save(model.state_dict(), 'best.pt')
+    else:
+        bad += 1
+        if bad >= patience:
+            break
+model.load_state_dict(torch.load('best.pt'))
+```
+
+## Other tools
+
+- **Label smoothing**: `nn.CrossEntropyLoss(label_smoothing=0.1)` — targets like 0.9/0.01 instead of 1/0, so the model isn't over-confident.
+- **Smaller model**: fewer layers or neurons when data is limited.
+- **More data**: often the best regulariser of all — label more, or collect more.
+- **Pretrained models**: they start from general features learned on huge datasets (lesson 8).
+
+<Warning>Regularisation can hide a data problem. If validation is much worse than training, also check for distribution differences between the splits, duplicated or mislabelled examples, and leakage — no amount of dropout fixes a broken split.</Warning>

@@ -1,17 +1,150 @@
 ---
 title: "The training loop"
-summary: "Dataset and DataLoader"
-stub: true
-minutes: 8
-xp: 20
+summary: "Write the loop every PyTorch project runs: Dataset and DataLoader for batches, the train step (forward, loss, backward, step), optimisers like SGD and AdamW and learning-rate schedules, validation with model.eval() and torch.no_grad(), tracking metrics per epoch, checkpoints to save and resume, and sanity checks like overfitting one batch."
+minutes: 15
+xp: 50
+takeaways:
+  - "A Dataset returns one example by index; a DataLoader groups examples into shuffled mini-batches and can load them in parallel. Each training step runs the forward pass, computes the loss, clears old gradients, calls backward and takes an optimiser step; an epoch is one pass over the training data."
+  - "AdamW is the usual default optimiser; the learning rate is the most important setting, often with warm-up and cosine or step decay. After each epoch, switch to model.eval() and torch.no_grad() to compute validation loss and metrics — eval mode changes dropout and batch norm to inference behaviour."
+  - "Save checkpoints with the model state, optimiser state and epoch so training can resume, and keep the best one by validation score. Before long runs, check that the model can overfit a single batch, that the loss at start is sensible, and that metrics are computed on the right split."
+quiz:
+  - q: "Why call model.eval()?"
+    options: ["It freezes the weights forever", "It switches layers like dropout and batch norm to inference behaviour", "It computes the validation loss", "It saves the model"]
+    answer: 1
+  - q: "Your model can't even overfit a single batch of 8 examples. What does that suggest?"
+    options: ["You need more data", "A bug: wrong labels, loss, learning rate or a disconnected graph", "The model is too big", "Everything is fine"]
+    answer: 1
+  - q: "What must a checkpoint contain to resume training exactly?"
+    options: ["Only the model weights", "Model state, optimiser state, scheduler state and epoch", "The training data", "The test set predictions"]
+    answer: 1
 cards:
   - q: "Why call model.eval()?"
     a: "It switches layers like dropout and batch norm to inference behaviour."
+  - q: "What does a DataLoader do?"
+    a: "Turns a Dataset into shuffled mini-batches, optionally loading them in parallel worker processes."
 ---
-<Draft />
 
-## What you'll learn
+In scikit-learn, `fit` hides the training. In PyTorch you write it yourself — about thirty lines that you'll reuse, with small changes, for every model in this course. Owning the loop means you can see and control everything.
 
-- Dataset and DataLoader
-- optimisers
-- train/eval modes and checkpoints
+<Analogy title="the café's daily routine">
+
+Every morning the barista team runs the same routine: take a tray of orders (a batch), make them, taste and compare with the recipe (loss), note what to change (gradients), adjust (optimiser step). At closing, the manager tastes a few drinks without changing anything — that's validation — and writes the day's notes in the logbook — that's the checkpoint.
+
+</Analogy>
+
+## Dataset and DataLoader
+
+```python
+import torch
+from torch.utils.data import Dataset, DataLoader
+
+class OrdersDataset(Dataset):
+    def __init__(self, X, y):
+        self.X = torch.tensor(X, dtype=torch.float32)
+        self.y = torch.tensor(y, dtype=torch.float32)
+
+    def __len__(self):
+        return len(self.y)
+
+    def __getitem__(self, i):
+        return self.X[i], self.y[i]
+
+train_dl = DataLoader(OrdersDataset(X_train, y_train), batch_size=64, shuffle=True, num_workers=2)
+val_dl = DataLoader(OrdersDataset(X_val, y_val), batch_size=256)
+```
+
+- `shuffle=True` for training only.
+- `num_workers` loads batches in parallel — essential for images; on Windows, put the training code under `if __name__ == '__main__':`.
+- Many datasets come ready-made: `torchvision.datasets`, Hugging Face `datasets` (lesson 8).
+
+## The loop
+
+```python
+from torch import nn
+
+model = ChurnNet(n_features=12).to(device)
+loss_fn = nn.BCEWithLogitsLoss()
+optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-2)
+scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=20)
+
+for epoch in range(20):
+    model.train()
+    total = 0.0
+    for X, y in train_dl:
+        X, y = X.to(device), y.to(device)
+        logits = model(X)
+        loss = loss_fn(logits, y)
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+        total += loss.item() * len(y)
+    scheduler.step()
+
+    val_loss, val_auc = evaluate(model, val_dl)
+    print(f'epoch {epoch}: train {total / len(train_dl.dataset):.4f}  val {val_loss:.4f}  auc {val_auc:.3f}')
+```
+
+## Evaluation
+
+```python
+from sklearn.metrics import roc_auc_score
+
+@torch.no_grad()
+def evaluate(model, dl):
+    model.eval()
+    losses, probs, labels = [], [], []
+    for X, y in dl:
+        X, y = X.to(device), y.to(device)
+        logits = model(X)
+        losses.append(loss_fn(logits, y).item() * len(y))
+        probs.append(torch.sigmoid(logits).cpu()); labels.append(y.cpu())
+    probs, labels = torch.cat(probs), torch.cat(labels)
+    return sum(losses) / len(labels), roc_auc_score(labels, probs)
+```
+
+`model.eval()` + `torch.no_grad()` — both, every time you evaluate or predict.
+
+## Optimisers and learning rate
+
+| Optimiser | Notes |
+|---|---|
+| SGD + momentum | classic for vision; needs a tuned learning-rate schedule |
+| Adam / AdamW | adapts per-weight step sizes; AdamW (decoupled weight decay) is the default |
+
+- The **learning rate** matters most: too high → loss jumps or becomes NaN; too low → painfully slow.
+- Typical starts: AdamW 1e-3 for small nets, 1e-4 to 5e-5 when fine-tuning pretrained models.
+- Schedules: **warm-up** for the first steps, then cosine or step decay.
+
+## Reading the curves
+
+| Train loss | Val loss | Meaning |
+|---|---|---|
+| falling | falling | keep going |
+| falling | rising | overfitting — regularise, stop earlier (lesson 4) |
+| flat and high | flat and high | underfitting or a bug — bigger model, higher lr, check data |
+| NaN | — | lr too high, bad data, or log of zero |
+
+## Checkpoints
+
+```python
+best = float('inf')
+if val_loss < best:
+    best = val_loss
+    torch.save({'model': model.state_dict(), 'optimizer': optimizer.state_dict(),
+                'scheduler': scheduler.state_dict(), 'epoch': epoch, 'val_loss': val_loss},
+               'checkpoints/best.pt')
+
+ckpt = torch.load('checkpoints/best.pt', map_location=device)
+model.load_state_dict(ckpt['model'])
+```
+
+Save `state_dict`s, not the whole model object — they are portable across code changes. Only load checkpoints you trust.
+
+## Sanity checks before a long run
+
+- **Loss at start**: for balanced binary cross-entropy about 0.69 (ln 2); for 10 classes about 2.3 (ln 10). Very different means a bug.
+- **Overfit one batch**: train on 8 examples for 200 steps — loss should go near zero.
+- **Seeds**: `torch.manual_seed(0)` for reproducible runs.
+- **Shapes**: print one batch's shapes and one prediction before starting.
+
+<Note>Libraries like PyTorch Lightning, Hugging Face Accelerate and the Trainer API wrap this loop. Use them once you understand it — when something goes wrong, you'll know where to look.</Note>

@@ -1,17 +1,133 @@
 ---
 title: "Project: a deep learning model"
-summary: "train an image or text model"
-stub: true
-minutes: 8
-xp: 20
+summary: "Practice: train an image or text model end to end — pick a task and dataset, build a baseline, fine-tune a pretrained model with a clean training loop or the Trainer, track every experiment, regularise and tune, evaluate on a held-out test set with error analysis, and package the model with a short card and an inference script."
+minutes: 20
+xp: 100
+takeaways:
+  - "Choose a task you can evaluate clearly — image classification or text classification are ideal — and set baselines first: a simple classical model and a pretrained model used without training (zero-shot or frozen features). Every later run must beat them."
+  - "Fine-tune a pretrained model, changing one thing at a time, and track every run's settings, metrics, plots and checkpoint with an experiment tracker so you can compare and reproduce results. Watch train and validation curves to decide whether to regularise, train longer or fix the data."
+  - "Evaluate once on the test set, look at the worst mistakes and the confusion matrix, and package the result: saved weights, an inference function that loads them and predicts on new inputs, a model card with metrics against the baselines, and notes on limitations."
+quiz:
+  - q: "What do you compare a new model against?"
+    options: ["Nothing; the metric speaks for itself", "A simple baseline and the previous best", "Only the training loss", "The model's own predictions"]
+    answer: 1
+  - q: "Two runs differ in learning rate, augmentation and epochs. Run B is better. What can you conclude?"
+    options: ["The new learning rate caused it", "Only that the combination helped; change one thing at a time to know why", "Augmentation always helps", "Epochs don't matter"]
+    answer: 1
+  - q: "Why log every run's settings and metrics with a tracker?"
+    options: ["It makes training faster", "To compare runs and reproduce the best one later", "It replaces the validation set", "It is required by PyTorch"]
+    answer: 1
 cards:
   - q: "What do you compare a new model against?"
     a: "A simple baseline and the previous best."
+  - q: "What should a model package contain?"
+    a: "Weights, the preprocessing it needs, an inference script, label names, a model card with metrics and limitations, and pinned library versions."
 ---
-<Draft />
 
-## What you'll learn
+Time to build a deep learning model yourself, from data to a packaged result. As in the Classical ML project, the process matters more than the final number: clear baselines, controlled experiments, honest evaluation and something another person can run.
 
-- train an image or text model
-- track experiments
-- compare against a baseline
+<Analogy title="developing a signature drink">
+
+Creating a signature drink isn't one lucky attempt. The café starts from a proven recipe, changes one thing per batch — a little more syrup, a different milk — tastes each against the current best, writes every attempt in a notebook, and finally serves it to customers who weren't part of the tasting. That's the shape of this project.
+
+</Analogy>
+
+## 1. Pick a task
+
+Image options:
+
+- Drink or food recognition from photos (a public food dataset, or 50–100 photos per class you take yourself).
+- Plant, bird or product classification from open datasets.
+
+Text options:
+
+- Classify reviews or support messages by topic or sentiment (multilingual if you can).
+- Detect spam or toxic messages.
+
+Aim for at least 5 classes and a few hundred examples per class. Split into train, validation and test **before** looking closely — by user or by date if examples are related.
+
+## 2. Baselines
+
+| Baseline | Image | Text |
+|---|---|---|
+| simple | logistic regression on colour histograms or small resized pixels | TF-IDF + logistic regression |
+| pretrained, no training | frozen pretrained features + logistic regression | sentence embeddings + logistic regression, or zero-shot |
+
+These take minutes and tell you how much fine-tuning actually adds.
+
+## 3. Fine-tune
+
+```python
+config = dict(model='convnext_tiny', lr=3e-4, epochs=10, batch_size=32,
+              augment='crop+flip+jitter', weight_decay=0.05, seed=0)
+```
+
+- Start with a small model and short runs; confirm the loop works and can overfit one batch.
+- Use the training loop from lesson 3 or the Hugging Face Trainer.
+- Change **one** setting per run: learning rate first, then augmentation and regularisation, then model size.
+
+## 4. Track experiments
+
+```python
+import mlflow
+
+with mlflow.start_run(run_name='convnext-lr3e-4'):
+    mlflow.log_params(config)
+    for epoch in range(config['epochs']):
+        train_loss = train_one_epoch(...)
+        val_loss, val_f1 = evaluate(...)
+        mlflow.log_metrics({'train_loss': train_loss, 'val_loss': val_loss, 'val_f1': val_f1}, step=epoch)
+    mlflow.log_artifact('checkpoints/best.pt')
+```
+
+MLflow, Weights & Biases or TensorBoard all work; the habit is what matters. Keep a short table in your README:
+
+| Run | Change | Val macro-F1 |
+|---|---|---|
+| baseline-tfidf | — | 0.71 |
+| frozen-embeddings | — | 0.78 |
+| ft-1 | full fine-tune, lr 2e-5 | 0.84 |
+| ft-2 | + label smoothing 0.1 | 0.85 |
+
+## 5. Evaluate and analyse errors
+
+```python
+from sklearn.metrics import classification_report, ConfusionMatrixDisplay
+print(classification_report(y_test, preds, target_names=labels))
+ConfusionMatrixDisplay.from_predictions(y_test, preds, display_labels=labels, xticks_rotation=45)
+```
+
+- Look at the 20 most confident mistakes. Are labels wrong? Are two classes genuinely ambiguous (flat white vs latte)?
+- Check performance per subgroup: lighting conditions, phone types, languages.
+
+## 6. Package it
+
+```python
+# predict.py
+import torch, timm, json
+from PIL import Image
+
+labels = json.load(open('model/labels.json'))
+model = timm.create_model('convnext_tiny', num_classes=len(labels))
+model.load_state_dict(torch.load('model/best.pt', map_location='cpu', weights_only=True))
+model.eval()
+tf = timm.data.create_transform(**timm.data.resolve_data_config({}, model=model))
+
+@torch.no_grad()
+def predict(path: str) -> dict:
+    x = tf(Image.open(path).convert('RGB')).unsqueeze(0)
+    probs = model(x).softmax(-1)[0]
+    top = probs.topk(3)
+    return {labels[i]: round(p.item(), 3) for p, i in zip(top.values, top.indices)}
+```
+
+Add a model card: task, data, metrics against both baselines, per-class results, known failure cases, intended use and licence of the base model. The MLOps course turns this script into a served API.
+
+## Check your result
+
+- [ ] Train, validation and test are split before modelling, without leakage between them.
+- [ ] Both baselines are reported.
+- [ ] Every run is tracked with its settings, curves and checkpoint.
+- [ ] Changes were made one at a time, and the table shows what helped.
+- [ ] The test set was used once; errors and per-class results are analysed.
+- [ ] An inference script and model card let someone else use the model.

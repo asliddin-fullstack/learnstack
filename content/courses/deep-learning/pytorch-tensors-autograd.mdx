@@ -1,17 +1,132 @@
 ---
 title: "PyTorch: tensors & autograd"
-summary: "tensors and devices"
-stub: true
-minutes: 8
-xp: 20
+summary: "Learn the tools every PyTorch model is built from: tensors and their shapes, dtypes and devices, moving data between NumPy and GPU, autograd tracking operations so loss.backward() fills in every gradient, and nn.Module for defining layers and models whose parameters PyTorch finds automatically."
+minutes: 15
+xp: 50
+takeaways:
+  - "A tensor is PyTorch's array: like a NumPy array with a shape and dtype, plus a device (CPU or GPU) and optional gradient tracking. Most bugs are shape, dtype or device mismatches, so print .shape, .dtype and .device when something breaks, and move models and data to the same device."
+  - "Tensors created with requires_grad=True (and all model parameters) record the operations applied to them. Calling loss.backward() walks that graph backwards and stores each gradient in .grad. Gradients accumulate, so reset them every step, and wrap inference in torch.no_grad() to save memory."
+  - "nn.Module is the base class for layers and models: define submodules in __init__ and the computation in forward. Built-in layers like nn.Linear, nn.ReLU and nn.Sequential cover most needs, and model.parameters() gives every weight to the optimiser."
+quiz:
+  - q: "What does loss.backward() do?"
+    options: ["Updates the weights", "Computes gradients for all tensors that require them", "Resets the model", "Runs the forward pass again"]
+    answer: 1
+  - q: "You get 'Expected all tensors to be on the same device'. What is the fix?"
+    options: ["Reinstall PyTorch", "Move the model and the batch to the same device with .to(device)", "Use float64", "Call backward twice"]
+    answer: 1
+  - q: "Why call optimizer.zero_grad() (or reset .grad) every step?"
+    options: ["It speeds up the forward pass", "Gradients accumulate across backward calls, so old ones must be cleared", "It saves the model", "It changes the learning rate"]
+    answer: 1
 cards:
   - q: "What does loss.backward() do?"
     a: "Computes gradients for all tensors that require them."
+  - q: "What goes in an nn.Module's forward method?"
+    a: "The computation that turns inputs into outputs, using the layers defined in __init__."
 ---
-<Draft />
 
-## What you'll learn
+PyTorch is the most widely used deep learning framework in research and increasingly in industry. Its core ideas are few: tensors that can live on a GPU, automatic differentiation, and modules that hold layers. Learn those, and every model — from a small classifier to a transformer — is readable.
 
-- tensors and devices
-- autograd
-- nn.Module
+<Analogy title="the barista's order slip that remembers">
+
+Imagine an order slip that writes down every step done to a drink — "add 18 g coffee, add 200 ml milk, heat to 65 °C". If the customer says "too bitter", you can trace back exactly how much each step contributed and fix it. A tensor with requires_grad is that slip: it records each operation, and backward() traces the blame to every ingredient.
+
+</Analogy>
+
+## Tensors
+
+```python
+import torch
+
+x = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+x.shape, x.dtype, x.device          # (torch.Size([2, 2]), torch.float32, device(type='cpu'))
+
+torch.zeros(3, 4); torch.ones(2, 3); torch.randn(8, 16)       # common constructors
+x @ x.T; x.sum(dim=0); x.mean(); x.reshape(4); x.unsqueeze(0).shape   # (1, 2, 2)
+```
+
+Operations mirror NumPy, but use `dim` instead of `axis`.
+
+```python
+import numpy as np
+a = np.arange(6, dtype=np.float32).reshape(2, 3)
+t = torch.from_numpy(a)        # shares memory with the NumPy array
+back = t.numpy()               # CPU tensors only
+```
+
+## Dtypes and devices
+
+```python
+device = 'cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu'
+x = x.to(device)
+model = model.to(device)
+```
+
+| dtype | Use |
+|---|---|
+| `float32` | default for weights and inputs |
+| `float16` / `bfloat16` | mixed precision on GPUs (lesson 9) |
+| `int64` (`long`) | class labels, token ids |
+| `bool` | masks |
+
+Most errors say exactly what's wrong: shape mismatch (`mat1 and mat2 shapes cannot be multiplied`), dtype (`expected scalar type Long`) or device (`same device`). Print `.shape`, `.dtype`, `.device`.
+
+## Autograd
+
+```python
+w = torch.tensor(2.0, requires_grad=True)
+b = torch.tensor(0.5, requires_grad=True)
+x, y = torch.tensor(3.0), torch.tensor(7.0)
+
+y_hat = w * x + b                 # 6.5 — PyTorch records the operations
+loss = (y_hat - y) ** 2           # 0.25
+loss.backward()                   # fills in gradients
+w.grad, b.grad                    # (tensor(-3.), tensor(-1.))  → d(loss)/dw = 2(y_hat−y)·x
+```
+
+- `backward()` works on a scalar (usually the mean loss over a batch).
+- Gradients **accumulate** in `.grad` — call `optimizer.zero_grad()` each step.
+- `with torch.no_grad():` turns tracking off for inference and evaluation, saving memory and time.
+- `tensor.detach()` gives a copy that's cut off from the graph (e.g. for logging).
+
+## nn.Module
+
+```python
+from torch import nn
+
+class ChurnNet(nn.Module):
+    def __init__(self, n_features: int):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(n_features, 64), nn.ReLU(),
+            nn.Linear(64, 32), nn.ReLU(),
+            nn.Linear(32, 1),                 # one logit
+        )
+
+    def forward(self, x):
+        return self.net(x).squeeze(-1)
+
+model = ChurnNet(n_features=12)
+sum(p.numel() for p in model.parameters())    # number of weights
+logits = model(torch.randn(8, 12))             # batch of 8 → shape (8,)
+```
+
+- Layers assigned in `__init__` are registered automatically, so `model.parameters()` finds every weight.
+- `forward` defines the computation; call `model(x)`, not `model.forward(x)`.
+- Return **logits** and use `nn.BCEWithLogitsLoss` or `nn.CrossEntropyLoss`, which apply the sigmoid/softmax internally in a numerically stable way.
+
+## One step of learning
+
+```python
+loss_fn = nn.BCEWithLogitsLoss()
+optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+
+logits = model(X_batch)
+loss = loss_fn(logits, y_batch.float())
+optimizer.zero_grad()
+loss.backward()
+optimizer.step()
+```
+
+The next lesson wraps this in a full training loop.
+
+<Note>Keep a tiny batch handy while building a model: run `model(x)` on 2–4 examples and print shapes at each step. It catches most mistakes in seconds, before you wait for a real epoch.</Note>

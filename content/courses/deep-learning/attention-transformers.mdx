@@ -1,17 +1,104 @@
 ---
 title: "Attention & transformers"
-summary: "self-attention"
-stub: true
-minutes: 8
-xp: 20
+summary: "Understand the architecture behind modern AI: self-attention with queries, keys and values, multiple heads, positional information, the transformer block with residual connections and layer norm, encoder, decoder and encoder–decoder models, and how large language models are pretrained on next-token prediction and then tuned to follow instructions."
+minutes: 15
+xp: 50
+takeaways:
+  - "Self-attention lets every token look at every other token in the sequence and decide how relevant each one is. Each token produces a query, a key and a value; attention weights are the softmax of query–key dot products, and each token's output is the weighted average of the values. Multiple heads look for different kinds of relationships in parallel."
+  - "A transformer block is attention plus a small feed-forward network, each wrapped in a residual connection and layer normalisation; models stack dozens of these blocks. Attention ignores order by itself, so positional information (learned positions or rotary embeddings) is added. Because all tokens are processed in parallel, transformers train efficiently on GPUs."
+  - "Encoder models like BERT read the whole text in both directions and suit classification and embeddings; decoder models like GPT use a causal mask so each token only sees earlier ones, and generate text one token at a time; encoder–decoder models like T5 suit translation and summarisation. LLMs are pretrained on next-token prediction over huge text corpora, then instruction-tuned and aligned with human feedback."
+quiz:
+  - q: "What does self-attention let each token do?"
+    options: ["Ignore the other tokens", "Look at every other token and weigh how relevant it is", "Read the text from left to right only", "Count words"]
+    answer: 1
+  - q: "Why does a GPT-style decoder use a causal mask?"
+    options: ["To make training slower", "So each token can only attend to earlier tokens, matching how text is generated", "To hide padding only", "To remove punctuation"]
+    answer: 1
+  - q: "You need sentence embeddings to classify café reviews. Which kind of model fits best?"
+    options: ["An encoder model like BERT or a sentence-embedding model", "An image CNN", "An untrained RNN", "A decoder with no fine-tuning or prompting"]
+    answer: 0
 cards:
   - q: "What does self-attention let each token do?"
     a: "Look at every other token and weigh how relevant it is."
+  - q: "What are queries, keys and values?"
+    a: "Three projections of each token: the query asks 'what am I looking for', keys answer 'what do I contain', and values are what gets mixed into the output according to query–key similarity."
 ---
-<Draft />
 
-## What you'll learn
+Almost every headline AI system today — chat assistants, translation, code completion, image generation — is built on the transformer. Its key idea, attention, is a surprisingly simple calculation. Once you see it, the rest is engineering and scale.
 
-- self-attention
-- encoder, decoder, positional encoding
-- how LLMs are trained
+<Analogy title="the busy order rail">
+
+Order tickets hang on a rail. When the barista reads "oat" on one ticket, they glance along the rail to see what it refers to — the latte two words earlier, not the tea at the end. Each word "asks" a question (query), every word on the rail advertises what it is (key), and the barista pulls in the most relevant information (values). Unlike the RNN barista holding everything in their head, this one can look at the whole rail at once.
+
+</Analogy>
+
+## Self-attention
+
+For each token vector `x`, the model learns three projections:
+
+```text
+q = x·W_Q   (query: what am I looking for?)
+k = x·W_K   (key: what do I offer?)
+v = x·W_V   (value: what I pass on)
+
+attention(Q, K, V) = softmax(Q·Kᵀ / √d) · V
+```
+
+```python
+import torch, math
+
+def attention(Q, K, V, mask=None):
+    scores = Q @ K.transpose(-2, -1) / math.sqrt(Q.shape[-1])     # (tokens × tokens) similarities
+    if mask is not None:
+        scores = scores.masked_fill(mask == 0, float('-inf'))
+    weights = scores.softmax(dim=-1)                               # each row sums to 1
+    return weights @ V, weights
+```
+
+For "the oat latte was cold", the row for "cold" might put most weight on "latte" — the model learns which relationships matter. Dividing by √d keeps the scores from growing so large that softmax saturates.
+
+## Multi-head attention
+
+```python
+mha = torch.nn.MultiheadAttention(embed_dim=512, num_heads=8, batch_first=True)
+out, w = mha(x, x, x)          # self-attention: queries, keys and values all from x
+```
+
+Eight heads each attend in a smaller 64-dimensional space and look for different patterns — one may track grammar, another which noun an adjective describes. Their outputs are concatenated and projected back.
+
+## The transformer block
+
+```text
+x → LayerNorm → Multi-head attention → + x (residual)
+  → LayerNorm → Feed-forward (Linear → GELU → Linear) → + (residual) → next block
+```
+
+- **Residual connections** (from ResNet) keep gradients flowing through dozens of blocks.
+- **Layer norm** stabilises training.
+- **Positional information**: attention treats input as a set, so the model adds position embeddings or rotates queries and keys by position (RoPE).
+- Cost: attention compares every pair of tokens, so it grows with the square of the sequence length — the reason context windows are limited and why efficient attention variants exist.
+
+## Three families
+
+| Family | Sees | Good for | Examples |
+|---|---|---|---|
+| encoder | whole input, both directions | classification, search, embeddings | BERT, RoBERTa, sentence-transformers |
+| decoder | only earlier tokens (causal mask) | text generation, chat, code | GPT, Llama, Claude |
+| encoder–decoder | input fully, output causally | translation, summarisation | T5, BART, Whisper |
+
+```python
+n = 5
+causal = torch.tril(torch.ones(n, n))     # lower triangle: token i sees tokens 0..i
+```
+
+## How LLMs are trained
+
+1. **Pretraining**: predict the next token on trillions of tokens of text and code. The loss is cross-entropy over the vocabulary. This teaches grammar, facts and reasoning patterns.
+2. **Instruction tuning**: fine-tune on examples of instructions and good responses.
+3. **Preference tuning**: learn from human (or AI) comparisons of responses — RLHF, DPO and related methods — to be helpful, honest and safe.
+
+At inference, the model generates one token at a time: run the sequence, take the probabilities for the next token, sample one, append it, repeat. **Temperature** controls how random the sampling is; a **KV cache** stores past keys and values so each new token is cheap.
+
+The AI engineering course covers using LLMs through APIs — prompting, retrieval, tools and evaluation.
+
+<Note>Transformers aren't only for text: vision transformers split images into patches, speech models attend over audio frames, and multimodal models mix them all in one sequence. Learn attention once and it transfers everywhere.</Note>

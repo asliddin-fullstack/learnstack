@@ -1,17 +1,132 @@
 ---
 title: "Transfer learning & Hugging Face"
-summary: "pretrained models"
-stub: true
-minutes: 8
-xp: 20
+summary: "Reuse what big models already learned: why pretrained models need far less data, feature extraction versus fine-tuning, the Hugging Face Hub, pipelines, tokenizers and AutoModel classes, fine-tuning a text classifier with the Trainer, fine-tuning an image model, parameter-efficient methods like LoRA, and checking model licences and cards."
+minutes: 15
+xp: 50
+takeaways:
+  - "A pretrained model has already learned general features — edges and textures for images, grammar and meaning for text — from huge datasets. Reusing it means a few hundred labelled examples per class can be enough, training takes minutes instead of weeks, and accuracy is usually much higher than training from scratch."
+  - "Feature extraction freezes the pretrained model and trains only a new head on its outputs; fine-tuning updates all or most weights with a small learning rate. The Hugging Face Hub hosts models and datasets; pipeline() runs one in a line, and AutoTokenizer, AutoModelFor… and the Trainer cover fine-tuning."
+  - "Parameter-efficient fine-tuning such as LoRA trains small adapter matrices instead of all weights, cutting memory and storage. Before using any model, read its model card: training data, intended use, limitations, evaluation results and licence — some licences forbid commercial use."
+quiz:
+  - q: "Why use a pretrained model?"
+    options: ["It never needs any data", "It already learned general features, so you need far less data", "It is always smaller", "It can't be fine-tuned"]
+    answer: 1
+  - q: "You have 600 labelled café review messages. What is the best starting point?"
+    options: ["Train a transformer from scratch", "Fine-tune a small pretrained encoder (e.g. a multilingual BERT) with a low learning rate", "Use a CNN for images", "Label nothing and guess"]
+    answer: 1
+  - q: "What does LoRA change during fine-tuning?"
+    options: ["All weights of the model", "Small low-rank adapter matrices added to some layers, while the original weights stay frozen", "Only the tokenizer", "The training data"]
+    answer: 1
 cards:
   - q: "Why use a pretrained model?"
     a: "It already learned general features, so you need far less data."
+  - q: "Feature extraction or fine-tuning?"
+    a: "Feature extraction freezes the pretrained model and trains a new head; fine-tuning also updates the pretrained weights, usually with a small learning rate."
 ---
-<Draft />
 
-## What you'll learn
+Training a modern network from scratch takes millions of examples and serious compute. Almost nobody does that for a real product. Instead you start from a model someone else pretrained, and adapt it to your task with your small dataset. That is transfer learning — and Hugging Face is where most of those models live.
 
-- pretrained models
-- fine-tuning with Transformers
-- datasets and the Hub
+<Analogy title="hiring an experienced barista">
+
+A new hire who has worked in other cafés already knows how to steam milk, pull shots and handle a queue. You don't retrain them from zero — you teach them your menu and your regulars in a week. A pretrained model is that experienced hire; fine-tuning is the week of learning your café.
+
+</Analogy>
+
+## Two ways to transfer
+
+| Approach | What trains | When |
+|---|---|---|
+| feature extraction | only a new head; backbone frozen | very little data, fast experiments |
+| full fine-tuning | everything, small learning rate | hundreds+ examples per class, best accuracy |
+| parameter-efficient (LoRA) | small adapters | large models, limited GPU memory |
+
+## The Hugging Face Hub and pipelines
+
+```python
+from transformers import pipeline
+
+clf = pipeline('sentiment-analysis', model='cardiffnlp/twitter-xlm-roberta-base-sentiment')
+clf(['The latte was perfect', 'Kofe sovuq edi', 'Очень долго ждали'])
+# [{'label': 'positive', ...}, {'label': 'negative', ...}, {'label': 'negative', ...}]
+```
+
+The Hub hosts hundreds of thousands of models and datasets. Each has a **model card** describing training data, intended use, evaluation and licence.
+
+## Fine-tuning a text classifier
+
+```python
+from datasets import load_dataset
+from transformers import (AutoTokenizer, AutoModelForSequenceClassification,
+                          TrainingArguments, Trainer)
+import numpy as np, evaluate
+
+ds = load_dataset('csv', data_files={'train': 'reviews_train.csv', 'validation': 'reviews_val.csv'})
+labels = sorted(set(ds['train']['topic']))
+label2id = {l: i for i, l in enumerate(labels)}
+
+name = 'xlm-roberta-base'
+tok = AutoTokenizer.from_pretrained(name)
+
+def prep(batch):
+    enc = tok(batch['text'], truncation=True, max_length=128)
+    enc['labels'] = [label2id[t] for t in batch['topic']]
+    return enc
+
+ds = ds.map(prep, batched=True)
+model = AutoModelForSequenceClassification.from_pretrained(
+    name, num_labels=len(labels), id2label=dict(enumerate(labels)), label2id=label2id)
+
+f1 = evaluate.load('f1')
+def metrics(p):
+    return f1.compute(predictions=np.argmax(p.predictions, -1), references=p.label_ids, average='macro')
+
+args = TrainingArguments('out/reviews', learning_rate=2e-5, num_train_epochs=4,
+                         per_device_train_batch_size=16, eval_strategy='epoch',
+                         save_strategy='epoch', load_best_model_at_end=True,
+                         metric_for_best_model='f1', weight_decay=0.01, warmup_ratio=0.1)
+trainer = Trainer(model=model, args=args, train_dataset=ds['train'], eval_dataset=ds['validation'],
+                  processing_class=tok, compute_metrics=metrics)
+trainer.train()
+```
+
+- Learning rates for fine-tuning are small: 1e-5 to 5e-5.
+- A few epochs are usually enough; more often overfits.
+- The tokenizer must be the one the model was pretrained with.
+
+## Fine-tuning an image model
+
+```python
+import timm, torch
+model = timm.create_model('convnext_tiny', pretrained=True, num_classes=12)   # new head for 12 drinks
+
+for p in model.parameters():              # stage 1: train only the head
+    p.requires_grad = False
+for p in model.get_classifier().parameters():
+    p.requires_grad = True
+# stage 2: unfreeze everything and continue with a lower learning rate
+```
+
+Use the same normalisation the model was pretrained with (`timm.data.resolve_data_config`).
+
+## LoRA: fine-tuning big models cheaply
+
+```python
+from peft import LoraConfig, get_peft_model
+
+config = LoraConfig(r=8, lora_alpha=16, target_modules=['query', 'value'], lora_dropout=0.1,
+                    task_type='SEQ_CLS')
+model = get_peft_model(model, config)
+model.print_trainable_parameters()     # e.g. "trainable params: 0.3% of all params"
+```
+
+LoRA adds small low-rank matrices beside selected weight matrices and trains only those. The saved adapter is megabytes instead of gigabytes, and you can keep several adapters for one base model.
+
+## Choosing a model
+
+- **Task and language**: multilingual models (XLM-R, mBERT, multilingual sentence-transformers) for Uzbek and Russian text.
+- **Size vs latency**: a small model that answers in 20 ms may beat a large one that takes 2 s.
+- **Licence**: read it — some forbid commercial use or require attribution.
+- **Model card**: training data, known biases, evaluation results.
+- **Baseline**: compare with TF-IDF + logistic regression and with an LLM prompt.
+
+<Warning>Only load models from sources you trust. Prefer the safetensors format, and never pass trust_remote_code=True to a repository you haven't reviewed — it runs that repository's Python code on your machine.</Warning>
