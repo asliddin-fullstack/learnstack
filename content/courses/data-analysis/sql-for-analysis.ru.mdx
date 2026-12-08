@@ -1,0 +1,146 @@
+---
+title: "SQL для анализа"
+summary: "Используйте SQL как аналитик: CTE, разбивающие вопрос на читаемые шаги, оконные функции для накопительных итогов, рейтингов, скользящих средних и сравнения периодов без схлопывания строк, запросы по когортам и воронкам, а также загрузка результатов в pandas через SQLAlchemy или DuckDB — тяжёлую работу делает база данных."
+takeaways:
+  - "CTE (WITH name AS (...)) превращают длинный запрос в именованные шаги, которые читаются сверху вниз, как цепочка методов pandas. Используйте их, чтобы отфильтровать, агрегировать, а затем соединить сводки, вместо вложенных подзапросов."
+  - "Оконные функции вычисляют по связанным строкам, не схлопывая их: SUM() OVER (PARTITION BY store ORDER BY day) даёт накопительные итоги, ROW_NUMBER()/RANK() ранжируют внутри групп, LAG() сравнивает с предыдущим периодом, а AVG() OVER (... ROWS BETWEEN 6 PRECEDING AND CURRENT ROW) — скользящее среднее за 7 дней."
+  - "Пусть фильтрацию и агрегацию делает база данных, а меньший результат загружайте в pandas через pd.read_sql с параметризованным запросом — никогда не вытаскивайте таблицы целиком. DuckDB выполняет быстрый аналитический SQL прямо по файлам Parquet и DataFrame на вашем ноутбуке."
+quiz:
+  - q: "Что добавляет оконная функция?"
+    options: ["Фильтрует строки до группировки", "Вычисления по связанным строкам без их схлопывания", "Создаёт новую таблицу", "Ускоряет соединения"]
+  - q: "Нужен последний заказ каждого клиента. Какой приём работает?"
+    options: ["GROUP BY customer_id с SELECT *", "ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_time DESC) и оставить строку 1", "ORDER BY order_time LIMIT 1", "DISTINCT customer_id"]
+  - q: "В таблице orders 200 миллионов строк. В pandas нужна месячная выручка по точкам. Что лучше всего?"
+    options: ["pd.read_sql('SELECT * FROM orders'), затем groupby", "Агрегировать в SQL (GROUP BY store, month) и читать только сводку", "Выгрузить в CSV и открыть в Excel", "Взять выборку из 100 строк"]
+cards:
+  - q: "Что добавляет оконная функция?"
+    a: "Вычисления по связанным строкам без их схлопывания."
+  - q: "Что такое CTE?"
+    a: "Обобщённое табличное выражение — именованный подзапрос, объявленный через WITH, которым следующие части запроса пользуются как таблицей."
+---
+
+Курс по SQL научил вас делать запросы и соединения. Анализ задаёт вопросы посложнее — «как каждая точка сработала по сравнению с прошлой неделей?», «какая доля сентябрьских регистраций всё ещё заказывала в декабре?», — и две возможности делают их читаемыми: CTE и оконные функции.
+
+<Analogy title="журнал кафе со стикерами">
+
+В журнале перечислены все продажи. GROUP BY — это как написать итоговую страницу и выбросить детали. Оконная функция — это как приклеить стикер к каждой строке («накопительный итог за сегодня», «3-я по величине продажа дня», «против того же дня прошлой недели»), оставив все строки на месте. CTE — это закладки, делящие журнал на подписанные шаги.
+
+</Analogy>
+
+## CTE
+
+```sql
+WITH daily AS (
+  SELECT store_id, date_trunc('day', order_time) AS day, SUM(total) AS revenue
+  FROM orders
+  WHERE order_time >= now() - interval '90 days'
+  GROUP BY 1, 2
+),
+store_avg AS (
+  SELECT store_id, AVG(revenue) AS avg_revenue
+  FROM daily
+  GROUP BY 1
+)
+SELECT d.store_id, d.day, d.revenue, d.revenue / s.avg_revenue AS vs_typical
+FROM daily d
+JOIN store_avg s USING (store_id)
+ORDER BY d.store_id, d.day;
+```
+
+Каждое CTE — одна идея с именем; финальный `SELECT` их объединяет.
+
+## Оконные функции
+
+```sql
+SELECT
+  store_id,
+  day,
+  revenue,
+  SUM(revenue) OVER (PARTITION BY store_id ORDER BY day)                       AS running_total,
+  AVG(revenue) OVER (PARTITION BY store_id ORDER BY day
+                     ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)                 AS avg_7d,
+  LAG(revenue, 7) OVER (PARTITION BY store_id ORDER BY day)                    AS same_day_last_week,
+  RANK() OVER (PARTITION BY day ORDER BY revenue DESC)                         AS rank_that_day
+FROM daily;
+```
+
+| Часть | Значение |
+|---|---|
+| `PARTITION BY` | начинать вычисление заново для каждой группы (как groupby) |
+| `ORDER BY` | порядок внутри каждой группы |
+| `ROWS BETWEEN …` | рамка: какие соседние строки включать |
+| `ROW_NUMBER`, `RANK`, `DENSE_RANK` | позиция внутри группы |
+| `LAG`, `LEAD` | значение из предыдущей / следующей строки |
+| `SUM`, `AVG`, `COUNT` … `OVER` | агрегаты без схлопывания строк |
+
+**Последний заказ каждого клиента** — приём, который вы будете использовать постоянно:
+
+```sql
+WITH ranked AS (
+  SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_time DESC) AS rn
+  FROM orders
+)
+SELECT * FROM ranked WHERE rn = 1;
+```
+
+## Когорты и воронки
+
+```sql
+-- monthly signup cohorts: share still ordering N months later
+WITH firsts AS (
+  SELECT customer_id, date_trunc('month', MIN(order_time)) AS cohort
+  FROM orders GROUP BY 1
+),
+activity AS (
+  SELECT DISTINCT o.customer_id, f.cohort,
+         (EXTRACT(year FROM age(date_trunc('month', o.order_time), f.cohort)) * 12
+        + EXTRACT(month FROM age(date_trunc('month', o.order_time), f.cohort)))::int AS months_since
+  FROM orders o JOIN firsts f USING (customer_id)
+)
+SELECT cohort, months_since,
+       COUNT(*)::float / FIRST_VALUE(COUNT(*)) OVER (PARTITION BY cohort ORDER BY months_since) AS retention
+FROM activity
+GROUP BY 1, 2
+ORDER BY 1, 2;
+```
+
+**Воронка** считает, сколько пользователей доходит до каждого шага (посмотрел меню → добавил в корзину → оплатил) и конверсию между шагами — обычно по одному CTE на шаг, соединённых по id пользователя.
+
+## Из SQL в pandas
+
+```python
+import pandas as pd
+from sqlalchemy import create_engine, text
+import os
+
+engine = create_engine(os.environ['ANALYTICS_DATABASE_URL'])     # read-only replica, credentials from the environment
+query = text("""
+    SELECT store_id, date_trunc('month', order_time) AS month, SUM(total) AS revenue
+    FROM orders
+    WHERE order_time >= :since
+    GROUP BY 1, 2
+""")
+monthly = pd.read_sql(query, engine, params={'since': '2026-01-01'}, parse_dates=['month'])
+```
+
+- Агрегируйте в SQL, анализируйте и стройте графики в pandas.
+- Используйте **параметры**, а не f-строки, для значений (SQL-инъекции — курс по безопасности).
+- Направляйте анализ на **реплику для чтения** или хранилище, а не на основной продакшн-сервер.
+
+## DuckDB: SQL по файлам
+
+```python
+import duckdb
+
+duckdb.sql("""
+    SELECT drink, SUM(total) AS revenue
+    FROM 'data/orders_*.parquet'
+    GROUP BY drink ORDER BY revenue DESC
+""").df()
+
+duckdb.sql("SELECT * FROM orders_df WHERE total > 20").df()     # query a pandas DataFrame by name
+```
+
+DuckDB — встраиваемая аналитическая база данных: без сервера, очень быстрая на Parquet и удобная, когда данные слишком велики для комфортной работы в pandas.
+
+<Note>Сначала сформулируйте вопрос простыми словами («выручка по точкам по неделям по сравнению с той же неделей прошлого года»), а затем превратите каждую фразу в CTE. Такие запросы легче проверить — и передать следующему аналитику.</Note>

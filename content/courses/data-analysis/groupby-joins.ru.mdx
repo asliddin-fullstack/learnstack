@@ -1,0 +1,113 @@
+---
+title: "Группировка и соединения"
+summary: "Отвечайте на бизнес-вопросы в pandas: разделить-применить-объединить с groupby и именованными агрегациями, transform для групповых значений в каждой строке, слияние таблиц inner, left и outer соединениями (и ловушки дублирующихся ключей), сводные таблицы и crosstab, а также ресемплинг временных рядов по дням, неделям или часам."
+takeaways:
+  - "groupby разбивает строки на группы, применяет функцию к каждой и объединяет результаты: orders.groupby('drink').agg(revenue=('total', 'sum'), orders=('order_id', 'count')). Это версия SQL GROUP BY в pandas. Используйте transform, когда групповое значение нужно вернуть в каждую строку, например долю каждого заказа в выручке его дня."
+  - "merge соединяет таблицы по ключам, как SQL: inner оставляет только совпадения, left — каждую строку левой таблицы, outer — всё. Проверяйте число строк до и после и используйте validate='many_to_one' и indicator=True, чтобы ловить дубли ключей и несопоставленные строки, которые молча раздувают или теряют данные."
+  - "pivot_table превращает длинные данные в сетку (дни × часы выручки) с агрегацией, crosstab считает сочетания, а resample группирует данные с временным индексом в регулярные периоды ('D', 'W', 'h') — это строительные блоки большинства дашбордов и признаков в следующих курсах."
+quiz:
+  - q: "SQL-аналог df.groupby(...).agg(...)?"
+    options: ["WHERE", "GROUP BY с агрегатными функциями", "JOIN", "ORDER BY"]
+  - q: "Вы делаете left join 10 000 заказов с таблицей клиентов и получаете 10 450 строк. Что произошло?"
+    options: ["Ничего необычного", "Некоторые customer_id встречаются в customers больше одного раза и дублируют заказы", "pandas добавил недостающих клиентов", "Он потерял заказы"]
+  - q: "Нужна доля каждого заказа в дневной выручке его точки — в каждой строке заказа. Какой инструмент подходит лучше всего?"
+    options: ["groupby().agg()", "groupby().transform('sum') и деление", "merge с самим собой по order_id", "pivot_table"]
+cards:
+  - q: "SQL-аналог df.groupby(...).agg(...)?"
+    a: "GROUP BY с агрегатными функциями."
+  - q: "Inner или left join?"
+    a: "Inner оставляет только строки с совпадением в обеих таблицах; left оставляет каждую строку левой таблицы и заполняет отсутствующие совпадения NaN."
+---
+
+Большинство бизнес-вопросов звучат как «в разрезе чего-то»: выручка по напиткам, заказы по часам, средний чек по точкам, отток по месяцу регистрации. В pandas ответ почти всегда — `groupby`, часто после соединения пары таблиц.
+
+<Analogy title="подсчёт в конце дня">
+
+При закрытии управляющий раскладывает чеки по стопкам по напиткам, складывает каждую стопку и пишет по строке на напиток в итоговый лист. Затем прикладывает список поставщиков, чтобы увидеть себестоимость напитка. Это разделение (стопки), применение (сложение), объединение (итоговый лист) — и соединение (список поставщиков). pandas делает это для чеков за год одной строкой.
+
+</Analogy>
+
+## groupby и агрегации
+
+```python
+by_drink = (orders
+    .groupby('drink', observed=True)
+    .agg(revenue=('total', 'sum'),
+         orders=('order_id', 'count'),
+         avg_ticket=('total', 'mean'),
+         customers=('customer_id', 'nunique'))
+    .sort_values('revenue', ascending=False))
+```
+
+```python
+orders.groupby(['store_id', 'weekday'])['total'].sum()          # several keys → MultiIndex
+orders.groupby('drink')['total'].describe()                      # full summary per group
+orders.groupby('drink').filter(lambda g: len(g) >= 100)          # keep only popular drinks' rows
+```
+
+Используйте `.reset_index()`, чтобы вернуть ключи групп в столбцы для графиков или сохранения.
+
+## transform: групповые значения в каждой строке
+
+```python
+orders['day_revenue'] = orders.groupby(['store_id', 'date'])['total'].transform('sum')
+orders['share_of_day'] = orders['total'] / orders['day_revenue']
+orders['rank_in_day'] = orders.groupby(['store_id', 'date'])['total'].rank(ascending=False)
+```
+
+`agg` возвращает одну строку на группу; `transform` — одно значение на каждую исходную строку.
+
+## Соединение таблиц
+
+```python
+customers = pd.read_parquet('customers.parquet')     # customer_id, signup_date, loyalty_tier
+menu = pd.read_parquet('menu.parquet')               # drink, category, cost
+
+enriched = (orders
+    .merge(customers, on='customer_id', how='left', validate='many_to_one', indicator=True)
+    .merge(menu, on='drink', how='left', validate='many_to_one'))
+
+enriched['_merge'].value_counts()      # left_only = orders with no matching customer
+```
+
+| `how` | Оставляет | Как в SQL |
+|---|---|---|
+| `inner` | только ключи из обеих таблиц | `INNER JOIN` |
+| `left` | каждую левую строку | `LEFT JOIN` |
+| `right` | каждую правую строку | `RIGHT JOIN` |
+| `outer` | всё | `FULL OUTER JOIN` |
+
+Всегда сравнивайте `len(orders)` и `len(enriched)`. Left join, добавивший строки, означает дубли ключей в правой таблице; `validate='many_to_one'` выбрасывает ошибку вместо того, чтобы это пропустить.
+
+## Сводные таблицы и crosstab
+
+```python
+heatmap = orders.pivot_table(index='weekday', columns='hour', values='total',
+                             aggfunc='sum', fill_value=0)
+pd.crosstab(orders['drink'], orders['size'], normalize='index')   # size mix per drink
+```
+
+`pivot_table` строит классическую сетку «день недели × час»; `melt` делает обратное, превращая широкие таблицы обратно в длинные.
+
+## Временные ряды: resample
+
+```python
+daily = orders.set_index('order_time').resample('D')['total'].sum()
+weekly = orders.set_index('order_time').resample('W')['total'].agg(['sum', 'count'])
+daily.rolling(7).mean()                  # 7-day moving average
+daily.pct_change(7)                      # change vs the same day last week
+```
+
+## Цепочки методов
+
+```python
+top_hours = (orders
+    .query("drink == 'latte'")
+    .assign(hour=lambda d: d['order_time'].dt.hour)
+    .groupby('hour')['qty'].sum()
+    .nlargest(3))
+```
+
+Цепочки читаются сверху вниз, как рецепт, и избавляют от недоделанных промежуточных переменных.
+
+<Warning>Соединения — место, где анализ чаще всего молча ломается. Проверяйте число строк до и после каждого merge, ищите несопоставленные ключи через `indicator=True` и используйте `validate=`, чтобы дубли ключей падали с ошибкой.</Warning>
