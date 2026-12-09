@@ -1,67 +1,90 @@
 'use client';
+import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '@/i18n/I18nProvider';
 
-const DAYS = 84; // the API sends the last 12 weeks
+const MAX_WEEKS = 53; // the API sends a little over a year
+const MIN_WEEKS = 8;
+const TARGET = 14; // preferred square size; the real size stretches so the grid fills its box
 const GAP = 3;
+const LABEL_W = 30;
 
 const keyOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const addDays = (d: Date, n: number) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 const weekday = (d: Date) => (d.getDay() + 6) % 7; // Monday = 0
 
-/** Last 12 weeks of XP as a calendar: one column per week (Monday on top), small fixed squares, month and weekday labels. */
-export function Heatmap({ activity, cell = 13 }: { activity: { date: string; xp: number }[]; cell?: number }) {
-  const CELL = cell;
+/**
+ * XP calendar: one column per week (Monday on top), ending with the current week.
+ * It shows as many weeks as fit the container, so it always fills the full width.
+ */
+export function Heatmap({ activity }: { activity: { date: string; xp: number }[] }) {
   const { t, locale } = useI18n();
+  const box = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setWidth(Math.floor(e.contentRect.width)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const avail = Math.max(0, width - LABEL_W);
+  const weeks = Math.min(MAX_WEEKS, Math.max(MIN_WEEKS, Math.floor(avail / (TARGET + GAP))));
+  const cell = width ? Math.max(8, Math.min(22, (avail - GAP * weeks) / weeks)) : TARGET;
+
   const byDate = new Map(activity.map((a) => [a.date, a.xp]));
   const today = new Date();
   today.setHours(12, 0, 0, 0);
-  const first = addDays(today, -(DAYS - 1));
-  const gridStart = addDays(first, -weekday(first));
-  const weeks = Math.ceil((weekday(first) + DAYS) / 7);
   const todayKey = keyOf(today);
+  const gridStart = addDays(today, -weekday(today) - (weeks - 1) * 7);
 
   const columns = Array.from({ length: weeks }, (_, w) => Array.from({ length: 7 }, (_, r) => {
     const d = addDays(gridStart, w * 7 + r);
     const key = keyOf(d);
-    const inRange = key >= keyOf(first) && key <= todayKey;
     const xp = byDate.get(key) ?? 0;
-    return { d, key, inRange, xp, level: xp === 0 ? 0 : xp < 30 ? 1 : xp < 80 ? 2 : 3 };
+    return { d, key, future: key > todayKey, xp, level: xp === 0 ? 0 : xp < 30 ? 1 : xp < 80 ? 2 : 3 };
   }));
 
   const monthFmt = new Intl.DateTimeFormat(locale, { month: 'short' });
   const dayFmt = new Intl.DateTimeFormat(locale, { weekday: 'short' });
-  const dateFmt = new Intl.DateTimeFormat(locale, { weekday: 'short', day: 'numeric', month: 'short' });
-  // A month label sits over the first week that contains the 1st of that month (or over the first column).
+  const dateFmt = new Intl.DateTimeFormat(locale, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  // A month label sits over the week that contains the 1st; skip one that would collide with the previous label.
+  let lastLabel = -3;
   const monthLabels = columns.map((col, w) => {
-    const firstDay = col.find((c) => c.inRange)?.d ?? col[0].d;
-    const starts = w === 0 || col.some((c) => c.d.getDate() === 1);
-    return starts ? monthFmt.format(w === 0 ? firstDay : col.find((c) => c.d.getDate() === 1)!.d) : '';
+    const first = col.find((c) => c.d.getDate() === 1);
+    if (!first || w - lastLabel < 3) return '';
+    lastLabel = w;
+    return monthFmt.format(first.d);
   });
-  // Don't crowd the first column's label against the next month's.
-  if (monthLabels[1] || monthLabels[2]) monthLabels[0] = '';
-  const activeDays = activity.filter((a) => a.xp > 0).length;
-  const totalXp = activity.reduce((n, a) => n + a.xp, 0);
+
+  const shownKeys = new Set(columns.flat().map((c) => c.key));
+  const shown = activity.filter((a) => shownKeys.has(a.date));
+  const activeDays = shown.filter((a) => a.xp > 0).length;
+  const totalXp = shown.reduce((n, a) => n + a.xp, 0);
 
   return (
-    <div className="inline-block max-w-full overflow-x-auto">
-      <div role="img" aria-label={t.heatmap.aria(activeDays)} className="grid"
-        style={{ gridTemplateColumns: `auto repeat(${weeks}, ${CELL}px)`, gridTemplateRows: `14px repeat(7, ${CELL}px)`, gap: GAP }}>
-        <span />
-        {monthLabels.map((m, w) => <span key={w} className="overflow-visible whitespace-nowrap font-mono text-[10px] leading-none text-faint">{m}</span>)}
-        {Array.from({ length: 7 }, (_, r) => (
-          <Row key={r} label={r % 2 === 0 ? dayFmt.format(addDays(gridStart, r)) : ''}>
-            {columns.map((col) => {
-              const c = col[r];
-              if (!c.inRange) return <span key={c.key} />;
-              const isToday = c.key === todayKey;
-              return (
-                <span key={c.key} title={`${dateFmt.format(c.d)}${isToday ? ` (${t.heatmap.today})` : ''}: ${c.xp} XP`}
-                  className={`heat-${c.level} rounded-[3px] ${isToday ? 'outline outline-1 outline-offset-1 outline-accent/70' : ''}`} />
-              );
-            })}
-          </Row>
-        ))}
-      </div>
+    <div ref={box} className="w-full">
+      {width > 0 && (
+        <div role="img" aria-label={t.heatmap.aria(activeDays, weeks)} className="grid"
+          style={{ gridTemplateColumns: `${LABEL_W - GAP}px repeat(${weeks}, ${cell}px)`, gridTemplateRows: `14px repeat(7, ${cell}px)`, gap: GAP }}>
+          <span />
+          {monthLabels.map((m, w) => <span key={w} className="overflow-visible whitespace-nowrap font-mono text-[10px] leading-none text-faint">{m}</span>)}
+          {Array.from({ length: 7 }, (_, r) => (
+            <Row key={r} label={r % 2 === 0 ? dayFmt.format(addDays(gridStart, r)) : ''}>
+              {columns.map((col) => {
+                const c = col[r];
+                if (c.future) return <span key={c.key} />;
+                const isToday = c.key === todayKey;
+                return (
+                  <span key={c.key} title={`${dateFmt.format(c.d)}${isToday ? ` (${t.heatmap.today})` : ''}: ${c.xp} XP`}
+                    className={`heat-${c.level} rounded-[3px] ${isToday ? 'outline outline-1 outline-offset-1 outline-accent/70' : ''}`} />
+                );
+              })}
+            </Row>
+          ))}
+        </div>
+      )}
       <div className="mt-3 flex flex-wrap items-center justify-between gap-3 font-mono text-[10px] text-faint">
         <span>{t.heatmap.summary(activeDays, totalXp.toLocaleString(locale))}</span>
         <span className="flex items-center gap-1">
@@ -76,7 +99,7 @@ export function Heatmap({ activity, cell = 13 }: { activity: { date: string; xp:
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <>
-      <span className="flex items-center justify-end pr-1.5 font-mono text-[10px] leading-none text-faint">{label}</span>
+      <span className="flex items-center font-mono text-[10px] leading-none text-faint">{label}</span>
       {children}
     </>
   );

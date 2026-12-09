@@ -55,7 +55,7 @@ export function Profile() {
 
       <section className="card mt-6 p-6">
         <h2 className="label">{t.profile.weeks}</h2>
-        <div className="mt-4">{s && <Heatmap activity={s.activity} cell={18} />}</div>
+        <div className="mt-4">{s && <Heatmap activity={s.activity} />}</div>
       </section>
 
       <section className="mt-10">

@@ -103,14 +103,14 @@ export const uz: Dict = {
   },
   profile: {
     level: 'Daraja', totalXp: 'Jami XP', streak: 'Joriy seriya', longest: 'Eng uzun seriya',
-    lessonsDone: 'Tugallangan darslar', cardsReviewed: 'Takrorlangan kartalar', weeks: 'Soʻnggi 12 hafta', badges: 'Nishonlar',
+    lessonsDone: 'Tugallangan darslar', cardsReviewed: 'Takrorlangan kartalar', weeks: 'Faollik', badges: 'Nishonlar',
     edit: 'Profilni tahrirlash', name: 'Koʻrsatiladigan ism', bio: 'Oʻzingiz haqingizda', bioPlaceholder: 'Nima uchun oʻqiyapsiz?', avatar: 'Avatar',
     photo: 'Google surati', initials: 'Bosh harflar', save: 'Saqlash', saving: 'Saqlanmoqda…', cancel: 'Bekor qilish', saved: 'Profil saqlandi',
     saveFailed: 'Saqlab boʻlmadi. Qayta urinib koʻring.', chars: (n, max) => `${n}/${max}`,
   },
   heatmap: {
     less: 'kam', more: 'koʻp', summary: (n, xp) => `${n} ta faol kun · ${xp} XP`, today: 'bugun',
-    aria: (n) => `Soʻnggi 12 haftadagi faollik: ${n} ta faol kun`,
+    aria: (n, w) => `Soʻnggi ${w} haftadagi faollik: ${n} ta faol kun`,
   },
   badges: {
     'first-lesson': ['Birinchi qadam', 'Birinchi darsingizni tugating'],

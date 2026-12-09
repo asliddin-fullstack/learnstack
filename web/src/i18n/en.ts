@@ -102,14 +102,14 @@ export const en = {
   },
   profile: {
     level: 'Level', totalXp: 'Total XP', streak: 'Current streak', longest: 'Longest streak',
-    lessonsDone: 'Lessons done', cardsReviewed: 'Cards reviewed', weeks: 'Last 12 weeks', badges: 'Badges',
+    lessonsDone: 'Lessons done', cardsReviewed: 'Cards reviewed', weeks: 'Activity', badges: 'Badges',
     edit: 'Edit profile', name: 'Display name', bio: 'About you', bioPlaceholder: 'What are you learning for?', avatar: 'Avatar',
     photo: 'Google photo', initials: 'Initials', save: 'Save', saving: 'Saving…', cancel: 'Cancel', saved: 'Profile saved',
     saveFailed: 'Could not save. Try again.', chars: (n: number, max: number) => `${n}/${max}`,
   },
   heatmap: {
     less: 'less', more: 'more', summary: (n: number, xp: string) => `${s(n, 'active day', 'active days')} · ${xp} XP`, today: 'today',
-    aria: (n: number) => `Activity over the last 12 weeks: ${s(n, 'active day', 'active days')}`,
+    aria: (n: number, w: number) => `Activity over the last ${w} weeks: ${s(n, 'active day', 'active days')}`,
   },
   badges: {
     'first-lesson': ['First step', 'Complete your first lesson'],

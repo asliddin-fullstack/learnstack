@@ -28,7 +28,7 @@ learningRouter.get('/me/stats', async (req, res) => {
   const [user, badges, activity, dueCards, lessonsCompleted] = await Promise.all([
     prisma.user.findUnique({ where: { id: userId } }),
     prisma.userBadge.findMany({ where: { userId }, orderBy: { earnedAt: 'asc' } }),
-    prisma.activity.findMany({ where: { userId, date: { gte: addDays(today, -83) } }, select: { date: true, xp: true } }),
+    prisma.activity.findMany({ where: { userId, date: { gte: addDays(today, -370) } }, select: { date: true, xp: true } }),
     prisma.cardReview.count({ where: { userId, dueAt: { lte: new Date() } } }),
     prisma.lessonProgress.count({ where: { userId } }),
   ]);
