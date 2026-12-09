@@ -1,0 +1,97 @@
+---
+title: "Monitoring va drift"
+summary: "Ishga tushirilgan model xato qila boshlaganini payqang: nega modellar sezdirmay yomonlashadi, maʼlumotlar drifti va konsepsiya drifti, kirishlar, bashoratlar, servis holati va — belgilar kelganda — haqiqiy sifatni kuzatish, PSI va Kolmogorov–Smirnov testi kabi drift statistikalari, dashbordlar va ogohlantirishlar hamda qachon qayta oʻqitishni hal qilish."
+takeaways:
+  - "Modellar xatosiz yomonlashadi: dunyo oʻzgaradi va ular koʻradigan maʼlumotlar oʻqitilgan maʼlumotlardan uzoqlashadi. Maʼlumotlar drifti — kirishlar taqsimotining oʻzgarishi; konsepsiya drifti — kirishlar va maqsad oʻrtasidagi bogʻliqlikning oʻzgarishi, shunda hatto tanish kirishlar ham endi boshqa maʼnoni anglatadi."
+  - "Toʻrt qatlamni kuzating: servis holati (kechikish, xatolar, trafik), kirish maʼlumotlari (boʻsh qiymatlar, oraliqlar, oʻqitishga nisbatan taqsimotlar), bashoratlar (taqsimot, har bir sinf ulushi) va haqiqiy belgilar kelganda model sifati. Population Stability Index va Kolmogorov–Smirnov testi kabi statistikalar har bir belgi boʻyicha driftni oʻlchaydi."
+  - "Har bir tebranishga emas, harakat talab qiladigan narsalarga ogohlantirish qoʻying: buzilgan kirishlar va servis xatolari darhol ogohlantirishni, drift — tekshiruvni talab qiladi, sifatning chegaradan pastga tushishi esa qayta oʻqitishni ishga tushiradi. Jadval boʻyicha, trigger boʻyicha yoki ikkalasi bilan qayta oʻqiting — va almashtirishdan oldin yangi modelni har doim joriysi bilan solishtiring."
+quiz:
+  - q: "Konsepsiya drifti nima?"
+    options: ["Model fayli buziladi", "Kirishlar va maqsad oʻrtasidagi bogʻliqlik vaqt oʻtishi bilan oʻzgaradi", "Serverda xotira tugaydi", "Belgilar nomi oʻzgaradi"]
+  - q: "Ketish belgilari bashoratdan faqat 60 kun keyin keladi. Shu orada nimani kuzatish mumkin?"
+    options: ["Belgilar kelmaguncha hech narsani", "Erta ogohlantirish signallari sifatida kirishlar taqsimoti, bashoratlar taqsimoti va maʼlumotlar sifatini", "Faqat oʻqitish yoʻqotishini", "Faqat GPU yuklanishini"]
+  - q: "Bitta belgining oʻqitish maʼlumotlariga nisbatan PSI si bir kechada 0.4 ga sakradi. Avval nimani tekshirish kerak?"
+    options: ["Darhol hammasini qayta oʻqitish", "Haqiqiy driftni taxmin qilishdan oldin yuqori oqimdagi oʻzgarish yoki xato belgini buzmaganini", "Belgini oʻchirish", "Eʼtiborsiz qoldirish; PSI shovqinli"]
+cards:
+  - q: "Konsepsiya drifti nima?"
+    a: "Kirishlar va maqsad oʻrtasidagi bogʻliqlik vaqt oʻtishi bilan oʻzgaradi."
+  - q: "Maʼlumotlar drifti nima?"
+    a: "Model kirishlarining taqsimoti oʻqitish maʼlumotlariga nisbatan oʻzgaradi, masalan yangi mijoz turlari yoki boshqa mahsulotlar tarkibi paydo boʻladi."
+---
+
+Ishga tushirilgan model toʻgʻri boʻlmay qolganda istisno tashlamaydi. API ishonchli ehtimolliklar bilan 200 OK qaytarishda davom etadi, u oʻrgangan dunyo esa sekin — yoki toʻsatdan — oʻzgaradi. Monitoring — bu haqda foydalanuvchilaringiz yoki moliya boʻlimidan oldin bilib olish usuli.
+
+<Analogy title="har kuni ertalab qahvani tatib koʻrish">
+
+Retsept oʻsha boʻlsa ham qahva oʻzgaradi: donning yangi hosili, nam havo, asta-sekin yeyilayotgan qahva tegirmoni. Yaxshi barista shikoyatlarni kutmasdan, har kuni ertalab birinchi shotni tatib koʻradi va maydalashni tekshiradi. Monitoring — modellar uchun shunday kundalik tatib koʻrish: kirishlar, chiqishlar va natijalarni “yaxshi” qanday koʻringani bilan solishtirish.
+
+</Analogy>
+
+## Drift turlari
+
+| Tur | Nima oʻzgaradi | Kafedan misol |
+|---|---|---|
+| maʼlumotlar drifti (covariate shift) | kirishlar taqsimoti | yaqinda universitet ochilib, koʻplab yosh mijozlar keldi |
+| bashorat drifti | chiqishlar taqsimoti | “yuqori ketish xavfi” ulushi 10% dan 30% ga sakradi |
+| konsepsiya drifti | kirish → maqsad bogʻliqligi | raqobatchi ochildi: oʻsha odatlar endi yuqoriroq ketishni bildiradi |
+| yuqori oqim muammosi | dunyo emas, buzilgan pipeline | oʻlchov birligi soʻmdan ming soʻmga oʻzgardi |
+
+Yuqori oqim muammolari “drift” ning eng keng tarqalgan sababi — ularni birinchi tekshiring.
+
+## Nimani kuzatish kerak
+
+1. **Servis holati**: soʻrovlar chastotasi, p95 kechikish, xatolar ulushi, xotira.
+2. **Maʼlumotlar sifati**: boʻsh qiymatlar, oraliqdan tashqari qiymatlar, koʻrilmagan toifalar, sxema oʻzgarishlari.
+3. **Kirishlar taqsimoti**: har bir belgi oʻqitish toʻplami bilan solishtiriladi.
+4. **Bashoratlar**: oʻrtacha baho, sinflar ulushi, ishonch taqsimoti.
+5. **Model sifati**: AUC, precision, MAE — haqiqiy belgilar kelganda (koʻpincha kunlar yoki haftalar oʻtib).
+6. **Biznes metrikalari**: mijozlarni ushlab qolish, takliflardan tushum — haqiqiy maqsad.
+
+## Driftni oʻlchash
+
+```python
+import numpy as np
+from scipy.stats import ks_2samp
+
+def psi(expected, actual, bins=10):
+    edges = np.quantile(expected, np.linspace(0, 1, bins + 1))
+    edges[0], edges[-1] = -np.inf, np.inf
+    e = np.histogram(expected, edges)[0] / len(expected) + 1e-6
+    a = np.histogram(actual, edges)[0] / len(actual) + 1e-6
+    return float(np.sum((a - e) * np.log(a / e)))
+
+psi(train['avg_basket'], last_week['avg_basket'])        # < 0.1 stable, 0.1–0.25 watch, > 0.25 investigate
+ks_2samp(train['days_since_last'], last_week['days_since_last']).pvalue
+```
+
+- Katta namunalarda KS p-qiymatlari mayda, zararsiz farqlarni ham belgilaydi — taʼsir hajmiga ham (PSI, masofa) qarang.
+- Kategorial belgilar: toifalar ulushini solishtiring yoki xi-kvadrat testidan foydalaning.
+- Vositalar: Evidently, NannyML, WhyLabs yoki servis tomoni uchun Prometheus + Grafana.
+
+```python
+from evidently import Report
+from evidently.presets import DataDriftPreset
+report = Report([DataDriftPreset()])
+report.run(reference_data=train_sample, current_data=last_week).save_html('drift.html')
+```
+
+## Ogohlantirishlar
+
+| Signal | Harakat |
+|---|---|
+| xatolar yoki kechikish sakrashi | navbatchini hozir uygʻotish |
+| sxema oʻzgarishi, koʻp boʻsh qiymatlar | maʼlumot egasini ogohlantirish; zaxira variantni koʻrib chiqish |
+| muhim belgilarda kuchli drift | bir kun ichida tekshirish |
+| belgilangan maʼlumotlarda sifat chegaradan past | qayta oʻqitish va tekshirish |
+
+Juda koʻp ogohlantirishlar eʼtiborsiz qoladi. Bir nechtasidan boshlang, chegaralarni sozlang va har biriga yoʻriqnoma (runbook) biriktiring.
+
+## Qachon qayta oʻqitish kerak
+
+- **Jadval boʻyicha**: yangi maʼlumotlarda haftalik yoki oylik — oddiy va oldindan aytib boʻladigan.
+- **Trigger boʻyicha**: sifat yoki drift chegarani kesib oʻtganda.
+- **Ikkalasi**: jadval va favqulodda triggerlar.
+
+Har bir qayta oʻqitish bir xil pipeline dan oʻtadi (8-dars): maʼlumotlarni tekshirish, oʻqitish, yangi ajratilgan namunada joriy production modeli bilan solishtirish va faqat yaxshiroq boʻlsa koʻtarish — orqaga qaytarish imkoniyati bilan.
+
+<Warning>Qayta aloqa halqalari muammolarni yashirishi mumkin: agar kim chegirma olishini model hal qilsa, siz faqat u tanlagan mijozlar natijalarini koʻrasiz. Modelning haqiqiy taʼsirini oʻlchay olish uchun kichik tasodifiy nazorat guruhini saqlang.</Warning>

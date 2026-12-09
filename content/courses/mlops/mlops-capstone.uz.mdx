@@ -1,0 +1,105 @@
+---
+title: "Yakuniy loyiha: production dagi ML tizimi"
+summary: "Amaliyot: kichik, lekin toʻliq ML tizimini quring — versiyalangan maʼlumotlar, kuzatiladigan va testlangan oʻqitish pipelinei, roʻyxatga olingan model, konteynerdagi bashorat API si, kirishlar va bashoratlar monitoringi, sifat toʻsiqlari bilan avtomatik qayta oʻqitish — va uning arxitekturasi hamda runbook ini yozing."
+takeaways:
+  - "Production ML tizimi toʻrt qismdan iborat: maʼlumotlar pipelinei, oʻqitish, servis va monitoring. Yakuniy loyiha ularni bitta model uchun boshdan-oxir bogʻlaydi, shunda maʼlumotdagi oʻzgarish qoʻlda qadamlarsiz oʻqitish va toʻsiqlar orqali yangi ishga tushirilgan versiyaga yetib boradi."
+  - "Har bir artefakt kuzatiladi: har bir bashorat model versiyasini olib yuradi, har bir model oʻz ishga tushirishi, parametrlari va metrikalari bilan bogʻlangan, har bir ishga tushirish esa kod kommiti va maʼlumot versiyasi bilan bogʻlangan. Aynan shu zanjir nosozliklarni tuzatish, takrorlash va orqaga qaytarish imkonini beradi."
+  - "Tavsif koddan kam muhim emas: arxitektura sxemasi, qarorlar va murosalar (paketli yoki onlayn, qaysi metrika, qaysi chegaralar) va ogohlantirish ishga tushganda nima qilishni tushuntiradigan runbook. Tizimni kichik tuting — oxirigacha yetkazilgan bitta model chala qolgan beshtasidan yaxshiroq."
+quiz:
+  - q: "Production ML tizimining toʻrt qismi?"
+    options: ["Notebook, noutbuk, GPU va slaydlar", "Maʼlumotlar pipelinei, oʻqitish, servis va monitoring", "Frontend, backend, CSS va testlar", "Faqat model fayli"]
+  - q: "Foydalanuvchi nega oʻtgan seshanba kuni ketishga qarshi taklif olganini soʻrayapti. Javob berishga nima imkon beradi?"
+    options: ["Hech narsa; modellar — qora qutilar", "Oʻqitish ishga tushirishi, kod kommiti va maʼlumot versiyasi bilan bogʻlangan, model versiyasi koʻrsatilgan yozib olingan bashoratlar", "Modelni hozir qayta oʻqitish", "Data scientistdan eslashni soʻrash"]
+  - q: "Runbook da nima boʻlishi kerak?"
+    options: ["Toʻliq oʻqitish kodi", "Har bir ogohlantirish uchun: u nimani anglatadi, qanday tekshirish kerak va nima qilish kerak (masalan, oldingi modelga qaytish)", "Marketing matnlari", "Jamoaning taʼtil jadvali"]
+cards:
+  - q: "Production ML tizimining toʻrt qismi?"
+    a: "Maʼlumotlar pipelinei, oʻqitish, servis va monitoring."
+  - q: "ML tizimini nima kuzatiladigan qiladi?"
+    a: "Har bir bashorat model versiyasini yozadi; har bir model oʻz ishga tushirishi, parametrlari, metrikalari, kod kommiti va maʼlumot versiyasi bilan bogʻlangan."
+---
+
+Bu yakuniy loyiha butun MLOps kursini birlashtiradi. Siz bitta modelni — kafening mijozlar ketishi modelini yoki klassik ML yoki chuqur oʻrganish loyihangizdagi modelni — olib, unga production tizimiga kerak boʻlgan hamma narsani berasiz. Maqsad — murakkab model emas, balki boshqa odam ishga tushira oladigan, ishona oladigan va tuzata oladigan tizim.
+
+<Analogy title="kafening ikkinchi filialini ochish">
+
+Ikkinchi filialni ochish kafeingiz tizimlarga tayanadimi yoki bir odamning xotirasigami — shuni sinaydi. Retseptlar yozilgan, yetkazib beruvchilar jadvalga solingan, sifat har kuni tekshiriladigan boʻlishi va mashina buzilganda reja boʻlishi kerak. Yangi xodimlar yoʻriqnomalar boʻyicha ishlay olsa, siz tizim qurgansiz. Bu loyiha — sizning ikkinchi filialingiz.
+
+</Analogy>
+
+## Tizim
+
+```text
+raw data ─→ pipeline (Airflow/Prefect) ─→ features (versioned) ─→ training pipeline ─→ registry
+                    │ quality checks                │ tests + gates            │ alias: production
+                    ▼                               ▼                          ▼
+               alerts ◀──────── monitoring ◀──── prediction logs ◀──── FastAPI service (Docker)
+                                    │ drift / quality
+                                    └──────────→ retraining trigger
+```
+
+## 1. Maʼlumotlar va belgilar
+
+- Yangi maʼlumotlar kelishini taqlid qilish uchun vaqt ustuni bor datasetni tanlang (buyurtmalar, safarlar, murojaatlar).
+- Xom snapshotni DVC yoki sanali fayllar bilan versiyalang.
+- Belgilarni oʻqitish ham, servis ham foydalanadigan bitta umumiy modulda quring.
+- Pipelineni toʻxtatadigan maʼlumotlar sifati tekshiruvlarini qoʻshing.
+
+## 2. Oʻqitish pipelinei
+
+```bash
+python pipelines/train.py --data-version 2026-11 --params params.yaml
+```
+
+- Qadamlar: yuklash → tekshirish → vaqt boʻyicha ajratish → oʻqitish → baholash → roʻyxatga olish.
+- Hammasini, jumladan kommit va maʼlumot versiyasini MLflow ga (yoki W&B ga) yozing.
+- Toʻsiqlar: minimal metrika va “production dan yomon emas”; aks holda ishga tushirish yiqiladi.
+- Belgilar uchun unit testlar va CI da kichik boshdan-oxir test.
+
+## 3. Servis
+
+- Ishga tushishda `models:/your-model@production` ni yuklaydigan FastAPI ilovasi.
+- Model versiyasini qaytaradigan `/predict`, `/predict_batch`, `/health`.
+- Qatʼiy belgilangan bogʻliqliklarli Dockerfile; mahalliy ravishda bitta buyruq bilan ishga tushadi.
+- Har bir soʻrovning belgilari, bashorati, model versiyasi va vaqtini yozing (keraksiz shaxsiy maʼlumotlarsiz).
+
+## 4. Monitoring
+
+```python
+# monitoring/weekly_report.py
+reference = load_training_sample()
+current = load_prediction_logs(days=7)
+report = Report([DataDriftPreset()])
+report.run(reference_data=reference, current_data=current).save_html('reports/drift.html')
+if max_feature_psi(reference, current) > 0.25:
+    notify('Drift detected — see reports/drift.html')
+```
+
+- Servis metrikalari: kechikish, xatolar.
+- Kirishlar va bashoratlar drifti, haftalik.
+- Belgilar kelganda haqiqiy sifat (keyingi maʼlumotlarni qayta ijro etib taqlid qiling).
+
+## 5. Avtomatik qayta oʻqitish
+
+- Bir oy oʻtganini taqlid qiling: yangi maʼlumotlarni qoʻshing, pipelineni ishga tushiring, toʻsiqlar hal qilsin.
+- Yangi model oʻtsa, aliasni koʻchiring; oʻtmasa, eskisini qoldirib, ogohlantirish yuboring.
+- Bitta buyruq bilan orqaga qaytarishni namoyish qiling.
+
+## 6. Tavsif
+
+README ga quyidagilarni joylang:
+
+- **Arxitektura**: sxema va har bir komponent uchun bir xatboshi.
+- **Qarorlar**: paketli yoki onlayn va nega; metrika va chegaralar; qayta oʻqitish jadvali.
+- **Natijalar**: bazaviy modelga qarshi model, kesimlar boʻyicha metrikalar, drift tajribasi.
+- **Runbook**: har bir ogohlantirish uchun — maʼnosi, qanday tekshirish, nima qilish.
+- **Cheklovlar** va koʻproq vaqt boʻlganda nima qilgan boʻlardingiz.
+
+## Natijani tekshiring
+
+- [ ] Bitta buyruq berilgan kommit va maʼlumot versiyasi boʻyicha oʻqitishni takrorlaydi.
+- [ ] Pipelineda maʼlumot tekshiruvlari, model toʻsiqlari va CI da ishlaydigan testlar bor.
+- [ ] API Docker da ishlaydi, roʻyxatga olingan modelni bir marta yuklaydi va uning versiyasini qaytaradi.
+- [ ] Bashoratlar yoziladi va ulardan drift hisobotini qurish mumkin.
+- [ ] Qayta oʻqitish yaxshiroq modelni koʻtara oladi, orqaga qaytarish esa eskisini tiklaydi.
+- [ ] README arxitektura, qarorlar va runbook ni hamkasb uchun yetarlicha aniq tushuntiradi.

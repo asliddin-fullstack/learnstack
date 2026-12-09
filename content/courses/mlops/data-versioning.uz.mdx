@@ -1,0 +1,103 @@
+---
+title: "Maʼlumotlarni versiyalash"
+summary: "Maʼlumotlarga kod kabi munosabatda boʻling: nega maʼlumot oʻzgarishlari modellarni sezdirmay buzadi, takrorlanadigan datasetga nima kerak, katta maʼlumot va model fayllarini git yonida versiyalash uchun DVC, har bir fayl qanday olinganini yozadigan pipelinelar, lakeFS va Delta jadvallari kabi muqobillar hamda snapshotlar, sxemalar va kelib chiqish uchun amaliy qoidalar."
+takeaways:
+  - "Model — kod va maʼlumotning mahsuli. Maʼlumot oʻzgarsa — yangi qatorlar, tuzatilgan xato, boshqa filtr — xuddi shu kod boshqa modelni beradi va eski natijalarni takrorlab boʻlmaydi. Maʼlumotlarni versiyalash har bir model aynan qaysi maʼlumotda oʻqitilganini yozib qoʻyadi."
+  - "DVC katta fayllarni masofaviy xotirada (S3, GCS, umumiy disk) saqlaydi, git da esa kichik koʻrsatkich fayllarni saqlaydi, shuning uchun git checkout va dvc pull mos kod va maʼlumotni tiklaydi. dvc.yaml pipelinelari har bir chiqishni qaysi kirishlar, kod va parametrlar hosil qilganini yozadi va faqat oʻzgarganini qayta ishga tushiradi."
+  - "Ombor yoki maʼlumotlar koʻlidagi jadvallar uchun sanali snapshotlar, Delta yoki Iceberg da time travel yoki lakeFS branchlaridan foydalaning. Vosita qanday boʻlmasin: oʻqitish maʼlumotlarini hech qachon joyida qayta yozmang, har bir versiya bilan sxema va qatorlar sonini saqlang va har bir tajriba bilan maʼlumot versiyasini yozing."
+quiz:
+  - q: "DVC nimani versiyalaydi?"
+    options: ["Faqat Python kodini", "Git dagi kod yonida maʼlumot va model fayllarini", "Docker obrazlarini", "Maʼlumotlar bazasi foydalanuvchilarini"]
+  - q: "Kimdir buyurtmalar eksportidagi xatoni tuzatib, oʻtgan oy faylini qayta yozib yubordi. Qanday muammo paydo boʻladi?"
+    options: ["Hech qanday; yangi maʼlumot har doim yaxshiroq", "Eski faylda oʻqitilgan modellarni endi takrorlab ham, adolatli solishtirib ham boʻlmaydi", "Git sekinlashadi", "Model kichrayadi"]
+  - q: "Nega DVC git da maʼlumotning oʻzini emas, koʻrsatkich fayllarni saqlaydi?"
+    options: ["Git matnni saqlay olmaydi", "Git katta binar fayllardan sekinlashib, shishib ketadi; koʻrsatkichlar repozitoriyni kichik ushlab, har bir kommitni aniq maʼlumot bilan bogʻlaydi", "Maʼlumotni jamoadan yashirish uchun", "Koʻrsatkich fayllar tezroq oʻqitiladi"]
+cards:
+  - q: "DVC nimani versiyalaydi?"
+    a: "Git dagi kod yonida maʼlumot va model fayllarini."
+  - q: "Datasetni nima takrorlanadigan qiladi?"
+    a: "Oʻzgarmas versiya (snapshot yoki xesh), uni qurgan kod va parametrlar, uning sxemasi va qatorlar soni hamda qaysi modellar undan foydalangani haqidagi yozuv."
+---
+
+Qayta oʻqitishdan keyin mijozlar ketishi modelining AUC si 0.86 dan 0.81 ga tushdi, kod esa oʻzgarmagan. Nima oʻzgardi? Kimdir buyurtmalar jadvalini yangi filtr bilan qayta eksport qildi. Maʼlumotlarni versiyalashsiz buni isbotlay ham olmaysiz — orqaga qaytish haqida gapirmasa ham boʻladi.
+
+<Analogy title="qahva donlaridagi partiya raqamlari">
+
+Kafe sotib oladigan har bir qop donning partiya raqami bor. Bir hafta davomida espresso taʼmi buzilsa, barista qaysi partiya ishlatilganini tekshirib, oʻtgan hafta bilan solishtiradi. Partiya raqamlarisiz “qahva oʻzgardi” — jumboq. Maʼlumot versiyalari — oʻqitish maʼlumotlari uchun partiya raqamlari.
+
+</Analogy>
+
+## Nega maʼlumot oʻzgarishlari modellarni buzadi
+
+- **Yangi qatorlar**: yangi maʼlumotlar taqsimotni siljitadi.
+- **Tuzatilgan xatolar**: tuzatilgan join minglab mijozlarning belgilarini oʻzgartiradi.
+- **Oʻzgargan taʼriflar**: “faol mijoz” 30 kundan 60 kunga qayta taʼriflangan.
+- **Yuqori oqimdagi jim oʻzgarishlar**: ustun nomi oʻzgargan, oʻlchov birligi soʻmdan tiyinga oʻtgan.
+
+Ularning har biri eski tajribalarni solishtirib boʻlmaydigan qiladi — agar har biri aynan qaysi maʼlumotdan foydalanganini bilmasangiz.
+
+## DVC asoslari
+
+```bash
+pip install dvc dvc-s3
+dvc init
+dvc remote add -d storage s3://cafe-ml/dvc
+
+dvc add data/orders.parquet          # creates data/orders.parquet.dvc (a small pointer)
+git add data/orders.parquet.dvc data/.gitignore
+git commit -m "Add orders snapshot 2026-11"
+dvc push                              # uploads the actual file to S3
+```
+
+```bash
+git checkout v1.2          # old code and old pointers
+dvc pull                   # downloads the matching data
+```
+
+Koʻrsatkich fayl maʼlumot xeshini saqlaydi. Bir xil xesh — bir xil baytlar, kafolatlangan.
+
+## Pipelinelar
+
+```yaml
+# dvc.yaml
+stages:
+  features:
+    cmd: python src/features.py
+    deps: [src/features.py, data/orders.parquet]
+    params: [features.window_days]
+    outs: [data/features.parquet]
+  train:
+    cmd: python src/train.py
+    deps: [src/train.py, data/features.parquet]
+    params: [train.learning_rate, train.max_depth]
+    outs: [models/churn.pkl]
+    metrics: [metrics.json]
+```
+
+```bash
+dvc repro          # reruns only stages whose inputs changed
+dvc metrics diff   # compare metrics with the last commit
+dvc exp run -S train.learning_rate=0.1    # a tracked experiment
+```
+
+Har bir chiqish uni hosil qilgan aniq kod, maʼlumot va parametrlar bilan bogʻlangan — bu **kelib chiqish** (lineage).
+
+## Fayllardan tashqari
+
+| Vosita | Mos keladi |
+|---|---|
+| DVC | obyekt xotirasidagi, git ga bogʻlangan fayllar (Parquet, tasvirlar, modellar) |
+| sanali snapshotlar | `orders_2026_11_30` jadvallari — oddiy va samarali |
+| Delta Lake / Apache Iceberg | koʻl jadvallarida time travel: `VERSION AS OF 42` |
+| lakeFS | butun maʼlumotlar koʻli uchun git uslubidagi branchlar va kommitlar |
+| Hugging Face datasetlari | reviziyalari bor versiyalangan datasetlar |
+
+## Ishlaydigan qoidalar
+
+- Oʻqitish maʼlumotlari **oʻzgarmas**: versiyani hech qachon qayta yozmang, yangisini yarating.
+- Har bir versiya bilan **sxema** va asosiy statistikani (qatorlar soni, sanalar oraligʻi, boʻsh qiymatlar ulushi) saqlang.
+- Maʼlumot versiyasini tajriba kuzatuvchisi va modellar reyestriga yozing.
+- Iloji boʻlsa, shaxsiy maʼlumotlarni versiyalangan nusxalarda saqlamang — yoki oʻchirishlar tarqalishiga ishonch hosil qiling.
+- Kichik maʼlumotnoma fayllar (belgilar xaritalari, konfiglar) toʻgʻridan-toʻgʻri git da turishi mumkin.
+
+<Warning>Versiyalash nusxalar yaratadi. Datasetda shaxsiy maʼlumotlar boʻlsa, har bir saqlangan versiyaga xuddi shu maxfiylik qoidalari tegishli — jumladan mijoz maʼlumotlarini oʻchirish soʻrovlari ham. Snapshot olishni boshlashdan oldin saqlash va oʻchirishni rejalashtiring.</Warning>

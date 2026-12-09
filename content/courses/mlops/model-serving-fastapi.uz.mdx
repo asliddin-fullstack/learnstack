@@ -1,0 +1,117 @@
+---
+title: "Modellarni xizmatga qoʻyish"
+summary: "Oʻqitilgan modelni xizmatga aylantiring: Pydantic validatsiyasi bilan FastAPI da bashorat API si, modelni ishga tushishda bir marta yuklash, batchlar va asinxronlik masalalari, health-check va versiyalash, hammasini Docker obraziga qadoqlash hamda bitta konteynerdan boshqariladigan servis platformalarigacha boʻlgan variantlar."
+takeaways:
+  - "Bashorat API si tekshirilgan kirishni qabul qiladi, uni model oʻqitilgan aynan oʻsha belgilarga aylantiradi, modelni chaqiradi va bashoratni model versiyasi bilan qaytaradi. Pydantic modellari bilan FastAPI kam kod bilan kirish validatsiyasi, hujjatlar va yaxshi unumdorlik beradi."
+  - "Modelni har bir soʻrovda emas, ishga tushishda bir marta — lifespan ishlovchisida — yuklang; yuklash soniyalar va gigabaytlar olishi mumkin. Oʻqitish va servis bir-biridan farq qilmasligi uchun oldindan ishlov berishni model bilan bitta saqlangan pipelineda ushlang va health hamda versiya endpointlarini oching."
+  - "API, model va qatʼiy belgilangan bogʻliqliklarni hamma joyda bir xil ishlashi uchun Docker obraziga qadoqlang. Load balancer ortida koʻproq konteyner ishga tushirib kengaying; katta modellar yoki GPU uchun maxsus serverlar (Triton, TorchServe, vLLM) yoki boshqariladigan platformalarni koʻrib chiqing."
+quiz:
+  - q: "API da model qayerda yuklanishi kerak?"
+    options: ["Har bir soʻrov ishlovchisi ichida", "Har bir soʻrovda emas, ishga tushishda bir marta", "Mijozning brauzerida", "Maʼlumotlar bazasi triggerida"]
+  - q: "Nega oldindan ishlov berishni model bilan bitta pipelineda saqlash kerak?"
+    options: ["Fayl kichrayadi", "Servis oʻqitishdagi aynan oʻsha oʻzgartirishlarni qoʻllashi va farq boʻlmasligi uchun", "Buni FastAPI talab qiladi", "Bu validatsiyaga ehtiyojni yoʻqotadi"]
+  - q: "Nega har bir bashorat bilan model versiyasini qaytarish kerak?"
+    options: ["Bezak uchun", "Nosozlikni tuzatish yoki monitoringda bashoratni uni qilgan model bilan bogʻlash uchun", "Javoblarni kattalashtirish uchun", "Buni HTTP talab qiladi"]
+cards:
+  - q: "API da model qayerda yuklanishi kerak?"
+    a: "Har bir soʻrovda emas, ishga tushishda bir marta."
+  - q: "Model Docker obraziga nimalar kiradi?"
+    a: "API kodi, model fayli (yoki roʻyxatga olingan versiyani olish usuli), qatʼiy belgilangan bogʻliqlik versiyalari va ishga tushirish buyrugʻi — hech qanday maxfiy narsa emas."
+---
+
+Notebookdagi model hech kimga yordam bermaydi. Kafe ilovasi “bu mijoz ketadimi?” deb soʻrab, millisekundlarda javob olishi kerak. Demak, modelni xizmatga oʻrash kerak: kirishni tekshiradigan, modelni ishga tushiradigan va bashorat qaytaradigan HTTP API.
+
+<Analogy title="ochilishdan oldin qizdirilgan espresso mashinasi">
+
+Kafe har bir buyurtma uchun espresso mashinasini yoqib qizdirmaydi — uni ochilishdan oldin bir marta qizdiradi, soʻng kun boʻyi shotlar tayyorlaydi. Modelni yuklash — qizdirish: sekin va bir marta. Har bir soʻrov — shot: tez, allaqachon qizigan mashinada.
+
+</Analogy>
+
+## Bashorat API si
+
+```python
+# app/main.py
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
+from pydantic import BaseModel, Field
+import joblib, pandas as pd
+
+MODEL_VERSION = 'churn-model:7'
+state = {}
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    state['model'] = joblib.load('models/churn.pkl')     # loaded once
+    yield
+    state.clear()
+
+app = FastAPI(title='Churn API', lifespan=lifespan)
+
+class Customer(BaseModel):
+    orders_30d: int = Field(ge=0)
+    avg_basket: float = Field(ge=0)
+    days_since_last: int = Field(ge=0)
+    favourite_drink: str
+
+class Prediction(BaseModel):
+    churn_probability: float
+    model_version: str
+
+@app.post('/predict', response_model=Prediction)
+def predict(c: Customer):
+    X = pd.DataFrame([c.model_dump()])
+    p = float(state['model'].predict_proba(X)[0, 1])
+    return Prediction(churn_probability=round(p, 4), model_version=MODEL_VERSION)
+
+@app.get('/health')
+def health():
+    return {'status': 'ok', 'model_loaded': 'model' in state, 'model_version': MODEL_VERSION}
+```
+
+```bash
+uvicorn app.main:app --reload
+curl -X POST localhost:8000/predict -H 'Content-Type: application/json' \
+  -d '{"orders_30d": 2, "avg_basket": 31000, "days_since_last": 19, "favourite_drink": "latte"}'
+```
+
+- Pydantic yomon kirishni modelga yetmasdan aniq 422 xatosi bilan rad etadi.
+- `/docs` bepul interaktiv hujjat beradi.
+- Saqlangan obyekt — ichida oldindan ishlov berish bor **scikit-learn Pipeline**, shuning uchun API xom maydonlarni uzatadi.
+
+## Unumdorlik boʻyicha eslatmalar
+
+- Oddiy `def` endpointlar thread poolda ishlaydi — model chaqiruvlari CPU ga bogʻliq boʻlgani uchun toʻgʻri. `async def` ni faqat kiritish-chiqarishni kutish uchun ishlating.
+- Roʻyxat qabul qiladigan `/predict_batch` endpointini qoʻshing — 100 qator uchun bitta model chaqiruvi 100 ta chaqiruvdan ancha tez.
+- p50/p95 kechikishni oʻlchang; uning katta qismi koʻpincha modelga emas, belgilarni qidirish yoki JSON ga toʻgʻri keladi.
+- Katta modellar uchun bir nechta worker jarayonini (`uvicorn --workers 4` yoki gunicorn) faqat xotira har bir worker uchun nusxaga yetsa ishga tushiring.
+
+## Docker
+
+```dockerfile
+FROM python:3.12-slim
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY app/ app/
+COPY models/churn.pkl models/
+USER nobody
+EXPOSE 8000
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+```
+
+- `requirements.txt` da versiyalarni qatʼiy belgilang — ayniqsa scikit-learn ni, chunki pickle unga bogʻliq.
+- Katta modellar: obrazga joylash oʻrniga ishga tushishda roʻyxatga olingan versiyani yuklab oling.
+- Obrazga hech qachon `.env` fayllar yoki kirish maʼlumotlarini nusxalamang.
+
+## Servis variantlari
+
+| Variant | Qachon |
+|---|---|
+| Render, Fly.io, Cloud Run dagi FastAPI konteyneri | koʻpchilik jadval va kichik modellar |
+| avtomasshtablashli Kubernetes | koʻp servislar, barqaror yuqori trafik |
+| BentoML, MLflow serving | xuddi shu gʻoya atrofidagi qadoqlash yordamchilari |
+| Triton, TorchServe | koʻp chuqur oʻrganish modellari, GPU da batchlash |
+| vLLM, TGI | LLM larni samarali xizmatga qoʻyish |
+| boshqariladigan (SageMaker, Vertex AI) | masshtablash va endpointlarni bulut oʻz zimmasiga oladi |
+
+<Warning>Ochiq bashorat endpointi — hujum yuzasi: autentifikatsiya, soʻrovlar chastotasi va kirish hajmi cheklovlarini qoʻshing hamda keraksiz shaxsiy maʼlumotlarni saqlamasdan soʻrovlarni loglang.</Warning>

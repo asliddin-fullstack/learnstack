@@ -1,0 +1,122 @@
+---
+title: "Maʼlumotlar pipelinelari: ETL, Airflow va Spark"
+summary: "Maʼlumotlarni ishonchli, jadval boʻyicha va istalgan hajmda koʻchiring va oʻzgartiring: ETL va ELT farqi, kichik idempotent qadamlardan iborat paketli pipelinelar, jadval, qayta urinishlar va backfill li Airflow DAG lari, xotiraga sigʻmaydigan maʼlumotlar uchun Spark DataFrame lari hamda yomon maʼlumot modelga yetmasidan toʻxtatadigan maʼlumotlar sifati tekshiruvlari."
+takeaways:
+  - "ETL maʼlumotlarni ajratib oladi, oʻzgartiradi, soʻng maqsadga yuklaydi; ELT esa avval xom maʼlumotlarni omborga yuklab, ularni u yerda SQL bilan (koʻpincha dbt orqali) oʻzgartiradi. Pipelinelarni kichik idempotent qadamlardan quring — bir sana uchun qadamni qayta ishga tushirish bir xil natija beradi — shunda qayta urinishlar va backfilllar xavfsiz boʻladi."
+  - "Airflow pipelineni bogʻliqliklari bor vazifalar DAG i sifatida tasvirlaydi, uni jadval boʻyicha ishga tushiradi, muvaffaqiyatsiz vazifalarni qayta urinadi, loglarni saqlaydi va oʻtgan sanalar uchun backfill qilish imkonini beradi. Vazifalar ingichka boʻlishi kerak: ular katta maʼlumotlarni Airflow ichida qayta ishlamaydi, balki ombor, Spark yoki konteynerdagi ishni ishga tushiradi."
+  - "Spark maʼlumotlarni koʻp mashinalarga taqsimlaydi va pandas ga oʻxshash DataFrame API orqali parallel qayta ishlaydi, harakat bajarilmaguncha dangasa hisoblaydi. Maʼlumot bitta mashinaga sigʻmay qolganda undan foydalaning; aks holda pandas, Polars yoki DuckDB soddaroq. Maʼlumotlar sifati tekshiruvlarini — qatorlar soni, boʻsh qiymatlar, oraliqlar, noyoblik — baland ovozda yiqiladigan pipeline qadamlari sifatida qoʻshing."
+quiz:
+  - q: "Airflow DAG i nima?"
+    options: ["Maʼlumotlar bazasi jadvali", "Airflow jadval boʻyicha qayta urinishlar va loglar bilan ishga tushiradigan, bogʻliqliklari bor vazifalar grafi", "Spark klasteri", "Python virtual muhiti"]
+  - q: "Nega pipeline qadamlari idempotent boʻlishi kerak?"
+    options: ["Tezroq ishlash uchun", "Sanani qayta urinish yoki backfill qilish maʼlumotlarni takrorlamasligi yoki buzmasligi uchun", "Airflow boshqa qadamlarni taqiqlaydi", "Disk joyini tejash uchun"]
+  - q: "Kundalik buyurtmalar maʼlumotingiz 3 GB. Eng oddiy oqilona vosita qaysi?"
+    options: ["50 tugunli Spark klasteri", "Bitta mashinada pandas, Polars yoki DuckDB", "Excel", "GPU klasteri"]
+cards:
+  - q: "Airflow DAG i nima?"
+    a: "Airflow jadval boʻyicha qayta urinishlar va loglar bilan ishga tushiradigan, bogʻliqliklari bor vazifalar grafi."
+  - q: "ETL yoki ELT?"
+    a: "ETL maʼlumotlarni maqsadga yuklashdan oldin oʻzgartiradi; ELT avval xom maʼlumotlarni omborga yuklab, ularni u yerda, odatda SQL bilan, oʻzgartiradi."
+---
+
+Bu kursdagi har bir modelga oʻz vaqtida, kerakli shaklda, har kuni keladigan maʼlumotlar kerak. Parda ortida pipelinelar kassa tizimidan buyurtmalarni yigʻadi, ularni ilova hodisalari bilan birlashtiradi, belgilarni hisoblaydi va ularni oʻqitish hamda baholash vazifalariga uzatadi. Pipelinelar buzilsa, modellar jimgina axlatda oʻqitiladi.
+
+<Analogy title="kafening ertalabki taʼminoti">
+
+Har kuni ertalab: yetkazib beruvchilardan sut va don olish (extract), muddat va sifatni tekshirish, qadoqlash va tayyorlash (transform) hamda barga joylash (load). Bu jadval boʻyicha va tartib bilan boʻladi — hali kelmagan donni qadoqlab boʻlmaydi — sutchi kechiksa esa, oʻtkazib yubormasdan qayta urinasiz. Maʼlumotlar pipelinei — maʼlumotlar uchun shunday tartib, Airflow esa nazorat roʻyxati bor boshqaruvchi.
+
+</Analogy>
+
+## ETL va ELT
+
+| | ETL | ELT |
+|---|---|---|
+| tartib | extract → transform → load | extract → load → transform |
+| oʻzgartirishlar qayerda bajariladi | alohida dvigatel (Python, Spark) | ombor ichida (SQL, dbt) |
+| bugungi kunda odatiy | ogʻir qayta ishlash, tuzilmagan maʼlumotlar | BigQuery, Snowflake, Postgres da analitika |
+
+```sql
+-- dbt model: models/customer_daily.sql
+select customer_id, order_date::date as day,
+       count(*) as orders, sum(total) as revenue
+from {{ ref('orders_clean') }}
+group by 1, 2
+```
+
+## Yaxshi pipeline odatlari
+
+- **Idempotent** qadamlar: ishga tushirish sanasi partitsiyasiga (`day=2026-12-08`) uni qayta yozib yozing — qayta ishga tushirish bir xil natija beradi.
+- **Inkremental**: har kuni butun tarixni emas, faqat yangi partitsiyalarni qayta ishlang.
+- **Kichik qadamlar**: ajratib olish, tekshirish, oʻzgartirish, nashr qilish — har biri oʻzicha yiqilib, qayta urinishi mumkin.
+- **Xom maʼlumot saqlanadi**: xatoni tuzatgandan keyin qayta ishlash uchun xom eksportlarni oʻzgarishsiz saqlang.
+
+## Airflow DAG lari
+
+```python
+# dags/daily_features.py
+from datetime import datetime, timedelta
+from airflow.decorators import dag, task
+
+@dag(schedule='0 3 * * *', start_date=datetime(2026, 1, 1), catchup=False,
+     default_args={'retries': 3, 'retry_delay': timedelta(minutes=10)})
+def daily_features():
+
+    @task
+    def extract_orders(ds=None):
+        return export_orders_to_lake(day=ds)          # writes s3://lake/orders/day=ds/
+
+    @task
+    def check_quality(path: str):
+        validate_orders(path)                           # raises on bad data → task fails
+        return path
+
+    @task
+    def build_features(path: str, ds=None):
+        run_spark_job('features.py', day=ds, input=path)
+
+    build_features(check_quality(extract_orders()))
+
+daily_features()
+```
+
+- `ds` — ishga tushirishning mantiqiy sanasi; backfilllar toʻgʻri kunni qayta ishlashi uchun “bugun” oʻrniga undan foydalaning.
+- `airflow dags backfill -s 2026-11-01 -e 2026-11-30 daily_features` oʻtgan sanalarni qayta ishga tushiradi.
+- Ogʻir ishni Airflow workerlaridan tashqarida bajaring: SQL, Spark, Kubernetes vazifalarini ishga tushiring.
+- Muqobillar: Prefect va Dagster (Python birinchi oʻrinda, assetlarga yoʻnaltirilgan), oddiy holatlar uchun bulutli rejalashtiruvchilar.
+
+## Katta maʼlumotlar uchun Spark
+
+```python
+from pyspark.sql import SparkSession, functions as F
+
+spark = SparkSession.builder.appName('features').getOrCreate()
+orders = spark.read.parquet('s3://lake/orders/')                 # nothing read yet: lazy
+
+features = (orders
+    .where(F.col('status') == 'completed')
+    .groupBy('customer_id')
+    .agg(F.count('*').alias('orders_total'),
+         F.avg('total').alias('avg_basket'),
+         F.max('order_date').alias('last_order')))
+
+features.write.mode('overwrite').parquet('s3://lake/features/day=2026-12-08/')   # action: runs
+```
+
+- Oʻzgartirishlar reja tuzadi; harakatlar (`write`, `count`, `collect`) uni klaster boʻylab bajaradi.
+- Katta maʼlumotlarda `collect()` dan saqlaning — u hammasini bitta mashinaga tortib oladi.
+- Chiqishni sana boʻyicha partitsiyalang; Parquet ni afzal koʻring.
+- Boshqariladigan variantlar: Databricks, EMR, Dataproc. Taxminan 50 GB gacha boʻlgan maʼlumotlar uchun bitta mashinadagi **DuckDB** yoki **Polars** koʻpincha tezroq va ancha soddaroq.
+
+## Maʼlumotlar sifati tekshiruvlari
+
+```python
+def validate_orders(df):
+    assert len(df) > 1000, 'too few rows — upstream export failed?'
+    assert df['order_id'].is_unique, 'duplicate orders'
+    assert df['total'].between(0, 5_000_000).all(), 'total out of range'
+    assert df['customer_id'].notna().mean() > 0.99, 'too many missing customer ids'
+```
+
+Great Expectations, Soda, Pandera va dbt testlari kabi vositalar bularni hisobotli deklarativ tekshiruvlarga aylantiradi. Muvaffaqiyatsiz tekshiruv pipelineni toʻxtatishi kerak — kechagi yaxshi maʼlumotda oʻqitish bugungi buzilgan maʼlumotda oʻqitishdan yaxshiroq.
+
+<Note>Har bir pipeline va har bir manba jadvaliga egasini tayinlang. Tekshiruv tungi soat 3 da yiqilganda ogohlantirish hech kim oʻqimaydigan kanalga emas, uni tuzata oladigan odamga borishi kerak.</Note>

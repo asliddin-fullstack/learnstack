@@ -1,0 +1,104 @@
+---
+title: "Feature store"
+summary: "Belgilarni oʻqitish va production orasida izchil saqlang: oʻqitish va servis orasidagi farq va nega u modellarni sezdirmay buzadi, vaqt nuqtasi boʻyicha toʻgʻri oʻqitish maʼlumotlari, oflayn va onlayn xotiralar, jamoalar uchun umumiy belgi taʼriflari, Feast asoslari va feature store qachon oʻzini oqlashi, qachon oddiyroq yechimlar yetarli ekani."
+takeaways:
+  - "Oʻqitish va servis orasidagi farq belgilar oʻqitish uchun bir usulda (tarix boʻyicha SQL), production da esa boshqa usulda (ilova kodi) hisoblanganda yuzaga keladi, natijada model jonli rejimda oʻzi oʻrgangan kirishlardan boshqasini koʻradi. Aniqlik birorta xato xabarisiz pasayadi."
+  - "Feature store har bir belgini bir marta taʼriflaydi va uni ikki usulda beradi: vaqt nuqtasi boʻyicha toʻgʻri oʻqitish toʻplamlarini qurish uchun toʻliq tarixli oflayn xotira va past kechikishli bashoratlar uchun soʻnggi qiymatlarga ega onlayn xotira (tez key-value baza). Vaqt nuqtasi boʻyicha join oʻqitish hech qachon kelajakdagi qiymatlardan foydalanmasligini kafolatlaydi."
+  - "Feast — ochiq manbali feature store: siz Python da obyektlar, manbalar va feature view larni eʼlon qilasiz, ularni onlayn xotiraga materiallashtirasiz va oʻqitish uchun get_historical_features, servis uchun get_online_features orqali olasiz. Bitta model va bitta jamoa uchun umumiy belgilar kutubxonasi va jadval yetarli boʻlishi mumkin."
+quiz:
+  - q: "Oʻqitish va servis orasidagi farq (training/serving skew) nima?"
+    options: ["Oʻqitish servisdan uzoqroq davom etadi", "Belgilar oʻqitishda va production da turlicha hisoblanadi", "Model server uchun juda katta", "Servis GPU dan foydalanadi"]
+  - q: "Nega oʻqitish maʼlumotlari vaqt nuqtasi boʻyicha toʻgʻri boʻlishi kerak?"
+    options: ["Fayllar kichikroq boʻlishi uchun", "Har bir misol faqat oʻsha paytda maʼlum boʻlgan belgi qiymatlaridan foydalanib, kelajakdan oqish boʻlmasligi uchun", "Buni maʼlumotlar bazalari talab qiladi", "Servisni tezlashtirish uchun"]
+  - q: "Onlayn xotira nima uchun?"
+    options: ["Xom loglarni abadiy saqlash", "Bashorat paytida soʻnggi belgi qiymatlarini past kechikish bilan berish", "Chuqur oʻrganish modellarini oʻqitish", "Kodni versiyalash"]
+cards:
+  - q: "Oʻqitish va servis orasidagi farq (training/serving skew) nima?"
+    a: "Belgilar oʻqitishda va production da turlicha hisoblanadi."
+  - q: "Oflayn yoki onlayn xotira?"
+    a: "Oflayn: oʻqitish toʻplamlarini qurish uchun belgilarning toʻliq tarixi. Onlayn: real vaqtdagi bashoratlar uchun tez key-value xotiradagi soʻnggi qiymatlar."
+---
+
+Oflayn rejimda mijozlar ketishi modeli 0.86 AUC koʻrsatdi, lekin ishga tushirilgandan keyin uning bashoratlari tasodifiy koʻrinadi. Sababi: oʻqitishda “oxirgi 30 kundagi buyurtmalar” SQL da yakunlangan buyurtmalar boʻyicha hisoblangan, ilovada esa dasturchi barcha buyurtmalarni, bekor qilinganlarini ham sanagan. Nomi bir — belgi boshqa. Bu oʻqitish va servis orasidagi farq, feature store lar esa aynan uning oldini olish uchun mavjud.
+
+<Analogy title="oshxona va peshtaxta uchun bitta retsept kartochkasi">
+
+Agar oshxona siropni bir retsept boʻyicha qaynatsa, peshtaxtadagi baristalar esa ichimliklarni uni oʻzlaricha eslab aralashtirsa, mehmonlar har xil ichimlik oladi. Yechim — hamma foydalanadigan bitta retsept kartochkasi. Feature store — shunday kartochka: har bir belgi bir marta taʼriflanadi, oʻqitish ham, production ham undan oʻqiydi.
+
+</Analogy>
+
+## Farq qayerdan kelib chiqadi
+
+- Ikki xil amalga oshirish: oʻqitish uchun SQL, ilovada Python yoki JavaScript.
+- Turli maʼlumot manbalari: ombor (toʻliq, kechikkan) va jonli baza (yangi, toʻliq emas).
+- Turli vaqt oynalari yoki vaqt mintaqalari.
+- Oʻqitish maʼlumotlarida moslashtirilgan oʻzgartirishlar (masshtablash, kodlash) servisda boshqacha qoʻllaniladi.
+
+## Vaqt nuqtasi boʻyicha toʻgʻrilik
+
+```text
+label: churned on 2026-10-15?            feature: orders_30d
+                                          ✗ value computed on 2026-11-30 (future!)
+                                          ✓ value as of 2026-10-01 (prediction time)
+```
+
+Oʻqitish qatori belgi qiymatlaridan ular **bashorat paytida** qanday boʻlgan boʻlsa, shunday foydalanishi kerak. “Soʻnggi” qiymatlarni join qilish kelajakdan oqishga olib keladi va oflayn metrikalarni oshirib yuboradi — keyin esa model production da umidni puchga chiqaradi.
+
+## Oflayn va onlayn xotiralar
+
+```text
+                    ┌── offline store (warehouse / Parquet) ── point-in-time joins ──→ training sets
+feature definitions ┤
+                    └── online store (Redis / DynamoDB) ── latest value per key ──→ API in ~5 ms
+```
+
+## Feast asoslari
+
+```python
+# features.py
+from datetime import timedelta
+from feast import Entity, FeatureView, Field, FileSource
+from feast.types import Float32, Int64
+
+customer = Entity(name='customer', join_keys=['customer_id'])
+
+source = FileSource(path='data/customer_stats.parquet', timestamp_field='event_timestamp')
+
+customer_stats = FeatureView(
+    name='customer_stats',
+    entities=[customer],
+    ttl=timedelta(days=2),
+    schema=[Field(name='orders_30d', dtype=Int64),
+            Field(name='avg_basket', dtype=Float32),
+            Field(name='days_since_last', dtype=Int64)],
+    source=source,
+)
+```
+
+```bash
+feast apply                                     # register definitions
+feast materialize-incremental $(date -u +%FT%T) # copy latest values to the online store
+```
+
+```python
+from feast import FeatureStore
+store = FeatureStore('.')
+feats = ['customer_stats:orders_30d', 'customer_stats:avg_basket', 'customer_stats:days_since_last']
+
+train_df = store.get_historical_features(entity_df=labels_df, features=feats).to_df()   # point-in-time
+
+online = store.get_online_features(features=feats,
+                                   entity_rows=[{'customer_id': 1042}]).to_dict()       # serving
+```
+
+## Sizga u kerakmi?
+
+| Vaziyat | Oddiyroq variant |
+|---|---|
+| bitta model, paketli baholash | belgilarni ham oʻqitish, ham baholash uchun ishlatiladigan bitta SQL/dbt modelida hisoblash |
+| bitta onlayn model, bitta jamoa | oʻqitish va API foydalanadigan umumiy Python belgilar moduli |
+| koʻp modellar, koʻp jamoalar, real vaqtdagi belgilar | feature store oʻzini oqlaydi |
+
+Vositadan koʻra tamoyil muhimroq: **har bir belgiga bitta taʼrif**, oʻqitish uchun vaqt nuqtasi boʻyicha join va oʻqitish hamda servisdagi belgilar taqsimotini solishtiradigan monitoring.
+
+<Note>Farqni arzon tekshirish: API har bir bashorat uchun haqiqatda foydalangan belgilarni yozib boring va har hafta ularning taqsimotini oʻqitish toʻplami bilan solishtiring. Katta farqlar driftdan koʻra koʻproq xatoni bildiradi.</Note>

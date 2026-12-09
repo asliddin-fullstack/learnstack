@@ -1,0 +1,124 @@
+---
+title: "ML pipelinelar va CI/CD"
+summary: "Maʼlumotdan ishga tushirilgan modelgacha boʻlgan yoʻlni avtomatlashtiring: Airflow yoki Prefect bilan oʻqitish pipelinelari, kod, maʼlumot va modellar uchun testlar, ularni har bir oʻzgarishda ishga tushiradigan CI, deploydan oldingi sifat toʻsiqlari, avtomatik qayta oʻqitish hamda soya rejimi, kanareykalar va tezkor orqaga qaytarish bilan xavfsiz chiqarish."
+takeaways:
+  - "Oʻqitish pipelinei notebookdagi qoʻlda bajariladigan qadamlarni boshidan oxirigacha ishlaydigan kodga aylantiradi: versiyalangan maʼlumotni olish, tekshirish, belgilarni qurish, oʻqitish, baholash va modelni metrikalari bilan roʻyxatga olish. Airflow yoki Prefect kabi orkestratorlar uni jadval boʻyicha ishga tushiradi va muvaffaqiyatsiz qadamlarni qayta urinadi, shuning uchun qayta oʻqitish — bitta buyruq yoki bitta trigger."
+  - "ML ga oddiy dasturiy taʼminotdan koʻra koʻproq test kerak: belgilar kodi uchun unit testlar, sxema va oraliqlar uchun maʼlumot testlari hamda model testlari — ajratilgan toʻplamdagi sifat chegaralari, joriy production modeli bilan solishtirish, muhim kesimlar tekshiruvi va oddiy xulq-atvor testlari. CI tezkor versiyalarni har bir pull requestda ishga tushiradi."
+  - "Yangi modellarni asta-sekin chiqaring: soya rejimi (joriy model yonida jimgina bashorat qilish), trafikning kichik ulushiga kanareyka relizlari yoki A/B testlar — monitoring va oldingi roʻyxatga olingan versiyaga bir qadamda qaytish bilan. Qayta oʻqitishni jadval yoki trigger boʻyicha avtomatlashtiring, lekin sifat toʻsiqlarini ham avtomatik qoldiring."
+quiz:
+  - q: "Deploydan oldin model nimadan oʻtishi kerak?"
+    options: ["Hech narsadan; yangisi yaxshiroq", "Ajratilgan toʻplamda maʼlumot tekshiruvlari va metrika chegaralaridan", "Faqat kod uslubi tekshiruvidan", "Qoʻlda ovoz berishdan"]
+  - q: "Soya rejimi nima?"
+    options: ["Kechasi oʻqitish", "Yangi modelni jonli trafikda uning bashoratlaridan foydalanmasdan ishga tushirib, joriysi bilan solishtirish", "Modelni foydalanuvchilardan abadiy yashirish", "Eski modellarni oʻchirish"]
+  - q: "Belgi funksiyasi uchun CI da qaysi test oʻrinli?"
+    options: ["Toʻliq datasetda 10 soat oʻqitish", "Qoʻlda tuzilgan bir necha qator va kutilgan natijali tezkor unit test", "Production da qoʻlda tekshirish", "Hech qanday; belgilar oddiy"]
+cards:
+  - q: "Deploydan oldin model nimadan oʻtishi kerak?"
+    a: "Ajratilgan toʻplamda maʼlumot tekshiruvlari va metrika chegaralaridan."
+  - q: "Kanareyka relizi nima?"
+    a: "Avval trafikning kichik ulushi yangi modelga yuboriladi, uning metrikalari kuzatiladi va u yaxshi ishlasa, ulush oshiriladi."
+---
+
+Hozirgacha har bir qadamni — maʼlumot olish, oʻqitish, baholash, deploy qilish — qoʻlda bajardingiz. Bir marta bu ishlaydi. Model har hafta navbatchi tomonidan qayta oʻqitilishi kerak boʻlganda, qoʻlda bajariladigan qadamlar xatolarga aylanadi. ML pipelinelar va CI/CD butun yoʻlni takrorlanadigan, testlangan va orqaga qaytarish xavfsiz boʻlgan qiladi.
+
+<Analogy title="kafeni ochish nazorat roʻyxati">
+
+Har bir kafe bir xil nazorat roʻyxati bilan ochiladi: mashina tozalangan, qahva tegirmoni sozlangan, sinov shoti tatib koʻrilgan, sutning muddati tekshirilgan. Sinov shoti oʻtmaguncha hech kim mehmonlarga xizmat qilmaydi. Agar yangi don aralashmasi yoqmasa, bir daqiqada eskisiga qaytishadi. Model pipelinei — shunday nazorat roʻyxati: har bir qadam avtomatlashtirilgan, berishdan oldin tatib koʻrish va orqaga qaytishning oson yoʻli bor.
+
+</Analogy>
+
+## Oʻqitish pipelinei
+
+```python
+# pipelines/train.py
+from prefect import flow, task
+
+@task(retries=2)
+def load_data(version: str):
+    return read_snapshot('orders', version)
+
+@task
+def validate(df):
+    check_schema(df); check_ranges(df); return df
+
+@task
+def train(df, params):
+    X_tr, X_val, y_tr, y_val = time_split(df)
+    model = build_pipeline(params).fit(X_tr, y_tr)
+    return model, evaluate(model, X_val, y_val)
+
+@task
+def register(model, metrics, data_version):
+    with mlflow.start_run():
+        mlflow.log_metrics(metrics); mlflow.set_tag('data_version', data_version)
+        info = mlflow.sklearn.log_model(model, name='model', registered_model_name='churn-model')
+    return info.registered_model_version
+
+@flow
+def training_pipeline(data_version: str, params: dict):
+    df = validate(load_data(data_version))
+    model, metrics = train(df, params)
+    return register(model, metrics, data_version)
+```
+
+Notebookingizdagi oʻsha qadamlar — lekin versiyalangan, loglangan, qayta urinishli va rejalashtiruvchi, CI vazifasi yoki drift ogohlantirishi ishga tushira oladigan.
+
+## ML uchun testlar
+
+| Test turi | Misol | Qachon |
+|---|---|---|
+| unit (kod) | `orders_30d` 5 qatorli misolda faqat yakunlangan buyurtmalarni sanaydi | har bir kommit |
+| maʼlumot | sxema, boʻsh qiymatlar, oraliqlar, noyob id lar, qatorlar soni | pipelinening har bir ishga tushirilishi |
+| model sifati | val AUC ≥ 0.80 va ≥ production − 0.01 | har bir oʻqitish |
+| kesimlar | shaharlar va mijoz segmentlari boʻyicha AUC minimumdan yuqori | har bir oʻqitish |
+| xulq-atvor | boshqa sharoitlar teng boʻlganda, yaqindagi buyurtmalar koʻpayishi ketish xavfini hech qachon oshirmaydi | har bir oʻqitish |
+| servis | API modelni yuklaydi va namunaviy soʻrovga javob beradi | har bir deploy |
+
+```python
+def test_orders_30d_counts_completed_only():
+    df = pd.DataFrame({'customer_id': [1, 1, 1], 'status': ['completed', 'cancelled', 'completed'],
+                       'order_date': pd.to_datetime(['2026-12-01', '2026-12-02', '2026-10-01'])})
+    out = orders_30d(df, as_of=pd.Timestamp('2026-12-08'))
+    assert out.loc[1] == 1
+```
+
+## CI/CD
+
+```yaml
+# .github/workflows/ml.yml
+on: [pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -r requirements.txt
+      - run: pytest tests/                          # unit + data tests on fixtures
+      - run: python pipelines/train.py --sample     # tiny end-to-end training run
+```
+
+- **CI** (har bir oʻzgarish): tezkor testlar va namunaviy maʼlumotda kichik boshdan-oxir ishga tushirish.
+- **CT** (uzluksiz oʻqitish): jadval yoki trigger boʻyicha toʻliq pipeline.
+- **CD**: roʻyxatga olingan model toʻsiqlardan oʻtsa, uni asta-sekin chiqarish.
+
+## Xavfsiz chiqarish
+
+```text
+register v8 → quality gates → shadow (v8 predicts silently) → canary 5% → 50% → 100%
+                                       ↘ any metric worse → keep v7, alias stays on v7
+```
+
+- **Soya rejimi** foydalanuvchilar uchun xavfsiz holda haqiqiy trafikdagi bashoratlarni solishtiradi.
+- **Kanareyka** biror narsa notoʻgʻri ketsa, zararni cheklaydi.
+- **A/B test** faqat oflayn metrikalarni emas, biznesga taʼsirni oʻlchaydi.
+- **Orqaga qaytarish**: `production` aliasini oldingi versiyaga qaytarish — qayta yigʻishsiz.
+
+## Avtomatik qayta oʻqitish
+
+- Trigger: haftalik jadval, drift ogohlantirishi yoki yetarlicha yangi belgilar.
+- Har safar bir xil toʻsiqlar — tekshiruvlarni oʻtkazib yuboradigan avtomatik qayta oʻqitish yomon modellarning production ga yoʻli.
+- Yangi model koʻtarilganda, uning eskisi bilan solishtirilgan metrikalari bilan odamni xabardor qiling.
+
+<Warning>Maʼlumot manbalari, reyestrlar va deploy manzillari uchun maxfiy kalitlarni repozitoriy yoki pipeline loglarida emas, CI tizimining maxfiy maʼlumotlar xotirasida saqlang. Pipelinelarga minimal zarur huquqlarni bering — oʻqitish vazifasiga production bazalariga yozish huquqi kamdan-kam kerak boʻladi.</Warning>

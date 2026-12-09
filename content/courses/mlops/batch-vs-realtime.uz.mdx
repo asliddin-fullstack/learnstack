@@ -1,0 +1,98 @@
+---
+title: "Paketli va real vaqtdagi inferens"
+summary: "Bashoratlar foydalanuvchilarga qanday yetib borishini tanlang: hammani oldindan baholab, natijalarni saqlaydigan jadval boʻyicha paketli vazifalar, har bir soʻrovga millisekundlarda javob beradigan onlayn API lar, hodisalar boʻyicha oqimli inferens, kechikish, narx, yangilik va murakkablik boʻyicha murosalar hamda ularni birlashtiradigan gibrid sxemalar."
+takeaways:
+  - "Paketli inferens koʻp qatorlarni jadval boʻyicha — har kecha, har soat — baholaydi va bashoratlarni ilova oʻqiydigan jadvalga yozadi. Bu oddiy, arzon, qayta ishga tushirish va kuzatish oson, va bashoratlarni kerak boʻlishidan oldin hisoblash mumkin boʻlgan har doim mos — masalan, kundalik ketish baholari yoki ertangi talab prognozi."
+  - "Onlayn inferens har bir soʻrov uchun bashoratni API orqali hisoblaydi — bu kirish faqat soʻrov paytida mavjud boʻlganda (yigʻilayotgan savat, hozirgina yuborilgan xabar) yoki soniyagacha yangi boʻlishi kerak boʻlganda zarur. Unga past kechikish, doimiy ishlash, belgilarni tez olish va ehtiyotkor masshtablash kerak."
+  - "Mahsulotga kerakli yangilikni beradigan eng oddiy variantni tanlang. Koʻp tizimlar gibrid: ogʻir qismlar (embeddinglar, nomzodlar roʻyxati) paketli hisoblanadi, ustidan esa yengil real vaqt qadami bajariladi; oqimli inferens har bir toʻlovni firibgarlikka tekshirish kabi hodisalar oqimiga mos."
+quiz:
+  - q: "Paketli inferens qachon yetarli?"
+    options: ["Hech qachon; real vaqt har doim yaxshiroq", "Bashoratlarni oldindan hisoblash mumkin boʻlganda, masalan tungi tavsiyalar", "Faqat tasvirlar uchun", "Faqat maʼlumotlar bazasi boʻlmaganda"]
+  - q: "Ilova mijoz savatni yigʻayotgan paytda qoʻshimcha taklif qilishi kerak. Nima mos?"
+    options: ["Oylik paketli vazifa", "Onlayn inferens: savat faqat soʻrov paytida mavjud", "Xodimlar tomonidan qoʻlda baholash", "Har bir soʻrovda qayta oʻqitish"]
+  - q: "Tavsiyalar uchun qanday gibrid sxema odatiy?"
+    options: ["Har bir soʻrovda modelni qayta oʻqitish", "Nomzodlar va embeddinglarni paketli hisoblab, soʻng bir nechtasini real vaqtda saralash", "Faqat tasodifiy takliflar", "Barcha maʼlumotlarni mijozga yuborish"]
+cards:
+  - q: "Paketli inferens qachon yetarli?"
+    a: "Bashoratlarni oldindan hisoblash mumkin boʻlganda, masalan tungi tavsiyalar."
+  - q: "Onlayn inferensga paketlidan farqli nima kerak?"
+    a: "Past kechikishli servis, yuqori mavjudlik, belgilarni real vaqtda olish va trafik choʻqqilari uchun avtomasshtablash."
+---
+
+Kafe modeli oʻqitildi va ishlayapti. Endi savol: uning bashoratlari ilovaga qanday yetib boradi? Har kecha barcha 40 000 mijozni baholab, natijalarni saqlashmi? Yoki har bir soʻrovga jonli javob berishmi? Bu tanlov narx, murakkablik va mahsulot umuman nima qila olishini belgilaydi.
+
+<Analogy title="tongda pishirilgan pishiriqlar va buyurtma boʻyicha ichimliklar">
+
+Kafe kruassanlarni tongda pishiradi: taxminan qanchasi sotilishini biladi, partiyada pishirish tejamli, mehmonlar esa ularni vitrinadan bir zumda oladi. Ichimliklar buyurtma boʻyicha tayyorlanadi, chunki har biri mehmon hozir nima soʻrayotganiga bogʻliq. Paketli inferens — tonggi pishiriq; onlayn inferens — buyurtma boʻyicha ichimlik.
+
+</Analogy>
+
+## Paketli inferens
+
+```python
+# score_customers.py — run nightly by a scheduler
+import pandas as pd, joblib, datetime as dt
+
+model = joblib.load('models/churn.pkl')
+customers = pd.read_parquet('s3://cafe/features/customers_latest.parquet')
+scores = customers[['customer_id']].assign(
+    churn_probability=model.predict_proba(customers.drop(columns='customer_id'))[:, 1],
+    model_version='churn-model:7',
+    scored_at=dt.datetime.now(dt.UTC),
+)
+scores.to_sql('churn_scores', engine, if_exists='append', index=False)
+```
+
+Ilova shunchaki `SELECT churn_probability FROM churn_scores WHERE customer_id = ...` ni oʻqiydi.
+
+- cron, Airflow (7-dars) yoki bulutli rejalashtiruvchi orqali ishga tushiriladi.
+- Arzon spot mashinalarda ishlashi mumkin; nosozlikda qayta ishga tushirish oson.
+- Bashoratlarni kimdir koʻrishidan oldin tekshirish mumkin.
+
+## Onlayn inferens
+
+```text
+app → POST /predict → fetch features (cache / feature store) → model → response (≈ 20–100 ms)
+```
+
+Kerak boʻladi, agar:
+
+- kirish faqat soʻrov paytida mavjud boʻlsa — savat, qidiruv soʻrovi, xabar;
+- javob hozirgina sodir boʻlgan narsani aks ettirishi kerak boʻlsa — shu toʻlovdagi firibgarlik;
+- mumkin boʻlgan kirishlar oldindan hisoblash uchun juda koʻp boʻlsa.
+
+U olib keladi: kechikish byudjetlari, 24/7 ishlash, avtomasshtablash va millisekundlarda mavjud boʻlishi kerak boʻlgan belgilar (5-dars).
+
+## Solishtirish
+
+| | Paketli | Onlayn |
+|---|---|---|
+| foydalanuvchi uchun kechikish | bir zumda (oldindan hisoblangan) | har bir soʻrovda model + belgilar |
+| yangilik | oxirgi ishga tushirish yoshi | soniyagacha |
+| narx | past, toʻlqinsimon hisoblash | doimiy ishlaydigan serverlar |
+| nosozlik oqibati | vazifani qayta ishga tushirish; kechagi baholarni berish | foydalanuvchilar xato yoki taymautlarni koʻradi |
+| monitoring | har bir ishga tushirish natijasini tekshirish | kechikish, xatolar, trafikni kuzatish |
+| murakkablik | past | yuqoriroq |
+
+## Oqimli inferens
+
+```text
+payment events → Kafka → consumer scores each event → alerts / fraud flags
+```
+
+Oraliq variant: bashoratlar foydalanuvchi soʻrovlari emas, hodisalar bilan ishga tushadi, soniyalar kechikish bilan. Firibgarlik, anomaliyalarni aniqlash va IoT sensorlari uchun mos.
+
+## Gibrid sxemalar
+
+- **Tavsiyalar**: har bir mijoz uchun embeddinglar va 200 ta nomzod paketli hisoblanadi; onlayn joriy sessiyaga qarab 10 tasi qayta saralanadi.
+- **Zaxira variantlar**: onlayn model javob berishga ulgurmasa, oxirgi paketli bahoni qaytarish.
+- **Oldindan va tuzatish**: har bir kafe uchun tungi talab prognozi, ob-havoga qarab real vaqtda tuzatiladi.
+
+## Qanday tanlash kerak
+
+1. Bashorat qanchalik yangi boʻlishi kerak? Soatlar → paketli.
+2. Kirish soʻrovdan oldin mavjudmi? Yoʻq → onlayn.
+3. Nosozlik qanchaga tushadi? Qimmat boʻlsa, zaxirali oddiy paketli yoʻl xavfsizroq.
+4. Ikkilansangiz, paketlidan boshlang — koʻp “real vaqt” talablari aslida “soatiga bir yangilash” boʻlib chiqadi.
+
+<Note>Paketli vazifalar natijalarini ham API bashoratlari kabi model versiyasi va vaqt bilan yozing. Nega mijoz chegirmali taklif olganini soʻrashganda, uni qaysi model va qachon baholaganini bilishingiz kerak.</Note>
