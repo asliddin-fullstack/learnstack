@@ -23,13 +23,17 @@ cards:
     a: "Chaqiruvlar steki boʻshaganda u barcha mikrovazifalarni bajaradi, keyin navbatdan keyingi makrovazifani (taymer, hodisa) oladi — va shu tarzda takrorlanadi."
 ---
 
-JavaScript bir vaqtda faqat bitta ish qila olsa, qanday qilib serverni, taymerni va uchta bosishni birdaniga kuta oladi? Javob — **hodisalar sikli** (event loop), uni koʻrganingizdan keyin asinxron kod sehrdek tuyulmay qoladi.
+Agar JavaScript bir vaqtda faqat bitta ish qila olsa, qanday qilib serverni, taymerni va uchta bosishni bir vaqtda kuta oladi? Javob — **hodisalar sikli** (event loop), uni bir koʻrsangiz, asinxron kod sehrdek tuyulmay qoladi. Bu dars yana sahifa nega ba'zan qotib qolishini va bunga qanday yoʻl qoʻymaslikni tushuntiradi.
 
 <Analogy title="bir juft qoʻlli oshpaz">
 
-Oshpaz bir vaqtda faqat bitta narsani toʻgʻray oladi (**chaqiruvlar steki**). U band paytida kelgan buyurtmalar taxtaga ilinadi (**vazifalar navbati**: taymerlar, bosishlar, tarmoq javoblari). Yana oshpazning yengida yopishqoq qogʻozcha bor (**mikrovazifalar navbati**: promise callback lari). Har bir taomni tugatganda oshpaz avval barcha qogʻozchalarni bajaradi, keyin taxtadan keyingi buyurtmani oladi. Bitta taomga oʻn daqiqa sarflagan oshpaz qolgan barcha buyurtmalarni kuttirib qoʻyadi — mana shu qotib qolgan sahifa.
+Oshpaz bir vaqtda faqat bitta narsani toʻgʻray oladi (**chaqiruvlar steki**). U band paytda kelgan buyurtmalar taxtachaga ilinadi (**vazifalar navbati**: taymerlar, bosishlar, tarmoq javoblari). Oshpazning yengida yana stiker bor (**mikrovazifalar navbati**: promis callbacklari). Har bir taomni tugatgach, oshpaz avval barcha stikerlarni hal qiladi, keyin taxtachadan keyingi buyurtmani oladi. Bitta taom bilan oʻn daqiqa ovora boʻlgan oshpaz qolgan barcha buyurtmalarni kutishga majbur qiladi — qotib qolgan sahifa aynan shu.
 
 </Analogy>
+
+## Bir vaqtda bitta ish
+
+JavaScript **bir oqimli**: uning bir juft qoʻli bor va bir vaqtda kodning bitta qismini bajaradi. Taymer yoki serverni kutish bilan JavaScriptʼning oʻzi shugʻullanmaydi — buni brauzer fonda qiladi va tayyor boʻlgach, callbackingizni navbatga qoʻyadi. JavaScript qoʻllari boʻshaganda uni oladi.
 
 ## Chaqiruvlar steki
 
@@ -39,21 +43,25 @@ function b() { console.log('in b'); }
 a();
 ```
 
-Stek oʻsadi: `a` → `a, b` → `a, b, console.log` → keyin qisqaradi. Stekda biror narsa boʻlsa, boshqa hech narsa bajarilmaydi.
+**Chaqiruvlar steki** — hozir bajarilayotgan funksiyalar roʻyxati, xuddi taxlangan likopchalardek. Funksiyani chaqirish tepaga likopcha qoʻyadi; tugatish uni oladi. Bu yerda stek oʻsadi: `a` → `a, b` → `a, b, console.log` → keyin boʻshaydi. Stekda nimadir bor ekan, boshqa hech narsa bajarilmaydi.
 
 ## Navbatlar
 
-- **Makrovazifalar** (“vazifalar navbati”): `setTimeout`, `setInterval`, bosish kabi hodisalar, tarmoq callback lari.
-- **Mikrovazifalar**: `.then` / `.catch` / `.finally` callback lari, `await` dan keyingi kod, `queueMicrotask`.
+Callbacklar ikkita navbatda kutadi:
 
-Sikl soddalashtirilgan holda:
+- **Makrovazifalar** (“vazifalar navbati”): `setTimeout`, `setInterval`, bosish kabi hodisalar, tarmoq callbacklari.
+- **Mikrovazifalar**: `.then` / `.catch` / `.finally` callbacklari, `await` dan keyingi kod, `queueMicrotask`.
+
+Sikl, soddalashtirilgan holda:
 
 1. Joriy vazifani stek boʻshaguncha bajarish.
-2. Yoʻl-yoʻlakay qoʻshilganlari bilan birga **barcha** mikrovazifalarni bajarish.
+2. **Barcha** mikrovazifalarni, jumladan yoʻl-yoʻlakay qoʻshilganlarini ham bajarish.
 3. Kerak boʻlsa, brauzerga sahifani qayta chizishga imkon berish.
 4. Keyingi makrovazifani olib, 1-qadamga qaytish.
 
-## Tartibni oldindan ayting
+Asosiysi: mikrovazifalar (promislar) har doim keyingi makrovazifadan (taymerlar, bosishlar) oldin oʻtadi.
+
+## Tartibni toping
 
 ```js
 console.log('1');
@@ -64,9 +72,18 @@ console.log('2');
 // 1, 2, promise, timeout
 ```
 
+Qadamma-qadam koʻrib chiqamiz:
+
+1. `'1'` — oddiy kod, darhol bajariladi.
+2. `setTimeout(…, 0)` — callback **makrovazifalar** navbatiga ketadi.
+3. `.then(…)` — callback **mikrovazifalar** navbatiga ketadi.
+4. `'2'` — oddiy kod, darhol bajariladi. Endi stek boʻsh.
+5. Barcha mikrovazifalar bajariladi → `'promise'`.
+6. Keyingi makrovazifa bajariladi → `'timeout'`.
+
 Avval sinxron kod, keyin mikrovazifalar, keyin taymer — kechikish 0 boʻlsa ham.
 
-## Nega bu muhim
+## Bu nega muhim
 
 ```js
 button.addEventListener('click', () => {
@@ -75,10 +92,29 @@ button.addEventListener('click', () => {
 });
 ```
 
-Uzoq ish hamma narsani toʻsib qoʻyadi. Yechimlar:
+Bu sikl oshpazni 3 soniya band qiladi. Bu vaqtda bosishlar qayta ishlanmaydi, animatsiyalar ishlamaydi, sahifa hatto qayta chizila olmaydi. Uzoq ish hamma narsani bloklaydi. Chiqish yoʻllari:
 
-- uni boʻlaklarga ajratib, orada brauzerga navbat berish (`await new Promise((r) => setTimeout(r, 0))`),
-- ogʻir hisob-kitoblarni oʻz oqimiga ega **Web Worker** ga koʻchirish,
+- uni boʻlaklarga boʻlib, orada brauzerga navbat berish (`await new Promise((r) => setTimeout(r, 0))`),
+- ogʻir hisob-kitoblarni oʻz oqimi bor **Web Worker** ga chiqarish,
 - animatsiyalar uchun keyingi qayta chizishdan oldin ishlaydigan `requestAnimationFrame` dan foydalanish.
 
-<Note>await stekni toʻsmaydi: async funksiya pauzaga qoʻyiladi, uning qolgan qismi esa mikrovazifaga aylanadi, shuning uchun sahifaning qolgani ishlashda davom etadi.</Note>
+<Note>await stekni bloklamaydi: async funksiya pauzaga qoʻyiladi, uning davomi esa mikrovazifaga aylanadi, shuning uchun sahifaning qolgan qismi ishlashda davom etadi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **`setTimeout(fn, 0)` darhol bajariladi deb kutish** — u stek boʻshashini va barcha mikrovazifalarni kutadi.
+- **`await` sahifani muzlatadi deb oʻylash** — u faqat oʻz funksiyasini pauzaga qoʻyadi.
+- **Bosish ishlov beruvchilarida ogʻir sikllar** — sahifa qotib qoladi.
+- **Taymer aniq boʻladi deb kutish** — kechikish — va'da emas, *minimum*.
+
+## Sinab koʻring
+
+Topshiriq: 1) izohdagi kod boʻlagini oʻqing va `prediction` ga harflarni ular chiqariladigan tartibda bering. 2) `yieldToBrowser()` ni yozing: yangi makrovazifada (`setTimeout` 0 orqali) bajariladigan promis qaytaring, shunda allaqachon kutayotgan promis callbacklari birinchi bajariladi. Tugatgach, “Tekshirish” tugmasini bosing.
+
+## Xulosa
+
+- JavaScript chaqiruvlar stekida bir vaqtda bitta ish bajaradi.
+- Brauzer taymerlar, tarmoq va hodisalarni kutadi, keyin callbacklaringizni navbatga qoʻyadi.
+- Har bir vazifadan keyin: barcha mikrovazifalar (promislar, `await` dan keyingi kod), keyin keyingi makrovazifa (taymerlar, hodisalar).
+- Tartib: sinxron kod → promislar → taymerlar.
+- Uzoq sinxron ish sahifani muzlatadi — uni boʻling yoki Web Worker ishlating.

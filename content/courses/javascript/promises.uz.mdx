@@ -23,15 +23,23 @@ cards:
     a: "new Promise((resolve) => setTimeout(resolve, 1000))"
 ---
 
-Baʼzi ishlar vaqt oladi: serverdan maʼlumot yuklash, faylni oʻqish, taymerni kutish. JavaScript toʻxtab kutmaydi — ishni davom ettiradi va sizga natija uchun **promise** beradi.
+Hozirgacha kodingizning har bir qatori keyingisi boshlanishidan oldin bir zumda tugardi. Lekin ba'zi ishlar vaqt oladi: serverdan ma'lumot yuklash, faylni oʻqish, taymerni kutish. Agar JavaScript toʻxtab kutganida edi, butun sahifa qotib qolardi — na bosish, na aylantirish. Shuning uchun JavaScript kutmaydi. U ishda davom etadi va sizga natija uchun **promis** (promise, “va'da”) beradi. Bu uslub **asinxron** kod (“bir vaqtda emas”) deyiladi.
 
 <Analogy title="restorandagi peyjer">
 
-Kassada buyurtma berasiz va ovqat oʻrniga peyjer olasiz. Peyjer — **promise**: hozir u *kutish holatida*. Keyinroq u ovqatingiz tayyor boʻlgani uchun titraydi (*bajarildi*, qiymati — ovqat) yoki kassir taom tugaganini aytadi (*rad etildi*, sababi bilan). Bu orada siz bemalol stol qidirasiz — hech narsa toʻxtab qolmaydi.
+Peshtaxtada buyurtma berasiz va ovqat oʻrniga peyjer olasiz. Peyjer — bu **promis**: hozir u *kutish* holatida (pending). Keyinroq u yo buyurtma tayyor boʻlgani uchun titraydi (*bajarildi*, fulfilled, qiymati — ovqatingiz), yoki kassir taom tugab qolganini aytadi (*rad etildi*, rejected, sababi bilan). Bu orada bemalol stol qidirasiz — hech narsa bloklanmagan.
 
 </Analogy>
 
-## Promise dan foydalanish
+Promis har doim uch holatdan birida boʻladi:
+
+| Holat | Ma'nosi |
+| --- | --- |
+| pending | Hali kutilmoqda |
+| fulfilled | Muvaffaqiyatli tugadi — uning **qiymati** bor |
+| rejected | Muvaffaqiyatsiz — uning **xatosi** bor |
+
+## Promisdan foydalanish
 
 ```js
 fetchMenu()                                // returns a promise
@@ -40,9 +48,17 @@ fetchMenu()                                // returns a promise
   .finally(() => hideSpinner());           // runs either way
 ```
 
+Promisga keyinroq chaqiradigan funksiyalarni berasiz:
+
+- `.then(fn)` — “tugatganingda `fn` ni natija bilan chaqir”.
+- `.catch(fn)` — “biror narsa notoʻgʻri ketsa, `fn` ni xato bilan chaqir”.
+- `.finally(fn)` — “har qanday holatda oxirida `fn` ni chaqir” — yuklanish indikatorini yashirish uchun ajoyib.
+
+Bu zanjirdan **keyingi** kod darhol bajariladi — u menyuni kutmaydi.
+
 ## Zanjirlar
 
-`.then` qaytargan narsa keyingisiga uzatiladi. Agar u promise qaytarsa, zanjir uni kutadi:
+`.then` qaytargan narsa keyingisiga uzatiladi. Agar u promis qaytarsa, zanjir uni kutadi:
 
 ```js
 getUser(1)
@@ -51,11 +67,11 @@ getUser(1)
   .catch((error) => console.error('Something failed:', error.message));
 ```
 
-Oxiridagi bitta `.catch` yuqoridagi istalgan qadamdagi xatoni ushlaydi.
+Qadamma-qadam: foydalanuvchini ol → tayyor boʻlgach, uning id si bilan buyurtmalarini ol → tayyor boʻlgach, nechtaligini chiqar. Oxiridagi bitta `.catch` yuqoridagi istalgan qadam xatosini ushlaydi.
 
-## Promise yaratish
+## Promis yaratish
 
-Koʻpincha boshqa kod bergan promise lardan *foydalanasiz*, lekin oʻzingiz ham yaratishingiz mumkin:
+Odatda boshqa kod beradigan promislardan *foydalanasiz*, lekin oʻzingiz ham yaratishingiz mumkin:
 
 ```js
 function wait(ms) {
@@ -72,16 +88,43 @@ function checkStock(item) {
 wait(1000).then(() => console.log('One second later'));
 ```
 
-## Bir nechtasi birga
+`new Promise(…)` sizga ikki funksiya beradi:
+
+- ish muvaffaqiyatli boʻlganda `resolve(value)` ni chaqiring;
+- muvaffaqiyatsiz boʻlganda `reject(error)` ni chaqiring.
+
+`setTimeout(fn, ms)` — brauzer taymeri: u `fn` ni `ms` millisekunddan keyin chaqiradi (1000 ms = 1 soniya). Demak, `wait(1000)` — bir soniyadan keyin bajariladigan promis.
+
+## Bir nechtasi birdaniga
 
 ```js
 Promise.all([getUser(1), fetchMenu()])        // both run in parallel
   .then(([user, menu]) => console.log(user.name, menu.length));
 ```
 
-- `Promise.all` — hammasini kutadi; biri xato bersa, darhol xato beradi.
-- `Promise.allSettled` — hammasini kutadi va har birining natijasini, muvaffaqiyat yoki xatoni aytadi.
-- `Promise.race` — birinchi yakunlangani bilan yakunlanadi (taymautlar uchun qulay).
-- `Promise.any` — birinchi *muvaffaqiyatli* boʻlgani.
+- `Promise.all` — hammasini kutadi; birortasi muvaffaqiyatsiz boʻlsa, darhol yiqiladi.
+- `Promise.allSettled` — hammasini kutadi va har birining natijasini — muvaffaqiyat yoki xato — aytadi.
+- `Promise.race` — birinchisi tugashi bilan tugaydi (taymautlar uchun qulay).
+- `Promise.any` — *muvaffaqiyatli* boʻlgan birinchisi.
 
-<Note>Promise faqat bir marta yakunlanadi. reject dan keyin (yoki ikkinchi marta) resolve chaqirilsa, eʼtiborsiz qoldiriladi.</Note>
+<Note>Promis faqat bir marta yakunlanadi. reject dan keyin (yoki ikki marta) resolve chaqirish e'tiborsiz qoldiriladi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Natijani `.then` dan tashqarida ishlatish**: `let menu; fetchMenu().then((m) => menu = m); console.log(menu);` `undefined` chiqaradi — chiqarish menyu kelishidan oldin ishlaydi.
+- **`.then` ichida `return` ni unutish** — keyingi qadam `undefined` oladi.
+- **`.catch` yoʻq** — xatolar jimgina yoʻqoladi (yoki “Uncaught (in promise)” sifatida koʻrinadi).
+- **`setTimeout(resolve(), ms)` yozish** — qavslar uni darhol chaqiradi.
+- **`Promise.all` birga ishga tushirishi mumkin boʻlganda birma-bir bajarish.**
+
+## Sinab koʻring
+
+Topshiriq: `wait(ms)` ni yozing — `ms` millisekunddan keyin bajariladigan promis (`setTimeout` dan foydalaning). `brew(drink)` ni yozing: `wait(50)` dan keyin ichimlik menyuda boʻlsa `'<drink> is ready'` bilan bajaring, aks holda `new Error('Unknown drink')` bilan rad eting. `brewAll(drinks)` ni yozing: hammasini `Promise.all` bilan birdaniga tayyorlang. Tugatgach, “Tekshirish” tugmasini bosing.
+
+## Xulosa
+
+- Sekin ish promis qaytaradi: pending → fulfilled (qiymat) yoki rejected (xato).
+- `.then` muvaffaqiyatni, `.catch` xatolarni qayta ishlaydi, `.finally` har qanday holatda bajariladi.
+- Zanjir boʻylab uzatish uchun `.then` dan qiymat yoki promis qaytaring.
+- `new Promise((resolve, reject) => …)` promis yaratadi.
+- `Promise.all` bir nechtasini birdaniga ishga tushiradi va hammasini kutadi.
