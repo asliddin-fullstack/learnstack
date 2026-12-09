@@ -7,7 +7,7 @@ export const uz: Dict = {
     description: 'HTMLdan tizim dizaynigacha 22 ta kurs: sodda tushuntirishlar, hayotiy misollar, brauzerdagi kod muharriri va oraliqli takrorlash.',
   },
   nav: {
-    dashboard: 'Bosh sahifa', review: 'Takrorlash', profile: 'Profil', signOut: 'Chiqish', signIn: 'Kirish',
+    analytics: 'Analitika', dashboard: 'Bosh sahifa', review: 'Takrorlash', profile: 'Profil', signOut: 'Chiqish', signIn: 'Kirish',
     search: 'Darslarni qidirish', settings: 'Sozlamalar', main: 'Asosiy menyu',
     expand: 'Panelni kengaytirish', collapse: 'Panelni yigʻish', account: 'Hisob',
   },
@@ -137,7 +137,7 @@ export const uz: Dict = {
     privacy: [
       ['', 'Route Map — bepul taʼlim ilovasi. Bu sahifada siz haqingizda nimalarni saqlashimiz va nima uchunligi tushuntiriladi. Qisqasi: faqat natijalaringizni saqlash uchun kerakli maʼlumotlar; hech narsa sotilmaydi va reklama uchun ishlatilmaydi.'],
       ['Nimalarni yigʻamiz', 'Google orqali kirishda: ismingiz, email manzilingiz, profil rasmingiz va Google hisobingiz IDsi. Biz Google parolingizni koʻrmaymiz va Gmail, Drive yoki boshqa xizmatlaringizga kira olmaymiz. Oʻqish natijalaringiz: tugatilgan darslar, topshiriq bajarilganda yuborilgan kod, test natijalari, kartalarni takrorlash, XP, seriyalar, nishonlar va faol boʻlgan kunlaringiz.'],
-      ['Qanday foydalanamiz', 'Faqat ilova ishlashi uchun: tizimga kiritish, natijalarni koʻrsatish, kartalarni rejalashtirish hamda XP va nishonlar berish. Biz analitika, reklama yoki kuzatuv vositalaridan foydalanmaymiz va maʼlumotlaringizni sotmaymiz yoki boshqalarga bermaymiz.'],
+      ['Qanday foydalanamiz', 'Faqat ilova ishlashi uchun: tizimga kiritish, natijalarni koʻrsatish, kartalarni rejalashtirish hamda XP va nishonlar berish. Sayt egasi kurslarni yaxshilash uchun shu natijalar asosidagi umumiy statistikani ham koʻradi (masalan, darsni nechta oʻquvchi tugatgani yoki test boʻyicha oʻrtacha natija). Biz uchinchi tomon analitika, reklama yoki kuzatuv vositalaridan foydalanmaymiz va maʼlumotlaringizni sotmaymiz yoki boshqalarga bermaymiz.'],
       ['Cookie va lokal xotira', 'Bitta cookie — rm_session — sizni 7 kungacha tizimda saqlaydi. U ilova ishlashi uchun zarur. Kuzatuvchi yoki uchinchi tomon cookielari yoʻq. Brauzeringizning lokal xotirasida kod qoralamalari hamda mavzu, matn oʻlchami va tanishuv sozlamalari saqlanadi; qoralamalar topshiriq bajarilmaguncha qurilmangizdan chiqmaydi.'],
       ['Qayerda saqlanadi', 'Maʼlumotlaringiz Supabase tomonidan YeIda (Frankfurt) joylashtirilgan PostgreSQL bazasida saqlanadi. Ilova Render (Frankfurt) va Vercelda ishlaydi. Bu provayderlar maʼlumotlarni faqat xizmatni ishlatish uchun qayta ishlaydi.'],
       ['Sizning tanlovingiz', 'Istalgan vaqtda tizimdan chiqishingiz mumkin. Hisobingiz va barcha natijalaringizni oʻchirish uchun kirgan email manzilingizdan bizga (quyida) yozing — biz ularni oʻchiramiz.'],

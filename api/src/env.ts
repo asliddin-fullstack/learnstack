@@ -9,6 +9,8 @@ const schema = z.object({
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
   GOOGLE_CLIENT_ID: z.string().min(1, 'GOOGLE_CLIENT_ID is required'),
   DEV_LOGIN: z.enum(['true', 'false']).default('false'),
+  /** Comma-separated emails that may open the analytics page. Empty = nobody. */
+  ADMIN_EMAILS: z.string().default(''),
 });
 
 const parsed = schema.safeParse(process.env);
@@ -20,3 +22,6 @@ if (!parsed.success) {
 export const env = parsed.data;
 export const isProd = env.NODE_ENV === 'production';
 export const devLoginEnabled = env.DEV_LOGIN === 'true' && !isProd;
+
+const admins = new Set(env.ADMIN_EMAILS.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
+export const isAdminEmail = (email: string) => admins.has(email.toLowerCase());

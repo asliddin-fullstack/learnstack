@@ -30,10 +30,10 @@ describe('lesson translations', () => {
   });
 
   it('falls back to English for lessons without a translation file and localizes course titles', () => {
-    const ru = [...loadAllLessons('ru').values()].find((l) => !l.translated)!;
-    const en = getLesson(ru.id)!;
-    expect(ru.body).toBe(en.body);
-    expect(ru.title).toBe(en.title);
+    // Every lesson is translated now, so check the fallback through an empty translation.
+    const empty = applyTranslation(base, {}, base.body);
+    expect(empty.title).toBe(base.title);
+    expect(empty.quiz[0].q).toBe(base.quiz[0].q);
     // translated lessons keep the English answer key
     const ruBox = loadAllLessons('ru').get('css/box-model')!;
     expect(ruBox.translated).toBe(true);

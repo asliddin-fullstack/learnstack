@@ -4,13 +4,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const db = vi.hoisted(() => {
   const fn = () => vi.fn();
   const prisma = {
-    user: { upsert: fn(), findUnique: fn(), findUniqueOrThrow: fn(), update: fn() },
-    lessonProgress: { create: fn(), findMany: fn(), count: fn() },
+    user: { upsert: fn(), findUnique: fn(), findUniqueOrThrow: fn(), update: fn(), count: fn(), aggregate: fn(), findMany: fn() },
+    lessonProgress: { create: fn(), findMany: fn(), count: fn(), groupBy: fn() },
     taskPass: { create: fn(), update: fn(), findMany: fn(), count: fn() },
-    quizResult: { create: fn(), findUniqueOrThrow: fn(), update: fn(), findMany: fn() },
+    quizResult: { create: fn(), findUniqueOrThrow: fn(), update: fn(), findMany: fn(), aggregate: fn(), groupBy: fn() },
     cardReview: { createMany: fn(), findMany: fn(), findUnique: fn(), update: fn(), count: fn() },
     userBadge: { findMany: fn(), createMany: fn() },
-    activity: { upsert: fn(), findMany: fn() },
+    activity: { upsert: fn(), findMany: fn(), groupBy: fn() },
     $transaction: vi.fn(),
   };
   return { prisma };
@@ -59,7 +59,7 @@ describe('auth', () => {
     db.prisma.user.upsert.mockResolvedValue(user);
     const res = await request(app).post('/api/auth/google').send({ credential: 'token' });
     expect(res.status).toBe(200);
-    expect(res.body.user).toEqual({ id: 'u1', name: 'Ada', email: 'ada@example.com', avatarUrl: null, photoUrl: null, avatarColor: null, bio: '' });
+    expect(res.body.user).toEqual({ id: 'u1', name: 'Ada', email: 'ada@example.com', avatarUrl: null, photoUrl: null, avatarColor: null, bio: '', isAdmin: false });
     const setCookie = String(res.headers['set-cookie']);
     expect(setCookie).toMatch(/rm_session=/);
     expect(setCookie).toMatch(/HttpOnly/i);
@@ -208,5 +208,58 @@ describe('progress after a syllabus change', () => {
     const res = await request(app).get('/api/me/stats').set('Cookie', cookie);
     expect(res.status).toBe(200);
     expect(res.body.lessonsCompleted).toBe(2);
+  });
+});
+
+describe('admin analytics', () => {
+  const boss = { ...user, email: 'Boss@Example.com' };
+
+  it('is invisible to signed-in learners who are not admins', async () => {
+    const res = await request(app).get('/api/admin/stats').set('Cookie', cookie);
+    expect(res.status).toBe(404);
+    expect(db.prisma.user.count).not.toHaveBeenCalled();
+  });
+
+  it('requires a session', async () => {
+    const res = await request(app).get('/api/admin/stats');
+    expect(res.status).toBe(401);
+  });
+
+  it('flags admins on /auth/me, case-insensitively', async () => {
+    expect((await request(app).get('/api/auth/me').set('Cookie', cookie)).body.user.isAdmin).toBe(false);
+    db.prisma.user.findUnique.mockResolvedValue(boss);
+    expect((await request(app).get('/api/auth/me').set('Cookie', cookie)).body.user.isAdmin).toBe(true);
+  });
+
+  it('returns zero-filled daily series and ranked lessons for admins', async () => {
+    const p = db.prisma;
+    p.user.findUnique.mockResolvedValue(boss);
+    p.user.count.mockResolvedValue(3);
+    p.user.aggregate.mockResolvedValue({ _sum: { xp: 900, cardsReviewed: 40 } });
+    p.user.findMany.mockResolvedValueOnce([{ createdAt: new Date() }]).mockResolvedValueOnce([
+      { id: 'u2', name: 'Bo', displayName: null, createdAt: new Date(), xp: 50, lastActiveDate: null, _count: { lessons: 2 } },
+    ]);
+    p.lessonProgress.count.mockResolvedValue(5);
+    p.quizResult.aggregate.mockResolvedValue({ _count: 2, _sum: { attempts: 3 } });
+    p.taskPass.count.mockResolvedValue(1);
+    p.activity.groupBy.mockImplementation(async (args: { by: string[] }) =>
+      args.by[0] === 'date' ? [{ date: '2026-12-09', _count: { userId: 2 }, _sum: { xp: 120 } }] : [{ userId: 'u1' }, { userId: 'u2' }]);
+    p.lessonProgress.groupBy.mockResolvedValue([
+      { lessonId: 'css/box-model', _count: { lessonId: 1 } },
+      { lessonId: 'html/forms', _count: { lessonId: 4 } },
+    ]);
+    p.quizResult.groupBy.mockResolvedValue([
+      { lessonId: 'css/box-model', _count: { lessonId: 2 }, _sum: { bestScore: 3, total: 6 } },
+      { lessonId: 'html/forms', _count: { lessonId: 1 }, _sum: { bestScore: 3, total: 3 } },
+    ]);
+
+    const res = await request(app).get('/api/admin/stats').set('Cookie', cookie).set('X-Local-Date', new Date().toISOString().slice(0, 10));
+    expect(res.status).toBe(200);
+    expect(res.body.totals).toMatchObject({ users: 3, active7: 2, lessonsDone: 5, quizAttempts: 3, cardsReviewed: 40 });
+    expect(res.body.days).toHaveLength(30);
+    expect(res.body.topLessons[0]).toMatchObject({ id: 'html/forms', count: 4 });
+    expect(res.body.hardestQuizzes[0]).toMatchObject({ id: 'css/box-model', avgPct: 50 });
+    expect(res.body.recentUsers[0]).toMatchObject({ name: 'Bo', lessons: 2 });
+    expect(res.body.recentUsers[0].email).toBeUndefined();
   });
 });

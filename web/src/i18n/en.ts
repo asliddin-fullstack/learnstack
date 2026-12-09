@@ -6,7 +6,7 @@ export const en = {
     description: '22 courses from HTML to system design, with plain explanations, real-life examples, an in-browser code editor and spaced-repetition review.',
   },
   nav: {
-    dashboard: 'Dashboard', review: 'Review', profile: 'Profile', signOut: 'Sign out', signIn: 'Sign in',
+    analytics: 'Analytics', dashboard: 'Dashboard', review: 'Review', profile: 'Profile', signOut: 'Sign out', signIn: 'Sign in',
     search: 'Search lessons', settings: 'Settings', main: 'Main',
     expand: 'Expand sidebar', collapse: 'Collapse sidebar', account: 'Account',
   },
@@ -136,7 +136,7 @@ export const en = {
     privacy: [
       ['', 'Route Map is a free learning app. This page explains what we store about you and why. The short version: only what is needed to save your progress, and nothing is sold or used for advertising.'],
       ['What we collect', 'From Google sign-in: your name, email address, profile photo and Google account ID. We do not see your Google password and get no access to your Gmail, Drive or anything else. Your learning progress: lessons you complete, code you submit when a task passes, quiz scores, flashcard reviews, XP, streaks, badges, and the dates you were active.'],
-      ['How we use it', 'Only to run the app: to sign you in, show your progress, schedule your flashcards and award XP and badges. We do not use analytics, advertising or tracking tools, and we do not sell or share your data.'],
+      ['How we use it', 'Only to run the app: to sign you in, show your progress, schedule your flashcards and award XP and badges. The site owner also sees combined statistics built from this progress data (for example, how many learners finished a lesson or how a quiz scores on average) to improve the courses. We do not use third-party analytics, advertising or tracking tools, and we do not sell or share your data.'],
       ['Cookies and local storage', 'One cookie, rm_session, keeps you signed in for up to 7 days. It is required for the app to work. There are no tracking or third-party cookies. Your browser’s local storage keeps your code drafts and your theme, text size and intro settings; drafts never leave your device until a task passes.'],
       ['Where it is stored', 'Your data is stored in a PostgreSQL database hosted by Supabase in the EU (Frankfurt). The app runs on Render (Frankfurt) and Vercel. These providers process data only to host the service.'],
       ['Your choices', 'You can sign out at any time. To have your account and all of your progress deleted, contact us (below) from the email you signed in with, and we will delete it.'],

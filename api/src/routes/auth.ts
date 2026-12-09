@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { OAuth2Client } from 'google-auth-library';
 import { z } from 'zod';
 import { prisma } from '../db.js';
-import { devLoginEnabled, env } from '../env.js';
+import { devLoginEnabled, env, isAdminEmail } from '../env.js';
 import { HttpError } from '../lib/errors.js';
 import { SESSION_COOKIE, sessionCookieOptions, signSession } from '../lib/session.js';
 import { requireAuth, uid } from '../middleware/auth.js';
@@ -23,6 +23,7 @@ export const publicUser = (u: UserRow) => ({
   photoUrl: u.avatarUrl,
   avatarColor: u.avatarColor ?? null,
   bio: u.bio ?? '',
+  isAdmin: isAdminEmail(u.email),
 });
 
 authRouter.post('/google', authLimiter, async (req, res) => {

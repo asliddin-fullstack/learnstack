@@ -9,7 +9,7 @@ import { api, ApiError, type User } from '@/lib/api';
 import { useDismiss } from '@/lib/useDismiss';
 import type { CatalogSummary } from '@/lib/content';
 import { useMe, useStats } from '@/lib/hooks';
-import { IconBolt, IconCards, IconFlame, IconHome, IconLogout, IconSearch, IconSidebar, IconUser } from './Icons';
+import { IconBolt, IconCards, IconChart, IconFlame, IconHome, IconLogout, IconSearch, IconSidebar, IconUser } from './Icons';
 import { CatalogProvider } from './learn/CatalogContext';
 import { SearchPalette } from './learn/SearchPalette';
 import { Tour } from './learn/Tour';
@@ -22,11 +22,13 @@ const NAV = [
   { path: '/learn/review', key: 'review', icon: IconCards },
   { path: '/learn/profile', key: 'profile', icon: IconUser },
 ] as const;
+// Only rendered for accounts the API flags as admin (ADMIN_EMAILS); the API also refuses everyone else.
+const ADMIN_NAV = [{ path: '/learn/analytics', key: 'analytics', icon: IconChart }] as const;
 
 const ITEM = 'flex min-h-10 items-center gap-3 rounded-lg px-[11px] py-2 text-left transition-colors';
 
 function isActive(path: string, target: string) {
-  if (target === '/learn') return path === '/learn' || !NAV.slice(1).some((n) => path.startsWith(n.path));
+  if (target === '/learn') return path === '/learn' || ![...NAV.slice(1), ...ADMIN_NAV].some((n) => path.startsWith(n.path));
   return path.startsWith(target);
 }
 
@@ -38,6 +40,7 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
   const qc = useQueryClient();
   const me = useMe();
   const stats = useStats();
+  const nav = me.data?.isAdmin ? [...NAV, ...ADMIN_NAV] : NAV;
   // Wide state lives on <html data-sidebar> (set before paint from localStorage); React mirrors it for aria/tooltips.
   const [wide, setWide] = useState(false);
   useEffect(() => setWide(document.documentElement.dataset.sidebar === 'wide'), []);
@@ -65,6 +68,7 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
     { label: t.nav.dashboard, path: '/learn' },
     ...(parts[0] === 'review' ? [{ label: t.nav.review, path: '/learn/review' }] : []),
     ...(parts[0] === 'profile' ? [{ label: t.nav.profile, path: '/learn/profile' }] : []),
+    ...(parts[0] === 'analytics' ? [{ label: t.nav.analytics, path: '/learn/analytics' }] : []),
     ...(course ? [{ label: course.title, path: `/learn/${course.slug}` }] : []),
     ...(course && parts[1] ? [{ label: course.lessons.find((l) => l.slug === parts[1])?.title ?? parts[1], path }] : []),
   ];
@@ -76,7 +80,7 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
           <span className="rm-narrow self-center"><Logo compact href={href('/learn')} /></span>
           <span className="rm-wide whitespace-nowrap px-1.5"><Logo href={href('/learn')} /></span>
           <nav className="mt-6 flex flex-col gap-1" aria-label={t.nav.main}>
-            {NAV.map(({ path: p, key, icon: Icon }) => (
+            {nav.map(({ path: p, key, icon: Icon }) => (
               <Link key={p} href={href(p)} title={wide ? undefined : t.nav[key]} aria-current={isActive(path, p) ? 'page' : undefined}
                 className={`${ITEM} ${isActive(path, p) ? 'bg-surface-3 text-accent' : 'text-muted hover:bg-surface-2 hover:text-ink'}`}>
                 <Icon className="shrink-0" />
@@ -138,7 +142,7 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
         </div>
 
         <nav aria-label={t.nav.main} className="fixed inset-x-0 bottom-0 z-30 flex justify-around border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden">
-          {NAV.map(({ path: p, key, icon: Icon }) => (
+          {nav.map(({ path: p, key, icon: Icon }) => (
             <Link key={p} href={href(p)} aria-current={isActive(path, p) ? 'page' : undefined}
               className={`flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] ${isActive(path, p) ? 'text-accent' : 'text-muted'}`}>
               <Icon />{t.nav[key]}
