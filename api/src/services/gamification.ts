@@ -31,6 +31,7 @@ export async function awardXp(userId: string, amount: number, today: string) {
       where: { id: userId },
       data: {
         xp: { increment: amount },
+        coins: { increment: amount },
         currentStreak: streak,
         longestStreak: Math.max(user.longestStreak, streak),
         lastActiveDate: today,

@@ -7,12 +7,12 @@ export const uz: Dict = {
     description: 'HTMLdan tizim dizaynigacha 22 ta kurs: sodda tushuntirishlar, hayotiy misollar, brauzerdagi kod muharriri va oraliqli takrorlash.',
   },
   nav: {
-    analytics: 'Analitika', dashboard: 'Bosh sahifa', review: 'Takrorlash', profile: 'Profil', signOut: 'Chiqish', signIn: 'Kirish',
+    shop: 'Doʻkon', analytics: 'Analitika', dashboard: 'Bosh sahifa', review: 'Takrorlash', profile: 'Profil', signOut: 'Chiqish', signIn: 'Kirish',
     search: 'Darslarni qidirish', settings: 'Sozlamalar', main: 'Asosiy menyu',
     expand: 'Panelni kengaytirish', collapse: 'Panelni yigʻish', account: 'Hisob',
   },
   header: {
-    xpTitle: 'Tajriba ballari', streakKept: 'Bugungi seriya saqlandi', streakTodo: 'Seriyani saqlash uchun bugun XP toʻplang',
+    coinsTitle: 'Tangalar — ularni doʻkonda sarflang', xpTitle: 'Tajriba ballari', streakKept: 'Bugungi seriya saqlandi', streakTodo: 'Seriyani saqlash uchun bugun XP toʻplang',
     due: (n) => `${n} ta takrorlash`, dueTitle: 'Takrorlanadigan kartalar', days: (n) => `${n} kun`,
   },
   common: {
@@ -88,6 +88,18 @@ export const uz: Dict = {
     again: 'Yana tekshirish', show: 'Javobni koʻrsatish', space: 'boʻsh joy',
     grades: { again: 'Yana', hard: 'Qiyin', good: 'Yaxshi', easy: 'Oson' },
     hints: { again: '10 daq', hard: 'tezroq', good: 'oʻz vaqtida', easy: 'keyinroq' },
+  },
+  shop: {
+    title: 'Doʻkon',
+    intro: 'Har bir XP uchun 1 tanga olasiz: darslar, testlar, kod topshiriqlari va kartochkalar hisoblanadi. Tangalarni profilingizning yangi koʻrinishiga sarflang.',
+    balance: 'Tangalaringiz',
+    kinds: { avatar: 'Avatarlar', frame: 'Ramkalar', background: 'Fonlar', title: 'Unvonlar' },
+    rarity: { common: 'Oddiy', rare: 'Noyob', epic: 'Epik', legendary: 'Afsonaviy' },
+    buy: (n) => `Sotib olish · ${n}`, confirm: (n) => `Tasdiqlash · ${n}`,
+    equip: 'Kiyish', equipped: 'Kiyilgan', unequip: 'Yechish',
+    need: (n) => `Yana ${n} tanga kerak`,
+    bought: (name) => `“${name}” endi sizniki!`, failed: 'Boʻlmadi. Qayta urinib koʻring.',
+    ownedCount: (a, b) => `${b} tadan ${a} tasi olingan`,
   },
   profile: {
     level: 'Daraja', totalXp: 'Jami XP', streak: 'Joriy seriya', longest: 'Eng uzun seriya',

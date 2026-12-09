@@ -22,11 +22,13 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   return data as T;
 }
 
-export interface User { id: string; name: string; email: string; avatarUrl: string | null; photoUrl: string | null; avatarColor: string | null; bio: string; isAdmin?: boolean }
+export interface User { id: string; name: string; email: string; avatarUrl: string | null; photoUrl: string | null; avatarColor: string | null; bio: string; isAdmin?: boolean; coins?: number; equipped?: Equipped }
+/** Equipped shop item ids (content/shop.js), one per slot. */
+export interface Equipped { avatar: string | null; frame: string | null; background: string | null; title: string | null }
 export interface Badge { key: string; title: string; description: string; earnedAt?: string | null }
 export interface Reward { xpGained: number; newBadges: Badge[] }
 export interface Stats {
-  xp: number; level: number; floor: number; next: number;
+  xp: number; coins: number; level: number; floor: number; next: number;
   streak: number; longestStreak: number; activeToday: boolean;
   cardsReviewed: number; lessonsCompleted: number; dueCards: number;
   activity: { date: string; xp: number }[];

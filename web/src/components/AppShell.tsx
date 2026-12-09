@@ -9,17 +9,19 @@ import { api, ApiError, type User } from '@/lib/api';
 import { useDismiss } from '@/lib/useDismiss';
 import type { CatalogSummary } from '@/lib/content';
 import { useMe, useStats } from '@/lib/hooks';
-import { IconBolt, IconCards, IconChart, IconFlame, IconHome, IconLogout, IconSearch, IconSidebar, IconUser } from './Icons';
+import { IconBag, IconBolt, IconCards, IconChart, IconCoin, IconFlame, IconHome, IconLogout, IconSearch, IconSidebar, IconUser } from './Icons';
 import { CatalogProvider } from './learn/CatalogContext';
 import { SearchPalette } from './learn/SearchPalette';
 import { Tour } from './learn/Tour';
 import { Avatar } from './Avatar';
+import { TitleTag } from './shop/TitleTag';
 import { Logo } from './Logo';
 import { SettingsMenu } from './Settings';
 
 const NAV = [
   { path: '/learn', key: 'dashboard', icon: IconHome },
   { path: '/learn/review', key: 'review', icon: IconCards },
+  { path: '/learn/shop', key: 'shop', icon: IconBag },
   { path: '/learn/profile', key: 'profile', icon: IconUser },
 ] as const;
 // Only rendered for accounts the API flags as admin (ADMIN_EMAILS); the API also refuses everyone else.
@@ -67,6 +69,7 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
   const crumbs = [
     { label: t.nav.dashboard, path: '/learn' },
     ...(parts[0] === 'review' ? [{ label: t.nav.review, path: '/learn/review' }] : []),
+    ...(parts[0] === 'shop' ? [{ label: t.nav.shop, path: '/learn/shop' }] : []),
     ...(parts[0] === 'profile' ? [{ label: t.nav.profile, path: '/learn/profile' }] : []),
     ...(parts[0] === 'analytics' ? [{ label: t.nav.analytics, path: '/learn/analytics' }] : []),
     ...(course ? [{ label: course.title, path: `/learn/${course.slug}` }] : []),
@@ -120,6 +123,9 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
                       <IconCards width={13} height={13} />{stats.data.dueCards}
                     </Link>
                   )}
+                  <Link href={href('/learn/shop')} className="pill hover:border-line-strong" title={t.header.coinsTitle}>
+                    <IconCoin width={13} height={13} className="text-amber" />{stats.data.coins.toLocaleString()}
+                  </Link>
                   <Link href={href('/learn/profile')} className="pill gap-2.5 hover:border-line-strong">
                     <span className="inline-flex items-center gap-1" title={t.header.xpTitle}><IconBolt width={13} height={13} className="text-accent" />{stats.data.xp.toLocaleString()}</span>
                     <span className="inline-flex items-center gap-1" title={stats.data.activeToday ? t.header.streakKept : t.header.streakTodo}>
@@ -175,6 +181,7 @@ function AccountMenu({ user, onSignOut }: { user: User; onSignOut: () => void })
           <div role="menu" aria-label={t.nav.account} className="card absolute top-11 right-0 z-50 w-60 border-line-strong p-1.5 shadow-2xl shadow-black/30">
             <div className="px-3 pt-2 pb-2.5">
               <div className="truncate text-sm font-medium text-ink">{user.name}</div>
+              {user.equipped?.title && <TitleTag id={user.equipped.title} className="mt-0.5 block truncate text-[11px]" />}
               <div className="truncate font-mono text-[11px] text-muted">{user.email}</div>
             </div>
             <div className="border-t border-line pt-1.5">

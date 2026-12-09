@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useI18n } from '@/i18n/I18nProvider';
@@ -7,9 +8,10 @@ import { Avatar, AVATAR_COLORS } from '../Avatar';
 import { useToast } from '../Toast';
 import { useMe, useStats } from '@/lib/hooks';
 import { Heatmap } from './Heatmap';
+import { TitleTag } from '../shop/TitleTag';
 
 export function Profile() {
-  const { t, locale } = useI18n();
+  const { t, locale, href } = useI18n();
   const me = useMe().data;
   const s = useStats().data;
   const [editing, setEditing] = useState(false);
@@ -24,14 +26,21 @@ export function Profile() {
   return (
     <div className="mx-auto max-w-4xl px-5 py-10 md:px-8">
       {me && (editing ? <ProfileForm me={me} onDone={() => setEditing(false)} /> : (
-        <div className="flex flex-wrap items-center gap-4">
-          <Avatar user={me} className="size-14 text-lg" />
-          <div className="min-w-0 flex-1">
-            <h1 className="text-2xl font-semibold tracking-tight">{me.name}</h1>
-            <p className="font-mono text-xs text-muted">{me.email}</p>
-            {me.bio && <p className="mt-2 max-w-prose text-sm text-ink-2">{me.bio}</p>}
+        <div className="card overflow-hidden">
+          <div className={`h-28 ${me.equipped?.background ? `rm-bg rm-${me.equipped.background}` : 'bg-surface-2'}`} />
+          <div className="-mt-9 flex flex-wrap items-end gap-4 px-5 pb-5">
+            <span className="rounded-full bg-surface p-1"><Avatar user={me} className="size-16 text-xl" /></span>
+            <div className="min-w-0 flex-1 pt-10">
+              <h1 className="text-2xl font-semibold tracking-tight">{me.name}</h1>
+              {me.equipped?.title && <TitleTag id={me.equipped.title} className="text-xs" />}
+              <p className="font-mono text-xs text-muted">{me.email}</p>
+              {me.bio && <p className="mt-2 max-w-prose text-sm text-ink-2">{me.bio}</p>}
+            </div>
+            <div className="flex gap-2">
+              <Link href={href('/learn/shop')} className="btn-ghost min-h-10">{t.nav.shop}</Link>
+              <button onClick={() => setEditing(true)} className="btn-ghost min-h-10">{t.profile.edit}</button>
+            </div>
           </div>
-          <button onClick={() => setEditing(true)} className="btn-ghost min-h-10">{t.profile.edit}</button>
         </div>
       ))}
 

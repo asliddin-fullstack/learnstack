@@ -36,6 +36,7 @@ learningRouter.get('/me/stats', async (req, res) => {
   const earned = new Map(badges.map((b) => [b.badgeKey, b.earnedAt]));
   res.json({
     xp: user.xp,
+    coins: user.coins,
     ...levelFromXp(user.xp),
     streak: visibleStreak(user.lastActiveDate, today, user.currentStreak),
     longestStreak: user.longestStreak,

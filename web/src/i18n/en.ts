@@ -6,12 +6,12 @@ export const en = {
     description: '22 courses from HTML to system design, with plain explanations, real-life examples, an in-browser code editor and spaced-repetition review.',
   },
   nav: {
-    analytics: 'Analytics', dashboard: 'Dashboard', review: 'Review', profile: 'Profile', signOut: 'Sign out', signIn: 'Sign in',
+    shop: 'Shop', analytics: 'Analytics', dashboard: 'Dashboard', review: 'Review', profile: 'Profile', signOut: 'Sign out', signIn: 'Sign in',
     search: 'Search lessons', settings: 'Settings', main: 'Main',
     expand: 'Expand sidebar', collapse: 'Collapse sidebar', account: 'Account',
   },
   header: {
-    xpTitle: 'Experience points', streakKept: 'Streak kept today', streakTodo: 'Earn XP today to keep your streak',
+    coinsTitle: 'Coins — spend them in the shop', xpTitle: 'Experience points', streakKept: 'Streak kept today', streakTodo: 'Earn XP today to keep your streak',
     due: (n: number) => `${n} due`, dueTitle: 'Flashcards due', days: (n: number) => `${n}d`,
   },
   common: {
@@ -87,6 +87,18 @@ export const en = {
     again: 'Check again', show: 'Show answer', space: 'space',
     grades: { again: 'Again', hard: 'Hard', good: 'Good', easy: 'Easy' },
     hints: { again: '10 min', hard: 'sooner', good: 'on time', easy: 'later' },
+  },
+  shop: {
+    title: 'Shop',
+    intro: 'You earn 1 coin for every XP: lessons, quizzes, code tasks and flashcards all count. Spend coins on new looks for your profile.',
+    balance: 'Your coins',
+    kinds: { avatar: 'Avatars', frame: 'Frames', background: 'Backgrounds', title: 'Titles' } as Record<string, string>,
+    rarity: { common: 'Common', rare: 'Rare', epic: 'Epic', legendary: 'Legendary' } as Record<string, string>,
+    buy: (n: number) => `Buy · ${n}`, confirm: (n: number) => `Confirm · ${n}`,
+    equip: 'Equip', equipped: 'Equipped', unequip: 'Take off',
+    need: (n: number) => `${n} more coins needed`,
+    bought: (name: string) => `${name} is yours!`, failed: 'That didn’t work. Please try again.',
+    ownedCount: (a: number, b: number) => `${a} of ${b} owned`,
   },
   profile: {
     level: 'Level', totalXp: 'Total XP', streak: 'Current streak', longest: 'Longest streak',

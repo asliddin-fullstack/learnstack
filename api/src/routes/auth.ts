@@ -13,7 +13,10 @@ const google = new OAuth2Client(env.GOOGLE_CLIENT_ID);
 
 export const AVATAR_COLORS = ['sage', 'sky', 'amber', 'rose', 'violet', 'slate'] as const;
 
-type UserRow = { id: string; name: string; email: string; avatarUrl: string | null; displayName?: string | null; bio?: string | null; avatarColor?: string | null };
+type UserRow = {
+  id: string; name: string; email: string; avatarUrl: string | null; displayName?: string | null; bio?: string | null; avatarColor?: string | null;
+  coins?: number; equippedAvatar?: string | null; equippedFrame?: string | null; equippedBackground?: string | null; equippedTitle?: string | null;
+};
 export const publicUser = (u: UserRow) => ({
   id: u.id,
   name: u.displayName || u.name,
@@ -24,6 +27,14 @@ export const publicUser = (u: UserRow) => ({
   avatarColor: u.avatarColor ?? null,
   bio: u.bio ?? '',
   isAdmin: isAdminEmail(u.email),
+  coins: u.coins ?? 0,
+  // Shop items the learner has equipped (ids from content/shop.js), drawn by the web app.
+  equipped: {
+    avatar: u.equippedAvatar ?? null,
+    frame: u.equippedFrame ?? null,
+    background: u.equippedBackground ?? null,
+    title: u.equippedTitle ?? null,
+  },
 });
 
 authRouter.post('/google', authLimiter, async (req, res) => {

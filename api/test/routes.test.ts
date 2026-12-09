@@ -4,7 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const db = vi.hoisted(() => {
   const fn = () => vi.fn();
   const prisma = {
-    user: { upsert: fn(), findUnique: fn(), findUniqueOrThrow: fn(), update: fn(), count: fn(), aggregate: fn(), findMany: fn() },
+    user: { upsert: fn(), findUnique: fn(), findUniqueOrThrow: fn(), update: fn(), updateMany: fn(), count: fn(), aggregate: fn(), findMany: fn() },
+    userItem: { create: fn(), findMany: fn(), findUnique: fn() },
     lessonProgress: { create: fn(), findMany: fn(), count: fn(), groupBy: fn() },
     taskPass: { create: fn(), update: fn(), findMany: fn(), count: fn() },
     quizResult: { create: fn(), findUniqueOrThrow: fn(), update: fn(), findMany: fn(), aggregate: fn(), groupBy: fn() },
@@ -59,7 +60,7 @@ describe('auth', () => {
     db.prisma.user.upsert.mockResolvedValue(user);
     const res = await request(app).post('/api/auth/google').send({ credential: 'token' });
     expect(res.status).toBe(200);
-    expect(res.body.user).toEqual({ id: 'u1', name: 'Ada', email: 'ada@example.com', avatarUrl: null, photoUrl: null, avatarColor: null, bio: '', isAdmin: false });
+    expect(res.body.user).toEqual({ id: 'u1', name: 'Ada', email: 'ada@example.com', avatarUrl: null, photoUrl: null, avatarColor: null, bio: '', isAdmin: false, coins: 0, equipped: { avatar: null, frame: null, background: null, title: null } });
     const setCookie = String(res.headers['set-cookie']);
     expect(setCookie).toMatch(/rm_session=/);
     expect(setCookie).toMatch(/HttpOnly/i);
@@ -106,7 +107,7 @@ describe('learning', () => {
     expect(first.status).toBe(200);
     expect(first.body.xpGained).toBe(40);
     expect(db.prisma.cardReview.createMany).toHaveBeenCalledWith(expect.objectContaining({ skipDuplicates: true }));
-    expect(db.prisma.user.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ xp: { increment: 40 } }) }));
+    expect(db.prisma.user.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ xp: { increment: 40 }, coins: { increment: 40 } }) }));
 
     db.prisma.lessonProgress.create.mockRejectedValueOnce(dup);
     const again = await request(app).post('/api/progress/css/box-model/complete').set('Cookie', cookie).send({});
@@ -261,5 +262,61 @@ describe('admin analytics', () => {
     expect(res.body.hardestQuizzes[0]).toMatchObject({ id: 'css/box-model', avgPct: 50 });
     expect(res.body.recentUsers[0]).toMatchObject({ name: 'Bo', lessons: 2 });
     expect(res.body.recentUsers[0].email).toBeUndefined();
+  });
+});
+
+describe('shop', () => {
+  const rich = { ...user, coins: 1000 };
+  beforeEach(() => {
+    db.prisma.user.findUnique.mockResolvedValue(rich);
+    db.prisma.userItem.findMany.mockResolvedValue([]);
+  });
+
+  it('shows the balance, owned items and equipped slots', async () => {
+    db.prisma.userItem.findMany.mockResolvedValue([{ itemId: 'avatar-duck' }]);
+    const res = await request(app).get('/api/shop').set('Cookie', cookie);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ coins: 1000, owned: ['avatar-duck'], user: { equipped: { avatar: null, frame: null } } });
+  });
+
+  it('charges the item price with a guarded decrement', async () => {
+    db.prisma.userItem.create.mockResolvedValue({});
+    db.prisma.user.updateMany.mockResolvedValue({ count: 1 });
+    const res = await request(app).post('/api/shop/buy').set('Cookie', cookie).send({ itemId: 'avatar-duck' });
+    expect(res.status).toBe(200);
+    expect(db.prisma.user.updateMany).toHaveBeenCalledWith({ where: { id: 'u1', coins: { gte: 150 } }, data: { coins: { decrement: 150 } } });
+  });
+
+  it('refuses when the learner cannot afford it', async () => {
+    db.prisma.userItem.create.mockResolvedValue({});
+    db.prisma.user.updateMany.mockResolvedValue({ count: 0 });
+    const res = await request(app).post('/api/shop/buy').set('Cookie', cookie).send({ itemId: 'avatar-brain' });
+    expect(res.status).toBe(400);
+  });
+
+  it('refuses to sell the same item twice', async () => {
+    db.prisma.userItem.create.mockRejectedValue(dup);
+    const res = await request(app).post('/api/shop/buy').set('Cookie', cookie).send({ itemId: 'avatar-duck' });
+    expect(res.status).toBe(409);
+    expect(db.prisma.user.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('404s on unknown items', async () => {
+    const res = await request(app).post('/api/shop/buy').set('Cookie', cookie).send({ itemId: 'avatar-nope' });
+    expect(res.status).toBe(404);
+  });
+
+  it('equips only owned items of the right kind, and unequips with null', async () => {
+    db.prisma.userItem.findUnique.mockResolvedValueOnce(null);
+    expect((await request(app).post('/api/shop/equip').set('Cookie', cookie).send({ kind: 'frame', itemId: 'frame-gold' })).status).toBe(403);
+    expect((await request(app).post('/api/shop/equip').set('Cookie', cookie).send({ kind: 'avatar', itemId: 'frame-gold' })).status).toBe(400);
+
+    db.prisma.userItem.findUnique.mockResolvedValueOnce({ id: 'i1' });
+    db.prisma.user.update.mockResolvedValue(rich);
+    expect((await request(app).post('/api/shop/equip').set('Cookie', cookie).send({ kind: 'frame', itemId: 'frame-gold' })).status).toBe(200);
+    expect(db.prisma.user.update).toHaveBeenLastCalledWith({ where: { id: 'u1' }, data: { equippedFrame: 'frame-gold' } });
+
+    expect((await request(app).post('/api/shop/equip').set('Cookie', cookie).send({ kind: 'frame', itemId: null })).status).toBe(200);
+    expect(db.prisma.user.update).toHaveBeenLastCalledWith({ where: { id: 'u1' }, data: { equippedFrame: null } });
   });
 });
