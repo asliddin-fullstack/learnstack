@@ -109,7 +109,8 @@ export const uz: Dict = {
     saveFailed: 'Saqlab boʻlmadi. Qayta urinib koʻring.', chars: (n, max) => `${n}/${max}`,
   },
   heatmap: {
-    less: 'kam', more: 'koʻp', aria: (n) => `Soʻnggi 12 haftadagi faollik: ${n} ta faol kun`,
+    less: 'kam', more: 'koʻp', summary: (n, xp) => `${n} ta faol kun · ${xp} XP`, today: 'bugun',
+    aria: (n) => `Soʻnggi 12 haftadagi faollik: ${n} ta faol kun`,
   },
   badges: {
     'first-lesson': ['Birinchi qadam', 'Birinchi darsingizni tugating'],

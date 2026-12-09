@@ -108,7 +108,8 @@ export const en = {
     saveFailed: 'Could not save. Try again.', chars: (n: number, max: number) => `${n}/${max}`,
   },
   heatmap: {
-    less: 'less', more: 'more', aria: (n: number) => `Activity over the last 12 weeks: ${s(n, 'active day', 'active days')}`,
+    less: 'less', more: 'more', summary: (n: number, xp: string) => `${s(n, 'active day', 'active days')} · ${xp} XP`, today: 'today',
+    aria: (n: number) => `Activity over the last 12 weeks: ${s(n, 'active day', 'active days')}`,
   },
   badges: {
     'first-lesson': ['First step', 'Complete your first lesson'],
