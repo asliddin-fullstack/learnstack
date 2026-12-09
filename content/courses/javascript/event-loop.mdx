@@ -64,13 +64,17 @@ cards:
     a: When the call stack is empty, it runs all microtasks, then takes the next macrotask (timer, event) from its queue — and repeats.
 ---
 
-How can JavaScript wait for a server, a timer and three clicks at once, when it can only do one thing at a time? The answer is the **event loop** — and once you see it, async code stops feeling like magic.
+How can JavaScript wait for a server, a timer and three clicks at once, when it can only do one thing at a time? The answer is the **event loop** — and once you see it, async code stops feeling like magic. This lesson also explains why a page sometimes freezes, and how to avoid it.
 
 <Analogy title="a chef with one pair of hands">
 
 A chef can only chop one thing at a time (the **call stack**). Orders that come in while they're busy are clipped to a rail (the **task queue**: timers, clicks, network replies). There's also a sticky note on the chef's sleeve (the **microtask queue**: promise callbacks). Each time they finish a dish, the chef first deals with every sticky note, then takes the next order from the rail. A chef who spends ten minutes on one dish leaves every other order waiting — that's a frozen page.
 
 </Analogy>
+
+## One thing at a time
+
+JavaScript is **single-threaded**: it has one pair of hands and runs one piece of code at a time. Waiting for a timer or a server isn't done by JavaScript itself — the browser does that in the background and, when it's ready, puts your callback in a queue. JavaScript picks it up when its hands are free.
 
 ## The call stack
 
@@ -80,9 +84,11 @@ function b() { console.log('in b'); }
 a();
 ```
 
-The stack grows: `a` → `a, b` → `a, b, console.log` → then unwinds. While anything is on the stack, nothing else runs.
+The **call stack** is the list of functions currently running, like a stack of plates. Calling a function puts a plate on top; finishing it takes the plate off. Here the stack grows: `a` → `a, b` → `a, b, console.log` → then unwinds. While anything is on the stack, nothing else runs.
 
 ## Queues
+
+Callbacks wait in two queues:
 
 - **Macrotasks** (the "task queue"): `setTimeout`, `setInterval`, events like clicks, network callbacks.
 - **Microtasks**: `.then` / `.catch` / `.finally` callbacks, code after an `await`, `queueMicrotask`.
@@ -93,6 +99,8 @@ The loop, simplified:
 2. Run **all** microtasks, including ones added along the way.
 3. Let the browser repaint if it needs to.
 4. Take the next macrotask and go back to 1.
+
+The key point: microtasks (promises) always jump ahead of the next macrotask (timers, clicks).
 
 ## Predict the order
 
@@ -105,6 +113,15 @@ console.log('2');
 // 1, 2, promise, timeout
 ```
 
+Walk through it:
+
+1. `'1'` — normal code, runs immediately.
+2. `setTimeout(…, 0)` — the callback goes to the **macrotask** queue.
+3. `.then(…)` — the callback goes to the **microtask** queue.
+4. `'2'` — normal code, runs immediately. The stack is now empty.
+5. All microtasks run → `'promise'`.
+6. The next macrotask runs → `'timeout'`.
+
 Synchronous code first, then microtasks, then the timer — even with a delay of 0.
 
 ## Why it matters
@@ -116,10 +133,29 @@ button.addEventListener('click', () => {
 });
 ```
 
-Long work blocks everything. Ways out:
+This loop keeps the chef busy for 3 seconds. During that time no clicks are handled, no animations run, the page can't even repaint. Long work blocks everything. Ways out:
 
 - split it into chunks and give the browser a turn in between (`await new Promise((r) => setTimeout(r, 0))`),
 - move heavy calculations to a **Web Worker**, which has its own thread,
 - for animations, use `requestAnimationFrame`, which runs just before the next repaint.
 
 <Note>await doesn't block the stack: the async function is paused and its rest becomes a microtask, so the rest of the page keeps working.</Note>
+
+## Common beginner mistakes
+
+- **Expecting `setTimeout(fn, 0)` to run immediately** — it waits for the stack and all microtasks.
+- **Thinking `await` freezes the page** — it only pauses its own function.
+- **Heavy loops in click handlers** — the page freezes.
+- **Expecting a timer to be exact** — the delay is a *minimum*, not a promise.
+
+## Try it
+
+The task: 1) read the snippet in the comment and set `prediction` to the letters in the order they're logged. 2) Write `yieldToBrowser()`: return a promise that resolves in a new macrotask (with `setTimeout` 0), so that promise callbacks already waiting run first. Press **Run checks** when you're done.
+
+## Recap
+
+- JavaScript runs one thing at a time on the call stack.
+- The browser waits for timers, network and events, then queues your callbacks.
+- After each task: all microtasks (promises, code after `await`), then the next macrotask (timers, events).
+- Order: synchronous code → promises → timers.
+- Long synchronous work freezes the page — split it up or use a Web Worker.

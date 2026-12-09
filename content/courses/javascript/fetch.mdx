@@ -71,13 +71,23 @@ cards:
     a: "fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })"
 ---
 
-Most apps get their data from a server: the menu, the user's orders, the weather. `fetch` is the browser's built-in way to ask.
+Most apps get their data from a server: the menu, the user's orders, the weather. Your page asks a server for data through an **API** (Application Programming Interface) — a web address that answers with data instead of a web page. `fetch` is the browser's built-in way to ask. It returns a promise, so everything from the last two lessons applies.
 
 <Analogy title="ordering by post">
 
 `fetch` is sending a letter to a shop. You get a tracking number straight away (the promise). When the reply arrives, first read the envelope — the **status** (200 OK, 404 Not found, 500 Server error). Only then open it and read the contents (`response.json()`). A "sorry, we don't have that" letter is still a delivered letter: fetch only fails if the post never arrives at all (no network).
 
 </Analogy>
+
+## What comes back: JSON
+
+Servers usually answer in **JSON** (JavaScript Object Notation) — text that looks just like JavaScript objects and arrays:
+
+```json
+[{ "name": "latte", "price": 4.5 }, { "name": "tea", "price": 2 }]
+```
+
+`response.json()` turns that text into real JavaScript values you can loop over.
 
 ## Getting data
 
@@ -92,6 +102,12 @@ async function loadMenu() {
 }
 ```
 
+Line by line:
+
+1. `fetch(url)` sends the request; `await` waits for the **response** (the envelope).
+2. `response.ok` — was it a success? If not, `throw` an error so the caller knows.
+3. `await response.json()` reads the **body** (the letter inside) and parses it.
+
 Two awaits: one for the response to arrive, one for its body to be read.
 
 `response` gives you:
@@ -102,6 +118,8 @@ Two awaits: one for the response to arrive, one for its body to be read.
 
 ## Sending data
 
+By default `fetch` **gets** data. To **send** something — a new order, a sign-up — pass a second argument with options:
+
 ```js
 const response = await fetch('/api/orders', {
   method: 'POST',
@@ -111,7 +129,11 @@ const response = await fetch('/api/orders', {
 const saved = await response.json();
 ```
 
-The header tells the server "this body is JSON". `JSON.stringify` turns your object into that text. Other methods: `PUT`/`PATCH` to update, `DELETE` to remove.
+- `method: 'POST'` — "I'm sending something new".
+- `headers` — extra information. This header tells the server "this body is JSON".
+- `body` — the data itself. `JSON.stringify` turns your object into JSON text.
+
+Other methods: `PUT`/`PATCH` to update, `DELETE` to remove.
 
 ## Showing it on the page
 
@@ -131,8 +153,28 @@ try {
 }
 ```
 
-Always plan for three states: **loading**, **success**, **error**.
+Always plan for three states: **loading**, **success**, **error**. A user staring at a blank page doesn't know if it's broken or just slow.
 
 <Note>CORS: a page can only read responses from another domain if that server allows it. If you see a "blocked by CORS policy" error, the fix is on the server, not in your fetch call.</Note>
 
 <Warning>Never put secret API keys in browser JavaScript — anyone can read them in DevTools. Call your own server, and let it hold the key.</Warning>
+
+## Common beginner mistakes
+
+- **Not checking `response.ok`** — a 404 page doesn't make fetch fail; you must check yourself.
+- **Forgetting the second `await`**: `response.json()` is a promise too.
+- **Sending an object without `JSON.stringify`** — the server receives `[object Object]`.
+- **Missing the `Content-Type` header** — the server may not understand the body.
+- **No loading or error message** on the page.
+
+## Try it
+
+The task: write `async loadMenu(url)`: fetch the url; if the response isn't ok, throw `new Error('HTTP ' + status)`; otherwise return the parsed JSON. Write `async postOrder(url, order)`: send the order as JSON with method `POST` and the header `Content-Type: application/json`, and return the parsed JSON reply. (The checks replace fetch with a fake server, so no real network is used.) Press **Run checks** when you're done.
+
+## Recap
+
+- `fetch(url)` returns a promise for the response; `await response.json()` reads the data.
+- Check `response.ok` and throw on failure — fetch only rejects on network errors.
+- To send data: `method`, a JSON `Content-Type` header and `body: JSON.stringify(obj)`.
+- Show loading, success and error states.
+- Keep secret keys on the server.
