@@ -1,17 +1,123 @@
 ---
 title: "Practice: audit and speed up an app"
-summary: "measure Web Vitals"
-stub: true
-minutes: 8
-xp: 20
+summary: "Put the whole course to work on a real app: measure its Web Vitals, find and fix the three biggest problems, lock down its security headers, make it work offline, and leave behind a design-system component and a cleaner structure."
+minutes: 60
+xp: 120
+takeaways:
+  - "An audit starts with numbers: Web Vitals, bundle size and a security header scan, recorded before any change."
+  - "Fix the biggest problem first, measure again, and stop when the budget is met."
+  - "A good audit ends with a short written report: what you found, what you changed and what the numbers are now."
+quiz:
+  - q: "What do you do first in a performance audit?"
+    options: ["Rewrite the app in another framework", "Measure and record the current numbers", "Add useMemo everywhere", "Upgrade every dependency"]
+    answer: 1
+  - q: "Your LCP image is a 1.8 MB PNG. What's the best first fix?"
+    options: ["Lazy-load it", "Serve a correctly sized WebP/AVIF and mark it as priority", "Add a spinner", "Move it into a web worker"]
+    answer: 1
+  - q: "How should you roll out a new CSP safely?"
+    options: ["Enforce it immediately everywhere", "Start in report-only mode, fix violations, then enforce", "Only add it to the home page", "Put it in localStorage"]
+    answer: 1
 cards:
   - q: "What should you do before optimising?"
     a: "Measure, so you fix the real bottleneck and can prove the improvement."
+  - q: "What goes into an audit report?"
+    a: "Before and after numbers, the problems found, the fixes made and what is still left to do."
 ---
-<Draft />
 
-## What you'll learn
+This is a hands-on project. Pick an app you built in this route — the café site from the Next.js course, a React project, or this course's examples — and treat it like a client asked you, "Make it faster, safer and easier to work on."
 
-- measure Web Vitals
-- fix the three biggest problems
-- add a CSP and an offline page
+<Analogy title="a car service">
+
+A good mechanic first plugs in the diagnostics and writes down what they find. Then they fix the problems that matter most, test-drive the car, and hand you a sheet: what was wrong, what they did, what to watch next time. Your audit works the same way.
+
+</Analogy>
+
+## Step 1: measure the starting point
+
+Create `AUDIT.md` and record:
+
+| Check | Tool | Before | After |
+|---|---|---|---|
+| LCP, INP/TBT, CLS (mobile) | Lighthouse / PageSpeed Insights | | |
+| JavaScript sent on the main page | bundle analyser / Network tab | | |
+| Security headers grade | securityheaders.com | | |
+| Accessibility score | Lighthouse / axe | | |
+| Works offline? | DevTools → Network → Offline | | |
+
+Test on a throttled mobile profile, and run Lighthouse three times and take the middle result, because single runs vary.
+
+## Step 2: fix the three biggest performance problems
+
+Look at the Lighthouse opportunities and your Performance recording, then pick the three with the largest expected gain. Typical ones:
+
+1. **Heavy hero image** → resize, convert to WebP/AVIF, `priority` / `fetchpriority="high"`, explicit width and height.
+2. **Too much JavaScript** → lazy-load rarely used parts (maps, charts, editors), replace heavy libraries, move non-interactive parts to server components.
+3. **A slow interaction** → profile it, cut re-renders, use `useTransition`, or move work into a web worker.
+
+After each fix, measure again and fill in the table. If a change doesn't move the numbers, undo it.
+
+## Step 3: lock down security
+
+- Add a CSP in report-only mode, fix the violations, then enforce it.
+- Add `Strict-Transport-Security`, `X-Content-Type-Options`, `Referrer-Policy` and `frame-ancestors`.
+- Check the session cookie is `HttpOnly; Secure; SameSite=Lax`.
+- Search the code for `dangerouslySetInnerHTML` and `innerHTML`, and sanitise or remove them.
+- Run `npm audit` and update vulnerable packages.
+
+In Next.js, headers go in `next.config.ts`:
+
+```ts
+const securityHeaders = [
+  { key: 'Strict-Transport-Security', value: 'max-age=63072000; includeSubDomains; preload' },
+  { key: 'X-Content-Type-Options', value: 'nosniff' },
+  { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+  { key: 'Content-Security-Policy-Report-Only', value: "default-src 'self'; frame-ancestors 'none'" },
+];
+
+export default {
+  async headers() {
+    return [{ source: '/(.*)', headers: securityHeaders }];
+  },
+};
+```
+
+## Step 4: offline and installable
+
+- Add a web app manifest with icons.
+- Add a service worker (Serwist, `vite-plugin-pwa` or Workbox) that caches the app shell and shows an offline page.
+- Check DevTools → Application: the manifest is valid and the service worker is active.
+
+## Step 5: structure and design system
+
+- Move one feature into a `features/` folder with an `index.ts`.
+- Extract one repeated UI element into a token-based component with a Storybook story.
+- Add a lint rule for one dependency boundary.
+
+## Step 6: write the report
+
+Finish `AUDIT.md` with:
+
+- the before and after table,
+- each change, why you made it and its effect,
+- what you would do next with more time.
+
+<Note>This report is a great portfolio piece. Employers rarely see juniors who can show measured improvements — "LCP 4.2 s → 1.9 s, JavaScript 410 KB → 160 KB" says more than any list of technologies.</Note>
+
+## Common beginner mistakes
+
+- **Changing many things at once** — you can't tell which change helped.
+- **Measuring once** — Lighthouse varies; use several runs.
+- **Enforcing a CSP straight away** and breaking the site.
+- **Forgetting to test the service worker update path** — users get stuck on old files.
+
+## Practice
+
+Complete steps 1–6 on your chosen app and push `AUDIT.md` to its repository.
+
+## Recap
+
+- Measure first, then fix the biggest problems one at a time.
+- Re-measure after every change and record the numbers.
+- Harden security with headers, safe cookies and sanitised content.
+- Make the app offline-ready, and improve its structure as you go.
+- Finish with a short report that shows real, measured results.

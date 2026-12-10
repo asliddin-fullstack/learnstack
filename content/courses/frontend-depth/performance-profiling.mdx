@@ -1,17 +1,135 @@
 ---
 title: "Performance profiling"
-summary: "Core Web Vitals: LCP, INP, CLS"
-stub: true
-minutes: 8
-xp: 20
+summary: "Speed is measured, not guessed. Core Web Vitals (LCP, INP, CLS) describe what users feel; Lighthouse, the Chrome Performance panel and the React Profiler show why a page is slow; code splitting and lazy loading fix the most common causes."
+minutes: 15
+xp: 50
+takeaways:
+  - "LCP is how fast the main content appears (good: under 2.5 s), INP is how fast the page reacts to input (under 200 ms), CLS is how much the layout jumps (under 0.1)."
+  - "Lab tools (Lighthouse, DevTools) find causes on your machine; field data (real users, the CrUX report) tells you what people actually experience."
+  - "Most wins come from smaller JavaScript bundles, optimised images and fonts, fewer re-renders and breaking up long tasks."
+quiz:
+  - q: "Which metric measures how much the layout jumps around while loading?"
+    options: ["LCP", "INP", "CLS", "TTFB"]
+    answer: 2
+  - q: "Clicking a button freezes the page for 600 ms. Which metric suffers?"
+    options: ["CLS", "INP", "LCP", "Bundle size"]
+    answer: 1
+  - q: "What does React.lazy with Suspense do?"
+    options: ["Caches API data", "Loads a component's code only when it is first needed", "Makes components render twice", "Removes unused CSS"]
+    answer: 1
 cards:
   - q: "What does INP measure?"
     a: "How quickly the page responds visually after a user interaction."
+  - q: "What is a long task?"
+    a: "JavaScript work that blocks the main thread for more than 50 ms, delaying clicks and typing."
+  - q: "How do you stop images causing layout shift?"
+    a: "Give them width and height (or an aspect-ratio) so the browser reserves space before they load."
 ---
-<Draft />
 
-## What you'll learn
+"The site feels slow" is not something you can fix. "The menu image appears after 4.1 seconds because it's a 2 MB PNG" is. This lesson teaches you to turn a vague feeling into a number and a cause.
 
-- Core Web Vitals: LCP, INP, CLS
-- Chrome Performance panel and React Profiler
-- code splitting, lazy loading and bundle analysis
+<Analogy title="a doctor's check-up">
+
+A doctor doesn't guess. They measure your temperature, blood pressure and pulse (the vital signs), then run specific tests to find the cause. Core Web Vitals are a page's vital signs, and DevTools and the React Profiler are the specific tests.
+
+</Analogy>
+
+## Core Web Vitals
+
+| Metric | Question it answers | Good | Poor |
+|---|---|---|---|
+| **LCP**: Largest Contentful Paint | When did the main content appear? | ≤ 2.5 s | > 4 s |
+| **INP**: Interaction to Next Paint | How fast does the page react to clicks and typing? | ≤ 200 ms | > 500 ms |
+| **CLS**: Cumulative Layout Shift | How much did things jump around? | ≤ 0.1 | > 0.25 |
+
+Google uses them in search ranking, but the real reason to care is users: slow pages lose visitors and sales.
+
+## Lab data and field data
+
+- **Lab data**: Lighthouse (DevTools → Lighthouse) or PageSpeed Insights runs the page on a simulated slow phone. It's repeatable and shows causes.
+- **Field data**: real visitors' devices and networks. You get it from PageSpeed Insights (the Chrome UX Report) or by measuring it yourself:
+
+```ts
+import { onCLS, onINP, onLCP } from 'web-vitals';
+
+function send(metric: { name: string; value: number }) {
+  navigator.sendBeacon('/api/vitals', JSON.stringify(metric));
+}
+onLCP(send); onINP(send); onCLS(send);
+```
+
+Your fast laptop on Wi-Fi is not your users' budget phone on 4G, so trust field data for the final verdict.
+
+## Step by step: profiling a slow interaction
+
+1. Open DevTools → **Performance**, set CPU throttling to 4× slowdown.
+2. Click **Record**, do the slow action (open the menu filter), then stop.
+3. Look for red-cornered **long tasks** (over 50 ms) on the Main track.
+4. Click one and read the **Bottom-Up** tab: which functions took the time?
+5. If it's React, open the **React DevTools Profiler**, record the same action, and see which components rendered and why.
+
+## Fixing LCP
+
+- Make the main image small and modern (WebP/AVIF, the right size). In Next.js, use `next/image` with `priority` for the hero image.
+- Don't hide the main content behind client-side data fetching; render it on the server.
+- Preload the critical font, and use `font-display: swap`.
+- Cut slow server responses (TTFB) with caching.
+
+## Fixing INP
+
+- Break up long tasks: do less work per click, or move heavy work to a web worker.
+- Avoid re-rendering huge trees: keep state close to where it's used, and memoise expensive children.
+- Use `useTransition` to keep typing responsive while a big list updates:
+
+```tsx
+const [isPending, startTransition] = useTransition();
+function onSearch(text: string) {
+  setQuery(text);                                  // urgent: the input
+  startTransition(() => setFiltered(filter(text))); // can wait
+}
+```
+
+## Fixing CLS
+
+- Always set `width` and `height` (or `aspect-ratio`) on images, videos and embeds.
+- Reserve space for ads, banners and late-loading content.
+- Don't insert content above what the user is reading.
+
+## Smaller JavaScript
+
+```tsx
+import { lazy, Suspense } from 'react';
+const MapView = lazy(() => import('./MapView'));   // its own chunk
+
+<Suspense fallback={<p>Loading map…</p>}>
+  {showMap && <MapView />}
+</Suspense>
+```
+
+Find what's big with a bundle analyser (`npx vite-bundle-visualizer`, or `@next/bundle-analyzer`). Typical culprits are a whole date library, a whole icon set, or a chart library loaded on every page.
+
+<Note>Set a **performance budget**, for example "under 170 KB of JavaScript and an LCP under 2.5 s on the menu page", and check it in CI with Lighthouse CI. Budgets stop pages from slowly getting heavier.</Note>
+
+## Common beginner mistakes
+
+- **Optimising without measuring** — you speed up code that wasn't slow.
+- **Testing only on a fast laptop** — throttle the CPU and network.
+- **Wrapping everything in `useMemo`** — it adds overhead; profile first.
+- **Images without dimensions** — the layout jumps when they load.
+- **Lazy-loading the main image** — it delays LCP; lazy-load only images below the fold.
+
+## Practice
+
+1. Run Lighthouse on one of your projects in mobile mode and write down LCP, INP (or TBT in the lab) and CLS.
+2. Record the slowest interaction in the Performance panel and find the longest task.
+3. Profile it with the React Profiler and remove one unnecessary re-render.
+4. Lazy-load one heavy component and compare the bundle before and after.
+5. Run Lighthouse again and compare the numbers.
+
+## Recap
+
+- LCP, INP and CLS measure loading, responsiveness and visual stability.
+- Lab tools find causes; field data shows what real users feel.
+- The Performance panel and React Profiler point at the slow code.
+- Smaller bundles, optimised images and fonts, fewer re-renders and shorter tasks fix most problems.
+- Measure before and after every change.

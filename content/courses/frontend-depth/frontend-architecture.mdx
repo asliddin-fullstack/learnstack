@@ -1,17 +1,147 @@
 ---
 title: "Frontend architecture & monorepos"
-summary: "feature-based folder structure"
-stub: true
-minutes: 8
-xp: 20
+summary: "As an app grows, the hard part stops being individual components and becomes the shape of the codebase: how folders are organised, how features depend on each other, how several apps share code. Feature-based structure, clear boundaries, monorepos and (rarely) micro-frontends are the main tools."
+minutes: 14
+xp: 50
+takeaways:
+  - "Organise by feature (orders/, menu/, account/) rather than by file type, and give each feature a small public entry point."
+  - "Keep dependencies flowing one way: app → features → shared UI and libraries. Shared code never imports from a feature."
+  - "A monorepo keeps several apps and packages in one repository with shared tooling; Turborepo or Nx cache and run tasks only for what changed."
+quiz:
+  - q: "Which structure scales better for a large app?"
+    options: ["components/, hooks/, utils/ for everything", "Folders per feature (orders/, menu/) with shared UI separate", "One huge components folder", "One file per page"]
+    answer: 1
+  - q: "What does Turborepo add to a monorepo?"
+    options: ["A UI library", "Task running with caching, so only changed packages rebuild", "A database", "Server rendering"]
+    answer: 1
+  - q: "When are micro-frontends worth it?"
+    options: ["For every new project", "When many independent teams must ship parts of one big app separately", "For a portfolio site", "To avoid TypeScript"]
+    answer: 1
 cards:
   - q: "Why use a monorepo?"
     a: "Several apps and packages share code, tooling and atomic changes in one repository."
+  - q: "What is a feature's public API?"
+    a: "An index file that exports only what other parts may use, hiding the feature's internals."
+  - q: "What is a micro-frontend?"
+    a: "A part of a web app built and deployed independently by its own team, composed into one page at runtime or build time."
 ---
-<Draft />
 
-## What you'll learn
+Small projects can live in any folder structure. At 200 components and five developers, structure decides whether a change takes ten minutes or two days. Frontend architecture is about keeping a growing codebase easy to change.
 
-- feature-based folder structure
-- monorepos with workspaces and Turborepo
-- micro-frontends and when to avoid them
+<Analogy title="a shopping mall">
+
+A mall is divided into shops (features). Each shop has a front door (its public API) and a private stockroom (internals). Shops share the corridors, toilets and lifts (shared UI and libraries), but one shop doesn't walk into another's stockroom. A monorepo is a mall with many shops under one roof; micro-frontends are separate buildings connected by bridges.
+
+</Analogy>
+
+## Organise by feature
+
+```
+src/
+├─ app/                    ← routing, providers, layout
+├─ features/
+│  ├─ menu/
+│  │  ├─ components/       ← MenuList, DrinkCard
+│  │  ├─ api.ts            ← fetching menu data
+│  │  ├─ hooks.ts
+│  │  └─ index.ts          ← the public API
+│  ├─ cart/
+│  └─ orders/
+└─ shared/
+   ├─ ui/                  ← Button, Input, Dialog (design system)
+   ├─ lib/                 ← formatPrice, http client
+   └─ config/
+```
+
+Compare with a type-based layout (`components/`, `hooks/`, `utils/`): there, one feature is spread over many folders, and deleting it means hunting through the whole project. With features, everything about orders lives in `features/orders`.
+
+## Boundaries and dependency rules
+
+```ts
+// features/cart/index.ts — what others may import
+export { CartButton } from './components/CartButton';
+export { useCart } from './hooks';
+// CartItemRow and internal helpers stay private
+```
+
+Rules that keep the code untangled:
+
+- **App** can import features; **features** can import shared; **shared** imports nothing above it.
+- Features don't reach into each other's internals — only through `index.ts`.
+- Enforce it with lint rules (`eslint-plugin-boundaries` or `import/no-restricted-paths`), not just good intentions.
+
+Methodologies such as **Feature-Sliced Design** formalise these layers if your team wants a shared vocabulary.
+
+## State placement
+
+Architecture also means deciding **where state lives**:
+
+| State | Where |
+|---|---|
+| server data (menu, orders) | React Query / server components |
+| URL state (filters, page) | the URL search params |
+| form state | the form (React Hook Form) |
+| UI state (open dialog) | the component |
+| global client state (cart, theme) | a small store (Zustand) or context |
+
+Most "we need Redux" problems are server data or URL state in disguise.
+
+## Monorepos
+
+A monorepo holds several projects in one repository:
+
+```
+bean-there/
+├─ apps/
+│  ├─ web/            ← Next.js site
+│  ├─ admin/          ← internal dashboard
+│  └─ mobile/         ← Expo app
+├─ packages/
+│  ├─ ui/             ← shared components
+│  ├─ api-client/     ← typed API calls
+│  └─ config/         ← shared ESLint and tsconfig
+├─ package.json       ← "workspaces": ["apps/*", "packages/*"]
+└─ turbo.json
+```
+
+```json
+// turbo.json
+{
+  "tasks": {
+    "build": { "dependsOn": ["^build"], "outputs": ["dist/**", ".next/**"] },
+    "test": {},
+    "lint": {}
+  }
+}
+```
+
+`npx turbo run build` builds packages in the right order and reuses cached results, so CI only rebuilds what changed. Benefits: one change can update the API client and every app together, with shared tooling and versions. Costs: bigger repository, and you need task caching to keep CI fast. (This learning app is a small npm-workspaces monorepo: `content`, `api` and `web`.)
+
+## Micro-frontends
+
+Micro-frontends split one web app between independent teams, each deploying its own part (with Module Federation, or by composing pages per route). They solve an **organisational** problem — many teams blocking each other — at a technical cost: duplicated dependencies, harder consistency, more complex deploys. For one team or a few, a well-structured monolith or monorepo is almost always better.
+
+<Note>Write an Architecture Decision Record when you choose a structure or a state library, so future developers know why — the software process course covers ADRs.</Note>
+
+## Common beginner mistakes
+
+- **Sorting files by type in a big app** — one feature ends up spread everywhere.
+- **Features importing each other's internals** — changing one breaks another.
+- **Putting everything in global state** — server and URL state belong elsewhere.
+- **A `utils` folder that becomes a junk drawer.**
+- **Adopting micro-frontends for a small team** because a big company does.
+
+## Practice
+
+1. Reorganise one of your React projects into `features/` and `shared/`, with an `index.ts` per feature.
+2. Add a lint rule that forbids `shared/` from importing `features/`.
+3. List every piece of state in the app and move each to the right place from the table above.
+4. Create a small monorepo with npm workspaces: an app and a shared `ui` package, then add Turborepo and run a cached build twice.
+
+## Recap
+
+- Organise by feature, with small public APIs and private internals.
+- Dependencies flow one way and are enforced by lint rules.
+- Put each kind of state in the place that fits it.
+- Monorepos share code and tooling across apps; Turborepo or Nx keep them fast.
+- Micro-frontends solve team-scaling problems and are rarely needed.

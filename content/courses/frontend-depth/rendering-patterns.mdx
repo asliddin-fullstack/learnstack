@@ -1,17 +1,150 @@
 ---
 title: "Rendering patterns"
-summary: "CSR, SSR, SSG, ISR and streaming"
-stub: true
-minutes: 8
-xp: 20
+summary: "Where and when your HTML is built decides how fast a page appears, how fresh it is and how much JavaScript the browser runs. CSR, SSR, SSG, ISR and streaming are the main options, and a good app mixes them page by page."
+minutes: 14
+xp: 50
+takeaways:
+  - "CSR builds the page in the browser; SSR builds HTML on the server per request; SSG builds it once at build time; ISR rebuilds static pages in the background."
+  - "Hydration makes server HTML interactive by running the components again in the browser. Islands and server components hydrate only the interactive parts."
+  - "Streaming sends the page in pieces, so the fast parts appear while slow data is still loading."
+quiz:
+  - q: "A marketing page changes once a month. Which pattern fits best?"
+    options: ["CSR", "SSR on every request", "SSG (or ISR)", "Streaming only"]
+    answer: 2
+  - q: "What is hydration?"
+    options: ["Compressing images", "Running components in the browser to attach events and state to server-rendered HTML", "Caching API responses", "Loading CSS"]
+    answer: 1
+  - q: "Why stream a page?"
+    options: ["To use less CSS", "So fast parts show immediately while slow parts load", "To avoid JavaScript", "To improve SEO by hiding content"]
+    answer: 1
 cards:
   - q: "What is hydration?"
     a: "React attaching event handlers and state to HTML that the server already rendered."
+  - q: "SSG vs ISR?"
+    a: "SSG builds pages once at build time; ISR also rebuilds them in the background after a set time or on demand."
+  - q: "What is an island?"
+    a: "An interactive component that hydrates on its own inside an otherwise static page."
 ---
-<Draft />
 
-## What you'll learn
+Every web page is HTML in the end. The big question is **who builds that HTML, and when**: the browser, the server on each request, or a build step once. You've met these options in the React and Next.js courses. This lesson puts them side by side so you can choose on purpose.
 
-- CSR, SSR, SSG, ISR and streaming
-- hydration, islands and partial hydration
-- choosing a pattern per page
+<Analogy title="a restaurant kitchen">
+
+**CSR** is a meal kit: the restaurant hands you the ingredients and a recipe, and you cook at home. **SSR** is cooking to order: fresh, but you wait for the kitchen. **SSG** is sandwiches made in the morning: instant, but the same for everyone. **ISR** is restocking the sandwich shelf every hour. **Streaming** is bringing the starter while the main course is still cooking.
+
+</Analogy>
+
+## The five patterns
+
+| Pattern | HTML built | First view | Fresh data | Good for |
+|---|---|---|---|---|
+| CSR (client-side rendering) | in the browser | slow (blank, then content) | yes | dashboards behind a login |
+| SSR (server-side rendering) | on the server, every request | fast | yes | personalised or often-changing pages |
+| SSG (static generation) | once, at build | fastest (from a CDN) | only after a rebuild | docs, blogs, marketing |
+| ISR (incremental static regeneration) | at build, then rebuilt in the background | fastest | within minutes | shops, menus, news lists |
+| Streaming SSR | on the server, sent in pieces | fast, then fills in | yes | pages with one slow section |
+
+## Step by step: what the browser receives
+
+**CSR:**
+
+```html
+<body>
+  <div id="root"></div>              <!-- empty until JS runs -->
+  <script src="/assets/app.js"></script>
+</body>
+```
+
+**SSR / SSG:**
+
+```html
+<body>
+  <div id="root"><h1>Menu</h1><ul><li>Latte</li>…</ul></div>  <!-- content already here -->
+  <script src="/_next/static/chunks/page.js"></script>
+</body>
+```
+
+The second page is readable before any JavaScript arrives. That helps slow phones and search engines.
+
+## Hydration: making HTML interactive
+
+Server HTML is just text. To make buttons work, the framework downloads the component code and runs it again in the browser. It then matches the result to the existing HTML and attaches event handlers. That step is **hydration**.
+
+```
+server HTML arrives → visible but not clickable
+JS downloads       → components run again in the browser
+hydration done     → buttons, state and effects work
+```
+
+Hydration has a cost: the browser still downloads and runs JavaScript for the whole page. Two ideas reduce it:
+
+- **Islands** (Astro, for example): the page is static HTML, and only marked components (a cart button, a carousel) hydrate.
+- **React Server Components** (Next.js App Router): server components never ship JavaScript; only `'use client'` components hydrate.
+
+## Hydration mismatches
+
+If the server and browser render different HTML, React warns about a **hydration mismatch**, and the page may flicker or lose state:
+
+```tsx
+// ❌ different on server and client
+<p>Rendered at {new Date().toLocaleTimeString()}</p>
+
+// ✅ render time-dependent values only in the browser
+const [time, setTime] = useState<string | null>(null);
+useEffect(() => setTime(new Date().toLocaleTimeString()), []);
+```
+
+Common causes are dates, random numbers, `window` checks and browser extensions that change the DOM.
+
+## Streaming
+
+With streaming, the server sends the page shell first and the slow parts later, in the same response:
+
+```tsx
+export default function DrinkPage() {
+  return (
+    <main>
+      <DrinkDetails />                                   {/* fast */}
+      <Suspense fallback={<p>Loading reviews…</p>}>
+        <Reviews />                                      {/* slow: streamed in later */}
+      </Suspense>
+    </main>
+  );
+}
+```
+
+The visitor reads the drink details at once, and the reviews replace the fallback when their data is ready.
+
+## Choosing per page
+
+Ask three questions for each page:
+
+1. **Is it the same for everyone?** Yes → SSG or ISR. No (per user) → SSR or CSR.
+2. **How fresh must it be?** Seconds → SSR. Minutes → ISR. Days → SSG.
+3. **Does it need SEO or a fast first view?** Yes → anything except plain CSR.
+
+A typical café site: home and menu use ISR, the drink pages SSG plus ISR, the account page SSR, and the admin dashboard CSR.
+
+<Note>"Rendering pattern" is a per-page choice, not a per-app one. Modern frameworks (Next.js, Nuxt, SvelteKit, Astro, Remix) let each route pick its own.</Note>
+
+## Common beginner mistakes
+
+- **Choosing CSR for a public site** — search engines and slow phones see an empty page first.
+- **Rendering per-user pages statically** — one user's data could be cached for everyone.
+- **Using `Date.now()`, `Math.random()` or `window` during render** — it causes hydration mismatches.
+- **Thinking SSR means no JavaScript** — the page still hydrates unless you use server components or islands.
+
+## Practice
+
+1. Open three sites you use (a news site, a web app, a docs site) and press Ctrl+U. Decide which pattern each page uses.
+2. In a Next.js app, run `npm run build` and match the ○ (static) and ƒ (dynamic) marks to the patterns in this lesson.
+3. Wrap a deliberately slow component in `<Suspense>` and watch it stream in.
+4. Create a hydration mismatch on purpose with `Math.random()`, read the warning, then fix it.
+
+## Recap
+
+- CSR, SSR, SSG, ISR and streaming differ in who builds the HTML and when.
+- Server-built HTML shows content fast; hydration then makes it interactive.
+- Islands and server components cut the JavaScript that has to hydrate.
+- Streaming shows fast parts first and fills in slow ones.
+- Choose per page by audience, freshness and the need for SEO.

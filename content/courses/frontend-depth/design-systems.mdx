@@ -1,17 +1,157 @@
 ---
 title: "Design systems & component libraries"
-summary: "tokens, components and documentation"
-stub: true
-minutes: 8
-xp: 20
+summary: "A design system is the shared language of a product: design tokens (colours, spacing, type), accessible components built from them, and documentation that shows how to use them. Storybook documents and tests components in isolation, and headless libraries give you behaviour without imposing a look."
+minutes: 14
+xp: 50
+takeaways:
+  - "Design tokens are named values (color-brand, space-4) used by both designers and code, so a change in one place updates the whole product."
+  - "Components are built once — accessible, documented, with clear props and variants — and reused everywhere instead of copied."
+  - "Storybook shows each component in all its states; visual regression tests catch accidental style changes."
+quiz:
+  - q: "What is a design token?"
+    options: ["A login token for Figma", "A named design value like a colour or spacing step shared by design and code", "A React component", "A CSS file"]
+    answer: 1
+  - q: "What does a headless UI library provide?"
+    options: ["Ready-made styles only", "Behaviour and accessibility without styles", "Server rendering", "Icons"]
+    answer: 1
+  - q: "What is Storybook mainly used for?"
+    options: ["Routing", "Developing and documenting components in isolation", "Deploying apps", "Writing API tests"]
+    answer: 1
 cards:
   - q: "What is a design token?"
     a: "A named design value, like a colour or spacing step, shared by design and code."
+  - q: "Why use semantic tokens (color-danger) over raw ones (red-600)?"
+    a: "Components refer to meaning, so themes like dark mode can change the underlying values without touching components."
+  - q: "What is visual regression testing?"
+    a: "Taking screenshots of components and comparing them with approved ones to catch unintended visual changes."
 ---
-<Draft />
 
-## What you'll learn
+When a product grows, ten developers make ten slightly different buttons. Colours drift, spacing becomes random, and every screen looks a little different. A **design system** stops that by giving designers and developers one shared set of decisions and parts.
 
-- tokens, components and documentation
-- Storybook and visual testing
-- headless UI libraries
+<Analogy title="a LEGO set with instructions">
+
+Tokens are the official LEGO colours and brick sizes. Components are the standard bricks built from them. The documentation is the instruction booklet. Anyone can build something new, but it always fits with everything else.
+
+</Analogy>
+
+## Layer 1: design tokens
+
+Tokens name every design decision. Start with raw values, then give them meaning:
+
+```css
+:root {
+  /* primitive tokens: the palette */
+  --brown-700: #6b3e26;
+  --red-600: #dc2626;
+  --space-2: 0.5rem;
+  --space-4: 1rem;
+  --radius-md: 8px;
+
+  /* semantic tokens: what the value is for */
+  --color-brand: var(--brown-700);
+  --color-danger: var(--red-600);
+  --color-surface: #ffffff;
+  --color-text: #1c1917;
+}
+
+[data-theme='dark'] {
+  --color-surface: #1c1917;
+  --color-text: #fafaf9;
+}
+```
+
+Components use only semantic tokens, so dark mode or a rebrand changes the tokens, not hundreds of components. In Tailwind v4 the same values go into `@theme`. Designers keep the same tokens as Figma variables, and tools like Style Dictionary can generate CSS, iOS and Android files from one JSON source.
+
+## Layer 2: components
+
+A design-system component is more than a styled `div`:
+
+```tsx
+type ButtonProps = React.ComponentProps<'button'> & {
+  variant?: 'primary' | 'secondary' | 'danger';
+  size?: 'sm' | 'md';
+  loading?: boolean;
+};
+
+export function Button({ variant = 'primary', size = 'md', loading, children, ...rest }: ButtonProps) {
+  return (
+    <button className={cx('btn', `btn-${variant}`, `btn-${size}`)} aria-busy={loading} disabled={loading || rest.disabled} {...rest}>
+      {loading ? <Spinner aria-hidden /> : null}
+      {children}
+    </button>
+  );
+}
+```
+
+A good component has:
+
+- a small, predictable API (variants instead of dozens of style props),
+- accessibility built in (roles, labels, focus and keyboard support),
+- all states designed: hover, focus, disabled, loading, error, empty,
+- `...rest` passed through, so native props work.
+
+## Headless libraries: behaviour without looks
+
+Accessible dropdowns, dialogs, tabs and comboboxes are hard: focus traps, arrow keys, screen reader announcements. Headless libraries implement that behaviour and leave styling to you:
+
+| Library | What you get |
+|---|---|
+| Radix UI, React Aria, Headless UI, Ark UI | unstyled accessible primitives |
+| shadcn/ui | copy-paste components built on Radix and Tailwind, owned by your repo |
+| MUI, Mantine, Chakra | complete styled libraries with themes |
+
+A complete library is fastest for internal tools. Headless primitives plus your tokens suit products that need their own look.
+
+## Layer 3: documentation with Storybook
+
+Storybook runs your components on their own, outside the app, with each state as a **story**:
+
+```tsx
+// Button.stories.tsx
+import type { Meta, StoryObj } from '@storybook/react';
+import { Button } from './Button';
+
+const meta: Meta<typeof Button> = { component: Button, args: { children: 'Order' } };
+export default meta;
+
+export const Primary: StoryObj<typeof Button> = {};
+export const Danger: StoryObj<typeof Button> = { args: { variant: 'danger', children: 'Cancel order' } };
+export const Loading: StoryObj<typeof Button> = { args: { loading: true } };
+```
+
+Storybook gives you a living catalogue, controls to try props, an accessibility panel, and interaction tests.
+
+## Testing the system
+
+- **Unit and interaction tests** (Testing Library) for behaviour.
+- **Accessibility checks** with axe in tests or the Storybook a11y addon.
+- **Visual regression tests** (Chromatic, Playwright screenshots, Percy) compare screenshots with approved ones, so an innocent CSS change can't silently break forty screens.
+
+## Versioning and adoption
+
+In a larger company the design system is a package (`@beanthere/ui`) with semantic versioning and a changelog. Breaking changes get a major version and a migration note. Adoption matters more than perfection: a small system that everyone uses beats a perfect one that nobody uses.
+
+<Note>Don't start with a design system on day one of a small project. Extract one when you notice the same components and values repeating across screens.</Note>
+
+## Common beginner mistakes
+
+- **Hard-coding colours and spacing in components** instead of using tokens.
+- **Too many props** — a button with 25 style options is not a system.
+- **Building dropdowns and dialogs from scratch** and forgetting keyboard and screen reader support.
+- **No documentation** — people copy code instead of using the component.
+- **Changing a shared component without checking where it's used** — visual tests catch this.
+
+## Practice
+
+1. Write primitive and semantic tokens for your project and add a dark theme by overriding only semantic tokens.
+2. Build `Button`, `Input` and `Card` that use only tokens, with variants and all states.
+3. Install Storybook and write stories for every state of the button.
+4. Replace a hand-made dropdown with a Radix or React Aria primitive and test it with the keyboard only.
+
+## Recap
+
+- Tokens name design decisions; semantic tokens make theming easy.
+- Components are accessible, documented and reused, with small, clear APIs.
+- Headless libraries supply hard behaviour; you supply the look.
+- Storybook documents components, and visual tests protect them.
+- Grow a design system from real repetition, and version it like any package.

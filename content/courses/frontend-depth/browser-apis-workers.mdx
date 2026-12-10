@@ -1,17 +1,163 @@
 ---
 title: "Browser storage, workers & PWAs"
-summary: "localStorage, IndexedDB and cookies"
-stub: true
-minutes: 8
-xp: 20
+summary: "The browser is a small operating system. It can store data (cookies, localStorage, IndexedDB), run heavy work off the main thread (web workers), and keep a site working offline and installable (service workers and PWAs)."
+minutes: 15
+xp: 50
+takeaways:
+  - "Cookies travel with every request (sessions); localStorage holds small strings for one site; IndexedDB stores large structured data and files."
+  - "A web worker runs JavaScript on another thread, so heavy computation doesn't freeze the page. It talks to the page with postMessage."
+  - "A service worker sits between the page and the network: it caches files and responses so the site loads offline and can be installed as a PWA."
+quiz:
+  - q: "Where should a session token for your API usually live?"
+    options: ["localStorage", "An httpOnly cookie", "A global variable", "The URL"]
+    answer: 1
+  - q: "What can a web worker NOT do?"
+    options: ["Run loops", "Call fetch", "Access the DOM directly", "Receive messages"]
+    answer: 2
+  - q: "What makes a site work offline?"
+    options: ["A web worker", "A service worker with a cache", "localStorage alone", "HTTP/2"]
+    answer: 1
 cards:
   - q: "Why move work to a web worker?"
     a: "So long computations do not block the main thread and freeze the UI."
+  - q: "localStorage vs IndexedDB?"
+    a: "localStorage is small, synchronous and strings only; IndexedDB is large, asynchronous and stores objects and files."
+  - q: "What turns a website into an installable PWA?"
+    a: "HTTPS, a web app manifest with name and icons, and a service worker."
 ---
-<Draft />
 
-## What you'll learn
+So far you've used the browser to draw pages and call APIs. It can do much more: remember data between visits, run code in the background, and keep working without a network. These are the tools behind apps like Google Docs, Figma and Spotify on the web.
 
-- localStorage, IndexedDB and cookies
-- web workers for heavy work
-- service workers, offline and installable apps
+<Analogy title="a café's back rooms">
+
+The dining room (the main thread) must stay calm and quick for guests. **Storage** is the café's pantry and fridge. A **web worker** is a second cook in the back kitchen doing the slow prep, so the waiter is never stuck. A **service worker** is the doorman who, when the delivery van doesn't come (no network), serves guests from the stockroom instead.
+
+</Analogy>
+
+## Storage options
+
+| Storage | Size | Sent to server | API | Use for |
+|---|---|---|---|---|
+| Cookie | ~4 KB each | yes, with every request | `document.cookie` / server headers | sessions (httpOnly) |
+| localStorage | ~5 MB | no | synchronous, strings | theme, small settings |
+| sessionStorage | ~5 MB | no | like localStorage, one tab | a wizard's progress |
+| IndexedDB | hundreds of MB+ | no | asynchronous, objects and files | offline data, drafts, caches |
+| Cache Storage | large | no | `caches` (service workers) | files and HTTP responses |
+
+```ts
+// small settings
+localStorage.setItem('theme', 'dark');
+const theme = localStorage.getItem('theme');      // a string or null
+
+// objects need JSON
+localStorage.setItem('cart', JSON.stringify(items));
+const cart = JSON.parse(localStorage.getItem('cart') ?? '[]');
+```
+
+For IndexedDB, use a small wrapper like `idb-keyval` or `Dexie` instead of the raw API:
+
+```ts
+import { get, set } from 'idb-keyval';
+await set('draft-order', { drinks: ['latte'], note: 'oat milk' });
+const draft = await get('draft-order');
+```
+
+<Warning>Anything in localStorage can be read by any script on your page, including an injected one (XSS). Keep auth tokens in httpOnly cookies instead.</Warning>
+
+## Web workers: heavy work off the main thread
+
+The page has one main thread for JavaScript, layout and painting. A 2-second calculation there freezes everything. A worker runs it in parallel:
+
+```ts
+// stats.worker.ts
+self.onmessage = (e: MessageEvent<number[]>) => {
+  const sorted = [...e.data].sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  self.postMessage({ median });
+};
+```
+
+```ts
+// in the page
+const worker = new Worker(new URL('./stats.worker.ts', import.meta.url), { type: 'module' });
+worker.onmessage = (e) => setMedian(e.data.median);
+worker.postMessage(bigArrayOfPrices);
+```
+
+Workers have no access to the DOM; they only exchange messages. Good uses: parsing big files, image processing, search indexes, crypto, and running ML models in the browser. Libraries like **Comlink** make calling a worker feel like calling a normal async function.
+
+## Service workers: the network proxy
+
+A service worker is a script the browser keeps between your page and the network. It can answer requests from a cache:
+
+```ts
+// sw.js
+const CACHE = 'bean-v1';
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/', '/offline.html', '/styles.css'])));
+});
+self.addEventListener('fetch', (e) => {
+  e.respondWith(
+    fetch(e.request).catch(() => caches.match(e.request).then((r) => r ?? caches.match('/offline.html')))
+  );
+});
+```
+
+```ts
+// register it once from the page
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
+```
+
+Common caching strategies:
+
+- **Network first**: fresh data, cache as a fallback (pages, API).
+- **Cache first**: instant, update later (fonts, images, versioned JS).
+- **Stale-while-revalidate**: show the cached copy, fetch a new one in the background.
+
+In real projects use **Workbox** (or a framework plugin such as `vite-plugin-pwa` or Serwist for Next.js) instead of writing these by hand.
+
+## Progressive Web Apps
+
+A PWA is a website that can be installed like an app. It needs:
+
+1. HTTPS.
+2. A **web app manifest** with a name, icons, colours and a start URL.
+3. A service worker (for offline support).
+
+```json
+{
+  "name": "Bean There",
+  "short_name": "Bean",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#6b3e26",
+  "icons": [{ "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }]
+}
+```
+
+Link it with `<link rel="manifest" href="/manifest.json">`. Browsers then offer "Install app", and the site opens in its own window, with push notifications possible on most platforms.
+
+<Note>Service workers are powerful and sticky: a buggy one keeps serving old files. Version your caches, delete old ones in the `activate` event, and test with DevTools → Application → Service workers ("Update on reload").</Note>
+
+## Common beginner mistakes
+
+- **Storing tokens or personal data in localStorage** — any injected script can read it.
+- **Forgetting that localStorage holds only strings** — objects come back as `"[object Object]"`.
+- **Trying to touch the DOM from a worker** — send a message to the page instead.
+- **A service worker that never updates** — users are stuck on an old version.
+- **Caching API responses forever** — users see stale prices and orders.
+
+## Practice
+
+1. Save the user's theme and a cart in storage and restore them on reload.
+2. Move a slow calculation (sorting 1 million numbers) into a web worker and check that the page stays responsive.
+3. Add a service worker that shows an offline page when the network is off (DevTools → Network → Offline).
+4. Add a manifest and icons, then install your site from Chrome.
+
+## Recap
+
+- Cookies for sessions, localStorage for small settings, IndexedDB for large or offline data.
+- Web workers run heavy JavaScript in parallel and talk to the page with messages.
+- Service workers cache files and responses, so sites load fast and work offline.
+- HTTPS, a manifest and a service worker make a site an installable PWA.

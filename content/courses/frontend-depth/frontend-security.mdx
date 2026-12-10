@@ -1,17 +1,147 @@
 ---
 title: "Frontend security"
-summary: "XSS and safe rendering"
-stub: true
-minutes: 8
-xp: 20
+summary: "The browser runs code from many places, so the frontend has its own attacks. XSS injects scripts into your page, CSRF tricks the browser into sending requests, and clickjacking hides your page under another. Safe rendering, a Content Security Policy, the right cookie settings and CORS stop them."
+minutes: 15
+xp: 50
+takeaways:
+  - "XSS is untrusted data running as code in your page. React escapes text by default; danger comes from dangerouslySetInnerHTML, javascript: links and DOM APIs like innerHTML."
+  - "A Content Security Policy tells the browser which scripts may run, so injected ones are blocked."
+  - "CSRF is stopped by SameSite cookies and CSRF tokens; CORS controls which sites may read your API's responses — it does not protect the API itself."
+quiz:
+  - q: "Which React code can lead to XSS?"
+    options: ["<p>{comment}</p>", "<div dangerouslySetInnerHTML={{ __html: comment }} />", "<input value={comment} />", "<h1>{title}</h1>"]
+    answer: 1
+  - q: "What does SameSite=Lax on a cookie mainly protect against?"
+    options: ["XSS", "CSRF", "SQL injection", "Slow pages"]
+    answer: 1
+  - q: "What does CORS control?"
+    options: ["Which sites may read your API's responses in the browser", "Who can call your API at all", "Which users are logged in", "How passwords are hashed"]
+    answer: 0
 cards:
   - q: "What does a Content Security Policy do?"
     a: "Tells the browser which sources of scripts and other resources are allowed, blocking injected ones."
+  - q: "What is XSS?"
+    a: "Cross-site scripting: an attacker's script runs in your page with your users' permissions."
+  - q: "What is clickjacking and its fix?"
+    a: "Hiding your page in an invisible iframe to trick clicks; block it with frame-ancestors in CSP (or X-Frame-Options)."
 ---
-<Draft />
 
-## What you'll learn
+The backend courses taught you never to trust input on the server. The browser needs the same care: your page mixes your code, third-party scripts and user content, and an attacker only needs one gap to run their script as your user.
 
-- XSS and safe rendering
-- Content Security Policy
-- CORS, CSRF and tokens in the browser
+<Analogy title="a shop with a public noticeboard">
+
+Anyone can pin a note on the shop's noticeboard (user content). If a note says "staff: give the bearer the till key", a careless employee might obey it — that's **XSS**. A rule that "staff only take orders from the manager's office" is a **Content Security Policy**. **CSRF** is a forged order slip that looks like it came from a regular customer.
+
+</Analogy>
+
+## XSS: cross-site scripting
+
+XSS happens when data from a user ends up running as code:
+
+```tsx
+// ✅ safe: React escapes text, so <script> is shown as text
+<p>{review.text}</p>
+
+// ❌ dangerous: raw HTML from users
+<div dangerouslySetInnerHTML={{ __html: review.html }} />
+
+// ❌ dangerous: a user-supplied link can be "javascript:alert(document.cookie)"
+<a href={user.website}>Website</a>
+```
+
+Rules:
+
+- Render user content as text. If you really need HTML (a rich text editor), sanitise it with **DOMPurify** first.
+- Allow only `http:` and `https:` links from users.
+- Avoid `innerHTML`, `outerHTML`, `document.write` and `eval` with any untrusted data.
+- Be careful with third-party scripts: each one runs with full access to your page.
+
+```ts
+import DOMPurify from 'dompurify';
+const safe = DOMPurify.sanitize(review.html);   // strips scripts and event handlers
+
+const isSafeUrl = (url: string) => /^https?:\/\//i.test(url);
+```
+
+## Content Security Policy
+
+A CSP is an HTTP header that lists where scripts, styles, images and frames may come from. Even if an attacker injects a `<script>`, the browser refuses to run it:
+
+```
+Content-Security-Policy:
+  default-src 'self';
+  script-src 'self' 'nonce-r4nd0m';
+  img-src 'self' https://images.beanthere.cafe data:;
+  connect-src 'self' https://api.beanthere.cafe;
+  frame-ancestors 'none';
+```
+
+- `script-src 'self'` allows only scripts from your own domain; a **nonce** allows specific inline scripts the server marked.
+- `frame-ancestors 'none'` stops other sites from framing yours (clickjacking).
+- Start with `Content-Security-Policy-Report-Only` to see what would break, then enforce it.
+
+## CSRF: cross-site request forgery
+
+If your session is a cookie, the browser attaches it to requests from **any** site — including a malicious page that submits a hidden form to your API. Defences:
+
+- Cookies with `SameSite=Lax` (or `Strict`), `Secure` and `HttpOnly`:
+
+```
+Set-Cookie: session=abc123; HttpOnly; Secure; SameSite=Lax; Path=/
+```
+
+- A CSRF token for state-changing forms (frameworks like Django and Rails do this for you).
+- Never change data with GET requests.
+
+## CORS: who may read responses
+
+By default, a page on `evil.example` can send a request to your API, but the browser won't let it **read** the response. CORS headers relax that for chosen origins:
+
+```
+Access-Control-Allow-Origin: https://beanthere.cafe
+Access-Control-Allow-Credentials: true
+```
+
+CORS is a browser rule, not authentication: curl and servers ignore it. Your API still needs to check who is calling.
+
+## Tokens in the browser
+
+| Where | XSS can steal it? | CSRF risk? |
+|---|---|---|
+| localStorage | yes | no |
+| httpOnly cookie | no (scripts can't read it) | yes → use SameSite and tokens |
+| memory (a variable) | only while the page is open | no, but lost on reload |
+
+The usual choice for web apps is an httpOnly, Secure, SameSite cookie.
+
+## Other headers worth setting
+
+- `Strict-Transport-Security`: always use HTTPS.
+- `X-Content-Type-Options: nosniff`: don't guess file types.
+- `Referrer-Policy: strict-origin-when-cross-origin`: don't leak full URLs.
+- **Subresource Integrity** (`integrity="sha384-…"`) for scripts from CDNs.
+
+<Note>Check your headers with securityheaders.com or Mozilla Observatory, and keep dependencies updated (`npm audit`, Dependabot): a compromised npm package runs inside your page too.</Note>
+
+## Common beginner mistakes
+
+- **Using `dangerouslySetInnerHTML` with user content** without sanitising it.
+- **Putting tokens in localStorage** because a tutorial did.
+- **Setting `Access-Control-Allow-Origin: *`** with credentials, or thinking CORS secures the API.
+- **Changing data with GET links** — they are easy to forge.
+- **Adding third-party scripts without thinking** — each one can read your whole page.
+
+## Practice
+
+1. Render a comment containing `<img src=x onerror=alert(1)>` with plain JSX, then with `dangerouslySetInnerHTML`, and then sanitised with DOMPurify. Compare.
+2. Add a report-only CSP to a project and fix the violations it reports.
+3. Set your session cookie to `HttpOnly; Secure; SameSite=Lax` and check it in DevTools → Application → Cookies.
+4. Scan your site with securityheaders.com and add the missing headers.
+
+## Recap
+
+- XSS runs an attacker's script in your page: render text, sanitise HTML, validate URLs.
+- A CSP blocks scripts that don't come from allowed sources.
+- SameSite cookies and CSRF tokens stop forged requests.
+- CORS only controls which sites can read responses; the API still checks auth.
+- httpOnly cookies keep session tokens away from scripts.
