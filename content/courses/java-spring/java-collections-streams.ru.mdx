@@ -1,0 +1,221 @@
+---
+title: "Коллекции, дженерики и стримы"
+summary: "Реальные сервисы большую часть времени перекладывают данные. Изучите интерфейсы коллекций Java (List, Set, Map, Deque) и какую реализацию выбрать, как дженерики делают коллекции типобезопасными, лямбды и ссылки на методы, а также Stream API для фильтрации, преобразования, группировки и суммирования данных."
+takeaways:
+  - "Программируйте на уровне интерфейса (List, Set, Map) и выбирайте реализацию по задаче: ArrayList для большинства списков, HashMap/HashSet для быстрого поиска, LinkedHashMap для сохранения порядка вставки, TreeMap для отсортированных ключей, ArrayDeque для очередей и стеков. List.of и Map.of создают неизменяемые коллекции."
+  - "Дженерики (List<Order>, Map<String, Integer>) позволяют компилятору проверять типы элементов. Wildcards (? extends T, ? super T) делают методы гибкими; информация о типах стирается во время выполнения."
+  - "Стрим описывает конвейер — источник, промежуточные операции (filter, map, sorted) и одну терминальную операцию (toList, collect, sum). Стримы ленивые, одноразовые и не должны менять внешнее состояние; Collectors.groupingBy и toMap превращают списки в отчёты."
+quiz:
+  - q: "Нужна быстрая проверка «видели ли мы этот ID заказа?». Какая коллекция?"
+    options: ["ArrayList", "HashSet", "LinkedList", "TreeMap"]
+  - q: "Что произойдёт при вызове List.of(1, 2).add(3)?"
+    options: ["Список станет [1, 2, 3]", "UnsupportedOperationException", "Вернётся false", "Ошибка компиляции"]
+  - q: "Какая операция стрима на самом деле запускает конвейер?"
+    options: ["filter", "map", "терминальная операция, например toList()", "sorted"]
+cards:
+  - q: "ArrayList или LinkedList?"
+    a: "ArrayList (внутри массив) быстр для доступа по индексу и обхода и является правильным выбором по умолчанию; LinkedList на практике редко быстрее."
+  - q: "Что делает Collectors.groupingBy?"
+    a: "Группирует элементы стрима в Map по функции-ключу, при необходимости с вложенным коллектором вроде counting() или summingInt()."
+  - q: "Что такое ссылка на метод?"
+    a: "Короткая лямбда, указывающая на существующий метод, например Order::total или String::toUpperCase."
+---
+
+Почти каждый эндпоинт, который вы напишете, делает одно и то же: загружает данные, фильтрует, преобразует и возвращает. Коллекции и стримы Java — инструменты для этого, а умение выбрать нужный — классическая тема на собеседованиях.
+
+<Analogy title="склад кафе">
+
+**List** — очередь заказов на стойке: порядок важен, дубликаты допустимы. **Set** — список гостей на входе: каждое имя один раз. **Map** — стена с подписанными крючками: каждый ключ (номер стола) держит одно значение (его заказ). **Стрим** — сборочная линия, которая берёт товары со склада, выбрасывает ненужные, преобразует остальные и упаковывает результат.
+
+</Analogy>
+
+## Интерфейсы коллекций
+
+| Интерфейс | Что это | Реализация по умолчанию | Другие |
+|---|---|---|---|
+| `List<E>` | упорядоченный, допускает дубликаты, доступ по индексу | `ArrayList` | `LinkedList` (редко лучше) |
+| `Set<E>` | без дубликатов | `HashSet` | `LinkedHashSet` (сохраняет порядок вставки), `TreeSet` (отсортирован) |
+| `Map<K, V>` | ключ → значение | `HashMap` | `LinkedHashMap` (порядок), `TreeMap` (отсортированные ключи), `ConcurrentHashMap` (потоки) |
+| `Deque<E>` | очередь / стек | `ArrayDeque` | `PriorityQueue` (по приоритету) |
+
+```java
+List<String> drinks = new ArrayList<>();
+drinks.add("latte");
+drinks.add("espresso");
+drinks.get(0);                 // "latte"
+
+Set<Long> seenOrderIds = new HashSet<>();
+boolean isNew = seenOrderIds.add(42L);   // false if already present
+
+Map<String, Integer> stock = new HashMap<>();
+stock.put("oat milk", 12);
+stock.getOrDefault("soy milk", 0);       // 0
+stock.merge("oat milk", -1, Integer::sum); // 11
+
+Deque<String> queue = new ArrayDeque<>();
+queue.offer("order-1"); queue.poll();    // FIFO queue
+```
+
+Объявляйте переменные с типом **интерфейса** (`List<String> drinks = new ArrayList<>()`), чтобы позже можно было сменить реализацию, не трогая остальной код.
+
+### Big-O, который нужно знать
+
+| Операция | ArrayList | HashMap / HashSet | TreeMap / TreeSet |
+|---|---|---|---|
+| получить по индексу / ключу | O(1) | O(1) в среднем | O(log n) |
+| contains | O(n) | O(1) в среднем | O(log n) |
+| добавить в конец / put | O(1) амортизированно | O(1) в среднем | O(log n) |
+
+`HashMap` опирается на `hashCode` и `equals` ключей — вот почему прошлый урок настаивал, чтобы их переопределяли вместе.
+
+### Неизменяемые коллекции
+
+```java
+List<String> sizes = List.of("S", "M", "L");          // immutable
+Map<String, Integer> prices = Map.of("S", 350, "M", 420);
+List<String> copy = List.copyOf(mutableList);        // immutable snapshot
+
+sizes.add("XL");   // throws UnsupportedOperationException
+```
+
+Возвращайте из методов неизменяемые коллекции, чтобы вызывающий код не мог менять внутренности вашего объекта.
+
+### Безопасный обход
+
+```java
+for (Order o : orders) { … }                 // for-each
+orders.forEach(o -> System.out.println(o));   // lambda
+orders.removeIf(o -> o.isCancelled());        // NOT remove() inside a for-each
+```
+
+Удаление из списка во время обхода через for-each выбрасывает `ConcurrentModificationException`. Используйте `removeIf` или `Iterator`.
+
+## Дженерики
+
+Дженерики указывают тип элементов в угловых скобках, чтобы компилятор мог его проверить:
+
+```java
+List<Order> orders = new ArrayList<>();
+orders.add(new Order(1, "Aziza"));
+orders.add("hello");            // compile error ✅
+
+public static <T> T firstOrDefault(List<T> list, T fallback) {   // generic method
+    return list.isEmpty() ? fallback : list.get(0);
+}
+
+public record Page<T>(List<T> items, int page, long total) {}     // generic record
+```
+
+**Wildcards** делают API гибкими:
+
+- `List<? extends Drink>` — «список какого-то вида Drink»; из него можно **читать** `Drink` (производитель).
+- `List<? super Espresso>` — в него можно **добавлять** `Espresso` (потребитель).
+- Подсказка для запоминания: **PECS** — Producer Extends, Consumer Super.
+
+Дженерики существуют только на этапе компиляции (**стирание типов**): во время выполнения `List<Order>` — это просто `List`, поэтому нельзя написать `new T()` или проверить `instanceof List<Order>`.
+
+## Лямбды и ссылки на методы
+
+Лямбда — короткая анонимная функция. Её тип в Java — **функциональный интерфейс** (интерфейс с одним абстрактным методом):
+
+```java
+Predicate<Order> isPaid = o -> o.getStatus() == OrderStatus.PAID;
+Function<Order, BigDecimal> total = Order::total;          // method reference
+Comparator<Order> byTotal = Comparator.comparing(Order::total).reversed();
+Supplier<LocalDate> today = LocalDate::now;
+Consumer<String> log = System.out::println;
+```
+
+| Интерфейс | Форма | Пример |
+|---|---|---|
+| `Predicate<T>` | T → boolean | условия фильтрации |
+| `Function<T, R>` | T → R | преобразование |
+| `Consumer<T>` | T → ничего | побочные эффекты |
+| `Supplier<T>` | ничего → T | ленивые значения |
+| `Comparator<T>` | (T, T) → int | сортировка |
+
+Лямбды могут использовать локальные переменные, только если они **effectively final** (никогда не переприсваиваются).
+
+## Stream API
+
+Стрим — это конвейер: **источник → промежуточные операции → одна терминальная операция**.
+
+```java
+List<String> readyNames = orders.stream()                    // source
+    .filter(o -> o.getStatus() == OrderStatus.READY)         // intermediate
+    .sorted(Comparator.comparing(Order::createdAt))           // intermediate
+    .map(Order::customer)                                     // intermediate
+    .toList();                                                // terminal → runs everything
+```
+
+Частые операции:
+
+```java
+// totals
+BigDecimal revenue = orders.stream()
+    .map(Order::total)
+    .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+int cups = lines.stream().mapToInt(OrderLine::quantity).sum();
+
+// questions
+boolean anyLate = orders.stream().anyMatch(Order::isLate);
+Optional<Order> biggest = orders.stream().max(Comparator.comparing(Order::total));
+
+// flatten: all lines of all orders
+List<OrderLine> allLines = orders.stream()
+    .flatMap(o -> o.getLines().stream())
+    .toList();
+```
+
+### Коллекторы: от списков к отчётам
+
+```java
+// drink → number of cups sold
+Map<String, Integer> cupsByDrink = allLines.stream()
+    .collect(Collectors.groupingBy(OrderLine::drink,
+             Collectors.summingInt(OrderLine::quantity)));
+
+// status → orders
+Map<OrderStatus, List<Order>> byStatus = orders.stream()
+    .collect(Collectors.groupingBy(Order::getStatus));
+
+// id → order (fails on duplicate keys unless you pass a merge function)
+Map<Long, Order> byId = orders.stream()
+    .collect(Collectors.toMap(Order::getId, o -> o));
+
+String csv = names.stream().collect(Collectors.joining(", "));
+```
+
+Правила стримов:
+
+- **Ленивость**: ничего не выполняется до терминальной операции.
+- **Одноразовость**: стрим нельзя переиспользовать после терминальной операции.
+- **Без побочных эффектов** в `map` или `filter`: не добавляйте во внешние списки, а собирайте результат.
+- `parallelStream()` распределяет работу по потокам; это помогает только для больших CPU-нагруженных задач, а в остальных случаях может навредить.
+
+<Note>Обычный цикл `for` по-прежнему нормален. Используйте стримы, когда они делают намерение понятнее (filter → map → collect), а циклы — когда нужны ранний выход, сложное состояние или проверяемые исключения.</Note>
+
+## Частые ошибки новичков
+
+- **Удаляют элементы внутри for-each** — используйте `removeIf`.
+- **Берут `LinkedList`, «потому что вставка за O(1)»** — `ArrayList` почти всегда быстрее.
+- **Изменяемые объекты в роли ключей `HashMap`** — если изменить поля ключа после вставки, запись теряется.
+- **Вызывают `get(i)` у `LinkedList` в цикле** — O(n²).
+- **Побочные эффекты внутри стримов** или повторное использование уже потреблённого стрима.
+- **`Collectors.toMap` с дублирующимися ключами** без функции слияния — он выбрасывает исключение.
+
+## Практика
+
+1. Создайте список из 20 объектов `Order` со случайными напитками, статусами и суммами.
+2. Стримами посчитайте: выручку оплаченных заказов, топ-3 клиентов по сумме и количество проданных чашек по каждому напитку.
+3. Сгруппируйте заказы по статусу и выведите каждый статус с количеством, отсортировав по количеству.
+4. Напишите обобщённую запись `Page<T>` и метод, который возвращает страницу `n` любого списка.
+
+## Итоги
+
+- Используйте интерфейсы `List`, `Set`, `Map` и `Deque` с `ArrayList`, `HashSet`, `HashMap` и `ArrayDeque` по умолчанию.
+- Знайте Big-O основных операций и помните, что HashMap зависит от `equals` и `hashCode`.
+- Дженерики делают коллекции типобезопасными; PECS подсказывает wildcards; типы стираются во время выполнения.
+- Лямбды и ссылки на методы реализуют функциональные интерфейсы.
+- Стримы — ленивые конвейеры, заканчивающиеся терминальной операцией; `Collectors` строит мапы и сводки.

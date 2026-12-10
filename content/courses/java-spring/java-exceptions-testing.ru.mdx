@@ -1,0 +1,215 @@
+---
+title: "Исключения, Optional и JUnit"
+summary: "В любом сервисе что-то идёт не так: нет записей, плохой ввод, таймауты. Изучите иерархию исключений Java, проверяемые и непроверяемые исключения, try/catch/finally и try-with-resources, собственные исключения, Optional вместо null и как всё это тестировать с JUnit 5, AssertJ и Mockito."
+takeaways:
+  - "Проверяемые исключения (IOException) нужно поймать или объявить через throws; непроверяемые (RuntimeException и наследники вроде IllegalArgumentException) — не обязательно. Современный код, включая Spring, для бизнес-ошибок в основном использует непроверяемые исключения."
+  - "Ловите только то, что можете обработать, сохраняйте причину при повторном выбросе, закрывайте ресурсы через try-with-resources и никогда не глотайте исключения молча. Optional делает «значения может не быть» явным для возвращаемых значений — но не для полей и параметров."
+  - "JUnit 5 запускает методы @Test; AssertJ даёт читаемые проверки; Mockito подменяет зависимости моками, чтобы тестировать один класс изолированно. Следуйте Arrange–Act–Assert и тестируйте поведение, а не детали реализации."
+quiz:
+  - q: "Что обязательно нужно поймать или объявить через throws?"
+    options: ["NullPointerException", "IllegalStateException", "IOException", "ArithmeticException"]
+  - q: "Что гарантирует try-with-resources?"
+    options: ["Что исключений не будет", "Ресурсы закроются автоматически, даже если произошло исключение", "Код будет работать быстрее", "Исключение будет залогировано"]
+  - q: "Что Mockito делает с OrderRepository в юнит-тесте OrderService?"
+    options: ["Запускает настоящую базу данных", "Создаёт подделку, ответы которой вы задаёте, а вызовы можете проверить", "Удаляет его", "Генерирует SQL"]
+cards:
+  - q: "Проверяемое или непроверяемое исключение?"
+    a: "Проверяемое (extends Exception) нужно поймать или объявить; непроверяемое (extends RuntimeException) — не обязательно, и обычно оно означает баг или нарушение бизнес-правила."
+  - q: "Когда метод должен возвращать Optional?"
+    a: "Когда результата законно может не быть, например findById, — чтобы вызывающий код обработал пустой случай вместо получения null."
+  - q: "Что делает verify в Mockito?"
+    a: "Проверяет, что метод мока был вызван (с какими аргументами и сколько раз)."
+---
+
+В курсе Python вы использовали `try`/`except` и pytest. В Java те же идеи, но правила строже: компилятор заставляет обрабатывать некоторые исключения, а инструменты тестирования — JUnit, AssertJ, Mockito — упоминаются в каждой Java-вакансии.
+
+<Analogy title="отчёты об инцидентах в кафе">
+
+Когда заканчивается молоко, бариста не подаёт молча чёрный кофе. Он сообщает об инциденте («закончилось овсяное молоко»). Менеджер смены либо решает проблему (предлагает соевое молоко), либо передаёт её владельцу, приложив исходную записку. **Исключения** — это такие отчёты; **перехват** — их обработка; **повторный выброс с причиной** — передача записки наверх без потери того, что случилось.
+
+</Analogy>
+
+## Иерархия исключений
+
+```
+Throwable
+├─ Error                  ← JVM problems (OutOfMemoryError): don't catch
+└─ Exception              ← checked: must be caught or declared
+   ├─ IOException, SQLException…
+   └─ RuntimeException    ← unchecked
+      ├─ NullPointerException
+      ├─ IllegalArgumentException   (bad argument)
+      ├─ IllegalStateException      (wrong moment, e.g. paying a cancelled order)
+      └─ your business exceptions
+```
+
+- **Проверяемые** исключения описывают то, что вне вашего контроля (нет файла, упала сеть). Компилятор заставляет вызывающий код их `catch` или объявить `throws`.
+- **Непроверяемые** исключения описывают баги или нарушенные правила. Spring и большинство современных библиотек используют непроверяемые исключения, и ваши бизнес-ошибки тоже должны.
+
+## Выброс и перехват
+
+```java
+public Order pay(long orderId) {
+    Order order = repository.findById(orderId)
+        .orElseThrow(() -> new OrderNotFoundException(orderId));
+    if (order.getStatus() != OrderStatus.NEW) {
+        throw new IllegalStateException("Order " + orderId + " is " + order.getStatus());
+    }
+    order.markPaid();
+    return order;
+}
+```
+
+```java
+try {
+    String menu = Files.readString(Path.of("menu.json"));      // throws IOException (checked)
+    return parse(menu);
+} catch (NoSuchFileException e) {                               // most specific first
+    return Menu.empty();
+} catch (IOException e) {
+    throw new MenuUnavailableException("Cannot read menu", e);  // keep the cause!
+} finally {
+    metrics.increment("menu.reads");                            // always runs
+}
+```
+
+### try-with-resources
+
+Всё, что реализует `AutoCloseable` (файлы, соединения с БД, потоки), можно закрывать автоматически:
+
+```java
+try (var reader = Files.newBufferedReader(Path.of("orders.csv"))) {
+    return reader.lines().map(Order::fromCsv).toList();
+}   // reader.close() runs here, even if an exception was thrown
+```
+
+### Собственные исключения
+
+```java
+public class OrderNotFoundException extends RuntimeException {
+    public OrderNotFoundException(long id) {
+        super("Order " + id + " not found");
+    }
+}
+```
+
+Называйте их по бизнес-проблеме. Позже Spring в одном месте превратит `OrderNotFoundException` в HTTP 404.
+
+### Практические правила
+
+- **Не глотайте**: пустой блок `catch` прячет баги. Как минимум залогируйте — а лучше обработайте или выбросьте дальше.
+- **Сохраняйте причину**: `new XException("message", e)` сохраняет исходный стек вызовов.
+- **Ловите конкретные типы**, а не `Exception` повсюду.
+- **Не используйте исключения для обычного управления потоком** (например, чтобы закончить цикл).
+- **Падайте рано**: проверяйте аргументы в начале метода.
+
+## Optional вместо null
+
+`NullPointerException` — самый частый баг в Java. `Optional` делает «значения может не быть» явным в типе возвращаемого значения:
+
+```java
+public Optional<Order> findById(long id) { … }
+
+Order order = repository.findById(id).orElseThrow();                      // or a custom exception
+String name = repository.findById(id).map(Order::customer).orElse("guest");
+repository.findById(id).ifPresent(o -> notifier.ready(o));
+```
+
+Используйте `Optional` для **возвращаемых значений**, которые могут быть пустыми. Не используйте его для полей, параметров методов или коллекций (возвращайте пустой список). Никогда не вызывайте `.get()` без проверки — `orElseThrow()` выражает намерение.
+
+## Юнит-тесты с JUnit 5
+
+```java
+class PricingTest {
+
+    @Test
+    void mediumLatteWithTwoExtraShots() {
+        // Arrange
+        var pricing = new Pricing();
+        // Act
+        int price = pricing.priceInCents("M", 2);
+        // Assert
+        assertThat(price).isEqualTo(540);
+    }
+
+    @Test
+    void unknownSizeIsRejected() {
+        assertThatThrownBy(() -> new Pricing().priceInCents("XXL", 0))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("XXL");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"S, 350", "M, 420", "L, 490"})
+    void basePrices(String size, int expected) {
+        assertThat(new Pricing().priceInCents(size, 0)).isEqualTo(expected);
+    }
+}
+```
+
+- Тестовые классы лежат в `src/test/java` и повторяют пакет тестируемого класса.
+- `@BeforeEach` выполняется перед каждым тестом (свежая подготовка); `@Nested` группирует связанные тесты; `@DisplayName` даёт читаемые имена.
+- **AssertJ** (`assertThat(...)`) читается как английский текст и даёт понятные сообщения об ошибках. Он входит в тестовый стартер Spring Boot.
+
+## Моки с Mockito
+
+Юнит-тест проверяет **один класс**. Его зависимости (репозиторий, платёжный шлюз, часы) заменяются **моками**:
+
+```java
+@ExtendWith(MockitoExtension.class)
+class OrderServiceTest {
+
+    @Mock OrderRepository repository;
+    @Mock PaymentGateway gateway;
+    @InjectMocks OrderService service;          // receives the mocks in its constructor
+
+    @Test
+    void paysANewOrder() {
+        var order = new Order(1, "Aziza");
+        when(repository.findById(1L)).thenReturn(Optional.of(order));
+        when(gateway.charge(any(), any())).thenReturn(new Paid("tx_1"));
+
+        service.pay(1L);
+
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.PAID);
+        verify(repository).save(order);
+    }
+
+    @Test
+    void missingOrderThrows() {
+        when(repository.findById(99L)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.pay(99L)).isInstanceOf(OrderNotFoundException.class);
+        verifyNoInteractions(gateway);
+    }
+}
+```
+
+- `when(...).thenReturn(...)` задаёт, что вернёт мок; `verify(...)` проверяет, что вызов был.
+- Мокайте то, что **вам не принадлежит или работает медленно** (БД, HTTP, время). Не мокайте простые объекты-значения.
+- Слишком много `verify` делают тесты хрупкими: они ломаются при смене реализации, даже если поведение не изменилось.
+
+<Note>Запускайте тесты через `./mvnw test` или `./gradlew test`, а в IntelliJ — зелёной стрелкой рядом с каждым тестом. Урок о тестировании Spring добавит интеграционные тесты с настоящей базой данных.</Note>
+
+## Частые ошибки новичков
+
+- **Пустые блоки `catch`**, которые прячут сбои.
+- **Теряют исходное исключение** при обёртывании.
+- **Ловят `Exception` или `Throwable`** повсюду.
+- **Вызывают `Optional.get()`** без проверки или возвращают `null` из метода, возвращающего `Optional`.
+- **Тесты зависят друг от друга** или от текущего времени и случайных значений.
+- **Мокают всё**, включая тестируемый класс.
+
+## Практика
+
+1. Создайте `OrderNotFoundException` и `OrderAlreadyPaidException` и выбрасывайте их из метода `OrderService.pay`.
+2. Прочитайте CSV с заказами через try-with-resources и оберните `IOException` в своё исключение с причиной.
+3. Измените `findById`, чтобы он возвращал `Optional<Order>`, и обновите вызывающий код.
+4. Напишите тесты JUnit для `Pricing` (включая параметризованный тест) и тесты Mockito для `OrderService`: успех, отсутствующий заказ и уже оплаченный заказ.
+
+## Итоги
+
+- Проверяемые исключения нужно обработать или объявить; непроверяемые сигнализируют о багах и нарушенных бизнес-правилах.
+- Ловите только то, что можете обработать, сохраняйте причину и закрывайте ресурсы через try-with-resources.
+- `Optional` делает отсутствующие возвращаемые значения явными.
+- JUnit 5 + AssertJ дают читаемые тесты; Mockito изолирует тестируемый класс.
+- Arrange–Act–Assert, и тестируйте поведение, а не реализацию.

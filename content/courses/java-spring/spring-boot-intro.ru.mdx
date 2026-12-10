@@ -1,0 +1,214 @@
+---
+title: "Spring Boot: первый сервис"
+summary: "Spring Boot — самый популярный способ писать бэкенд на Java. Сгенерируйте проект через Spring Initializr, разберитесь со стартерами и автоконфигурацией, изучите инверсию управления, внедрение зависимостей и бины, настройте приложение через application.yml, профили и типизированные свойства, и посмотрите, как запрос проходит через слои."
+takeaways:
+  - "Spring Initializr генерирует готовый проект; стартеры (spring-boot-starter-web, -data-jpa, -security…) приносят совместимые зависимости, а автоконфигурация задаёт разумные настройки по умолчанию в зависимости от того, что лежит в classpath."
+  - "При инверсии управления Spring сам создаёт ваши объекты (бины) и внедряет их зависимости. Помечайте классы @Component/@Service/@Repository/@RestController, используйте внедрение через конструктор и помните, что бины — синглтоны, общие для всех запросов, поэтому они должны быть без состояния."
+  - "Конфигурация живёт в application.yml и переопределяется профилями (dev, test, prod) и переменными окружения. Связывайте группы настроек с типизированной записью @ConfigurationProperties, а не разбрасывайте @Value."
+quiz:
+  - q: "Что добавляет spring-boot-starter-web?"
+    options: ["Только JDK", "Spring MVC, встроенный сервер Tomcat и поддержку JSON", "Базу данных", "Фронтенд на React"]
+  - q: "Какой способ внедрения рекомендуется?"
+    options: ["Внедрение в поля через @Autowired на приватных полях", "Внедрение через конструктор", "Статические поля", "Создание зависимостей через new внутри класса"]
+  - q: "Как переопределить spring.datasource.url в продакшене, не меняя код?"
+    options: ["Отредактировать jar", "Задать переменную окружения SPRING_DATASOURCE_URL или использовать профиль prod", "Перекомпилировать с флагом", "Это невозможно"]
+cards:
+  - q: "Что такое бин Spring?"
+    a: "Объект, созданием, связыванием и жизненным циклом которого управляет контейнер Spring."
+  - q: "Что такое автоконфигурация?"
+    a: "Spring Boot автоматически настраивает бины по зависимостям в classpath и вашим свойствам и отступает, когда вы определяете свой бин."
+  - q: "Для чего профили Spring?"
+    a: "Чтобы переключать конфигурацию и бины для разных окружений, например application-dev.yml и application-prod.yml."
+---
+
+Вы уже писали API на Express, NestJS, FastAPI и Django. **Spring Boot** играет ту же роль в мире Java, и именно его ждут в большинстве Java-вакансий на бэкенд — включая проекты EPAM. Если вы работали с NestJS, многие идеи (модули сервисов, внедрение зависимостей, декораторы ≈ аннотации) покажутся знакомыми: NestJS вдохновлён Spring.
+
+<Analogy title="франшизный комплект кафе">
+
+Открыть кафе с нуля — значит купить каждую машину и написать каждую процедуру. Франшизный комплект (Spring Boot) приезжает с подключённой эспрессо-машиной, повешенным меню и написанными стандартными процедурами (автоконфигурация). Вы добавляете только свои рецепты (свой код) и можете заменить любую стандартную машину, если нужно что-то особенное. **Управляющий** (контейнер Spring) нанимает персонал (бины) и говорит каждому, с кем он работает (внедрение зависимостей).
+
+</Analogy>
+
+## Создаём проект
+
+Откройте **start.spring.io** (или IntelliJ → New Project → Spring Boot) и выберите:
+
+- Project: **Maven** (или Gradle), Language: Java, Java **21+**, последний Spring Boot 3.x.
+- Group `cafe.beanthere`, Artifact `order-service`.
+- Dependencies: **Spring Web**, **Validation**, **Spring Data JPA**, **PostgreSQL Driver**, **Spring Boot Actuator**, **Spring Boot DevTools**.
+
+```
+order-service/
+├─ pom.xml
+├─ mvnw, mvnw.cmd
+└─ src/main/java/cafe/beanthere/orderservice/OrderServiceApplication.java
+   src/main/resources/application.yml
+   src/test/java/…/OrderServiceApplicationTests.java
+```
+
+```java
+@SpringBootApplication
+public class OrderServiceApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(OrderServiceApplication.class, args);
+    }
+}
+```
+
+```bash
+./mvnw spring-boot:run     # starts an embedded Tomcat on http://localhost:8080
+```
+
+`@SpringBootApplication` = `@Configuration` + `@EnableAutoConfiguration` + `@ComponentScan` (искать бины в этом пакете и ниже). Держите главный класс в **корневом пакете**.
+
+## Стартеры и автоконфигурация
+
+**Стартер** — это набор зависимостей: `spring-boot-starter-web` приносит Spring MVC, Jackson (JSON) и встроенный Tomcat в совместимых версиях. **Автоконфигурация** смотрит, что лежит в classpath, и создаёт для вас бины: если она видит драйвер Postgres и `spring.datasource.url`, она создаёт пул соединений; если видит Spring Web — запускает веб-сервер.
+
+Всё можно переопределить: определите свой бин, и автоматически настроенный отступит. Запустите с `--debug`, чтобы увидеть отчёт автоконфигурации.
+
+## Инверсия управления и внедрение зависимостей
+
+Без Spring вы создаёте и связываете объекты сами:
+
+```java
+var repo = new JpaOrderRepository(dataSource);
+var gateway = new StripeGateway(apiKey);
+var service = new OrderService(repo, gateway);
+```
+
+Со Spring вы описываете классы, а **контейнер** создаёт их и передаёт зависимости — это **инверсия управления**:
+
+```java
+@Service
+public class OrderService {
+    private final OrderRepository repository;
+    private final PaymentGateway gateway;
+
+    public OrderService(OrderRepository repository, PaymentGateway gateway) {   // constructor injection
+        this.repository = repository;
+        this.gateway = gateway;
+    }
+}
+
+@Component
+public class StripeGateway implements PaymentGateway { … }
+```
+
+Spring видит, что `OrderService` нужен `PaymentGateway`, находит единственный бин, который его реализует, и внедряет его. Аннотации-стереотипы:
+
+| Аннотация | Для чего |
+|---|---|
+| `@Component` | любой бин |
+| `@Service` | бизнес-логика |
+| `@Repository` | доступ к данным (ещё и переводит исключения БД) |
+| `@RestController` | HTTP-эндпоинты |
+| `@Configuration` + `@Bean` | создание бинов кодом, например из сторонних классов |
+
+```java
+@Configuration
+public class ClockConfig {
+    @Bean
+    Clock clock() { return Clock.systemUTC(); }   // inject Clock anywhere; fake it in tests
+}
+```
+
+Правила:
+
+- Предпочитайте **внедрение через конструктор**: зависимости явные, могут быть `final`, а тесты могут вызвать конструктор. Избегайте `@Autowired` на полях.
+- Если интерфейс реализуют два бина, выберите нужный через `@Primary` или `@Qualifier("stripe")`.
+- Бины по умолчанию — **синглтоны**: один экземпляр на все потоки запросов. Никогда не храните в полях данные конкретного запроса.
+- Циклические зависимости (A нужен B, B нужен A) — признак плохого дизайна, и Spring Boot по умолчанию их запрещает.
+
+## Слои: как проходит запрос
+
+```
+HTTP request
+  → @RestController   (parse JSON, validate, map to DTO)
+  → @Service          (business rules, transactions)
+  → @Repository       (database via JPA)
+  ← entity → DTO → JSON response
+```
+
+Контроллеры остаются тонкими, сервисы содержат логику, репозитории прячут базу данных. Каждый слой вы построите в следующих уроках.
+
+## Конфигурация: application.yml
+
+```yaml
+server:
+  port: 8080
+spring:
+  application:
+    name: order-service
+  datasource:
+    url: jdbc:postgresql://localhost:5432/orders
+    username: orders
+    password: ${DB_PASSWORD}          # from an environment variable
+cafe:
+  opening-hour: 8
+  max-cups-per-order: 20
+```
+
+Значения переопределяются от низшего приоритета к высшему: `application.yml` → `application-{profile}.yml` → переменные окружения (`SPRING_DATASOURCE_URL`, `CAFE_MAX_CUPS_PER_ORDER`) → аргументы командной строки. Так один и тот же jar работает локально и в продакшене.
+
+### Типизированные свойства
+
+```java
+@ConfigurationProperties(prefix = "cafe")
+public record CafeProperties(int openingHour, int maxCupsPerOrder) {}
+
+@SpringBootApplication
+@ConfigurationPropertiesScan
+public class OrderServiceApplication { … }
+
+@Service
+public class OrderService {
+    public OrderService(CafeProperties props, …) { … }   // injected like any bean
+}
+```
+
+Типизированные свойства проверяются, автодополняются в IDE и легко тестируются. Используйте `@Value("${cafe.opening-hour}")` только для разовых значений.
+
+### Профили
+
+```yaml
+# application-dev.yml
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/orders_dev
+logging:
+  level:
+    cafe.beanthere: DEBUG
+```
+
+```bash
+./mvnw spring-boot:run -Dspring-boot.run.profiles=dev
+SPRING_PROFILES_ACTIVE=prod java -jar order-service.jar
+```
+
+Бины тоже могут зависеть от профиля: `@Profile("dev")` на `FakeGateway`, который никогда не списывает деньги с настоящих карт.
+
+<Warning>Никогда не коммитьте настоящие пароли или API-ключи в `application.yml`. Читайте их из переменных окружения или менеджера секретов — так же, как файлы `.env` в Node-проектах.</Warning>
+
+## Частые ошибки новичков
+
+- **Главный класс во вложенном пакете**, и сканирование компонентов не находит бины.
+- **Внедрение в поля** через `@Autowired` повсюду — используйте конструкторы.
+- **Изменяемое состояние в бинах-синглтонах.**
+- **Создают зависимости через `new`** внутри бина, и Spring не может их внедрить или подменить.
+- **Секреты в `application.yml`**, закоммиченные в git.
+- **Борются с автоконфигурацией** вместо того, чтобы прочитать отчёт и переопределить один бин.
+
+## Практика
+
+1. Сгенерируйте `order-service` на start.spring.io с Web, Validation и Actuator, запустите его и откройте `http://localhost:8080/actuator/health`.
+2. Создайте `PaymentGateway` с `StripeGateway` (профиль `prod`) и `FakeGateway` (профиль `dev`), внедрите его в `OrderService` и залогируйте, какой используется.
+3. Добавьте `cafe.opening-hour` и `cafe.max-cups-per-order` как запись `@ConfigurationProperties` и переопределите одно значение переменной окружения.
+4. Запустите с `--debug` и найдите в отчёте автоконфигурацию встроенного веб-сервера.
+
+## Итоги
+
+- Spring Initializr + стартеры создают готовый проект; автоконфигурация даёт настройки по умолчанию, которые можно переопределить.
+- Контейнер создаёт бины и внедряет зависимости; используйте внедрение через конструктор и держите синглтоны без состояния.
+- Контроллеры, сервисы и репозитории образуют стандартные слои.
+- `application.yml`, профили, переменные окружения и типизированные `@ConfigurationProperties` настраивают каждое окружение.

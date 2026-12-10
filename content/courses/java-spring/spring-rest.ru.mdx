@@ -1,0 +1,204 @@
+---
+title: "REST-контроллеры и валидация"
+summary: "Постройте HTTP-слой Spring-сервиса: @RestController и маппинг запросов, параметры пути и запроса, DTO запросов и ответов в виде записей, коды статуса и ResponseEntity, Bean Validation с @Valid, пагинация, единообразные ошибки через @RestControllerAdvice и ProblemDetail, а также документация OpenAPI."
+takeaways:
+  - "Методы @RestController сопоставляют HTTP-запросы (@GetMapping, @PostMapping, @PatchMapping, @DeleteMapping) с кодом на Java; @PathVariable, @RequestParam и @RequestBody связывают входные данные, а возвращаемые значения Jackson сериализует в JSON."
+  - "Используйте отдельные DTO-записи для запросов и ответов вместо того, чтобы отдавать сущности, проверяйте ввод через Bean Validation (@NotBlank, @Min, @Valid) и возвращайте правильные коды статуса (201 с Location, 204, 400, 404, 409)."
+  - "Превращайте исключения в HTTP-ответы в одном @RestControllerAdvice с помощью ProblemDetail по RFC 9457, чтобы у каждой ошибки была одинаковая форма, а в контроллерах не было try/catch."
+quiz:
+  - q: "Какая аннотация связывает JSON из тела запроса с Java-объектом?"
+    options: ["@PathVariable", "@RequestParam", "@RequestBody", "@ResponseBody"]
+  - q: "Почему не стоит возвращать JPA-сущности прямо из контроллеров?"
+    options: ["Это медленнее компилируется", "Это раскрывает внутренние поля, связывает API с базой данных и может вызвать ошибки ленивой загрузки", "Jackson не умеет сериализовать объекты", "У сущностей не может быть геттеров"]
+  - q: "Где OrderNotFoundException должно превращаться в ответ 404?"
+    options: ["В каждом методе контроллера через try/catch", "Один раз, в обработчике @RestControllerAdvice", "В репозитории", "В application.yml"]
+cards:
+  - q: "Что делает @Valid у @RequestBody?"
+    a: "Запускает Bean Validation для DTO; если ограничение нарушено, Spring возвращает 400 с ошибками по полям."
+  - q: "Что такое ProblemDetail?"
+    a: "Реализация RFC 9457 в Spring: стандартное JSON-тело ошибки с type, title, status, detail и собственными свойствами."
+  - q: "Какой статус должно возвращать создание ресурса?"
+    a: "201 Created, желательно с заголовком Location, указывающим на новый ресурс."
+---
+
+В курсе по бэкенду вы проектировали REST API и строили их на Express и NestJS. Теперь вы сделаете то же самое по-спринговому: слой контроллеров, который превращает HTTP в вызовы методов и обратно.
+
+<Analogy title="стойка заказов">
+
+Стойка (контроллер) принимает заказ гостя, проверяет, что он полный (валидация), передаёт чистый бланк на кухню (сервис) и выдаёт чек (DTO ответа). Стойка никогда не готовит, а кухня никогда не разговаривает с гостями. Если что-то пошло не так, есть один стандартный способ извиниться (обработчик ошибок), какой бы ни была проблема.
+
+</Analogy>
+
+## Первый контроллер
+
+```java
+@RestController
+@RequestMapping("/api/orders")
+public class OrderController {
+
+    private final OrderService service;
+
+    public OrderController(OrderService service) { this.service = service; }
+
+    @GetMapping("/{id}")
+    public OrderResponse get(@PathVariable long id) {
+        return service.get(id);                         // → 200 + JSON
+    }
+
+    @GetMapping
+    public List<OrderResponse> list(@RequestParam(required = false) OrderStatus status) {
+        return service.list(status);                    // GET /api/orders?status=READY
+    }
+
+    @PostMapping
+    public ResponseEntity<OrderResponse> create(@Valid @RequestBody CreateOrderRequest request) {
+        OrderResponse created = service.create(request);
+        URI location = URI.create("/api/orders/" + created.id());
+        return ResponseEntity.created(location).body(created);    // → 201 + Location
+    }
+
+    @PatchMapping("/{id}/status")
+    public OrderResponse changeStatus(@PathVariable long id, @Valid @RequestBody ChangeStatusRequest request) {
+        return service.changeStatus(id, request.status());
+    }
+
+    @DeleteMapping("/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)                       // → 204
+    public void cancel(@PathVariable long id) {
+        service.cancel(id);
+    }
+}
+```
+
+| Аннотация | Связывает |
+|---|---|
+| `@PathVariable` | часть URL `/orders/{id}` |
+| `@RequestParam` | параметры запроса `?status=READY` |
+| `@RequestBody` | JSON-тело → объект (Jackson) |
+| `@RequestHeader` | заголовок, например `Idempotency-Key` |
+
+## DTO: собственные типы API
+
+```java
+public record CreateOrderRequest(
+    @NotBlank String customer,
+    @NotEmpty List<@Valid LineRequest> lines,
+    @Size(max = 200) String note
+) {}
+
+public record LineRequest(@NotBlank String drink, @Min(1) @Max(20) int quantity) {}
+
+public record OrderResponse(long id, String customer, OrderStatus status,
+                            BigDecimal total, Instant createdAt) {
+    public static OrderResponse from(Order o) {
+        return new OrderResponse(o.getId(), o.getCustomer(), o.getStatus(), o.total(), o.getCreatedAt());
+    }
+}
+```
+
+Почему бы не вернуть сущность `Order` напрямую?
+
+- API раскрыл бы каждое внутреннее поле (и принимал бы их на вход — **массовое присваивание**).
+- Переименование колонки в базе данных сломало бы клиентов.
+- Лениво загружаемые связи могут выбросить ошибку или вызвать лишние запросы во время сериализации в JSON.
+
+Преобразуйте сущности в DTO в сервисе или небольшим статическим методом (в больших проектах мапперы генерирует MapStruct).
+
+## Bean Validation
+
+`@Valid` запускает ограничения Jakarta Bean Validation (`spring-boot-starter-validation`):
+
+| Ограничение | Значение |
+|---|---|
+| `@NotNull`, `@NotBlank`, `@NotEmpty` | должно присутствовать / быть непустой строкой / непустым |
+| `@Size(min, max)` | длина строки или коллекции |
+| `@Min`, `@Max`, `@Positive` | диапазоны чисел |
+| `@Email`, `@Pattern(regexp)` | форматы |
+| `@Future`, `@Past` | даты |
+
+Если проверка не прошла, Spring выбрасывает `MethodArgumentNotValidException` и возвращает **400**. Чтобы проверять и параметры пути и запроса, добавьте `@Validated` на класс контроллера. Бизнес-правила, которым нужна база данных (например, «напиток существует и есть в наличии»), место в сервисе, а не в аннотациях.
+
+## Единообразные ошибки с @RestControllerAdvice
+
+```java
+@RestControllerAdvice
+public class ApiErrorHandler {
+
+    @ExceptionHandler(OrderNotFoundException.class)
+    ProblemDetail notFound(OrderNotFoundException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
+    @ExceptionHandler(IllegalStateException.class)
+    ProblemDetail conflict(IllegalStateException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    ProblemDetail invalid(MethodArgumentNotValidException ex) {
+        var problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Validation failed");
+        problem.setProperty("errors", ex.getBindingResult().getFieldErrors().stream()
+            .map(e -> Map.of("field", e.getField(), "message", e.getDefaultMessage()))
+            .toList());
+        return problem;
+    }
+}
+```
+
+Тело ответа (`application/problem+json`, RFC 9457):
+
+```json
+{
+  "type": "about:blank",
+  "title": "Bad Request",
+  "status": 400,
+  "detail": "Validation failed",
+  "instance": "/api/orders",
+  "errors": [{ "field": "lines[0].quantity", "message": "must be greater than or equal to 1" }]
+}
+```
+
+Задайте `spring.mvc.problemdetails.enabled: true`, чтобы собственные ошибки Spring использовали тот же формат. Никогда не возвращайте клиентам стек вызовов; логируйте его на сервере.
+
+## Пагинация и сортировка
+
+Со Spring Data (следующий урок) контроллер может напрямую принимать `Pageable`:
+
+```java
+@GetMapping
+public Page<OrderResponse> list(@PageableDefault(size = 20, sort = "createdAt") Pageable pageable) {
+    return service.list(pageable);       // GET /api/orders?page=0&size=20&sort=createdAt,desc
+}
+```
+
+Возвращайте DTO страницы (элементы, номер страницы, размер, общее количество), а не бесконечный список, и ограничьте максимальный размер страницы.
+
+## Документация API
+
+Добавьте `springdoc-openapi-starter-webmvc-ui`, и вы получите спецификацию OpenAPI по адресу `/v3/api-docs` и Swagger UI по адресу `/swagger-ui.html`, сгенерированные из ваших контроллеров и аннотаций валидации. Фронтенд-разработчики и тестировщики скажут вам спасибо.
+
+<Note>Вызов других сервисов: используйте `RestClient` из Spring (синхронный, текучий) — `restClient.get().uri("/menu").retrieve().body(Menu.class)` — или декларативные HTTP-интерфейсы с `@HttpExchange`. Всегда задавайте таймауты.</Note>
+
+## Частые ошибки новичков
+
+- **Возвращают сущности** вместо DTO.
+- **Бизнес-логика в контроллерах** — держите их тонкими.
+- **Забывают `@Valid`**, и ограничения не срабатывают.
+- **try/catch в каждом контроллере** вместо одного `@RestControllerAdvice`.
+- **Всегда возвращают 200**, даже для созданных, отсутствующих или некорректных ресурсов.
+- **Эндпоинты списков без ограничений** и без пагинации.
+
+## Практика
+
+1. Постройте `OrderController` с эндпоинтами списка, получения, создания (201 + Location), смены статуса и отмены (204), опирающимися на `OrderService` в памяти.
+2. Добавьте записи запросов с валидацией и проверьте ответ 400 для заказа с количеством 0.
+3. Добавьте `@RestControllerAdvice` с обработчиками `ProblemDetail` для «не найдено» (404), неверной смены статуса (409) и валидации (400).
+4. Добавьте springdoc и попробуйте каждый эндпоинт из Swagger UI.
+
+## Итоги
+
+- `@RestController` + аннотации маппинга превращают HTTP-запросы в вызовы методов; JSON обрабатывает Jackson.
+- DTO-записи запросов и ответов отделяют API от базы данных.
+- `@Valid` и Bean Validation отклоняют плохой ввод с кодом 400.
+- Один `@RestControllerAdvice` превращает исключения в единообразные ошибки `ProblemDetail`.
+- Пагинируйте списки и документируйте API через OpenAPI.

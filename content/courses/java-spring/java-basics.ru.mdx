@@ -1,0 +1,214 @@
+---
+title: "Основы Java и JVM"
+summary: "Java — статически типизированный компилируемый язык, который работает на виртуальной машине Java. Узнайте, как исходный код превращается в байт-код, как JVM его выполняет, какие в Java типы, переменные, методы и управляющие конструкции, и как Maven или Gradle собирают проект — всё в сравнении с уже знакомыми вам Python и TypeScript."
+takeaways:
+  - "javac компилирует исходники .java в байт-код .class; JVM загружает байт-код, интерпретирует его, JIT-компилирует «горячий» код в машинный и освобождает память сборщиком мусора. JDK — это набор инструментов (компилятор + JVM + библиотеки); JVM — то, что запускает программы."
+  - "У каждой переменной есть тип, известный на этапе компиляции. Примитивы (int, long, double, boolean, char) хранят значения напрямую; всё остальное — ссылка на объект в куче, и ссылка может быть null. Используйте var для локального вывода типов и == только для примитивов — объекты сравнивайте через equals."
+  - "Maven (pom.xml) и Gradle (build.gradle.kts) скачивают зависимости и собирают проект в стандартной структуре: src/main/java для кода, src/main/resources для конфигурации, src/test/java для тестов."
+quiz:
+  - q: "Что создаёт javac?"
+    options: ["Машинный код для вашего процессора", "Байт-код в файлах .class, который выполняет JVM", "Файл Python", "Docker-образ"]
+  - q: "Как сравнить два объекта String по тексту?"
+    options: ["a == b", "a.equals(b)", "a === b", "a.compare(b) == true"]
+  - q: "Где лежит код приложения в проекте Maven или Gradle?"
+    options: ["src/main/java", "lib/", "app/code", "в корне проекта"]
+cards:
+  - q: "Что делает JVM?"
+    a: "Выполняет скомпилированный байт-код Java на любой платформе, с JIT-компиляцией и сборкой мусора."
+  - q: "Примитивный или ссылочный тип?"
+    a: "Примитив (int, double, boolean…) хранит само значение; ссылочный тип хранит указатель на объект в куче и может быть null."
+  - q: "Что такое JIT-компилятор?"
+    a: "Часть JVM, которая во время работы программы компилирует часто выполняемый байт-код в быстрый машинный код."
+---
+
+Java — один из самых используемых бэкенд-языков в мире: на нём работают банки, телеком, маркетплейсы и большие аутсорсинговые компании вроде EPAM. Вы уже знаете Python и TypeScript, поэтому этот курс сосредоточен на том, **что отличается**, и на экосистеме Spring, которую используют в большинстве Java-вакансий.
+
+<Analogy title="рецепт, переведённый для каждой кухни">
+
+Представьте, что вы один раз записываете рецепт точной универсальной стенографией (байт-код). На каждой кухне мира есть повар, который читает эту стенографию (JVM) и готовит на местном оборудовании. Чем чаще заказывают блюдо, тем лучше повар его запоминает и тем быстрее готовит (JIT). Вы пишете один раз, а запускается везде, где есть JVM.
+
+</Analogy>
+
+## От исходного кода к работающей программе
+
+```
+OrderApp.java  ──javac──▶  OrderApp.class (bytecode)  ──java──▶  JVM
+                                                                  ├─ class loader
+                                                                  ├─ interpreter + JIT compiler
+                                                                  └─ garbage collector
+```
+
+- **JDK** (Java Development Kit): компилятор `javac`, запускатель `java`, инструменты и стандартная библиотека. Установите свежую **LTS**-версию (Java 21 или 25) от Eclipse Temurin или через SDKMAN.
+- **JVM**: выполняет байт-код. Одни и те же файлы `.class` работают на Windows, Linux и macOS.
+- **JIT**: «горячие» методы компилируются в машинный код, поэтому долго работающие Java-сервисы становятся быстрыми после прогрева.
+- **Сборщик мусора (GC)**: освобождает объекты, на которые больше никто не ссылается. Вы никогда не вызываете `free`, но утечку памяти всё равно можно устроить, удерживая ссылки (например, в статической мапе, которая только растёт).
+
+```java
+// OrderApp.java
+public class OrderApp {
+    public static void main(String[] args) {
+        System.out.println("Bean There is open!");
+    }
+}
+```
+
+```bash
+javac OrderApp.java   # creates OrderApp.class
+java OrderApp         # runs it on the JVM
+java OrderApp.java    # Java 11+: compile and run a single file in one step
+```
+
+Любая программа на Java начинается с метода `public static void main(String[] args)` внутри класса. Java 25 также позволяет короткий `void main()` для небольших скриптов, но настоящие проекты по-прежнему используют классы.
+
+## Типы и переменные
+
+Java проверяет типы **на этапе компиляции**, как TypeScript, но типы существуют и во время выполнения.
+
+| Примитив | Размер | Пример | Заметки |
+|---|---|---|---|
+| `int` | 32 бита | `int cups = 3;` | целое число по умолчанию |
+| `long` | 64 бита | `long id = 9_000_000_000L;` | идентификаторы, метки времени |
+| `double` | 64 бита | `double rating = 4.7;` | никогда для денег |
+| `boolean` | — | `boolean open = true;` | только `true`/`false`, никаких «истинных» значений |
+| `char` | 16 бит | `char size = 'M';` | одинарные кавычки |
+
+Всё остальное — **ссылочные типы**: `String`, массивы, ваши собственные классы. Ссылочная переменная указывает на объект в куче и может быть `null`.
+
+```java
+String name = "Latte";                  // reference to a String object
+var price = new java.math.BigDecimal("4.50"); // var: type inferred from the right side
+final int maxCups = 10;                 // final: cannot be reassigned
+int[] sizes = {250, 350, 450};          // array, fixed length
+```
+
+Главные отличия от Python и JavaScript:
+
+- **Нет «истинности»**: `if (count)` не скомпилируется; пишите `if (count > 0)`.
+- **Целочисленное деление**: `7 / 2` равно `3`. Для `3.5` используйте `7 / 2.0`.
+- **Деньги**: используйте `BigDecimal` (или храните центы в `long`), никогда не `double`, потому что `0.1 + 0.2 != 0.3`.
+- **Типы-обёртки**: коллекции не могут хранить примитивы, поэтому Java автоматически упаковывает `int` в `Integer`. `Integer` может быть `null`, и распаковка `null` выбрасывает `NullPointerException`.
+
+### Строки и равенство
+
+```java
+String a = "latte";
+String b = new String("latte");
+a == b;           // false: different objects
+a.equals(b);      // true: same text
+a.equalsIgnoreCase("LATTE"); // true
+
+String msg = "Order " + 42 + " is ready";        // concatenation
+String fmt = "%s costs %.2f".formatted("Latte", 4.5);
+String block = """
+    {"drink": "latte", "size": "M"}
+    """;                                         // text block
+```
+
+`==` сравнивает **ссылки** (это один и тот же объект?). Для текста и содержимого любого объекта используйте `equals`. Строки **неизменяемы**: каждое «изменение» создаёт новую строку. Длинные строки в циклах собирайте через `StringBuilder`.
+
+## Методы и управляющие конструкции
+
+```java
+public class Pricing {
+    static final int CENTS_PER_SHOT = 60;
+
+    static int priceInCents(String size, int extraShots) {
+        int base = switch (size) {        // switch expression (Java 14+)
+            case "S" -> 350;
+            case "M" -> 420;
+            case "L" -> 490;
+            default -> throw new IllegalArgumentException("Unknown size: " + size);
+        };
+        return base + extraShots * CENTS_PER_SHOT;
+    }
+
+    public static void main(String[] args) {
+        for (int i = 0; i < 3; i++) {
+            System.out.println(priceInCents("M", i));
+        }
+        String[] sizes = {"S", "M", "L"};
+        for (String s : sizes) {          // for-each loop
+            System.out.println(s + ": " + priceInCents(s, 0));
+        }
+        int stock = 5;
+        while (stock > 0) stock--;
+    }
+}
+```
+
+- Каждый метод объявляет **тип возвращаемого значения** и **типы параметров**; `void` значит, что он ничего не возвращает.
+- `static`-методы принадлежат классу, а не объекту (как функция уровня модуля в Python).
+- **Перегрузка методов**: два метода могут называться одинаково, если у них разные списки параметров.
+- Блоки задаются фигурными скобками, инструкции заканчиваются `;`, а отступы — лишь стиль.
+
+## Пакеты и импорты
+
+Каждый файл начинается с `package`, совпадающего с его папкой, а классы из других пакетов импортируются:
+
+```java
+package cafe.beanthere.orders;          // file: src/main/java/cafe/beanthere/orders/OrderService.java
+
+import java.time.LocalDateTime;
+import java.util.List;
+```
+
+Правило: **один публичный класс на файл**, и имя файла совпадает с именем класса.
+
+## Сборка через Maven или Gradle
+
+Настоящие проекты используют инструмент сборки, который скачивает зависимости, компилирует, тестирует и упаковывает:
+
+```
+order-service/
+├─ pom.xml                     ← Maven (or build.gradle.kts for Gradle)
+└─ src/
+   ├─ main/java/cafe/beanthere/...      ← code
+   ├─ main/resources/application.yml    ← config
+   └─ test/java/cafe/beanthere/...      ← tests
+```
+
+```xml
+<!-- pom.xml (part) -->
+<dependencies>
+  <dependency>
+    <groupId>org.junit.jupiter</groupId>
+    <artifactId>junit-jupiter</artifactId>
+    <version>5.11.0</version>
+    <scope>test</scope>
+  </dependency>
+</dependencies>
+```
+
+```bash
+./mvnw test          # compile and run tests (Maven wrapper)
+./mvnw package       # build target/order-service.jar
+./gradlew build      # the same with Gradle
+java -jar target/order-service.jar
+```
+
+Зависимости берутся из **Maven Central** и определяются как `groupId:artifactId:version`. Используйте скрипты-**обёртки** (`mvnw`, `gradlew`), чтобы все собирали одной и той же версией инструмента. Maven — это XML и очень распространён в корпорациях; Gradle гибче и используется по умолчанию в Android.
+
+<Note>Используйте IDE: IntelliJ IDEA (Community бесплатна) глубоко понимает Java — рефакторинг, навигация, отладка и импорт Maven/Gradle. VS Code с Java Extension Pack тоже подойдёт.</Note>
+
+## Частые ошибки новичков
+
+- **Сравнивают строки через `==`** — используйте `equals`.
+- **Используют `double` для денег** — используйте `BigDecimal` или центы в `long`.
+- **Забывают, что `Integer` может быть `null`** — его распаковка выбрасывает `NullPointerException`.
+- **Сюрпризы целочисленного деления** — `5 / 2` равно `2`.
+- **Имя файла не совпадает с именем публичного класса** или пакет не совпадает с папкой.
+
+## Практика
+
+1. Установите JDK 21+ и проверьте `java -version`.
+2. Напишите `Pricing.java` из примера выше, запустите через `java Pricing.java` и добавьте размер `"XL"`.
+3. Создайте Maven-проект через Spring Initializr или `mvn archetype:generate`, перенесите `Pricing` в `src/main/java` и запустите `./mvnw package`.
+4. Выведите `0.1 + 0.2` с `double` и с `BigDecimal` и объясните разницу.
+
+## Итоги
+
+- javac компилирует исходники в байт-код; JVM выполняет его с JIT-компилятором и сборщиком мусора.
+- Java статически типизирована: примитивы хранят значения, ссылочные типы указывают на объекты и могут быть null.
+- Сравнивайте объекты через `equals`, используйте `BigDecimal` для денег и помните, что «истинности» нет.
+- Методы объявляют свои типы; `static` принадлежит классу.
+- Maven или Gradle собирают проекты в стандартной структуре `src/main/java`.

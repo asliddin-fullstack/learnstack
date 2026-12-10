@@ -1,0 +1,198 @@
+---
+title: "Тестирование Spring-приложений"
+summary: "Тестируйте Spring-сервис на нужном уровне: обычные юнит-тесты для логики, тестовые срезы (@WebMvcTest с MockMvc, @DataJpaTest) для одного слоя, @SpringBootTest для всего приложения, Testcontainers для настоящего PostgreSQL в Docker, хелперы для тестов безопасности и как сохранить набор тестов быстрым и надёжным."
+takeaways:
+  - "Следуйте пирамиде тестов: много быстрых юнит-тестов (обычный JUnit + Mockito, без Spring), меньше срезовых тестов для контроллеров и репозиториев и небольшое число полных интеграционных тестов @SpringBootTest."
+  - "@WebMvcTest поднимает только веб-слой — вызывайте эндпоинты через MockMvc и подменяйте сервисы через @MockitoBean. @DataJpaTest поднимает только JPA — тестируйте запросы, маппинги и ограничения на базе данных."
+  - "Используйте Testcontainers, чтобы во время тестов запускать настоящую базу данных (и Kafka, Redis…) в Docker вместо H2 — так тесты ловят поведение, специфичное для Postgres; @ServiceConnection автоматически подключает контейнер к Spring."
+quiz:
+  - q: "Какой тест поднимает только контроллеры, JSON и валидацию?"
+    options: ["@SpringBootTest", "@WebMvcTest", "@DataJpaTest", "Обычный тест JUnit"]
+  - q: "Почему Testcontainers лучше встроенной базы H2?"
+    options: ["H2 медленнее", "Тесты работают на той же СУБД, что и продакшен, и ловят различия в диалекте и ограничениях", "Testcontainers не нужен Docker", "H2 не умеет выполнять SQL"]
+  - q: "Как в @WebMvcTest подменить OrderService?"
+    options: ["Никак", "Пометить поле аннотацией @MockitoBean", "Удалить класс", "Использовать @Autowired"]
+cards:
+  - q: "Что такое тестовый срез?"
+    a: "Аннотация Spring для тестов, которая поднимает только часть контекста приложения, например @WebMvcTest (веб-слой) или @DataJpaTest (слой JPA)."
+  - q: "Что делает MockMvc?"
+    a: "Отправляет фиктивные HTTP-запросы через Spring MVC без запуска настоящего сервера, чтобы проверять статус, заголовки и JSON."
+  - q: "Что делает @ServiceConnection с контейнером Testcontainers?"
+    a: "Spring Boot считывает хост, порт и учётные данные контейнера и автоматически настраивает нужное подключение (datasource, Kafka, Redis)."
+---
+
+Предыдущий урок о тестировании разбирал JUnit, AssertJ и Mockito для обычных классов. Spring добавляет мощный набор инструментов, которые поднимают только нужные части приложения. Умение выбрать уровень — вот что делает набор тестов на Java одновременно надёжным и быстрым.
+
+<Analogy title="проверка кафе">
+
+Вы пробуете каждый соус отдельно (юнит-тесты). Вы репетируете с персоналом стойки, используя ненастоящую кухню, которая всегда отвечает «готово» (веб-срез). Вы проверяете, что полки склада подписаны правильно (срез репозитория). И несколько раз вы проводите полный пробный вечер с настоящими продуктами и оборудованием (интеграционные тесты с Testcontainers). Только пробные вечера — это медленно и дорого; только дегустация соусов пропустит крупные проблемы.
+
+</Analogy>
+
+## Пирамида для Spring-сервиса
+
+| Уровень | Аннотация | Что поднимает | Скорость |
+|---|---|---|---|
+| Юнит | нет (`@ExtendWith(MockitoExtension.class)`) | ничего — только ваш класс | миллисекунды |
+| Веб-срез | `@WebMvcTest(OrderController.class)` | MVC, Jackson, валидацию, конфигурацию безопасности | ~1 с |
+| Срез данных | `@DataJpaTest` | JPA, репозитории, базу данных | секунды |
+| Интеграционный | `@SpringBootTest` | всё приложение | секунды |
+
+Spring кеширует контекст приложения между тестовыми классами с одинаковой конфигурацией, поэтому держите конфигурации единообразными, чтобы контекст переиспользовался.
+
+## Веб-слой: @WebMvcTest + MockMvc
+
+```java
+@WebMvcTest(OrderController.class)
+class OrderControllerTest {
+
+    @Autowired MockMvc mvc;
+    @MockitoBean OrderService service;               // replaces the real bean (Spring Boot 3.4+; older: @MockBean)
+
+    @Test
+    void returnsAnOrder() throws Exception {
+        when(service.get(1L)).thenReturn(new OrderResponse(1L, "Aziza", OrderStatus.NEW, new BigDecimal("8.40"), Instant.now()));
+
+        mvc.perform(get("/api/orders/1").with(jwt()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.customer").value("Aziza"))
+            .andExpect(jsonPath("$.status").value("NEW"));
+    }
+
+    @Test
+    void rejectsZeroQuantity() throws Exception {
+        mvc.perform(post("/api/orders").with(jwt())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"customer": "Aziza", "lines": [{"drink": "latte", "quantity": 0}]}
+                    """))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errors[0].field").value("lines[0].quantity"));
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void missingOrderIs404() throws Exception {
+        when(service.get(99L)).thenThrow(new OrderNotFoundException(99L));
+        mvc.perform(get("/api/orders/99").with(jwt())).andExpect(status().isNotFound());
+    }
+}
+```
+
+Так проверяются маппинг URL, JSON, валидация, обработка ошибок и правила безопасности — без базы данных. В новом коде можно использовать `MockMvcTester` с проверками в стиле AssertJ; идея та же.
+
+### Безопасность в тестах
+
+```java
+mvc.perform(get("/api/admin/refunds")).andExpect(status().isUnauthorized());          // no token → 401
+mvc.perform(get("/api/admin/refunds").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_CUSTOMER"))))
+   .andExpect(status().isForbidden());                                                  // wrong role → 403
+
+@Test
+@WithMockUser(roles = "MANAGER")      // for form/session-based security
+void managerCanRefund() { … }
+```
+
+`jwt()` и `@WithMockUser` берутся из `spring-security-test`.
+
+## Слой данных: @DataJpaTest
+
+```java
+@DataJpaTest
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)   // use our Testcontainers DB
+@Import(TestcontainersConfig.class)
+class OrderRepositoryTest {
+
+    @Autowired OrderRepository orders;
+    @Autowired TestEntityManager em;
+
+    @Test
+    void findsReadyOrdersNewestFirst() {
+        var older = em.persist(orderWithStatus(OrderStatus.READY, "2026-01-01T08:00:00Z"));
+        var newer = em.persist(orderWithStatus(OrderStatus.READY, "2026-01-01T09:00:00Z"));
+        em.persist(orderWithStatus(OrderStatus.NEW, "2026-01-01T10:00:00Z"));
+        em.flush(); em.clear();                         // force SQL and drop the cache
+
+        var result = orders.findByStatusOrderByCreatedAtDesc(OrderStatus.READY);
+
+        assertThat(result).extracting(Order::getId).containsExactly(newer.getId(), older.getId());
+    }
+}
+```
+
+Каждый `@DataJpaTest` выполняется в транзакции, которая в конце **откатывается**, поэтому тесты не оставляют данных друг другу. `flush()` + `clear()` гарантируют, что вы тестируете настоящий SQL, а не кеш Hibernate.
+
+## Testcontainers: настоящая база данных в Docker
+
+```java
+@TestConfiguration(proxyBeanMethods = false)
+public class TestcontainersConfig {
+    @Bean
+    @ServiceConnection                                     // Spring configures the datasource from it
+    PostgreSQLContainer<?> postgres() {
+        return new PostgreSQLContainer<>("postgres:17-alpine");
+    }
+}
+```
+
+Зависимости: `spring-boot-testcontainers`, `org.testcontainers:postgresql`, `org.testcontainers:junit-jupiter`. Docker должен быть запущен. Миграции Flyway выполняются в контейнере, так что ваши миграции тоже проверяются. Тот же подход работает для Kafka, Redis, RabbitMQ и LocalStack (AWS).
+
+Почему не H2? Он принимает SQL, который Postgres отвергает (и наоборот), не поддерживает возможности Postgres (JSONB, особые индексы) и даёт ложную уверенность.
+
+## Полные интеграционные тесты: @SpringBootTest
+
+```java
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(TestcontainersConfig.class)
+class OrderFlowIT {
+
+    @Autowired TestRestTemplate http;
+    @MockitoBean PaymentGateway gateway;        // don't charge real cards
+
+    @Test
+    void customerOrdersAndPays() {
+        when(gateway.charge(any(), any())).thenReturn(new Paid("tx_1"));
+
+        var created = http.postForEntity("/api/orders", newOrder("latte", 2), OrderResponse.class);
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+
+        var paid = http.postForEntity("/api/orders/" + created.getBody().id() + "/pay", null, OrderResponse.class);
+        assertThat(paid.getBody().status()).isEqualTo(OrderStatus.PAID);
+    }
+}
+```
+
+Используйте их только для **критичных сценариев** (заказ, оплата, возврат). Внешние HTTP API можно подделать через **WireMock**, чтобы тестировать настоящие HTTP-вызовы, таймауты и ответы с ошибками.
+
+## Как сохранить набор тестов здоровым
+
+- Называйте интеграционные тесты `*IT` и запускайте их в отдельной фазе Maven (плагин `failsafe`), если они медленные.
+- Используйте **фиксированные часы** (внедряйте `Clock`) и фиксированные ID; избегайте `Thread.sleep` — для асинхронных проверок используйте Awaitility.
+- Каждый тест готовит свои данные сам; никогда не полагайтесь на порядок тестов.
+- Измеряйте покрытие через JaCoCo, но оценивайте тесты по багам, которые они поймают, а не по проценту.
+
+<Note>`@MockitoBean` заменил старый `@MockBean` в Spring Boot 3.4. Вы увидите `@MockBean` во многих существующих проектах — он работает так же.</Note>
+
+## Частые ошибки новичков
+
+- **`@SpringBootTest` для всего** — медленные наборы, которые никто не запускает.
+- **H2 вместо настоящей базы данных**, скрывающий различия в SQL.
+- **Тестируют сгенерированные методы репозитория** (`save`, `findById`) вместо собственных запросов.
+- **Забывают `flush()`/`clear()`** в тестах JPA, и кеш скрывает ошибки маппинга.
+- **Настоящие внешние вызовы в тестах** (платежи, письма).
+- **Общие изменяемые тестовые данные**, из-за которых тесты зависят от порядка.
+
+## Практика
+
+1. Напишите `@WebMvcTest` для `OrderController`, покрывающий 200, 201 + Location, 400 (валидация), 404 и 401/403.
+2. Добавьте Testcontainers с `@ServiceConnection` и напишите `@DataJpaTest` для своих запросов, включая запрос с `JOIN FETCH`.
+3. Напишите один `@SpringBootTest`, который создаёт и оплачивает заказ от начала до конца, с замоканным платёжным шлюзом.
+4. Добавьте JaCoCo и посмотрите, какие ветки `OrderService` не покрыты.
+
+## Итоги
+
+- Юнит-тесты для логики, срезы для одного слоя, `@SpringBootTest` для нескольких полных сценариев.
+- `@WebMvcTest` + MockMvc проверяют маппинг, JSON, валидацию, ошибки и безопасность.
+- `@DataJpaTest` проверяет запросы и маппинги; делайте flush и clear, чтобы выполнялся настоящий SQL.
+- Testcontainers + `@ServiceConnection` дают тестам настоящий Postgres (и другие сервисы).
+- Тесты должны быть детерминированными, независимыми и сосредоточенными на поведении.

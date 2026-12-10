@@ -1,0 +1,230 @@
+---
+title: "Классы, интерфейсы и записи"
+summary: "Java построена вокруг классов. Изучите поля, конструкторы и модификаторы доступа, инкапсуляцию, интерфейсы и наследование, абстрактные классы, перечисления, записи (records) для данных, запечатанные типы и сопоставление с образцом, а также почему equals, hashCode и неизменяемость так важны в реальных сервисах."
+takeaways:
+  - "Класс объединяет поля и методы; приватные поля плюс публичные методы (инкапсуляция) сохраняют объект корректным. Конструкторы задают начальное состояние, а модификаторы доступа (private, package-private, protected, public) определяют, кто что видит."
+  - "Интерфейсы описывают, что объект умеет, и позволяют подменять реализации; предпочитайте их и композицию глубоким деревьям наследования. Абстрактные классы делят код; enum моделирует фиксированные наборы значений; запечатанные интерфейсы плюс records и switch с сопоставлением с образцом моделируют закрытые наборы типов."
+  - "Если два объекта должны быть равны по содержимому, переопределяйте equals и hashCode вместе — или используйте record, который генерирует их сам. Неизменяемые объекты (final-поля, без сеттеров) проще и безопасно делятся между потоками."
+quiz:
+  - q: "Вы переопределили equals, но не hashCode. Что сломается?"
+    options: ["Ничего", "HashMap и HashSet могут не найти равные объекты", "Класс не скомпилируется", "Перестанет работать toString"]
+  - q: "Что record даёт автоматически?"
+    options: ["Таблицу в базе данных", "Конструктор, методы доступа, equals, hashCode и toString для неизменяемых данных", "Сеттеры для каждого поля", "Пулы потоков"]
+  - q: "Зачем зависеть от интерфейса (PaymentGateway), а не от класса (StripeGateway)?"
+    options: ["Интерфейсы работают быстрее", "Можно подменить реализацию, например подделкой в тестах", "У классов не бывает методов", "Этого требует компилятор"]
+cards:
+  - q: "Что такое инкапсуляция?"
+    a: "Поля остаются приватными, а поведение доступно через методы, поэтому объект никогда не попадает в некорректное состояние."
+  - q: "Что такое record?"
+    a: "Краткий неизменяемый класс данных: Java генерирует конструктор, методы доступа, equals, hashCode и toString."
+  - q: "Интерфейс или абстрактный класс?"
+    a: "Интерфейс — это контракт, который класс может реализовать (много на один класс); абстрактный класс делит состояние и код, но наследовать можно только один."
+---
+
+В Python и TypeScript можно написать целую программу из обычных функций и объектов. Java устроена иначе: **весь** код живёт внутри классов. Spring, Hibernate и любая Java-библиотека, которой вы будете пользоваться, спроектированы вокруг классов и интерфейсов, поэтому этот урок — фундамент для всего курса.
+
+<Analogy title="кофемашина">
+
+У кофемашины есть кнопки (публичные методы) и скрытая начинка (приватные поля: уровень воды, температура бойлера). Нельзя залезть внутрь и выставить температуру 300 °C; вы нажимаете «эспрессо», и машина сама поддерживает себя в рабочем состоянии. **Класс** — это чертёж, **объект** — одна машина на стойке, а **интерфейс** — стандартная розетка, к которой подключается машина любой марки.
+
+</Analogy>
+
+## Классы, поля и конструкторы
+
+```java
+public class Order {
+    private final long id;               // final: set once
+    private final String customer;
+    private OrderStatus status;          // can change
+    private final List<OrderLine> lines = new ArrayList<>();
+
+    public Order(long id, String customer) {
+        if (customer == null || customer.isBlank()) {
+            throw new IllegalArgumentException("customer is required");
+        }
+        this.id = id;
+        this.customer = customer;
+        this.status = OrderStatus.NEW;
+    }
+
+    public void addLine(OrderLine line) {
+        if (status != OrderStatus.NEW) throw new IllegalStateException("Order already sent");
+        lines.add(line);
+    }
+
+    public long getId() { return id; }
+    public OrderStatus getStatus() { return status; }
+    public List<OrderLine> getLines() { return List.copyOf(lines); } // read-only copy
+}
+```
+
+```java
+Order order = new Order(1, "Aziza");   // object created on the heap
+order.addLine(new OrderLine("latte", 2));
+```
+
+- `this` указывает на текущий объект.
+- Если вы не написали конструктор, Java добавит пустой. Как только вы пишете свой, пустой исчезает.
+- Конструктор **проверяет данные**, поэтому `Order` не может существовать без клиента.
+
+## Модификаторы доступа
+
+| Модификатор | Кому виден |
+|---|---|
+| `private` | только этому классу |
+| *(нет)* package-private | классам из того же пакета |
+| `protected` | тот же пакет + наследники |
+| `public` | всем |
+
+По умолчанию делайте поля `private` и открывайте только те методы, которые нужны вызывающему коду. Это **инкапсуляция**: `getLines()` возвращает копию, поэтому никто снаружи не добавит позицию в уже отправленный заказ.
+
+## Интерфейсы
+
+Интерфейс перечисляет, что объект умеет, не говоря как:
+
+```java
+public interface PaymentGateway {
+    PaymentResult charge(String customerId, BigDecimal amount);
+
+    default boolean supportsRefunds() { return false; }   // default method
+}
+
+public class StripeGateway implements PaymentGateway {
+    @Override
+    public PaymentResult charge(String customerId, BigDecimal amount) {
+        // call Stripe's API…
+        return new Paid("tx_123");
+    }
+}
+
+public class FakeGateway implements PaymentGateway {        // for tests
+    @Override
+    public PaymentResult charge(String customerId, BigDecimal amount) {
+        return new Paid("fake");
+    }
+}
+```
+
+Код, которому нужны платежи, зависит от `PaymentGateway`, а не от Stripe. Можно сменить провайдера или использовать `FakeGateway` в тестах. Ровно так Spring связывает сервисы между собой (внедрение зависимостей), чем вы будете пользоваться начиная с урока о Spring Boot.
+
+Класс может реализовать **много** интерфейсов. `@Override` просит компилятор проверить, что вы действительно что-то переопределяете.
+
+## Наследование и абстрактные классы
+
+```java
+public abstract class Drink {
+    protected final String name;
+    protected Drink(String name) { this.name = name; }
+
+    public abstract int priceInCents();          // subclasses must implement
+
+    public String label() { return name + " – " + priceInCents() / 100.0; }
+}
+
+public class Espresso extends Drink {
+    public Espresso() { super("Espresso"); }    // call the parent constructor
+    @Override public int priceInCents() { return 300; }
+}
+```
+
+Класс может `extends` только **одного** родителя. Глубокие деревья наследования становятся хрупкими — изменение в родителе неожиданно ломает потомков. Предпочитайте **композицию** (объект *содержит* другой объект) и интерфейсы, а наследование держите неглубоким.
+
+## Перечисления
+
+```java
+public enum OrderStatus {
+    NEW, PAID, PREPARING, READY, PICKED_UP, CANCELLED;
+
+    public boolean isFinal() { return this == PICKED_UP || this == CANCELLED; }
+}
+```
+
+Enum — это настоящие классы с фиксированным набором экземпляров, поэтому у них могут быть поля и методы. Сравнивайте их через `==`.
+
+## Записи: классы данных в одну строку
+
+```java
+public record OrderLine(String drink, int quantity) {
+    public OrderLine {                                 // compact constructor for validation
+        if (quantity <= 0) throw new IllegalArgumentException("quantity must be positive");
+    }
+}
+
+var line = new OrderLine("latte", 2);
+line.drink();        // "latte" (accessor, no "get" prefix)
+line.equals(new OrderLine("latte", 2));  // true
+```
+
+Поля записи — `private final`; Java генерирует конструктор, методы доступа, `equals`, `hashCode` и `toString`. Используйте записи для **DTO, событий, результатов и объектов-значений** — большинства типов «данных» в Spring-сервисе.
+
+## equals и hashCode
+
+По умолчанию `equals` означает «тот же объект в памяти». Для типов-значений его переопределяют — и **всегда переопределяют `hashCode` тоже**, потому что `HashMap` и `HashSet` сначала ищут корзину по хешу, а затем вызывают `equals`:
+
+```java
+@Override
+public boolean equals(Object o) {
+    if (this == o) return true;
+    if (!(o instanceof Money other)) return false;   // pattern matching instanceof
+    return amount.equals(other.amount) && currency.equals(other.currency);
+}
+
+@Override
+public int hashCode() { return Objects.hash(amount, currency); }
+```
+
+Контракт: у равных объектов **обязаны** быть равные хеш-коды. Записи и генераторы IDE делают это за вас.
+
+## Неизменяемость
+
+Неизменяемый объект никогда не меняется после создания: `final`-поля, никаких сеттеров, защитные копии коллекций. Преимущества:
+
+- он всегда корректен (проверяется один раз в конструкторе),
+- его можно делить между потоками без блокировок,
+- он безопасен в роли ключа `HashMap`.
+
+`String`, `BigDecimal`, `LocalDate` и записи неизменяемы. Делайте свои типы-значения неизменяемыми по умолчанию.
+
+## Запечатанные типы и сопоставление с образцом
+
+В Java 17–21 появились инструменты для моделирования «одной из этих форм»:
+
+```java
+public sealed interface PaymentResult permits Paid, Declined, Pending {}
+public record Paid(String transactionId) implements PaymentResult {}
+public record Declined(String reason) implements PaymentResult {}
+public record Pending() implements PaymentResult {}
+
+String message = switch (result) {
+    case Paid p -> "Paid: " + p.transactionId();
+    case Declined d -> "Declined: " + d.reason();
+    case Pending p -> "Waiting for the bank…";
+};   // no default needed: the compiler knows all cases
+```
+
+Это похоже на размеченное объединение (discriminated union) в TypeScript: добавьте новый тип результата, и компилятор покажет каждый `switch`, который нужно обновить.
+
+<Note>Lombok (`@Getter`, `@Builder`, `@Data`) генерирует шаблонный код во многих существующих проектах. Вы встретите его на работе; для нового кода записи покрывают большую часть того, для чего использовали Lombok.</Note>
+
+## Частые ошибки новичков
+
+- **Публичные поля повсюду** — кто угодно может перевести объект в некорректное состояние.
+- **Переопределяют `equals` без `hashCode`** — объекты «теряются» во множествах и мапах.
+- **Глубокие иерархии наследования** ради переиспользования кода — предпочитайте композицию и интерфейсы.
+- **Возвращают внутренние изменяемые списки** — вызывающий код может менять состояние вашего объекта.
+- **Сравнивают enum или объекты через `toString()`** вместо `==` (enum) или `equals`.
+
+## Практика
+
+1. Напишите `Order`, `OrderLine` (record) и `OrderStatus` (enum) из примеров выше и добавьте методы `pay()` и `cancel()`, которые разрешают только корректные смены статуса.
+2. Объявите интерфейс `PaymentGateway` с правдоподобной и поддельной реализациями и напишите класс `Checkout`, получающий шлюз в конструкторе.
+3. Положите два равных объекта `Money` в `HashSet` с `hashCode` и без него и сравните размеры множеств.
+4. Смоделируйте `PaymentResult` как запечатанный интерфейс и обработайте его через `switch`.
+
+## Итоги
+
+- Классы объединяют состояние и поведение; конструкторы проверяют, приватные поля защищают.
+- Интерфейсы задают контракты и позволяют подменять реализации; предпочитайте композицию глубокому наследованию.
+- Enum моделирует фиксированные наборы; record — неизменяемые данные; запечатанные типы плюс сопоставление с образцом — закрытые наборы форм.
+- Переопределяйте `equals` и `hashCode` вместе или используйте записи.
+- Неизменяемые объекты проще и потокобезопасны.

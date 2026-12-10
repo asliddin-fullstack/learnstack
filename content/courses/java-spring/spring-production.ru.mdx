@@ -1,0 +1,236 @@
+---
+title: "Spring в продакшене"
+summary: "Подготовьте Spring-сервис к настоящему трафику: проверки здоровья, метрики и трассировка через Actuator и Micrometer, структурированные логи, кеширование, задачи по расписанию, обмен сообщениями через Kafka (продюсеры, консьюмеры, паттерн outbox), устойчивость через таймауты и повторы, компактные Docker-образы, корректное завершение и настройки JVM для контейнеров."
+takeaways:
+  - "Actuator открывает health (пробы liveness и readiness), info и метрики; Micrometer отправляет метрики в Prometheus, а трейсы — в OpenTelemetry, чтобы видеть частоту запросов, ошибки, задержки и где тратится время."
+  - "Kafka развязывает сервисы: продюсер публикует события (OrderPaid), а консьюмеры в группе обрабатывают их как минимум один раз — поэтому консьюмеры должны быть идемпотентными. Паттерн transactional outbox сохраняет согласованность между обновлением базы данных и опубликованным событием."
+  - "Собирайте компактные многослойные Docker-образы (Buildpacks или многоэтапный Dockerfile), настраивайте всё через переменные окружения, включайте корректное завершение и задавайте размер кучи JVM в процентах от памяти контейнера."
+quiz:
+  - q: "Kubernetes должен перестать слать трафик в под, пока у него недоступна база данных, но не перезапускать его. Какая проба?"
+    options: ["Liveness", "Readiness", "Startup", "Metrics"]
+  - q: "Kafka может доставить одно и то же событие OrderPaid дважды. Каким должен быть консьюмер?"
+    options: ["Быстрее", "Идемпотентным: двойная обработка даёт тот же эффект, что и одна", "Синхронным", "Только без состояния"]
+  - q: "Какую проблему решает transactional outbox?"
+    options: ["Медленные запросы", "Атомарно сохранить в БД и опубликовать событие, чтобы одно не происходило без другого", "Истечение JWT", "Размер Docker-образа"]
+cards:
+  - q: "Что даёт Spring Boot Actuator?"
+    a: "Продакшен-эндпоинты вроде /actuator/health, /info, /metrics и /prometheus, а также пробы liveness и readiness."
+  - q: "Что такое группа консьюмеров Kafka?"
+    a: "Набор консьюмеров, которые делят между собой партиции топика, так что каждое событие обрабатывает один участник группы."
+  - q: "Зачем в контейнерах задавать -XX:MaxRAMPercentage?"
+    a: "Чтобы JVM рассчитывала размер кучи от лимита памяти контейнера и оставляла место для памяти вне кучи, избегая убийства по нехватке памяти."
+---
+
+Вы уже изучили DevOps, наблюдаемость, очереди и деплой в общем виде. Этот урок показывает, как эти идеи выглядят в Spring Boot-сервисе, — чек-лист, который middle Java-разработчик должен знать перед выпуском.
+
+<Analogy title="вечер открытия ресторана">
+
+Перед открытием ресторан ставит датчики дыма и термометры (проверки здоровья и метрики), рейку для заказов между залом и кухней, чтобы официанты не ждали поваров (очередь сообщений), и план на случай, если поставщик не приехал (таймауты, повторы, запасные варианты). При закрытии он доготавливает уже заказанные блюда и только потом гасит свет (корректное завершение).
+
+</Analogy>
+
+## Actuator: здоровье, информация и метрики
+
+```yaml
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, metrics, prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true            # /actuator/health/liveness and /readiness
+      show-details: when-authorized
+  observations:
+    key-values:
+      application: order-service
+```
+
+- **Liveness**: процесс завис? Если проба не проходит, оркестратор перезапускает контейнер.
+- **Readiness**: может ли сервис прямо сейчас обслуживать трафик (БД доступна, прогрев завершён)? Если нет, балансировщик перестаёт слать запросы, но не перезапускает его.
+- Не открывайте все эндпоинты публично — `/actuator/env` и `/heapdump` раскрывают секреты. Отдавайте Actuator на отдельном порту управления или защищайте его.
+
+## Метрики и трассировка через Micrometer
+
+Spring Boot автоматически собирает метрики HTTP, JVM, пула соединений и кеша. Добавьте свои:
+
+```java
+@Service
+public class OrderService {
+    private final Counter paidOrders;
+
+    public OrderService(MeterRegistry registry, …) {
+        this.paidOrders = Counter.builder("orders.paid").tag("channel", "web").register(registry);
+    }
+
+    @Observed(name = "orders.pay")        // timer + trace span
+    public OrderResponse pay(long id) {
+        …
+        paidOrders.increment();
+    }
+}
+```
+
+С `micrometer-registry-prometheus` Prometheus собирает `/actuator/prometheus`, а Grafana рисует дашборды (частота, ошибки, длительность — метрики RED). С `micrometer-tracing-bridge-otel` и экспортёром OTLP каждый запрос получает **trace ID**, который следует за ним через все сервисы и виден в Jaeger, Tempo или Grafana.
+
+## Логирование
+
+- Логируйте через SLF4J: `private static final Logger log = LoggerFactory.getLogger(OrderService.class);` и `log.info("Order {} paid", id)` (плейсхолдеры, а не конкатенация строк).
+- Spring Boot 3.4+ поддерживает **структурированные JSON-логи** одним свойством: `logging.structured.format.console: ecs` (или `logstash`).
+- При включённой трассировке trace и span ID добавляются в строки логов автоматически, так что из строки лога можно перейти к её трейсу.
+- Никогда не логируйте пароли, токены, номера карт или полные персональные данные.
+
+## Кеширование и задачи по расписанию
+
+```java
+@EnableCaching
+@EnableScheduling
+@SpringBootApplication
+public class OrderServiceApplication { … }
+
+@Cacheable(cacheNames = "menu", key = "#locale")
+public Menu menu(String locale) { … }               // second call returns from the cache
+
+@CacheEvict(cacheNames = "menu", allEntries = true)
+public void updateMenu(Menu menu) { … }
+
+@Scheduled(cron = "0 0 3 * * *", zone = "Asia/Tashkent")
+public void closeStaleOrders() { … }                 // every night at 03:00
+```
+
+Используйте Caffeine для кеша внутри процесса и Redis, когда кеш должны делить несколько экземпляров. При нескольких экземплярах задача `@Scheduled` запускается на **каждом** из них — используйте ShedLock или отдельный воркер, чтобы она выполнялась один раз.
+
+## Обмен сообщениями через Kafka
+
+```java
+// producer
+@Service
+public class OrderEvents {
+    private final KafkaTemplate<String, OrderPaid> kafka;
+    public OrderEvents(KafkaTemplate<String, OrderPaid> kafka) { this.kafka = kafka; }
+
+    public void paid(Order order) {
+        kafka.send("orders.paid", order.getId().toString(), new OrderPaid(order.getId(), order.total()));
+    }                    // key = order id → all events of one order go to the same partition, in order
+}
+
+// consumer (in the loyalty service)
+@Component
+public class LoyaltyListener {
+    @KafkaListener(topics = "orders.paid", groupId = "loyalty")
+    public void on(OrderPaid event) {
+        if (processed.exists(event.orderId())) return;     // idempotency check
+        points.add(event.customerId(), event.total());
+        processed.mark(event.orderId());
+    }
+}
+```
+
+```yaml
+spring:
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVERS}
+    producer:
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+    consumer:
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: cafe.beanthere.events
+```
+
+Ключевые идеи (курс о распределённых системах разбирает их глубже):
+
+- Kafka — это **лог**: события хранятся днями, а консьюмеры отслеживают свой **offset**.
+- **Группа консьюмеров** делит партиции топика между участниками; порядок гарантирован только **внутри партиции**.
+- Доставка обычно **как минимум один раз** → консьюмеры должны быть **идемпотентными**.
+- Сообщения, которые не удалось обработать после повторов, уходят в **dead-letter топик** (`DefaultErrorHandler` + `DeadLetterPublishingRecoverer`).
+
+### Transactional outbox
+
+Если сохранить заказ, а затем вызвать `kafka.send`, сбой может случиться посередине: БД закоммитилась, а событие потерялось, или событие ушло, а транзакция откатилась. Паттерн **outbox** решает это: в той же транзакции БД вставьте событие в таблицу `outbox`; отдельный процесс (опрос по расписанию или change-data-capture через Debezium) публикует строки в Kafka и помечает их отправленными.
+
+## Устойчивость
+
+Каждому вызову другого сервиса или API нужен **таймаут**. Добавьте повторы с паузой для временных сбоев и circuit breaker, чтобы мёртвая зависимость не утянула вас за собой, — Resilience4j интегрируется со Spring:
+
+```java
+@CircuitBreaker(name = "payments", fallbackMethod = "payLater")
+@Retry(name = "payments")
+public PaymentResult charge(Order order) { … }
+```
+
+Повторяйте только **идемпотентные** операции (или отправляйте платёжному провайдеру ключ идемпотентности).
+
+## Docker-образы и деплой
+
+```bash
+./mvnw spring-boot:build-image -Dspring-boot.build-image.imageName=beanthere/order-service:1.4.0
+```
+
+Cloud Native Buildpacks создают компактный многослойный образ, запускаемый не от root, без Dockerfile. Или напишите многоэтапный Dockerfile:
+
+```dockerfile
+FROM eclipse-temurin:21-jdk AS build
+WORKDIR /app
+COPY . .
+RUN ./mvnw -q package -DskipTests && java -Djarmode=tools -jar target/*.jar extract --layers --launcher --destination extracted
+
+FROM eclipse-temurin:21-jre
+WORKDIR /app
+RUN useradd -r app
+USER app
+COPY --from=build /app/extracted/dependencies/ ./
+COPY --from=build /app/extracted/spring-boot-loader/ ./
+COPY --from=build /app/extracted/snapshot-dependencies/ ./
+COPY --from=build /app/extracted/application/ ./
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75"
+EXPOSE 8080
+ENTRYPOINT ["java", "org.springframework.boot.loader.launch.JarLauncher"]
+```
+
+Благодаря слоям изменение кода заново загружает только небольшой слой приложения, а не 80 МБ зависимостей.
+
+Продакшен-настройки:
+
+```yaml
+server:
+  shutdown: graceful                 # finish in-flight requests on SIGTERM
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  datasource:
+    hikari:
+      maximum-pool-size: 10          # DB connections per instance — multiply by instance count!
+```
+
+- Настраивайте всё через **переменные окружения**; один образ для всех окружений.
+- `-XX:MaxRAMPercentage=75` позволяет JVM рассчитать кучу от лимита контейнера (Java учитывает контейнеры начиная с версии 10).
+- JVM стартует за секунды; для быстрого масштабирования с нуля посмотрите на **CDS/AOT-кеш** (Java 24+) или **нативные образы GraalVM**.
+
+<Note>Где запускать: на любой контейнерной платформе — Render, Fly.io, AWS ECS, Google Cloud Run или Kubernetes. Уроки о деплое из курса DevOps применимы без изменений; просто теперь образ на Java.</Note>
+
+## Частые ошибки новичков
+
+- **Публично открывают все эндпоинты Actuator.**
+- **Одна проба и для liveness, и для readiness**, и сбой БД перезапускает все поды.
+- **Вызывают Kafka сразу после сохранения в БД** без outbox и теряют события.
+- **Неидемпотентные консьюмеры**, которые считают дважды при повторной доставке.
+- **Нет таймаутов у HTTP-клиентов** — одна медленная зависимость занимает все потоки.
+- **Толстые образы, запущенные от root**, и размер кучи, не настроенный под контейнер.
+- **Огромный пул Hikari × много экземпляров** превышает лимит соединений базы данных.
+
+## Практика
+
+1. Включите пробы здоровья Actuator и эндпоинт Prometheus, добавьте счётчик `orders.paid` и посмотрите его в `/actuator/prometheus`.
+2. Запустите Kafka в Docker (Compose), публикуйте `OrderPaid` из `order-service` и обрабатывайте его в маленьком `loyalty-service` с проверкой идемпотентности.
+3. Реализуйте таблицу outbox и публикатор по расписанию, затем убейте приложение между коммитом в БД и публикацией и убедитесь, что событие не потерялось.
+4. Соберите образ через Buildpacks, запустите его с `MaxRAMPercentage` и лимитом памяти и проверьте корректное завершение через `docker stop`.
+
+## Итоги
+
+- Actuator даёт health (liveness/readiness), метрики и info; Micrometer экспортирует метрики и трейсы.
+- Структурированные логи с trace ID; кеши и задачи по расписанию — аккуратно при нескольких экземплярах.
+- События Kafka доставляются как минимум один раз — делайте консьюмеры идемпотентными и используйте outbox для согласованности.
+- Таймауты, повторы и circuit breaker не дают сбоям распространяться.
+- Компактные многослойные образы, конфигурация через окружение, корректное завершение и настройки JVM под контейнер делают деплой безопасным.

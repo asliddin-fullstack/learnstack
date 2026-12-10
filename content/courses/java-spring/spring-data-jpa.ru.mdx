@@ -1,0 +1,246 @@
+---
+title: "Spring Data JPA и Hibernate"
+summary: "Храните данные в PostgreSQL по-джавовски. Узнайте, что такое JPA и Hibernate, сопоставьте сущности и связи, позвольте Spring Data генерировать репозитории и запросы, управляйте транзакциями через @Transactional, разберитесь с контекстом персистентности и dirty checking, исправьте проблему N+1 через fetch join и entity graph и версионируйте схему с Flyway."
+takeaways:
+  - "JPA — стандартный API, Hibernate — реализация, а Spring Data JPA генерирует код репозиториев. @Entity сопоставляет класс с таблицей; связи задаются через @ManyToOne / @OneToMany, желательно ленивые, а внешний ключ принадлежит стороне @ManyToOne."
+  - "Внутри метода @Transactional загруженные сущности управляемые: Hibernate отслеживает изменения (dirty checking) и записывает их при коммите, а runtime-исключение откатывает всё. Ставьте транзакции на методы сервисов и используйте readOnly для запросов на чтение."
+  - "Загрузка списка с обращением к ленивой связи для каждой строки даёт N+1 запросов. Исправляйте через JOIN FETCH, @EntityGraph или DTO-проекцию и следите за SQL-логом. Управляйте схемой миграциями Flyway, а не ddl-auto в продакшене."
+quiz:
+  - q: "Внутри метода @Transactional вы вызываете order.setStatus(PAID) и не вызываете save. Что произойдёт?"
+    options: ["Ничего не сохранится", "Hibernate обнаружит изменение и обновит строку при коммите", "Будет выброшено исключение", "Будет вставлена новая строка"]
+  - q: "Вывод 50 заказов выполняет 51 SQL-запрос. Что это?"
+    options: ["Взаимная блокировка", "Проблема N+1", "Отсутствующий индекс", "Оптимистическая блокировка"]
+  - q: "Как следует менять схему в продакшене?"
+    options: ["spring.jpa.hibernate.ddl-auto=update", "Версионированными миграциями Flyway или Liquibase", "Вручную в psql", "Удалить и пересоздать базу данных"]
+cards:
+  - q: "JPA, Hibernate и Spring Data JPA — в чём разница?"
+    a: "JPA — спецификация, Hibernate её реализует, а Spring Data JPA строит поверх репозитории, чтобы писать меньше кода."
+  - q: "Что такое dirty checking?"
+    a: "Hibernate сравнивает управляемые сущности с их загруженным состоянием и автоматически записывает изменения при коммите транзакции."
+  - q: "Как исправить N+1 в Spring Data JPA?"
+    a: "Загрузить связь тем же запросом: JOIN FETCH в @Query, @EntityGraph на методе репозитория или DTO-проекция."
+---
+
+Вы знаете SQL, Postgres и ORM вроде Prisma и Django ORM. В Java стандарт — **JPA** с **Hibernate**, обёрнутые в **Spring Data JPA**. Это очень продуктивно — и полно ловушек (ленивая загрузка, N+1, границы транзакций), о которых любят спрашивать на собеседованиях.
+
+<Analogy title="журнал кафе и помощник">
+
+База данных — официальный журнал кафе. Hibernate — помощник, который переписывает нужные страницы на ваш стол (**контекст персистентности**). Пока вы работаете (**транзакция**), вы вносите правки в эти копии; когда вы закончили, помощник сравнивает их с оригиналами и обновляет журнал только тем, что изменилось (**dirty checking**). Если на полпути что-то пошло не так, помощник выбрасывает черновики (**откат**).
+
+</Analogy>
+
+## Сущности
+
+```java
+@Entity
+@Table(name = "orders")
+public class Order {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(nullable = false, length = 100)
+    private String customer;
+
+    @Enumerated(EnumType.STRING)          // store "PAID", not 1
+    @Column(nullable = false)
+    private OrderStatus status = OrderStatus.NEW;
+
+    @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
+    private List<OrderLine> lines = new ArrayList<>();
+
+    @Version                              // optimistic locking
+    private long version;
+
+    private Instant createdAt = Instant.now();
+
+    protected Order() {}                  // JPA needs a no-arg constructor
+
+    public Order(String customer) { this.customer = customer; }
+
+    public void addLine(String drink, int quantity, BigDecimal unitPrice) {
+        lines.add(new OrderLine(this, drink, quantity, unitPrice));   // keep both sides in sync
+    }
+    // getters, business methods (pay, cancel…)
+}
+
+@Entity
+public class OrderLine {
+    @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "order_id")        // the foreign key lives here
+    private Order order;
+
+    private String drink;
+    private int quantity;
+    private BigDecimal unitPrice;
+    // constructor, getters
+}
+```
+
+- Сущности — **не** записи: JPA нужен конструктор без аргументов и изменяемые поля.
+- `@ManyToOne` владеет внешним ключом; `@OneToMany(mappedBy = …)` — обратная сторона.
+- Делайте `@ManyToOne` **ленивым** (по умолчанию он жадный); коллекции ленивые по умолчанию.
+- `@Enumerated(EnumType.STRING)` — порядковое значение по умолчанию ломается, если переставить элементы enum.
+
+## Репозитории
+
+```java
+public interface OrderRepository extends JpaRepository<Order, Long> {
+
+    List<Order> findByStatusOrderByCreatedAtDesc(OrderStatus status);   // query from the method name
+
+    Page<Order> findByCustomer(String customer, Pageable pageable);
+
+    boolean existsByCustomerAndStatus(String customer, OrderStatus status);
+
+    @Query("select o from Order o where o.createdAt >= :since and o.status = 'PAID'")
+    List<Order> paidSince(@Param("since") Instant since);                // JPQL: entities, not tables
+
+    @Query(value = "select drink, sum(quantity) as cups from order_line group by drink", nativeQuery = true)
+    List<DrinkSales> salesByDrink();                                     // native SQL + interface projection
+}
+
+public interface DrinkSales { String getDrink(); long getCups(); }
+```
+
+Вы пишете только интерфейс; Spring Data генерирует реализацию с `save`, `findById`, `findAll(Pageable)`, `deleteById` и вашими производными запросами.
+
+## Транзакции
+
+```java
+@Service
+public class OrderService {
+    private final OrderRepository orders;
+    private final PaymentGateway gateway;
+    // constructor…
+
+    @Transactional
+    public OrderResponse pay(long id) {
+        Order order = orders.findById(id).orElseThrow(() -> new OrderNotFoundException(id));
+        order.pay();                       // changes status — no save() needed
+        return OrderResponse.from(order);  // committed when the method returns
+    }
+
+    @Transactional(readOnly = true)
+    public List<OrderResponse> ready() {
+        return orders.findByStatusOrderByCreatedAtDesc(OrderStatus.READY)
+            .stream().map(OrderResponse::from).toList();
+    }
+}
+```
+
+Как работает `@Transactional`:
+
+- Spring оборачивает бин в **прокси**, который начинает транзакцию до метода и коммитит её после.
+- **Runtime-исключение** вызывает откат; проверяемые исключения по умолчанию — нет (это меняет `rollbackFor`).
+- Вызов метода с `@Transactional` **из того же класса** (`this.pay()`) обходит прокси, и транзакция не начинается.
+- Ставьте транзакции на методы **сервисов**, держите их короткими и по возможности не вызывайте медленные внешние API (платёж, почта), удерживая транзакцию БД.
+
+### Состояния сущностей
+
+```
+new Order(...)          → transient (not in DB)
+orders.save(order)      → managed (tracked by the persistence context)
+transaction commits     → changes flushed to DB
+after the transaction   → detached (no more tracking, lazy relations can't load)
+```
+
+Обращение к ленивой связи у отсоединённой сущности выбрасывает `LazyInitializationException`. Преобразуйте в DTO **внутри** транзакции. Настройка Spring Boot `spring.jpa.open-in-view` скрывает это, держа сессию открытой на время веб-запроса, — **выключите** её (`false`), чтобы проблемы проявлялись сразу.
+
+## Проблема N+1
+
+```java
+List<Order> orders = repository.findAll();          // 1 query
+for (Order o : orders) {
+    o.getLines().size();                            // +1 query per order!
+}
+```
+
+Включите логирование SQL, чтобы её увидеть:
+
+```yaml
+spring:
+  jpa:
+    show-sql: true          # or logging.level.org.hibernate.SQL: DEBUG
+    open-in-view: false
+```
+
+Решения:
+
+```java
+@Query("select distinct o from Order o left join fetch o.lines where o.status = :status")
+List<Order> findWithLines(@Param("status") OrderStatus status);           // one query
+
+@EntityGraph(attributePaths = "lines")
+List<Order> findByCustomer(String customer);                              // same, declaratively
+
+@Query("select new cafe.beanthere.OrderSummary(o.id, o.customer, size(o.lines)) from Order o")
+List<OrderSummary> summaries();                                           // DTO projection: only needed columns
+```
+
+Также задайте `spring.jpa.properties.hibernate.default_batch_fetch_size: 50`, чтобы оставшиеся ленивые загрузки шли пачками. Не «исправляйте» N+1, делая связи `EAGER`, — тогда они будут загружаться везде, даже когда не нужны.
+
+## Конкурентность: оптимистическая блокировка
+
+Поле `@Version` заставляет Hibernate обновлять через `where id = ? and version = ?`. Если другая транзакция уже изменила строку, вы получите `OptimisticLockingFailureException` — превратите его в **409 Conflict** и дайте клиенту повторить запрос. Пессимистические блокировки (`@Lock(PESSIMISTIC_WRITE)`, `select … for update`) используйте только для коротких «горячих» строк вроде счётчиков остатков.
+
+## Миграции схемы с Flyway
+
+```
+src/main/resources/db/migration/
+├─ V1__create_orders.sql
+└─ V2__add_order_note.sql
+```
+
+```sql
+-- V1__create_orders.sql
+create table orders (
+  id bigserial primary key,
+  customer varchar(100) not null,
+  status varchar(20) not null,
+  version bigint not null default 0,
+  created_at timestamptz not null default now()
+);
+create table order_line (
+  id bigserial primary key,
+  order_id bigint not null references orders(id) on delete cascade,
+  drink varchar(50) not null,
+  quantity int not null check (quantity > 0),
+  unit_price numeric(8,2) not null
+);
+create index order_line_order_id_idx on order_line(order_id);
+```
+
+Добавьте `flyway-core` (и `flyway-database-postgresql`), и Flyway будет выполнять новые миграции при запуске. Задайте `spring.jpa.hibernate.ddl-auto: validate`, чтобы Hibernate только проверял соответствие сущностей схеме. Никогда не используйте `update` или `create-drop` в продакшене.
+
+<Note>JPA — не единственный вариант. `JdbcClient` из Spring выполняет обычный SQL с меньшей «магией», а jOOQ даёт типобезопасный SQL. Многие команды используют JPA для записи и простого чтения, а обычный SQL — для отчётов.</Note>
+
+## Частые ошибки новичков
+
+- **Возвращают сущности из контроллеров**, вызывая ошибки ленивой загрузки или N+1.
+- **`EAGER`-загрузка**, чтобы «исправить» ленивые ошибки.
+- **Вызывают метод с `@Transactional` из того же класса** и ждут транзакцию.
+- **Не обновляют обе стороны** двунаправленной связи.
+- **`ddl-auto=update` в продакшене.**
+- **`EnumType.ORDINAL`** с последующей перестановкой элементов enum.
+- **Нет индексов на внешних ключах.**
+
+## Практика
+
+1. Сопоставьте `Order` и `OrderLine` как сущности, напишите миграции Flyway и подключитесь к локальному Postgres (Docker).
+2. Создайте `OrderRepository` с производным запросом, JPQL-запросом и нативным запросом-отчётом.
+3. Реализуйте `OrderService.pay` с `@Transactional` и убедитесь по SQL-логу, что выполняется только `update`.
+4. Выведите 20 заказов с позициями, посчитайте запросы в логе, затем исправьте N+1 через `JOIN FETCH` или `@EntityGraph`.
+5. Обновите один и тот же заказ из двух потоков и обработайте исключение оптимистической блокировки как 409.
+
+## Итоги
+
+- JPA (спецификация) + Hibernate (реализация) + Spring Data (репозитории) сопоставляют Java-объекты с таблицами.
+- Моделируйте связи ленивым `@ManyToOne`, которому принадлежит внешний ключ.
+- Сервисы с `@Transactional` получают dirty checking и откат; остерегайтесь самовызова и отсоединённых сущностей.
+- Находите N+1 по SQL-логу и исправляйте через fetch join, entity graph или проекции.
+- Используйте `@Version` для оптимистической блокировки и Flyway для изменений схемы.

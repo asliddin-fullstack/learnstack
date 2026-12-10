@@ -1,0 +1,191 @@
+---
+title: "Spring Security и JWT"
+summary: "Защитите API на Spring. Разберитесь с цепочкой фильтров безопасности, аутентификацией и авторизацией, настройте SecurityFilterChain без состояния, храните пароли через BCrypt, загружайте пользователей через UserDetailsService, принимайте JWT как OAuth2 resource server, ограничивайте доступ по URL и через @PreAuthorize и правильно настраивайте CORS и CSRF."
+takeaways:
+  - "Каждый запрос проходит через цепочку фильтров безопасности, прежде чем дойти до контроллера. Аутентификация отвечает на вопрос «кто вы?» и кладёт Authentication в SecurityContext; авторизация отвечает на вопрос «можно ли вам это?» с помощью ролей и полномочий."
+  - "Для JSON API настройте бин SecurityFilterChain: сессии без состояния, CSRF отключён только если вы не используете cookies, правила URL через authorizeHttpRequests и правила методов через @PreAuthorize. Хешируйте пароли BCrypt (PasswordEncoder) и никогда не храните их в открытом виде."
+  - "Стандартный способ принимать токены — spring-boot-starter-oauth2-resource-server: Spring проверяет подпись, срок действия и издателя JWT и превращает его claims в полномочия. Предпочитайте провайдера идентификации (Keycloak, Auth0, Cognito) самописному коду токенов."
+quiz:
+  - q: "Что отвечает на вопрос «может ли этот пользователь отменять заказы»?"
+    options: ["Аутентификация", "Авторизация", "Шифрование", "Сериализация"]
+  - q: "Как нужно хранить пароли?"
+    options: ["Открытым текстом в закрытой таблице", "Зашифрованными через AES", "Хешированными медленным алгоритмом вроде BCrypt", "В Base64"]
+  - q: "Что resource server проверяет у входящего JWT?"
+    options: ["Только что он есть", "Подпись, срок действия и издателя (и аудиторию)", "Пароль пользователя", "IP-адрес клиента"]
+cards:
+  - q: "Что такое SecurityContext?"
+    a: "Хранилище на время запроса с текущим Authentication (пользователь и его полномочия)."
+  - q: "Что делает @PreAuthorize?"
+    a: "Проверяет выражение вроде hasRole('MANAGER') перед выполнением метода; включается через @EnableMethodSecurity."
+  - q: "Когда безопасно отключать защиту от CSRF?"
+    a: "Для API без состояния, которые аутентифицируются bearer-токеном в заголовке, а не через cookies."
+---
+
+Безопасность — место, где у Spring самая крутая кривая обучения и где ошибки стоят дороже всего. Хорошая новость: как только вы поймёте цепочку фильтров, остальное — конфигурация. Концепции (хеширование, JWT, сессии, CORS, OWASP) вы уже знаете из уроков о безопасности бэкенда; этот урок переносит их на Spring.
+
+<Analogy title="пункты контроля на стадионе">
+
+Прежде чем дойти до своего места (контроллер), вы проходите несколько пунктов контроля по порядку: досмотр сумок (CORS), сканирование билета (аутентификация — кто вы?) и вход в сектор (авторизация — можно ли вам в VIP?). Каждый пункт — это **фильтр**; вместе они образуют **цепочку фильтров**. Отсканированный билет остаётся приколотым к вашей куртке до конца визита — это **SecurityContext**.
+
+</Analogy>
+
+## Цепочка фильтров
+
+```
+request → CorsFilter → CsrfFilter → BearerTokenAuthenticationFilter → … → AuthorizationFilter → DispatcherServlet → controller
+```
+
+Добавление `spring-boot-starter-security` сразу закрывает всё: каждому эндпоинту нужен вход, а при запуске печатается случайный пароль. Затем вы описываете свои правила в бине `SecurityFilterChain`.
+
+## Конфигурация API без состояния
+
+```java
+@Configuration
+@EnableMethodSecurity                       // enables @PreAuthorize
+public class SecurityConfig {
+
+    @Bean
+    SecurityFilterChain api(HttpSecurity http) throws Exception {
+        return http
+            .csrf(csrf -> csrf.disable())                                 // token in header, no cookies
+            .cors(Customizer.withDefaults())
+            .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            .authorizeHttpRequests(auth -> auth
+                .requestMatchers("/actuator/health", "/v3/api-docs/**", "/swagger-ui/**").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/menu/**").permitAll()
+                .requestMatchers("/api/admin/**").hasRole("MANAGER")
+                .anyRequest().authenticated())
+            .oauth2ResourceServer(oauth -> oauth.jwt(Customizer.withDefaults()))
+            .build();
+    }
+}
+```
+
+Правила проверяются **сверху вниз**, поэтому ставьте конкретные правила перед общими и заканчивайте `anyRequest()`.
+
+## Пароли и пользователи
+
+Если ваш сервис сам хранит пользователей:
+
+```java
+@Bean
+PasswordEncoder passwordEncoder() {
+    return PasswordEncoderFactories.createDelegatingPasswordEncoder();   // bcrypt by default: "{bcrypt}$2a$10$..."
+}
+
+@Service
+public class DbUserDetailsService implements UserDetailsService {
+    private final UserRepository users;
+    public DbUserDetailsService(UserRepository users) { this.users = users; }
+
+    @Override
+    public UserDetails loadUserByUsername(String email) {
+        var u = users.findByEmail(email).orElseThrow(() -> new UsernameNotFoundException(email));
+        return User.withUsername(u.getEmail())
+            .password(u.getPasswordHash())
+            .roles(u.getRole().name())        // "MANAGER" → authority "ROLE_MANAGER"
+            .build();
+    }
+}
+```
+
+```java
+String hash = passwordEncoder.encode(rawPassword);        // at sign-up
+boolean ok = passwordEncoder.matches(rawPassword, hash);  // at login
+```
+
+BCrypt намеренно медленный и использует соль, поэтому утёкшие хеши трудно взломать. Делегирующий кодировщик хранит префикс алгоритма, так что позже можно перейти на другой (например, Argon2).
+
+## JWT: resource server
+
+Большинство продакшен-систем поручают вход пользователей отдельному **провайдеру идентификации** (Keycloak, Auth0, Okta, AWS Cognito или собственный сервис авторизации), который выдаёт JWT. Ваш Spring-сервис только **проверяет** их:
+
+```yaml
+spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: https://auth.beanthere.cafe/realms/cafe   # Spring fetches the public keys (JWKS)
+          audiences: order-service
+```
+
+На каждом запросе Spring читает `Authorization: Bearer <token>`, проверяет **подпись, срок действия (`exp`), издателя (`iss`) и аудиторию (`aud`)** и строит `Authentication`. Если провайдер передаёт роли в отдельном claim, сопоставьте его с полномочиями:
+
+```java
+@Bean
+JwtAuthenticationConverter jwtAuthConverter() {
+    var authorities = new JwtGrantedAuthoritiesConverter();
+    authorities.setAuthoritiesClaimName("roles");
+    authorities.setAuthorityPrefix("ROLE_");
+    var converter = new JwtAuthenticationConverter();
+    converter.setJwtGrantedAuthoritiesConverter(authorities);
+    return converter;
+}
+```
+
+В небольшом проекте можно выпускать токены самостоятельно через `JwtEncoder` (Nimbus) после проверки пароля — держите access-токены короткоживущими (5–15 минут) и используйте refresh-токены, точно как в уроке об аутентификации на бэкенде.
+
+## Кто вызывает? Безопасность методов
+
+```java
+@GetMapping("/me/orders")
+public List<OrderResponse> myOrders(@AuthenticationPrincipal Jwt jwt) {
+    return service.ordersOf(jwt.getSubject());            // the user's id from the token
+}
+
+@PreAuthorize("hasRole('MANAGER')")
+public void refund(long orderId) { … }
+
+@PreAuthorize("hasRole('MANAGER') or @orderAccess.isOwner(#orderId, authentication)")
+public OrderResponse get(long orderId) { … }
+```
+
+Правила URL защищают группы эндпоинтов; безопасность методов защищает бизнес-операции, откуда бы их ни вызвали. **Проверки на уровне объекта** («это *ваш* заказ?») забывают чаще всего — это риск №1 в OWASP, Broken Access Control.
+
+Ответы: нет токена или он недействителен → **401 Unauthorized**; токен действителен, но доступа нет → **403 Forbidden**.
+
+## CORS и CSRF
+
+- **CORS**: если браузерный фронтенд с другого источника вызывает ваш API, разрешите ровно этот источник:
+
+```java
+@Bean
+CorsConfigurationSource corsConfigurationSource() {
+    var config = new CorsConfiguration();
+    config.setAllowedOrigins(List.of("https://beanthere.cafe"));
+    config.setAllowedMethods(List.of("GET", "POST", "PATCH", "DELETE"));
+    config.setAllowedHeaders(List.of("Authorization", "Content-Type"));
+    var source = new UrlBasedCorsConfigurationSource();
+    source.registerCorsConfiguration("/api/**", config);
+    return source;
+}
+```
+
+- **CSRF**: оставляйте защиту **включённой**, если браузер аутентифицируется через cookies (сессии, токены в cookies). Отключайте её только для API, которые читают bearer-токен из заголовка `Authorization`.
+
+<Warning>Никогда не пишите собственную криптографию или разбор JWT, никогда не логируйте токены и пароли и никогда не доверяйте роли, присланной в теле запроса, — только ролям из проверенного токена или вашей базы данных.</Warning>
+
+## Частые ошибки новичков
+
+- **`permitAll()` на `/**`** «временно» — и забывают про это.
+- **Неправильный порядок правил** — общее правило выше конкретного.
+- **Отключают CSRF при сессиях в cookies.**
+- **Проверяют только «вошёл ли пользователь»**, а не «принадлежит ли вам этот заказ?».
+- **Долгоживущие JWT без срока действия или ротации.**
+- **Хранят пароли через MD5/SHA-256 без соли** вместо BCrypt.
+
+## Практика
+
+1. Добавьте Spring Security в `order-service` и сделайте `/api/menu` публичным, `/api/orders/**` — только для аутентифицированных, а `/api/admin/**` — только для менеджеров.
+2. Запустите Keycloak в Docker, создайте realm, клиента и двух пользователей (клиент и менеджер) и настройте resource server с его `issuer-uri`.
+3. Возвращайте из `/api/me/orders` только заказы вызывающего пользователя, используя `@AuthenticationPrincipal`.
+4. Напишите тест: клиент получает 403 на `/api/admin/refunds`, а анонимный вызов — 401 (урок о тестировании покажет хелперы `@WithMockUser` и `jwt()`).
+
+## Итоги
+
+- Запросы проходят через цепочку фильтров безопасности; аутентификация заполняет SecurityContext, авторизация проверяет права.
+- Настройте `SecurityFilterChain` без состояния с упорядоченными правилами URL и используйте `@PreAuthorize` для проверок на уровне методов и объектов.
+- Хешируйте пароли BCrypt через `PasswordEncoder`.
+- Проверяйте JWT как OAuth2 resource server (подпись, срок действия, издатель, аудитория).
+- Настраивайте CORS точно; отключайте CSRF только для API с токеном в заголовке.
