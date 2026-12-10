@@ -1,0 +1,123 @@
+---
+title: "Loyiha: NLP modeli"
+summary: "Butun kursni bitta boshidan oxirigacha tizimga qoʻllang: til vazifasi va muvaffaqiyat metrikasini belgilang, sizib chiqishsiz boʻlinishlar bilan koʻptilli maʼlumotlarni yigʻing va belgilang, TF-IDF, zero-shot LLM va dooʻqitilgan bazaviy modellarni solishtiring, enkoder yoki kichik LLM ni LoRA bilan dooʻqiting, xatolarni sinf va til boʻyicha tahlil qiling, modelni monitoring bilan API ortida ishga tushiring va uni model kartasi bilan eʼlon qiling."
+takeaways:
+  - "Model qoʻllab-quvvatlaydigan qaror va unga bogʻlangan metrikadan boshlang — masalan, yoʻnaltirishning macro-F1 i va oziq-ovqat xavfsizligi xabarlari boʻyicha recall —, keyin xizmat koʻrsatadigan har bir tilda belgilash qoʻllanmasi, kelishuv tekshiruvlari va productionga mos vaqt boʻyicha boʻlinishlar bilan belgilangan dataset quring."
+  - "Bazaviy modellar zinapoyasidan koʻtariling: TF-IDF + logistik regressiya, zero-shot yoki few-shot LLM prompti, dooʻqitilgan enkoder va kerak boʻlsa LoRA bilan sozlangan kichik LLM. Sinf va til boʻyicha xatolar tahliliga tayanib, sifat, 1 000 ta xabar narxi va kechikishni birga hisobga olib tanlang."
+  - "Productionga chiqarish — bu yagona oldindan ishlov yoʻli, kirishni tekshiradigan va ishonchsiz holatlarni odamlarga oʻtkazadigan API, drift uchun ishonch va belgilar taqsimotini monitoring qilish, qayta belgilash uchun fikr-mulohaza sikli hamda maʼlumotlar, metrikalar, cheklovlar va maqsadni koʻrsatadigan model kartasi."
+quiz:
+  - q: "Dooʻqitilgan klassifikatoringiz LLM promptidan macro-F1 boʻyicha 2 ball yaxshiroq va xabar boshiga 50 baravar arzon. Uni tanlashdan oldin yana nimani tekshirish kerak?"
+    options: ["Hech narsani — u yutdi", "Sinflar va tillar boʻyicha natijalarni, kechikishni va u ishonchsiz yoki koʻrilmagan mavzularni qanday uddalashini", "Faqat oʻqitish loss ini", "LLM yangiroqmi"]
+  - q: "Ishga tushirilgandan keyin bir hafta ichida ishonchsiz bashoratlar ulushi ikki baravar oshdi. Eng ehtimolli tushuntirish qaysi?"
+    options: ["GPU sekinlashgan", "Maʼlumotlar drifti: model koʻrmagan yangi mavzu, mahsulot yoki xabar formati", "Tokenizator oʻz-oʻzidan oʻzgargan", "Juda koʻp epoxa"]
+cards:
+  - q: "NLP model kartasiga nimalar kiradi?"
+    a: "Maqsad va mos boʻlmagan qoʻllanishlar, oʻqitish maʼlumotlari va tillar, sinflar va kesimlar boʻyicha baholash natijalari, maʼlum cheklovlar va moyilliklar hamda model qanday kuzatilishi va yangilanishi."
+  - q: "Nega variantlar orasida 1 000 ta xabar narxini solishtirish kerak?"
+    a: "Chunki faqat sifat hal qilmaydi; production hajmlarida biroz yaxshiroq, lekin ancha qimmat model bunga arzimasligi mumkin."
+---
+
+Bu loyiha kursni suhbatlarda koʻrsatish va tushuntirish mumkin boʻlgan bitta tizimga birlashtiradi: **Bean There qoʻllab-quvvatlash yoʻnaltiruvchisi** — u har bir kiruvchi xabarni klassifikatsiya qiladi, mahsulot, filial va buyurtma raqamini ajratib oladi va operator uchun qisqa xulosa tayyorlaydi. Agar oʻz belgilangan maʼlumotlaringizni yigʻsangiz, boshqa sohani ham tanlashingiz mumkin (vakansiyalar, huquqiy bandlar, mahsulot sharhlari).
+
+<Analogy title="yangi qahvaxona filialini ochish">
+
+Qahvaxona eng qimmat espresso mashinasini sotib olishdan boshlanmaydi. Avval mahallaga nima kerakligini hal qilishadi, kichik menyuni sinab koʻrishadi, nima sotilayotganini kuzatishadi, xodimlarni mashhur ichimliklarga oʻrgatishadi va keyingi oyda yaxshilanish uchun shikoyatlar daftarini yuritishadi. NLP loyihasi ham xuddi shunday: belgilash, bazaviy model, yaxshilash, chiqarish, tinglash.
+
+</Analogy>
+
+## 1-qadam: masalani belgilang
+
+Bir sahifa yozing:
+
+- **Qaror**: har bir xabarni kerakli jamoaga yoʻnaltirish; oziq-ovqat xavfsizligi muammolarini 5 daqiqa ichida yuqoriga yetkazish.
+- **Vazifalar**: klassifikatsiya (6 sinf), obyektlarni ajratib olish (PRODUCT, STORE, ORDER_ID), ixtiyoriy xulosa.
+- **Metrikalar**: macro-F1 ≥ 0,85; oziq-ovqat xavfsizligi recall i ≥ 0,95; obyektlar F1 i ≥ 0,85; buyurtma ID sining aniq mosligi ≥ 0,98.
+- **Cheklovlar**: ingliz, rus va oʻzbek tillari; p95 kechikish 300 ms dan kam; narx 1 000 ta xabar uchun $0,50 dan kam; mijoz maʼlumotlari niqoblanmasdan uchinchi tomonlarga yuborilmaydi.
+
+## 2-qadam: maʼlumotlar
+
+- Bir necha oy davomida va uchala tilda 3 000–5 000 ta xabar yigʻing (yoki ochiq dataset olib, oʻzingiznikini qoʻshing).
+- Belgilash qoʻllanmasini yozing; 200 ta xabarni ikki marta belgilang va Koen kappasini hisoblang; chalkash sinflarni aniqlashtiring.
+- Belgilashdan oldin ismlar, telefonlar va karta raqamlarini niqoblang.
+- **Vaqt** boʻyicha boʻling (oxirgi haftalar — test) va bitta mijozning tredlarini bitta toʻplamda saqlang; har bir toʻplamda tillar boʻyicha misollar sonini tekshiring.
+
+## 3-qadam: bazaviy modellar
+
+| Tizim | Macro-F1 | Oziq-ovqat xavfsizligi recall i | Narx / 1k xabar | p95 kechikish |
+|---|---|---|---|---|
+| TF-IDF + logistik regressiya | | | | |
+| zero-shot LLM prompti | | | | |
+| few-shot LLM prompti (sinf boshiga 5 ta misol) | | | | |
+| dooʻqitilgan XLM-R base | | | | |
+| QLoRA bilan kichik LLM (ixtiyoriy) | | | | |
+
+Har bir katakni bir xil test toʻplamida toʻldiring. Obyektlar uchun regex + filiallar lugʻati, dooʻqitilgan token klassifikatori va LLM orqali JSON ajratib olishni solishtiring.
+
+## 4-qadam: dooʻqiting va yaxshilang
+
+- Enkoderni 3 ta seed bilan dooʻqiting; oziq-ovqat xavfsizligi uchun sinf vaznlari yoki chegarani sozlashdan foydalaning.
+- **Xatolar tahlili**: xatolarni sinf, til, xabar uzunligi va kanal boʻyicha guruhlang; kamida 50 tasini oʻqing.
+- Avval eng katta manbani tuzating — koʻpincha bu arxitektura emas, belgilash shovqini, yetishmayotgan sinf yoki oʻzbekcha misollar juda kamligi.
+- Ballarni kalibrlang (temperature scaling) va chegaralarni tanlang: chegaradan past boʻlsa, xabar odamlar navbatiga ketadi.
+
+## 5-qadam: ishga tushiring
+
+```python
+from fastapi import FastAPI
+from pydantic import BaseModel, Field
+from transformers import pipeline
+
+app = FastAPI()
+router = pipeline("text-classification", model="models/router-xlmr", top_k=None)
+ner = pipeline("token-classification", model="models/ner-xlmr", aggregation_strategy="simple")
+THRESHOLDS = {"food_safety": 0.30}     # lower bar: missing one is expensive
+DEFAULT_THRESHOLD = 0.60
+
+class Message(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+
+@app.post("/v1/messages/route")
+def route(msg: Message):
+    scores = {s["label"]: s["score"] for s in router(msg.text, truncation=True)[0]}
+    if scores.get("food_safety", 0) >= THRESHOLDS["food_safety"]:
+        label = "food_safety"
+    else:
+        label = max(scores, key=scores.get)
+    needs_human = scores[label] < THRESHOLDS.get(label, DEFAULT_THRESHOLD)
+    entities = [{"type": e["entity_group"], "text": e["word"], "start": e["start"], "end": e["end"]}
+                for e in ner(msg.text)]
+    return {"label": label, "score": round(scores[label], 3), "needs_human": needs_human,
+            "entities": entities, "model_version": "router-1.2.0"}
+```
+
+- Konteynerga joylang; sogʻliq tekshiruvlarini qoʻshing; GPU da soʻrovlarni batchlarga yigʻing yoki CPU uchun ONNX ga eksport qiling.
+- Model versiyasi, belgi, ball, kechikish va tilni **loglang** — niqoblangan matnni faqat siyosat ruxsat bersa.
+- **Driftni kuzating**: belgilar taqsimoti, `needs_human` ulushi, tillar boʻyicha hajm, oʻrtacha xabar uzunligi. Ular siljiganda signal bering.
+- **Fikr-mulohaza sikli**: operatorlar oʻz vositalarida notoʻgʻri yoʻnaltirishlarni tuzatadi; tuzatishlar yangi belgilangan maʼlumotlarga aylanadi; har oy yoki metrikalar pasayganda qayta oʻqiting.
+
+## 6-qadam: model kartasi va README
+
+Quyidagilarni kiriting: maqsad va mos boʻlmagan qoʻllanishlar; maʼlumot manbalari, hajmi, tillari va boʻlinishlari; umumiy, sinflar va tillar boʻyicha metrikalar; chegaralar va nima uchun; narx va kechikish; maʼlum cheklovlar (sarkazm, aralash tildagi xabarlar, yangi mahsulotlar); maxfiylik choralari; qanday ishga tushirish (`docker compose up`); va keyin nima qilgan boʻlardingiz.
+
+<Note>Faqat natijani emas, fikrlash jarayonini koʻrsating. Dooʻqitilgan enkoder nega LLM promptidan narx boʻyicha yutib, oʻzbek tilidagi oziq-ovqat xavfsizligi recall ida yutqazganini — va bu bilan nima qilganingizni — tushuntiradigan README lider jadvalidagi raqamdan koʻra koʻproq muhandislik mulohazasini namoyish etadi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- Hech qanday bazaviy modelsiz **eng katta modeldan boshlash**.
+- Shablon xabarlar va tredlarni sizdiradigan **tasodifiy boʻlinishlar**.
+- Trafikdagi ulushi kichik boʻlgani uchun **bitta tilni eʼtiborsiz qoldirish**.
+- Ishonchsiz bashoratlar uchun **odamga oʻtkazish yoʻqligi**.
+- **Monitoring yoʻqligi**, natijada yangi menyu pozitsiyasi yoʻnaltirishni jimgina buzadi.
+- **Model kartasini tashlab ketish.**
+
+## Amaliyot
+
+1–6-qadamlarni bajaring, repozitoriyni qisqa demo (xabarlar yoʻnaltirilayotgani va obyektlar belgilanayotgani koʻrsatilgan GIF) bilan eʼlon qiling va topgan eng qiyin xatoingiz hamda uni qanday tuzatganingiz haqida boʻlim qoʻshing.
+
+## Xulosa
+
+- Qaror, metrika va cheklovlardan boshlang.
+- Belgilash qoʻllanmasi bilan koʻptilli, maxfiylik uchun xavfsiz, vaqt boʻyicha boʻlingan belgilangan maʼlumotlar quring.
+- Bazaviy modellarni sifat, narx va kechikish boʻyicha solishtiring, keyin dooʻqiting va xatolarni tahlil qiling.
+- Chegaralar, odamga oʻtkazish, loglash, drift monitoringi va fikr-mulohaza sikli bilan ishga tushiring.
+- Hammasini model kartasi va README da hujjatlashtiring.

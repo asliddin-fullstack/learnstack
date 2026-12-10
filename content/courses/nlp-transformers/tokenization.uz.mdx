@@ -1,0 +1,148 @@
+---
+title: "Tokenizatsiya"
+summary: "Matnga til modeli koʻradigandek qarang: nega soʻzlar ham, belgilar ham yomon birlik, BPE, WordPiece va Unigram kabi subword algoritmlari lugʻatni qanday quradi, Hugging Face tokenizatorlari matnni maxsus tokenlar, padding, kesish va attention maskalari bilan ID larga qanday aylantiradi hamda nega tokenizatsiya narx, kontekst chegaralari, tillar tengligi va modellarning gʻalati xatolarini belgilaydi."
+takeaways:
+  - "Modellar matnni emas, token ID larini oʻqiydi. Soʻzlar lugʻati shishib ketadi va yangi soʻzlarda buziladi; belgilar ketma-ketliklarni juda uzun qiladi. Subword tokenizatorlar (BPE, WordPiece, Unigram) koʻp uchraydigan soʻzlarni butun qoldiradi, kam uchraydiganlarini esa maʼlum qismlarga boʻladi va nomaʼlum soʻzlarsiz taxminan 30–200 ming tokenli qatʼiy lugʻat beradi."
+  - "Tokenizator modelning bir qismi: doim checkpointingiz bilan oʻqitilganini yuklang. U maxsus tokenlar qoʻshadi, batch shakllariga moslab toʻldiradi va kesadi, attention maskalarini qaytaradi va tokenlarni belgi pozitsiyalariga moslay oladi — bu nomlangan obyektlarni aniqlash kabi vazifalar uchun kerak."
+  - "Tokenlar soni narx, kechikish va kontekst oynasiga nima sigʻishini belgilaydi. U til va mazmunga qarab ancha farq qiladi: inglizcha matn — tokenga taxminan 4 belgi, kod, sonlar va oʻzbek yoki rus kabi koʻp lotin boʻlmagan yoki agglyutinativ tillar esa bir xil maʼno uchun ikki-uch baravar koʻp token talab qilishi mumkin."
+quiz:
+  - q: "Nega zamonaviy til modellari butun soʻzlar oʻrniga subword tokenlardan foydalanadi?"
+    options: ["Subwordlarni yozish tezroq", "Ular lugʻatni kichik saqlaydi va har qanday soʻzni, jumladan kam uchraydigan va yangilarini ham, maʼlum qismlarga boʻlib ifodalaydi", "Butun soʻzlarni GPU da saqlab boʻlmaydi", "Subwordlar embeddinglarga ehtiyojni yoʻqotadi"]
+  - q: "BERT checkpointini dooʻqityapsiz, lekin maʼlumotlarni GPT-2 tokenizatori bilan tokenlaysiz. Nima boʻladi?"
+    options: ["Hech narsa, tokenizatorlar bir-birining oʻrnini bosadi", "Token ID lari notoʻgʻri embeddinglarga tushadi, model maʼnosiz kirishni koʻradi va yomon ishlaydi", "Oʻqitish tezlashadi", "Faqat padding oʻzgaradi"]
+  - q: "Oʻzbekchadagi bir xil sharh uning inglizcha tarjimasiga qaraganda ancha koʻp token egallaydi. Amaliy oqibati nima?"
+    options: ["Oʻzbekcha sharhni qayta ishlash arzonroq", "Ingliz tiliga yoʻnaltirilgan tokenizator bilan u qimmatroq, sekinroq va kontekst oynasini tezroq toʻldiradi", "Model oʻzbekchani umuman oʻqiy olmaydi", "Hech narsa oʻzgarmaydi"]
+cards:
+  - q: "Subword tokenizatsiya nima uchun kerak?"
+    a: "U kichik lugʻat bilan kam uchraydigan va yangi soʻzlarni maʼlum qismlarga boʻlib uddalaydi."
+  - q: "Attention maska nima qiladi?"
+    a: "Qaysi pozitsiyalar haqiqiy tokenlar (1) va qaysilari padding (0) ekanini belgilaydi, shunda model paddingni eʼtiborsiz qoldiradi."
+  - q: "BPE lugʻatni qanday quradi?"
+    a: "Belgilar yoki baytlardan boshlab, eng koʻp uchraydigan qoʻshni juftlikni lugʻat kerakli oʻlchamga yetguncha qayta-qayta yangi tokenga birlashtiradi."
+---
+
+Bean There har hafta minglab ilova sharhlari, qoʻllab-quvvatlash chatlari va yetkazib berish izohlarini ingliz, rus va oʻzbek tillarida oladi. Bu kurs kompaniyaning NLP qismini quradi: xabarlarni yoʻnaltiradigan klassifikator, ichimliklar va filiallarni ajratib oladigan ekstraktor, menejerlar uchun xulosa yozuvchi va nihoyat dooʻqitilgan LLM. Ularning har biri narx, tezlik va sifatni jimgina belgilaydigan bitta qadamdan boshlanadi: **tokenizatsiya**.
+
+<Analogy title="LEGO qutisi">
+
+Uy modelini bitta ulkan quyma detaldan yigʻish mumkin — lekin har bir yangi uy uchun yangi detal kerak boʻladi. Yoki faqat mitti 1×1 gʻishtchalardan foydalanish mumkin — istalgan shakl chiqadi, lekin yigʻish bir umrga choʻziladi. LEGO toʻplamlari koʻp ishlatiladigan katta detallarni (butun deraza) tafsilotlar uchun mayda detallar bilan aralashtiradi. Subword tokenizator matn bilan xuddi shunday qiladi: koʻp uchraydigan soʻzlar — bitta gʻisht, kam uchraydiganlari bir nechta kichigidan yigʻiladi.
+
+</Analogy>
+
+## Nega soʻzlar yoki belgilar emas?
+
+| Birlik | Lugʻat | Ketma-ketlik uzunligi | Muammo |
+|---|---|---|---|
+| **soʻzlar** | yuz minglab, baribir toʻliq emas | qisqa | yangi soʻzlar, xatolar, ismlar va soʻz shakllari “nomaʼlum” boʻladi |
+| **belgilar** | taxminan 100–300 | juda uzun | model imloni oʻrganishi kerak; attention narxi uzunlik bilan oʻsadi |
+| **subwordlar** | 30–200 ming | oʻrtacha | ikkalasining eng yaxshisi; standart tanlov |
+
+Morfologik boy tillar soʻzlar yondashuvini yanada yomonlashtiradi: oʻzbekcha “kitoblarimizdan” — oʻzak va bir nechta qoʻshimchadan iborat bitta soʻz. Subword tokenizator uni qayta ishlatiladigan qismlarga boʻla oladi.
+
+## Subword tokenizatorlar qanday quriladi
+
+### Byte-Pair Encoding (BPE)
+
+```
+start: every word as characters (or bytes) + counts from a large corpus
+  l o w (5)   l o w e r (2)   n e w e s t (6)   w i d e s t (3)
+repeat:
+  find the most frequent adjacent pair  → "e s"  → new token "es"
+  merge it everywhere                   → n e w es t, w i d es t
+  next most frequent pair               → "es t" → "est"
+stop when the vocabulary reaches the target size (e.g. 50,000)
+```
+
+- Kodlashda oʻrganilgan birlashtirishlar tartib bilan qoʻllanadi.
+- **Bayt darajasidagi BPE** (GPT-2, GPT-4, Llama 3) belgilar oʻrniga 256 baytdan boshlaydi, shuning uchun *har qanday* matn — emoji, istalgan yozuv, binar axlat — kodlanadi va hech narsa nomaʼlum boʻlmaydi.
+
+### WordPiece va Unigram
+
+- **WordPiece** (BERT): BPE ga oʻxshaydi, lekin oʻqitish maʼlumotlari ehtimolligini eng koʻp oshiradigan juftlikni birlashtiradi; soʻz ichidagi qismlar `##` bilan belgilanadi (“play”, “##ing”).
+- **Unigram** (T5, koʻp koʻptilli modellar, SentencePiece orqali): katta nomzod lugʻatdan boshlab, eng kam ahamiyatli qismlarni olib tashlaydi; turli segmentatsiyalarni sempllashi mumkin, bu barqarorlikka yordam beradi.
+- **SentencePiece** — kirishni xom oqim sifatida koʻradigan kutubxona (boʻshliqlar `▁` belgisiga aylanadi), shuning uchun u yapon tili kabi boʻshliqsiz tillarda ham ishlaydi.
+
+## Hugging Face dagi tokenizatorlar
+
+```python
+from transformers import AutoTokenizer
+
+tok = AutoTokenizer.from_pretrained("bert-base-multilingual-cased")
+enc = tok(["The oat latte was cold", "Kofe juda mazali edi"],
+          padding=True, truncation=True, max_length=32, return_tensors="pt")
+
+print(enc["input_ids"].shape)          # (2, longest_length)
+print(tok.convert_ids_to_tokens(enc["input_ids"][1]))
+# ['[CLS]', 'Ko', '##fe', 'juda', 'mazal', '##i', 'edi', '[SEP]', '[PAD]', ...]
+print(enc["attention_mask"][1])        # 1 for real tokens, 0 for padding
+```
+
+Tokenizator siz uchun nima qiladi:
+
+- **Normallashtirish va oldindan tokenlash**: Unicode normallashtirish, kichik harflarga oʻtkazish (uncased modellar uchun), boʻshliq va tinish belgilari boʻyicha boʻlish.
+- **Maxsus tokenlar**: `[CLS]`/`[SEP]` (BERT), `<s>`/`</s>` (RoBERTa, T5), LLM lar uchun matn boshi va chat shabloni belgilari.
+- **Padding va kesish**: batchlarga bir xil uzunlik kerak; uzun matnlar `max_length` da kesiladi. Kesish maʼlumotni jimgina yoʻqotadi — nechta misol kesilishini tekshiring.
+- **Attention maska**: modelga paddingni eʼtiborsiz qoldirishni aytadi.
+- **Siljishlar**: `return_offsets_mapping=True` har bir tokenning belgi oraligʻini beradi — bashoratlarni asl matnga qaytarish uchun kerak.
+- **Dekodlash**: `tok.decode(ids, skip_special_tokens=True)` ID larni qayta matnga aylantiradi.
+
+Chat modellar uchun `tok.apply_chat_template(messages)` dan foydalaning — har bir model oilasining system, user va assistant replikalari uchun oʻz formati bor va undagi xato sifatni sezilarli pasaytiradi.
+
+<Warning>Tokenizator va model — juftlik. 2 045 token ID si BERT uchun bir narsani, Llama uchun esa butunlay boshqa narsani bildiradi. Tokenizatorni doim model bilan bir xil checkpointdan yuklang va dooʻqitishda ularni birga saqlang.</Warning>
+
+## Tokenlar, narx va tillar
+
+```python
+import tiktoken
+enc = tiktoken.get_encoding("o200k_base")
+for text in ["Your oat latte is ready for pickup.",
+             "Ваш овсяный латте готов к выдаче.",
+             "Suli latte'ingiz olib ketishga tayyor."]:
+    print(len(text), "chars →", len(enc.encode(text)), "tokens")
+```
+
+- **Narx va kechikish** kirish va chiqish tokenlari bilan oʻsadi; kontekst oynalari tokenlarda oʻlchanadi.
+- **Tillar orasidagi farq**: asosan ingliz tilida oʻqitilgan tokenizatorlar boshqa tillarni koʻproq qismlarga boʻladi. Bir xil xabar rus yoki oʻzbek tilida 1,5–3 baravar qimmat boʻlishi, sekinroq ishlashi va kamroq kontekst sigʻdirishi mumkin. Kattaroq va koʻptilli lugʻatli yangi tokenizatorlar bu farqni qisqartiradi.
+- **Sonlar va kod**: raqamlar gʻalati guruhlanishi mumkin (“2026” — bitta token, “20261” — ikkita); bu LLM larning arifmetika va harflarni sanashda qiynalishining bir sababi (“strawberry da nechta r bor?” — model harflarni emas, tokenlarni koʻradi).
+- **Boʻshliq va registr**: “Latte”, “ latte” va “LATTE” koʻpincha turli tokenlar.
+
+<Note>Taxmin qilmang, oʻlchang. Model tanlash yoki byudjetni baholashdan oldin real maʼlumotlaringiz namunasini model tokenizatori bilan tokenlang va tillar boʻyicha tokenlar soni taqsimotini hamda chegarangizdan uzun misollar ulushini koʻring.</Note>
+
+## Oʻz tokenizatoringizni oʻqitish
+
+U kamdan-kam kerak boʻladi, lekin modelni noldan oldindan oʻqitayotganda gʻayrioddiy sohalarda (kod, kimyo, resurslari kam til) yordam beradi:
+
+```python
+from tokenizers import Tokenizer, models, trainers, pre_tokenizers
+
+tokenizer = Tokenizer(models.BPE(unk_token="[UNK]"))
+tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel()
+trainer = trainers.BpeTrainer(vocab_size=32_000, special_tokens=["[UNK]", "[PAD]", "<s>", "</s>"])
+tokenizer.train(files=["reviews_uz.txt", "reviews_ru.txt", "reviews_en.txt"], trainer=trainer)
+```
+
+Mavjud oldindan oʻqitilgan modelning tokenizatorini almashtirish uning embeddinglari endi mos kelmasligini bildiradi — yangi tokenlar qoʻshib, ularning embeddinglarini oʻqitishga toʻgʻri keladi. Bu mumkin (`tok.add_tokens`, keyin `model.resize_token_embeddings`), lekin yetarli maʼlumot talab qiladi.
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Bir checkpointdagi tokenizatorni boshqa checkpointdagi model bilan ishlatish.**
+- **Kesishni eʼtiborsiz qoldirish**, natijada uzun sharhlar asosiy gapini yoʻqotadi.
+- **Attention maskani unutish**, natijada padding natijaga taʼsir qiladi.
+- **Narxni** tokenlar oʻrniga **soʻzlar yoki belgilar boʻyicha baholash**.
+- **Barcha tillar xabar boshiga bir xil turadi deb taxmin qilish.**
+- Model chat shabloni oʻrniga **chat promptlarini qoʻlda yozish**.
+
+## Amaliyot
+
+1. Bir xil 20 ta sharhni ingliz, rus va oʻzbek tillarida uchta tokenizator (BERT, Llama oilasidagi model va `o200k_base`) bilan tokenlang; har biri uchun belgi boshiga tokenlar grafigini chizing.
+2. Kichik korpusda BPE oʻqitishni sof Python da amalga oshiring (juftliklarni sanash, birlashtirish, takrorlash) va dastlabki 20 ta birlashtirishni chiqaring.
+3. Datasetingizning 128, 256 va 512 tokendan uzun qismi ulushini toping va `max_length` ni tanlang.
+4. `return_offsets_mapping=True` yordamida asl matnda qaysi belgilar qaysi tokenga tegishli ekanini belgilab koʻrsating.
+
+## Xulosa
+
+- Modellar token ID larini isteʼmol qiladi; subword tokenizatorlar lugʻat oʻlchami va ketma-ketlik uzunligini muvozanatlaydi.
+- BPE koʻp uchraydigan juftliklarni birlashtiradi, WordPiece ehtimollikni maksimallashtiradi, Unigram katta lugʻatni qisqartiradi; bayt darajasidagi BPE hech qachon nomaʼlum tokenga duch kelmaydi.
+- Hugging Face tokenizatorlari maxsus tokenlar qoʻshadi, toʻldiradi, kesadi, attention maskalari va siljishlarni quradi — va model bilan mos boʻlishi shart.
+- Tokenlar soni narx, kechikish va kontekstni belgilaydi; u tillar, sonlar va kod boʻyicha keskin farq qiladi.
+- Model va chegaralarni tanlashdan oldin oʻz maʼlumotlaringizda token statistikasini oʻlchang.

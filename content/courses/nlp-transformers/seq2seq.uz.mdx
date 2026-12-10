@@ -1,0 +1,151 @@
+---
+title: "Sequence-to-sequence: tarjima va xulosa yozish"
+summary: "Bir matndan boshqasini yarating: T5, BART va NLLB kabi enkoder-dekoder modellar, cross-attention kirish va chiqishni qanday bogʻlashi, xulosa yozish va tarjima uchun dooʻqitish, dekodlash strategiyalari — greedy, beam search, harorat, top-k va top-p bilan sempllash —, uzunlik va takrorlarni boshqarish hamda yaratilgan matnni BLEU, chrF, ROUGE, BERTScore, LLM hakamlar va odamlar bilan baholash, jumladan gallyutsinatsiyalarni tekshirish."
+takeaways:
+  - "Enkoder-dekoder modellar kirishni ikki tomonlama enkoder bilan oʻqiydi va chiqishni token-token dekoder bilan yaratadi, dekoder esa enkoderga cross-attention orqali murojaat qiladi. T5 har qanday vazifani text-to-text sifatida ifodalaydi, BART buzilgan matnni tiklashga oʻrgatilgan, NLLB va MarianMT esa tarjimaga ixtisoslashgan."
+  - "Dekodlash ehtimolliklarni matnga aylantiradi. Greedy va beam search ehtimolli tokenlarni tanlaydi va tarjima hamda xulosa yozishga mos; harorat, top-k va top-p bilan sempllash ijodiy matn uchun xilma-xillik qoʻshadi. Uzunlik va takror jarimalari hamda toʻxtash shartlari chiqishni toʻgʻri shaklda saqlaydi."
+  - "Moslik metrikalari (tarjima uchun BLEU va chrF, xulosalar uchun ROUGE) arzon, lekin sifatni zaif aks ettiradi; BERTScore va LLM hakam maʼnoni yaxshiroq ushlaydi. Ishonchlilik — toʻqib chiqarilgan faktlar yoʻqligi — aniq tekshirilishi kerak, yakuniy soʻz esa odamlarning tanlab koʻrigida qoladi."
+quiz:
+  - q: "Enkoder-dekoder modelda dekoder kirish matnidan qanday foydalanadi?"
+    options: ["Foydalanmaydi — faqat oʻzining oldingi tokenlarini koʻradi", "Har bir dekodlash qadamida enkoderning yashirin holatlariga cross-attention orqali", "Kirish tokenlarini toʻgʻridan-toʻgʻri nusxalab", "Tokenizator orqali"]
+  - q: "Menyu tavsiflarini tarjima qilish uchun qaysi dekodlash yondashuvi eng mos?"
+    options: ["Yuqori haroratli sempllash", "Eng ehtimolli va aniq chiqish uchun beam search (yoki greedy)", "Tokenlarni tasodifiy tanlash", "k = 1 000 bilan top-k"]
+  - q: "Xulosaning ROUGE si yuqori, lekin unda sharhda boʻlmagan qaytarish summasi koʻrsatilgan. Bu nimani koʻrsatadi?"
+    options: ["ROUGE toʻgʻrilikni kafolatlaydi", "Moslik metrikalari gallyutsinatsiyalarni aniqlamaydi; ishonchlilikni alohida tekshirish kerak", "Xulosa mukammal", "Namuna notoʻgʻri edi"]
+cards:
+  - q: "Cross-attention nima?"
+    a: "Soʻrovlar dekoderdan, kalit va qiymatlar esa enkoder chiqishidan keladigan attention; shunda har bir yaratilayotgan token kirishning kerakli qismlariga qaray oladi."
+  - q: "Top-p (nucleus) sempllash nima qiladi?"
+    a: "Faqat umumiy ehtimolligi p dan (masalan, 0,9) oshadigan eng kichik tokenlar toʻplamidan sempllaydi va ehtimoli past dumni kesib tashlaydi."
+  - q: "BLEU yoki ROUGE?"
+    a: "BLEU namunaviy tarjimalarga nisbatan n-gramm aniqligini oʻlchaydi; ROUGE namunaviy xulosalarga nisbatan n-gramm (yoki eng uzun umumiy qism ketma-ketlik) toʻliqligini oʻlchaydi."
+---
+
+Bean There menejerlarida har hafta filial boshiga 300 ta sharhni oʻqishga vaqt yoʻq; ularga mijozlar nimani yoqtirgani va nimadan shikoyat qilgani haqida qisqa xulosa kerak. Menyu jamoasi inglizcha tavsiflar yozadi, ular rus va oʻzbek tillarida ham chiqishi kerak. Ikkala masala ham **sequence-to-sequence**: kirishda matn, chiqishda boshqa matn.
+
+<Analogy title="qaydlar bilan ishlaydigan tarjimon">
+
+Konferensiyadagi sinxron tarjimon avval butun gapni tinglab, qayd yozadi (enkoder). Keyin tarjimani soʻzma-soʻz aytadi, har bir ibora uchun qaydlariga qarab (cross-attention) va allaqachon nima deganini eslab (dekoderning oʻz attentioni). U eng xavfsiz ifodani tanlaydimi yoki jonliroqini — bu dekodlash strategiyasi.
+
+</Analogy>
+
+## Enkoder-dekoder arxitekturasi
+
+```
+input:  "summarize: The oat latte was great but delivery took 50 minutes..."
+encoder (bidirectional self-attention) → hidden states H for every input token
+decoder step t: self-attention over generated tokens y1..y(t-1) (causal mask)
+              + cross-attention: queries from decoder, keys/values from H
+              → probability distribution over the vocabulary → choose y(t)
+repeat until the end-of-sequence token
+```
+
+| Model | Oldindan oʻqitish | Odatiy qoʻllanish |
+|---|---|---|
+| **T5 / Flan-T5** | oraliqlarni buzish; hammasi text-to-text (“translate English to German: ...”) | xulosa yozish, QA, koʻrsatmalarga amal qilish |
+| **BART / mBART** | buzilgan matnni tiklash | xulosa yozish, koʻptilli generatsiya |
+| **MarianMT** | tarjima juftliklari | bitta til juftligi uchun tez tarjima |
+| **NLLB-200**, **MADLAD** | ommaviy koʻptilli tarjima | 200+ til, jumladan oʻzbek tili |
+| **faqat dekoderli LLM lar** | keyingi tokenni bashorat qilish | bularning hammasini promptlash orqali qila oladi |
+
+Hozir faqat dekoderli LLM lar generatsiya vazifalarining aksariyatini uddalaydi, lekin 250M–1B parametrli dooʻqitilgan enkoder-dekoder filial sharhlari xulosasi kabi bitta qatʼiy vazifa uchun koʻpincha arzonroq, tezroq va yaxshiroq boshqariladi.
+
+## Xulosa yozish uchun dooʻqitish
+
+```python
+from transformers import (AutoTokenizer, AutoModelForSeq2SeqLM, DataCollatorForSeq2Seq,
+                          Seq2SeqTrainingArguments, Seq2SeqTrainer)
+
+ckpt = "google/flan-t5-base"
+tok = AutoTokenizer.from_pretrained(ckpt)
+model = AutoModelForSeq2SeqLM.from_pretrained(ckpt)
+
+def preprocess(batch):
+    inputs = tok(["summarize: " + t for t in batch["reviews"]], max_length=1024, truncation=True)
+    inputs["labels"] = tok(text_target=batch["summary"], max_length=128, truncation=True)["input_ids"]
+    return inputs
+
+args = Seq2SeqTrainingArguments(output_dir="review-summarizer", learning_rate=3e-4,
+                                num_train_epochs=5, per_device_train_batch_size=8,
+                                predict_with_generate=True, generation_max_length=128,
+                                eval_strategy="epoch", bf16=True)
+trainer = Seq2SeqTrainer(model=model, args=args, train_dataset=train_ds.map(preprocess, batched=True),
+                         eval_dataset=val_ds.map(preprocess, batched=True),
+                         data_collator=DataCollatorForSeq2Seq(tok, model=model),
+                         compute_metrics=rouge_metrics)
+trainer.train()
+```
+
+- Oʻqitishda **teacher forcing** ishlatiladi: dekoder haqiqiy oldingi tokenlarni oladi va keyingisini bashorat qilishni oʻrganadi; belgilardagi padding -100 ga almashtiriladi.
+- Xulosa yozish maʼlumotlari: manba matnlar va yaxshi xulosalar juftliklari — xodimlar yozgan yoki kuchli LLM qoralab, odamlar tahrirlagan.
+- Uzun kirishlar: yuzlab sharhlar kontekst chegarasidan oshadi. Qismlab xulosa qiling, keyin xulosalarning xulosasini yozing (map-reduce) yoki uzun kontekstli modellardan foydalaning.
+
+## Dekodlash strategiyalari
+
+```python
+inputs = tok("summarize: " + reviews, return_tensors="pt", truncation=True, max_length=1024)
+
+greedy = model.generate(**inputs, max_new_tokens=120)
+beam   = model.generate(**inputs, max_new_tokens=120, num_beams=4, length_penalty=1.0,
+                        no_repeat_ngram_size=3, early_stopping=True)
+sample = model.generate(**inputs, max_new_tokens=120, do_sample=True,
+                        temperature=0.8, top_p=0.9, top_k=50)
+```
+
+| Strategiya | Qanday ishlaydi | Nima uchun yaxshi |
+|---|---|---|
+| **greedy** | doim eng ehtimolli keyingi token | tez, deterministik, takrorlanishi mumkin |
+| **beam search** | k ta eng yaxshi qisman ketma-ketlikni saqlaydi | tarjima, xulosa yozish |
+| **harorat** | logitlarni T ga boʻladi: 1 dan kichik — keskinroq, 1 dan katta — tekisroq | tasodiflikni boshqarish |
+| **top-k** | faqat k ta eng ehtimolli tokendan sempllaydi | maʼnosiz dumni kesish |
+| **top-p (nucleus)** | umumiy ehtimolligi p boʻlgan eng kichik toʻplamdan sempllaydi | moslashuvchan, mashhur sukut boʻyicha qiymat |
+
+- **Uzunlik**: `max_new_tokens`, `min_new_tokens`, `length_penalty` (usiz beam search qisqa chiqishlarni afzal koʻradi).
+- **Takrorlar**: `no_repeat_ngram_size`, `repetition_penalty`.
+- **Determinizm**: chiqishlar qayta takrorlanishi kerak boʻlganda (testlar, huquqiy matnlar) seedlarni qatʼiylashtiring yoki greedy/beam dan foydalaning.
+
+## Yaratilgan matnni baholash
+
+| Metrika | Nimani oʻlchaydi | Izohlar |
+|---|---|---|
+| **BLEU** | namunaviy tarjimalarga nisbatan n-gramm aniqligi | alohida gaplarda zaif; toʻgʻri parafrazlarni jazolaydi |
+| **chrF** | belgi n-grammlari F-bahosi | oʻzbek va rus kabi morfologik boy tillar uchun yaxshiroq |
+| **ROUGE-1/2/L** | namunaviy xulosalarga nisbatan n-gramm va eng uzun umumiy qism ketma-ketlik toʻliqligi | nusxalashni ragʻbatlantiradi; faktik xatolarni koʻrmaydi |
+| **BERTScore** | kontekstual embeddinglar oʻxshashligi | parafrazni ushlaydi; baribir ishonchlilik emas |
+| **COMET** | oʻqitilgan tarjima sifati modeli | inson baholari bilan kuchli korrelyatsiya |
+| **LLM hakam** | kuchli model rubrika boʻyicha baholaydi | inson belgilari bilan kalibrlash kerak; oʻz uslubiga moyillik |
+
+**Ishonchlilik** (faktik izchillik deb ham ataladi) alohida tekshiruvni talab qiladi: xulosadagi har bir daʼvo manbada bormi? Yondashuvlar: NLI modellar (“bu gap manbadan kelib chiqadimi?”), savol-javob tekshiruvlari, qatʼiy rubrikali LLM hakamlar va har hafta tasodifiy namunani odamlar koʻrib chiqishi.
+
+```python
+import evaluate
+rouge = evaluate.load("rouge"); chrf = evaluate.load("chrf")
+rouge.compute(predictions=preds, references=refs)
+chrf.compute(predictions=translations, references=[[r] for r in ref_translations])
+```
+
+<Warning>Yaratilgan xulosalar va tarjimalar hech kim aytmagan narsalarni daʼvo qilishi mumkin — qaytarish summasi, allergenlar haqidagi bayonot, notoʻgʻri filial. Mijozlar koʻradigan yoki xavfsizlikka taalluqli matnlar uchun (menyudagi allergenlar!) odamni jarayonda saqlang, chiqishni manba faktlari bilan cheklang va nima qaysi kirishdan yaratilganini loglang.</Warning>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- Sifat oʻlchovi sifatida **faqat ROUGE yoki BLEU ga ishonish**.
+- Har ishga tushirishda boshqacha menyu matni beradigan **tarjima uchun sempllash**.
+- T5 uslubidagi modellar uchun **vazifa prefiksini unutish**.
+- Xulosalar keyingi sharhlarni eʼtiborsiz qoldiradigan **uzun kirishlarni jimgina kesish**.
+- Juda qisqa chiqishlar beradigan **uzunlik jarimasisiz beam search**.
+- **Ishonchlilikni hech qachon tekshirmaslik.**
+
+## Amaliyot
+
+1. NLLB-200 bilan 50 ta menyu tavsifini oʻzbek va rus tillariga greedy, beam (4) va sempllash bilan tarjima qiling; chrF bilan baholang va farqlarni oʻqing.
+2. Flan-T5-base ni sharhlar→xulosa juftliklarida dooʻqiting (XSum kabi ochiq datasetdan yoki oʻzingizning 500 ta juftligingizdan boshlang) va ROUGE ni zero-shot model bilan solishtiring.
+3. 300 ta sharh uchun map-reduce xulosa yozuvchini quring va uni sifat va narx boʻyicha uzun kontekstli LLM ning bitta chaqiruvi bilan solishtiring.
+4. Ishonchlilik uchun LLM hakam rubrikasini yozing, 50 ta xulosani oʻzingiz belgilang va hakam siz bilan qanchalik tez-tez rozi boʻlishini oʻlchang.
+
+## Xulosa
+
+- Enkoder-dekoderlar kirishni ikki tomonlama kodlaydi va unga cross-attention bilan dekodlaydi.
+- Kirish-chiqish juftliklarida teacher forcing bilan dooʻqiting; uzun kirishlarni qismlarga boʻlish yoki uzun kontekstli modellar bilan hal qiling.
+- Aniq vazifalar uchun beam/greedy, xilma-xillik uchun harorat va top-p bilan sempllash; uzunlik va takrorlarni boshqaring.
+- BLEU, chrF, ROUGE, BERTScore va COMET — foydali signallar, haqiqat emas.
+- Ishonchlilikni aniq tekshiring va muhim matnlar uchun odamlarni jarayonda saqlang.

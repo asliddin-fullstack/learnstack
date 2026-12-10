@@ -1,0 +1,161 @@
+---
+title: "Nomlangan obyektlar va tokenlar klassifikatsiyasi"
+summary: "Butun matnni emas, har bir tokenni belgilang: nomlangan obyektlarni aniqlash va boshqa token darajasidagi vazifalar, BIO va BILOU belgilash sxemalari, soʻz belgilarini subword tokenlar bilan moslashtirish, token klassifikatorini dooʻqitish, oraliqlarni dekodlash va ustma-ust tushishlar, seqeval bilan obyekt darajasidagi precision, recall va F1 hamda qachon qoidalar, oraliq ekstraktorlari yoki tuzilmali chiqishli LLM lar yaxshiroq tanlov ekani."
+takeaways:
+  - "Tokenlar klassifikatsiyasi har bir token uchun belgi bashorat qiladi — nomlangan obyektlarni aniqlashda mahsulot, filial va vaqt kabi obyektlar, soʻz turkumlari yoki niqoblanadigan soʻzlar. BIO teglari (B- obyektni boshlaydi, I- davom ettiradi, O — obyektdan tashqarida) oraliqlarni token belgilariga va aksincha aylantiradi."
+  - "Subword tokenizatorlar soʻzlarni qismlarga boʻladi, shuning uchun soʻz belgilarini moslashtirish kerak: odatda belgini faqat soʻzning birinchi qismi oladi, qolganlari esa loss da -100 bilan eʼtiborsiz qoldiriladi. Siljishlar xaritasi bashorat qilingan tokenlarni asl matndagi belgi oraliqlariga qaytaradi."
+  - "Obyekt darajasida seqeval bilan baholang — obyekt faqat turi va ikkala chegarasi toʻgʻri boʻlsa hisoblanadi — va turlar boʻyicha precision, recall va F1 ni keltiring. Oddiy naqshlar uchun regulyar ifodalar va lugʻatlar arzonroq; moslashuvchan sxemalar uchun tuzilmali JSON chiqishli LLM lar kuchli bazaviy model."
+quiz:
+  - q: "Agar “large oat latte” bitta PRODUCT obyekti boʻlsa, BIO da u qanday belgilanadi?"
+    options: ["O O O", "B-PRODUCT I-PRODUCT I-PRODUCT", "I-PRODUCT I-PRODUCT I-PRODUCT", "B-PRODUCT B-PRODUCT B-PRODUCT"]
+  - q: "“Chilonzor” soʻzi uchta subword tokenga boʻlingan. Keng tarqalgan moslashtirish strategiyasida loss da soʻz belgisini qaysi tokenlar oladi?"
+    options: ["Uchala token", "Faqat birinchisi; qolganlari -100 oladi va eʼtiborsiz qoldiriladi", "Faqat oxirgisi", "Hech biri"]
+  - q: "Model “oat” ni PRODUCT deb bashorat qildi, haqiqiy obyekt esa “oat latte”. Obyekt darajasidagi baholash buni qanday hisoblaydi?"
+    options: ["Toʻgʻri bashorat sifatida", "Notoʻgʻri — chegaralar mos kelmaydi, bu false positive, haqiqiy obyekt esa false negative", "Yarim toʻgʻri sifatida", "Eʼtiborsiz qoldiradi"]
+cards:
+  - q: "Nomlangan obyektlarni aniqlash (NER) nima?"
+    a: "Matnda obyektlarni — odamlar, joylar, tashkilotlar, mahsulotlar, sanalar — bildiruvchi oraliqlarni topish va ularning turini belgilash."
+  - q: "BIO belgilashda B, I va O nimani bildiradi?"
+    a: "B- obyektning birinchi tokenini, I- uning ichidagi keyingi tokenlarni, O esa hech qanday obyektga kirmaydigan tokenlarni belgilaydi."
+  - q: "Nega NER uchun token aniqligi oʻrniga seqeval ishlatiladi?"
+    a: "Tokenlarning aksariyati O, shuning uchun yomon modelda ham token aniqligi yuqori koʻrinadi; seqeval butun obyektlarni aniq tur va chegaralar bilan baholaydi."
+---
+
+Yoʻnaltirish Bean There ga qanday *turdagi* xabar kelganini aytadi. Harakat qilish uchun tizimlarga tafsilotlar kerak: *qaysi* ichimlik, *qaysi* filial, *soat nechada*, *qaysi* buyurtma raqami. “My large oat latte at the Chilonzor branch was cold at 8:15” da mahsulot, oʻlcham, filial va vaqt bor. Ularni ajratib olish — **tokenlar klassifikatsiyasi**, eng mashhuri — **nomlangan obyektlarni aniqlash (NER)**.
+
+<Analogy title="marker qalamlar">
+
+Kimgadir bir dasta xabar va uchta marker bering: mahsulotlar uchun sariq, filiallar uchun yashil, vaqt uchun pushti. U xabarni qayta hikoya qilmaydi; aniq soʻzlarni boʻyaydi. Mahsulot nomi uch soʻzdan iborat boʻlsa, belgilash birinchi soʻzdan boshlanib, oxirigacha davom etadi. Token klassifikatori aynan shuni token-token qiladi.
+
+</Analogy>
+
+## Token darajasidagi vazifalar
+
+| Vazifa | Token boshiga belgilar | Misol |
+|---|---|---|
+| **NER** | obyekt turi yoki O | mahsulotlar, filiallar, odamlar, sanalar |
+| **PII ni aniqlash** | maxfiy tur yoki O | niqoblanadigan ismlar, telefonlar, karta raqamlari |
+| **soʻz turkumlarini belgilash** | grammatik sinf | ot, feʼl, sifat |
+| **slotlarni toʻldirish** | intent uchun slotlar | `size=large`, `drink=oat latte` |
+| **ekstraktiv QA** | javob oraligʻining boshi/oxiri | “buyurtma qachon keldi?” |
+
+## Belgilash sxemalari
+
+```
+My  large  oat        latte      at  the  Chilonzor  branch  at  8:15
+O   B-SIZE B-PRODUCT  I-PRODUCT  O   O    B-STORE    O       O   B-TIME
+```
+
+- **BIO** (IOB2): B- boshlaydi, I- davom ettiradi, O — tashqarida. Bir turdagi ikki qoʻshni obyektni ajratish imkonini beradi.
+- **BILOU / BIOES**: L- (oxirgi) va U- (yakka, bitta tokenli obyekt) qoʻshadi; baʼzan chegaralar biroz yaxshiroq boʻladi.
+- **Ichma-ich obyektlarni** (“Bean There Chilonzor” — ORG ni oʻz ichiga olgan STORE) tekis BIO da ifodalab boʻlmaydi; oraliqqa asoslangan modellar yoki bir nechta belgi qatlamlaridan foydalaning.
+
+## Belgilarni subwordlar bilan moslashtirish
+
+Annotatsiyalar soʻzlar (yoki belgi oraliqlari) boʻyicha qilinadi, model esa subword tokenlarni koʻradi.
+
+```python
+from transformers import AutoTokenizer
+tok = AutoTokenizer.from_pretrained("xlm-roberta-base")
+
+words  = ["My", "large", "oat", "latte", "at", "Chilonzor", "branch"]
+labels = ["O", "B-SIZE", "B-PRODUCT", "I-PRODUCT", "O", "B-STORE", "O"]
+label2id = {"O": 0, "B-SIZE": 1, "B-PRODUCT": 2, "I-PRODUCT": 3, "B-STORE": 4}
+
+enc = tok(words, is_split_into_words=True, truncation=True)
+aligned, prev = [], None
+for w in enc.word_ids():
+    if w is None:
+        aligned.append(-100)                  # special tokens: ignored in the loss
+    elif w != prev:
+        aligned.append(label2id[labels[w]])   # first sub-token of a word: real label
+    else:
+        aligned.append(-100)                  # later sub-tokens: ignored
+    prev = w
+```
+
+- `-100` — PyTorch kross-entropiyasi eʼtiborsiz qoldiradigan indeks.
+- Muqobil: keyingi subtokenlarga belgining I- versiyasini berish; oʻqitish va dekodlashda izchil ishlatilsa, ikkalasi ham ishlaydi.
+- Agar belgi oraliqlarini annotatsiya qilsangiz (Label Studio kabi vositalarda odatiy), siljishlari oraliq ichiga tushadigan tokenlarga belgi berish uchun `return_offsets_mapping=True` dan foydalaning.
+
+## Token klassifikatorini dooʻqitish
+
+```python
+from transformers import (AutoModelForTokenClassification, TrainingArguments,
+                          Trainer, DataCollatorForTokenClassification)
+
+model = AutoModelForTokenClassification.from_pretrained(
+    "xlm-roberta-base", num_labels=len(label2id),
+    id2label={i: l for l, i in label2id.items()}, label2id=label2id)
+
+args = TrainingArguments(output_dir="ner-xlmr", learning_rate=3e-5, num_train_epochs=4,
+                         per_device_train_batch_size=16, eval_strategy="epoch",
+                         save_strategy="epoch", load_best_model_at_end=True,
+                         metric_for_best_model="f1")
+trainer = Trainer(model=model, args=args, train_dataset=train_ds, eval_dataset=val_ds,
+                  data_collator=DataCollatorForTokenClassification(tok),
+                  compute_metrics=compute_seqeval_metrics)
+trainer.train()
+```
+
+Foydalanish — pipeline subtokenlar va B/I teglarini oraliqlarga birlashtiradi:
+
+```python
+from transformers import pipeline
+ner = pipeline("token-classification", model="ner-xlmr/best", aggregation_strategy="simple")
+ner("My large oat latte at the Chilonzor branch was cold at 8:15")
+# [{'entity_group': 'SIZE', 'word': 'large', 'start': 3, 'end': 8, 'score': 0.98}, ...]
+```
+
+- Dekodlash yaroqsiz ketma-ketliklar berishi mumkin (oldida B- boʻlmagan I-). Oddiy yechim: yolgʻiz I- ni B- deb hisoblash. Yaxshirogʻi: **CRF qatlami** yoki faqat yaroqli oʻtishlarga ruxsat beradigan cheklangan dekodlash.
+- Ajratib olgandan keyin qiymatlarni **normallashtiring**: “large”, “L” va “katta” → `size=large`; “Chilonzor branch” → 14-ID li filial. Biznes qiymatining — va ishning — asosiy qismi koʻpincha shu bogʻlash qadamida.
+
+## Obyekt darajasidagi baholash
+
+```python
+import evaluate
+seqeval = evaluate.load("seqeval")
+seqeval.compute(predictions=[["O", "B-PRODUCT", "O"]],
+                references=[["O", "B-PRODUCT", "I-PRODUCT"]])
+# PRODUCT: precision 0.0, recall 0.0 — boundaries differ, so no match
+```
+
+- Obyekt faqat **turi va chegaralari** aniq mos kelsa toʻgʻri hisoblanadi.
+- **Turlar boʻyicha** precision, recall va F1 ni hamda mikro-oʻrtachalangan umumiy F1 ni keltiring.
+- Chegara xatolariga alohida qarang (“oat” va “oat latte”) — vazifangiz uchun ular tur xatolaridan kamroq ahamiyatli boʻlishi mumkin; baʼzi jamoalar qisman moslik bilan yumshoq bahoni ham keltiradi.
+
+## Qoidalar, modellar yoki LLM lar?
+
+| Yondashuv | Eng yaxshi | Zaif tomoni |
+|---|---|---|
+| regex + lugʻatlar (filiallar, menyu pozitsiyalari roʻyxati) | buyurtma raqamlari, telefon formatlari, qatʼiy menyu | yozilish variantlari, kontekst |
+| dooʻqitilgan token klassifikatori | katta hajm, past kechikish, barqaror sxema | yangi obyekt turlari qayta belgilashni talab qiladi |
+| tuzilmali chiqishli LLM (JSON sxema) | oʻzgaruvchan sxemalar, kam misol, murakkab kontekst | narx, kechikish, aniq siljishlar |
+
+Koʻp production tizimlar ularni birlashtiradi: buyurtma ID lari uchun qoidalar, mahsulot va filiallar uchun model va model ishonchsiz boʻlgan xabarlar uchun zaxira sifatida LLM.
+
+<Warning>NER koʻpincha maʼlumotlarni saqlash yoki uchinchi tomon API lariga yuborishdan oldin PII ni niqoblash uchun ishlatiladi. Oʻtkazib yuborilgan telefon raqami — maxfiylik hodisasi, shuning uchun har bir PII turi uchun recall ni alohida oʻlchang, tuzilmali identifikatorlar uchun qoidalarga asoslangan tekshiruvlar qoʻshing va talablarga rioya qilishda hech qachon yagona modelga tayanmang.</Warning>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Subtokenlarni** oʻqitish va dekodlashda turlicha belgilash.
+- **Obyekt darajasidagi F1 oʻrniga token aniqligi.**
+- Dekodlashda **yaroqsiz teg ketma-ketliklarini eʼtiborsiz qoldirish**.
+- **Normallashtirish va bogʻlashni unutish**, natijada “Chilonzor branch” erkin matn boʻlib qoladi.
+- **Chegara qoidalarisiz belgilash qoʻllanmalari** (“the” filial nomiga kiradimi?).
+- Kichik model yoki regex arzon uddalaydigan **katta hajmdagi ajratib olish uchun LLM**.
+
+## Amaliyot
+
+1. Yuqoridagi belgilarni moslashtirish funksiyasini yozing va uni uzun koʻp qismli soʻzlar bor 10 ta gapda sinab koʻring; soʻzlar, tokenlar va belgilarni yonma-yon chiqaring.
+2. Ochiq NER datasetida (masalan, rus yoki oʻzbek tilidagi WikiANN) token klassifikatorini dooʻqiting va turlar boʻyicha seqeval natijalarini keltiring.
+3. Bean There uslubidagi 200 ta xabarni SIZE, PRODUCT, STORE va TIME bilan belgilang; modelni oʻqitib, regex + lugʻat bazaviy modeli va LLM ning JSON ajratib olish prompti bilan solishtiring.
+4. Ajratib olingan mahsulot va filiallarni menyu va filial ID lariga moslaydigan normallashtirish qadamini qoʻshing va ID larning boshidan oxirigacha aniqligini oʻlchang.
+
+## Xulosa
+
+- Tokenlar klassifikatsiyasi har bir tokenni belgilaydi; NER obyekt oraliqlarini topadi va turini aniqlaydi.
+- BIO/BILOU oraliqlarni token belgilariga aylantiradi; ichma-ich obyektlar oraliqqa asoslangan yondashuvlarni talab qiladi.
+- Soʻz belgilarini subword tokenlarga moslang (birinchi qismga belgi, qolganlariga -100) va matnga qaytish uchun siljishlardan foydalaning.
+- Obyekt darajasida seqeval bilan baholang: aniq tur va chegaralar, turlar boʻyicha.
+- Qoidalar, dooʻqitilgan modellar va LLM larni birlashtiring hamda normallashtirish va bogʻlash bilan yakunlang.

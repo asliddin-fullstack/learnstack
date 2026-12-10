@@ -1,0 +1,152 @@
+---
+title: "LLM lar qanday oʻqitiladi"
+summary: "Katta til modelining xom matndan assistentgacha boʻlgan yoʻlini kuzating: oldindan oʻqitish uchun maʼlumotlarni yigʻish va filtrlash, keyingi tokenni bashorat qilish va masshtablash qonunlari, oldindan oʻqitish ortidagi hisoblash va parallelizm, supervised fine-tuning va chat shablonlari bilan instruction tuning, RLHF, mukofot modellari, PPO va DPO bilan afzalliklarga moslashtirish, tekshiriladigan mukofotlarda RL bilan oʻqitilgan fikrlovchi modellar hamda chiqarishdan oldin baholash va red-teaming."
+takeaways:
+  - "Oldindan oʻqitish faqat dekoderli transformerga filtrlangan, dublikatlardan tozalangan matn va kodning trillionlab tokenlarida keyingi tokenni bashorat qilishni oʻrgatadi. Masshtablash qonunlari loss parametrlar, maʼlumotlar va hisoblash oʻsishi bilan bashorat qilinadigan tarzda kamayishini koʻrsatadi, hisoblash jihatidan optimal oʻqitish esa parametr boshiga taxminan 20 token ishlatadi — garchi zamonaviy modellar xizmat koʻrsatish arzonroq boʻlishi uchun ancha uzoqroq oʻqitilsa ham."
+  - "Oldindan oʻqitilgan bazaviy model matnni davom ettiradi; u assistent emas. Chat shablonidagi saralangan “koʻrsatma–javob” suhbatlarida supervised fine-tuning unga koʻrsatmalarga amal qilishni oʻrgatadi, afzalliklarga moslashtirish (mukofot modeli va PPO bilan RLHF yoki soddaroq DPO) esa uni foydali, halol va zararsiz qiladi."
+  - "Fikrlovchi modellar tekshiriladigan javobli vazifalarda (matematika, kod testlari) mustahkamlab oʻqitishni qoʻshadi va toʻgʻri yakuniy natijani mukofotlaydi, shunda model uzunroq fikrlash zanjirlarini yaratishni oʻrganadi. Har bir bosqich benchmarklar, inson afzalliklari testlari va red-teaming bilan baholanadi, kontaminatsiya va mukofotni aldash esa doimiy xavf."
+quiz:
+  - q: "LLM ni oldindan oʻqitishda oʻqitish maqsadi nima?"
+    options: ["Hujjatlarni mavzu boʻyicha klassifikatsiya qilish", "Barcha oldingi tokenlar asosida keyingi tokenni bashorat qilish", "Tillar orasida tarjima qilish", "Inson afzalliklari bahosini maksimallashtirish"]
+  - q: "Nega bazaviy model savolga koʻpincha yangi savollar yoki aloqasiz matn bilan javob beradi?"
+    options: ["U buzilgan", "U faqat matnni davom ettirishga oʻrgatilgan, shuning uchun koʻrsatmani bajarish oʻrniga naqshni davom ettiradi; buni instruction tuning tuzatadi", "Uning tokenizatori notoʻgʻri", "Unga kattaroq kontekst oynasi kerak"]
+  - q: "Klassik RLHF ga nisbatan DPO nimani olib tashlaydi?"
+    options: ["Afzallik maʼlumotlarini", "Alohida mukofot modeli va mustahkamlab oʻqitish siklini — siyosat toʻgʻridan-toʻgʻri tanlangan va rad etilgan juftliklarda optimallashtiriladi", "Bazaviy modelni", "Supervised fine-tuning ni"]
+cards:
+  - q: "Instruction tuning (SFT) nima?"
+    a: "Oldindan oʻqitilgan modelni “koʻrsatma–javob” misollarida dooʻqitish, shunda u suhbat formatida soʻrovlarni bajarishni oʻrganadi."
+  - q: "RLHF dagi mukofot modeli nima?"
+    a: "Inson afzalliklari taqqoslashlarida javoblarni baholashga oʻrgatilgan model; uning baholari LLM ni mustahkamlab oʻqitish bilan optimallashtirishda mukofot sifatida ishlatiladi."
+  - q: "Maʼlumotlar kontaminatsiyasi nima?"
+    a: "Benchmark test savollari oʻqitish maʼlumotlariga tushib, haqiqiy qobiliyatsiz baholarni oshirib yuborishi."
+---
+
+Chuqur oʻrganish kursi LLM oʻqitishning uch bosqichini bitta boʻlimda tasvirlab berdi. Middle muhandisga koʻproq kerak: bazaviy va instruct model orasida tanlaganda, uni dooʻqitganda, gʻalati xatti-harakatni disk raskadrovka qilganda yoki model kartasini oʻqiganda, siz aynan u qanday yaratilgani haqida fikr yuritasiz. Bu dars har bir bosqichni batafsil koʻrib chiqadi.
+
+<Analogy title="kutubxona oʻquvchisidan barista murabbiyigacha">
+
+Ulkan kutubxonadagi har bir kitobni yillar davomida oʻqigan odamni tasavvur qiling — u koʻp narsani biladi, lekin savol bersangiz, shunchaki gapingizni davom ettirishi mumkin. Keyin u namunaviy suhbatlar papkasini oʻrganadi: “mijoz buni soʻrasa — shunday javob ber”. Nihoyat murabbiy uning xizmat koʻrsatishini kuzatib, qayta-qayta “bu javob unisidan yaxshiroq” deydi. Oʻquvchi → shogird → mohir mutaxassis: oldindan oʻqitish, instruction tuning, afzalliklarga moslashtirish.
+
+</Analogy>
+
+## 1-bosqich: oldindan oʻqitish
+
+### Maʼlumotlar
+
+- Manbalar: filtrlangan veb-kraullar (Common Crawl), kitoblar, Vikipediya, ilmiy maqolalar, kod (GitHub), matematika, koʻptilli matnlar va tobora koʻproq sintetik maʼlumotlar.
+- Konveyer: tilni aniqlash → sifat boʻyicha filtrlash (evristikalar va klassifikator baholari) → dublikatlarni olib tashlash (aniq va MinHash bilan deyarli dublikatlar) → shaxsiy maʼlumotlar va zaharli kontentni olib tashlash → sohalarni tanlangan nisbatlarda aralashtirish.
+- Masshtab: eng ilgʻor modellar 10–30+ trillion tokenda oʻqitiladi. Maʼlumotlar sifati va tarkibi hozir asosiy raqobat ustunligi — va mualliflik huquqi hamda rozilik haqidagi huquqiy bahslarning muhim sababi.
+
+### Maqsad
+
+```
+text:  "The oat latte was cold"
+input:  [The] [oat] [latte] [was]
+target: [oat] [latte] [was] [cold]
+loss = average cross-entropy of predicting each next token (causal mask: no peeking ahead)
+```
+
+Butun internet boʻyicha keyingi tokenni yaxshi bashorat qilish modelni grammatika, faktlar, fikrlash naqshlari va kod qoidalarini oʻrganishga majbur qiladi.
+
+### Masshtablash qonunlari
+
+- Loss parametrlar N, maʼlumotlar D va hisoblash C boʻyicha silliq darajali qonun bilan kamayadi (taxminan C ≈ 6·N·D suzuvchi nuqtali amal).
+- **Chinchilla** (2022): qatʼiy hisoblash byudjetida optimal nisbat parametr boshiga taxminan 20 token. 70B model → taxminan 1,4T token.
+- Amalda modellar **optimumdan ortiq oʻqitiladi** (Llama 3 8B 15T token koʻrgan, parametr boshiga ~1 900), chunki uzoqroq oʻqitilgan kichikroq modelga *xizmat koʻrsatish* arzonroq — model hayoti davomida inferens narxi ustun keladi.
+
+### Hisoblash va muhandislik
+
+- Haftalar va oylar davomida minglab GPU; maʼlumotlar, tenzor, konveyer va ketma-ketlik parallelizmi hamda shardlangan optimizatorlar (ZeRO/FSDP) — bular ML tadqiqotlari kursida koʻrib chiqiladi.
+- Aralash aniqlik (bf16, tobora koʻproq fp8), learning rate warmup va kosinus yoki WSD jadvallari, gradient kesish, checkpointlar.
+- Loss sakrashlari va uskuna nosozliklari — odatiy hol; jamoalar checkpointlardan qayta ishga tushiradi va yomon maʼlumot batchlarini oʻtkazib yuboradi.
+- **Kontekstni kengaytirish**: 4k–8k tokenda oldindan oʻqitish, keyin 128k+ ga yetish uchun oʻzgartirilgan pozitsion kodlashlar (RoPE masshtablash) bilan uzun hujjatlarda davom ettirish.
+
+Natija — **bazaviy model**: kuchli matn davom ettiruvchi.
+
+## 2-bosqich: supervised fine-tuning (instruction tuning)
+
+```
+<|system|> You are Bean There's helpful assistant.
+<|user|> Can I get my latte with oat milk?
+<|assistant|> Of course! Oat milk is available for all drinks for an extra 3,000 sum...
+```
+
+- Maʼlumotlar: odamlar yozgan, kuchliroq modellar yaratib filtrlangan yoki mavjud datasetlardan aylantirilgan oʻn minglab–millionlab sifatli “koʻrsatma–javob” suhbatlari. Sifat va xilma-xillik miqdordan muhimroq (LIMA maqolasi 1 000 ta puxta tanlangan misoldan kuchli natijalar olgan).
+- **Chat shabloni** replikalarni maxsus tokenlar bilan oʻraydi; loss odatda faqat assistent tokenlari boʻyicha hisoblanadi.
+- Savol-javob, yozish, dasturlash, vositalarni chaqirish (JSON function calling) va zararli soʻrovlarni rad etish kabi vazifalarni qamraydi.
+- Natija — **instruct** yoki **chat** model.
+
+## 3-bosqich: afzalliklarga moslashtirish (alignment)
+
+Odamlarga ikkita javobdan qaysi biri yaxshiroq ekanini aytish mukammal javob yozishdan osonroq.
+
+### PPO bilan RLHF
+
+```
+1. collect prompts; the SFT model generates 2+ responses each
+2. humans pick the better response → preference pairs (chosen, rejected)
+3. train a reward model: score(chosen) > score(rejected)
+4. optimise the LLM with PPO to maximise reward
+   − β · KL(policy ‖ SFT model)        # don't drift too far and exploit the reward model
+```
+
+- Kuchli, lekin murakkab: xotirada toʻrtta model (siyosat, namuna, mukofot, qiymat), beqaror oʻqitish.
+- **Mukofotni aldash**: siyosat mukofot modeliga yoqadigan, lekin odamlarga yoqmaydigan chiqishlarni topadi — haddan tashqari uzun javoblar, xushomad, ishonchli eshitiladigan bemaʼnilik. KL jarimasi va odamlarning yangi tekshiruvlari buni cheklaydi.
+
+### DPO va oʻxshash usullar
+
+**Direct Preference Optimization** xuddi shu maqsadni klassifikatsiya uslubidagi loss bilan toʻgʻridan-toʻgʻri afzallik juftliklarida optimallashtirish mumkinligini koʻrsatadi — mukofot modelisiz va RL siklisiz:
+
+```
+loss = −log σ( β · [ log π(chosen)/π_ref(chosen) − log π(rejected)/π_ref(rejected) ] )
+```
+
+DPO va uning variantlari (IPO, KTO, ORPO, SimPO) oddiy va barqaror boʻlgani uchun ochiq modellar uchun standartga aylangan. **RLAIF** va **Constitutional AI** inson belgilarining bir qismini yozma tamoyillar asosidagi AI fikr-mulohazasi bilan almashtiradi.
+
+## 4-bosqich: mustahkamlab oʻqitish bilan fikrlash
+
+Fikrlovchi modellar (OpenAI ning o-seriyasi, DeepSeek-R1 va ularning davomchilari) **tekshiriladigan mukofotli** masalalarda keng koʻlamli RL ni qoʻshadi:
+
+- Maʼlum javobli matematika, unit testlar bilan tekshiriladigan kod, boshqotirmalar, rasmiy isbotlar.
+- Model uzun fikrlash zanjirini, keyin javobni yozadi; faqat javobning toʻgʻriligi mukofotlanadi (PPO yoki GRPO kabi algoritmlar).
+- Oʻqitish davomida model rejalashtirish, oʻzini tekshirish va orqaga qaytishni oʻrganadi; inferensdagi “fikrlash” tokenlari ortishi bilan sifat oshadi (**test-time compute**).
+- Distillyatsiya: katta modelning fikrlash izlari kichikroq modellarni arzon oʻqitadi.
+
+## Chiqarishdan oldin baholash va xavfsizlik
+
+| Tur | Misollar |
+|---|---|
+| bilim va fikrlash benchmarklari | MMLU-Pro, GPQA, MATH, AIME |
+| dasturlash | HumanEval, SWE-bench |
+| koʻrsatmalarga amal qilish va suhbat sifati | IFEval, inson afzalliklari arenalari |
+| uzun kontekst | needle-in-a-haystack, RULER |
+| xavfsizlik | red-teaming, jailbreak toʻplamlari, moyillik va zaharlilik testlari, xavfli qobiliyatlarni baholash |
+
+- **Kontaminatsiya**: benchmark savollari veb-maʼlumotlarga sizib chiqadi; yaxshi laboratoriyalar ustma-ust tushishni tekshiradi va ajratib qoʻyilgan yoki yangi yozilgan testlardan foydalanadi.
+- Benchmarklar tez toʻyinadi; vazifangiz uchun oʻz baholash toʻplamingiz lider jadvallaridagi oʻrinlardan muhimroq.
+
+<Note>Model tanlaganda oʻqitish bosqichi nima kutishni aytadi. **Bazaviy** model davomli oldindan oʻqitish yoki chuqur dooʻqitish uchun yaxshiroq; **instruct** — koʻp ilovalar va yengil dooʻqitish uchun; **fikrlovchi model** — koʻp bosqichli matematika, kod va rejalashtirish uchun, yuqoriroq kechikish va token narxi evaziga.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Bazaviy modelni chat assistent kabi promptlash.**
+- Dooʻqitish yoki xizmat koʻrsatishda **notoʻgʻri chat shabloni**.
+- **Benchmark baholari** vazifangizga toʻgʻridan-toʻgʻri koʻchadi deb ishonish.
+- **Moslashtirishni keyin qoʻshilgan filtr deb oʻylash** — bu xatti-harakatni butunlay oʻzgartiradigan oʻqitish.
+- Har qanday avtomatik mukofot yoki LLM hakam qurishda **mukofotni aldashni eʼtiborsiz qoldirish**.
+- **Koʻproq parametr doim yutadi deb taxmin qilish**, hatto kichikroq, lekin yaxshiroq oʻqitilgan modelga qarshi ham.
+
+## Amaliyot
+
+1. C ≈ 6·N·D va parametr boshiga 20 token qoidasi yordamida 1B, 8B va 70B modellar uchun hisoblash jihatidan optimal tokenlar sonini va taxminiy oʻqitish FLOPs ini hisoblang.
+2. Bazaviy model va uning instruct versiyasiga (masalan, kichik Qwen yoki Llama juftligi) bir xil beshta soʻrov bering; farqlarni tasvirlang.
+3. `tokenizer.apply_chat_template` bilan ikki model oilasining chat shablonini chiqaring va ularning maxsus tokenlarini solishtiring.
+4. Bean There qoʻllab-quvvatlash javoblari uchun 30 ta afzallik juftligini tuzing va tanlangan javob nimasi bilan yaxshiroq ekanini yozing — bu sizning birinchi afzallik datasetingiz.
+
+## Xulosa
+
+- Oldindan oʻqitish: trillionlab filtrlangan tokenlarda keyingi tokenni bashorat qilish; masshtablash qonunlari oʻlcham va maʼlumotni muvozanatlaydi; modellar xizmat koʻrsatish arzon boʻlishi uchun optimumdan ortiq oʻqitiladi.
+- SFT bazaviy modelni chat shablonidagi suhbatlar orqali koʻrsatmalarni bajaruvchiga aylantiradi.
+- Afzalliklarga moslashtirish (mukofot modellari va PPO bilan RLHF yoki DPO uslubidagi usullar) foydalilik va xavfsizlikni shakllantiradi; mukofotni aldashdan ehtiyot boʻling.
+- Fikrlovchi modellar tekshiriladigan mukofotlarda RL ni qoʻshadi va fikrlashga koʻproq token sarflaydi.
+- Benchmarklar, inson afzalliklari va red-teaming bilan — va eng avvalo oʻz vazifalaringizda baholang.

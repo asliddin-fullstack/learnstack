@@ -1,0 +1,170 @@
+---
+title: "Matn klassifikatsiyasi uchun dooʻqitish"
+summary: "Production darajasidagi matn klassifikatorini quring: BERT va uning avlodlari kabi enkoder modellar gap ifodalarini qanday yaratishi, belgilangan maʼlumotlar va sizib chiqishsiz boʻlinishlarni tayyorlash, Hugging Face Trainer bilan dooʻqitish, giperparametrlarni tanlash, sinflar nomutanosibligi va koʻp belgili masalalar bilan ishlash, macro-F1 va xatolar matritsasi bilan baholash, chegaralarni kalibrlash hamda klassik va LLM bazaviy modellari bilan solishtirish."
+takeaways:
+  - "Enkoder modellar (BERT, RoBERTa, DeBERTa, koʻptilli XLM-R) butun matnni ikki tomonga oʻqiydi va kontekstual embeddinglar beradi. Klassifikatsiya uchun [CLS] yoki oʻrtachalangan ifoda ustidagi kichik bosh enkoder bilan birga, odatda 2–4 epoxa davomida taxminan 2e-5 learning rate bilan oʻqitiladi."
+  - "Yaxshi klassifikatorlar yaxshi maʼlumotlardan chiqadi: aniq belgilash qoʻllanmasi, izchil annotatsiyalar, deyarli dublikatlar va bitta mijozni birga saqlaydigan boʻlinishlar va productionga oʻxshash test toʻplami. Nomutanosiblik sinf vaznlari, qayta sempllash yoki chegarani sozlash bilan hal qilinadi, koʻp belgili masalalarda esa har bir belgi uchun chegarali sigmoid chiqishlar ishlatiladi."
+  - "Faqat accuracy bilan emas, sinf boʻyicha precision, recall va F1, macro-F1 va xatolar matritsasi bilan baholang va doim TF-IDF + logistik regressiya bazaviy modeli hamda zero-shot LLM prompti bilan solishtiring. Qatʼiy belgilar toʻplami uchun dooʻqitilgan kichik enkoder koʻpincha katta modelni promptlashdan arzonroq, tezroq va aniqroq."
+quiz:
+  - q: "Qoʻllab-quvvatlash xabarlarining atigi 3% i oziq-ovqat xavfsizligi haqidagi shikoyatlar. Model bu sinfni hech qachon bashorat qilmaydi va 97% accuracy oladi. Qaysi metrika muammoni ochib beradi?"
+    options: ["Umumiy accuracy", "Oziq-ovqat xavfsizligi sinfi uchun recall va F1 yoki macro-F1", "Oʻqitish loss i", "Epoxalar soni"]
+  - q: "Xabar ham “yetkazib berish”, ham “pulni qaytarish” haqida boʻlishi mumkin. Chiqish qatlamini qanday sozlash kerak?"
+    options: ["Sinflar boʻyicha softmax, eng yaxshisini tanlash", "Har bir belgi uchun binar kross-entropiyali bitta sigmoid va har bir belgi uchun chegara", "Bitta songa regressiya", "Ikkita alohida tokenizator"]
+  - q: "Nega BERT ni dooʻqitishda yangi modelni noldan oʻqitishdagidan kichikroq learning rate (masalan, 2e-5) ishlatiladi?"
+    options: ["Kichik learning rate doim yaxshiroq", "Katta yangilanishlar enkoderdagi foydali oldindan oʻqitilgan bilimlarni buzib yuboradi (halokatli unutish)", "BERT Adam dan foydalana olmaydi", "Oʻqitishni uzoqroq qilish uchun"]
+cards:
+  - q: "BERT klassifikatsiyasida [CLS] tokeni nima uchun ishlatiladi?"
+    a: "Uning yakuniy yashirin holati butun ketma-ketlikning xulosasi sifatida klassifikatsiya boshiga beriladi."
+  - q: "Macro-F1 yoki weighted F1?"
+    a: "Macro-F1 F1 ni sinflar boʻyicha teng oʻrtachalaydi, shuning uchun kam uchraydigan sinflar koʻp uchraydiganlar bilan teng hisoblanadi; weighted F1 sinf chastotasi boʻyicha vaznlaydi va kam uchraydigan sinflardagi yomon natijani yashirishi mumkin."
+  - q: "Matn klassifikatsiyasi uchun kuchli klassik bazaviy model qaysi?"
+    a: "Logistik regressiya yoki chiziqli SVM bilan TF-IDF belgilari — tez, arzon va oddiy vazifalarda ortda qoldirish ajablanarli darajada qiyin."
+---
+
+Bean There qoʻllab-quvvatlash qutisiga kuniga taxminan 4 000 ta xabar keladi. Hozir operatorlar har birini oʻqib, qayerga yuborishni hal qilishadi: toʻlovlar, yetkazib berish, ilova xatolari, oziq-ovqat xavfsizligi, maqtov. Xabarlarni avtomatik yoʻnaltiradigan — va oziq-ovqat xavfsizligi muammolarini daqiqalar ichida belgilaydigan — klassifikator klassik birinchi NLP tizimi. Bu dars uni middle muhandislar qiladigandek quradi: avval bazaviy model, keyin dooʻqitilgan enkoder, halol baholash bilan.
+
+<Analogy title="allaqachon yaxshi oʻqiydigan yangi xodim">
+
+Yangi qoʻllab-quvvatlash xodimiga oʻqishni oʻrgatmaysiz — u savodli boʻlib keladi. Unga bir necha yuz murojaat namunasini va har biri qayerga ketganini koʻrsatasiz va bir necha kunda u xatlarni yaxshi taqsimlaydi. Oldindan oʻqitilgan enkoder — shu savodli oʻquvchi. Dooʻqitish — u oʻqishni unutmasligi uchun yetarlicha yumshoq boʻlgan qisqa ish joyidagi oʻqitish.
+
+</Analogy>
+
+## Enkoder modellar
+
+```
+"The app charged me twice" → tokens → [CLS] the app charged me twice [SEP]
+→ 12 transformer layers, bidirectional self-attention
+→ one contextual vector per token (768 dims)
+→ [CLS] vector (or mean of token vectors) → linear head → 6 class scores
+```
+
+| Model | Izohlar |
+|---|---|
+| BERT | asl model; niqoblangan til modeli bilan oldindan oʻqitish |
+| RoBERTa | koʻproq maʼlumot, uzoqroq oʻqitish, keyingi gap vazifasisiz — odatda yaxshiroq |
+| DeBERTa-v3 | ajratilgan attention; benchmarklarda kuchli |
+| DistilBERT, MiniLM | kichikroq va 2–3 baravar tezroq, aniqlik biroz pasayadi |
+| XLM-R, mDeBERTa | koʻptilli (100+ til) — ingliz, rus va oʻzbek aralashmasiga mos |
+| ModernBERT | uzun kontekst (8k) va tez attention bilan 2024 yilgi yangilanish |
+
+Enkoderlar ikki tomonlama — har bir token butun xabarni koʻradi — bu tushunish vazifalariga mos. Dekoder LLM lar ham klassifikatsiya qila oladi (quyida solishtirish), lekin 100M parametrli enkoder bitta GPU da soniyasiga minglab xabarlarga xizmat qiladi.
+
+## Maʼlumotlarni tayyorlash
+
+- **Belgilash qoʻllanmasi**: har bir sinf uchun misollar va chegaraviy holatlar bilan bir xatboshi (“ikki marta yechib olish → toʻlovlar, hatto mijoz yetkazib berishni tilga olsa ham”).
+- **Belgilash**: ikki kishi 200 talik namunani belgilaydi; kelishuvni oʻlchang (Koen kappasi) va minglab misollarni belgilashdan oldin chalkash sinflarni tuzating.
+- **Hajm**: dooʻqitish uchun sinf boshiga bir necha yuz misol koʻpincha yetarli; kam uchraydigan muhim sinflar maqsadli yigʻishni talab qiladi.
+- **Boʻlinishlar**: deyarli bir xil xabarlarni (shablonlar, nusxa koʻchirish) olib tashlang, bitta mijoz yoki tred xabarlarini bitta toʻplamda saqlang va kelajakdagi maʼlumotlarga taqlid qilish uchun oxirgi haftalarni test sifatida ajrating.
+- **Maxfiylik**: maʼlumotlar production tizimlardan chiqishidan oldin ismlar, telefonlar va karta raqamlarini olib tashlang yoki niqoblang.
+
+## Avval bazaviy modellar
+
+```python
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.metrics import classification_report
+
+baseline = make_pipeline(TfidfVectorizer(ngram_range=(1, 2), min_df=2),
+                         LogisticRegression(max_iter=1000, class_weight="balanced"))
+baseline.fit(train_texts, train_labels)
+print(classification_report(test_labels, baseline.predict(test_texts)))
+```
+
+Belgilar tavsiflari bilan **zero-shot LLM promptini** ham sinab koʻring. Endi dooʻqitilgan model nimani ortda qoldirishi kerakligini va u oʻz xarajatiga qanchalik arzishini bilasiz.
+
+## Trainer bilan dooʻqitish
+
+```python
+from datasets import load_dataset
+from transformers import (AutoTokenizer, AutoModelForSequenceClassification,
+                          TrainingArguments, Trainer, DataCollatorWithPadding)
+import numpy as np, evaluate
+
+ckpt = "xlm-roberta-base"
+labels = ["payments", "delivery", "app_bug", "food_safety", "praise", "other"]
+tok = AutoTokenizer.from_pretrained(ckpt)
+model = AutoModelForSequenceClassification.from_pretrained(
+    ckpt, num_labels=len(labels),
+    id2label=dict(enumerate(labels)), label2id={l: i for i, l in enumerate(labels)})
+
+ds = load_dataset("csv", data_files={"train": "train.csv", "validation": "val.csv"})
+ds = ds.map(lambda b: tok(b["text"], truncation=True, max_length=256), batched=True)
+
+f1 = evaluate.load("f1")
+def metrics(p):
+    preds = np.argmax(p.predictions, axis=-1)
+    return {"macro_f1": f1.compute(predictions=preds, references=p.label_ids, average="macro")["f1"]}
+
+args = TrainingArguments(
+    output_dir="router-xlmr", learning_rate=2e-5, num_train_epochs=3,
+    per_device_train_batch_size=32, warmup_ratio=0.1, weight_decay=0.01,
+    eval_strategy="epoch", save_strategy="epoch", load_best_model_at_end=True,
+    metric_for_best_model="macro_f1", bf16=True)
+
+trainer = Trainer(model=model, args=args, train_dataset=ds["train"],
+                  eval_dataset=ds["validation"], data_collator=DataCollatorWithPadding(tok),
+                  compute_metrics=metrics)
+trainer.train()
+trainer.save_model("router-xlmr/best"); tok.save_pretrained("router-xlmr/best")
+```
+
+Eng muhim giperparametrlar:
+
+| Sozlama | Odatiy oraliq | Izohlar |
+|---|---|---|
+| learning rate | 1e-5 – 5e-5 | juda yuqori → unutish va beqaror loss |
+| epoxalar | 2–5 | validatsiyani kuzating; kam maʼlumotda tez ortiqcha moslashadi |
+| batch oʻlchami | 16–64 | xotira yetmasa — gradient yigʻish |
+| warmup | qadamlarning 6–10% i | oʻqitish boshini barqarorlashtiradi |
+| max length | token statistikangizdan | uzunroq — attention narxi kvadratik |
+
+Yakuniy konfiguratsiya uchun 3 ta seed ishga tushiring: kam maʼlumotda dooʻqitish shovqinli va bitta ishga tushirishdagi 1 ballik yutuq tasodif boʻlishi mumkin.
+
+## Nomutanosiblik va koʻp belgililik
+
+- Loss funksiyasidagi **sinf vaznlari** (vaznlarni oʻz `compute_loss` ingiz orqali `CrossEntropyLoss` ga bering), kam uchraydigan sinflarni koʻpaytirib sempllash yoki ularni koʻproq yigʻish.
+- **Chegarani sozlash**: argmax oʻrniga, uni oʻtkazib yuborish qimmat boʻlsa, “food_safety” ni belgilash uchun pastroq ball talab qiling.
+- **Koʻp belgililik**: `problem_type="multi_label_classification"` binar kross-entropiya bilan har bir belgi uchun bitta sigmoid beradi; har bir belgi uchun chegarani validatsiya maʼlumotlarida tanlang.
+- **Ierarxiyalar**: sinflar koʻp boʻlsa, avval yirik guruhni, keyin aniq belgini bashorat qiling.
+
+## Haqiqatni aytadigan baholash
+
+```python
+from sklearn.metrics import classification_report, confusion_matrix
+preds = trainer.predict(test_ds).predictions.argmax(-1)
+print(classification_report(test_labels, preds, target_names=labels, digits=3))
+print(confusion_matrix(test_labels, preds))
+```
+
+- **Sinf boʻyicha precision, recall, F1** va **macro-F1** ni keltiring; accuracy kam uchraydigan sinflarni yashiradi.
+- **Xatolar matritsasini** oʻqing: “yetkazib berish” va “qaytarish” chalkashligi model emas, belgilash muammosi boʻlishi mumkin.
+- **Xatolarni oʻqing**: notoʻgʻri klassifikatsiya qilingan 50 ta xabar yana bir giperparametr qidiruvidan koʻproq narsa oʻrgatadi.
+- **Kalibrlash**: 0,9 ball taxminan 90% hollarda toʻgʻri ekanini tekshiring (ishonchlilik diagrammasi); boʻlmasa, temperature scaling dan foydalaning — ballar avtomatik harakatlarni ishga tushirganda muhim.
+- **Kesimlar**: til, kanal va xabar uzunligi boʻyicha baholang.
+
+<Note>“Yuqoridagilarning hech biri” holatini rejalashtiring. Real qutilarda spam, kutilmagan tillardagi xabarlar va butunlay yangi muammolar boʻladi. “other” sinfini qoʻshing, ishonchsiz bashoratlarni odamlarga yoʻnaltiring va ishonchsiz xabarlar ulushini kuzating — uning keskin oʻsishi yangi mavzu yoki buzilgan upstream tizim haqida signal beradi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Nomutanosib maʼlumotlarda accuracy ni keltirish.**
+- Bitta shablon xabar nusxalarini oʻqitish va testga qoʻyadigan **tasodifiy boʻlinishlar**.
+- Oldindan oʻqitilgan bilimlarni oʻchirib yuboradigan **juda yuqori learning rate**.
+- Yakuniy deb qabul qilingan **bitta seedli solishtirishlar**.
+- **TF-IDF va zero-shot bazaviy modellarini tashlab ketish.**
+- **Koʻp belgili masalalar uchun softmax.**
+
+## Amaliyot
+
+1. Ochiq datasetda (yoki 2 000 ta belgilangan qoʻllab-quvvatlash xabarida) TF-IDF + logistik regressiya bazaviy modelini quring va macro-F1 ni yozib qoʻying.
+2. Trainer bilan DistilBERT va XLM-R base ni dooʻqiting; macro-F1, oʻqitish vaqti va inferens tezligini solishtiring.
+3. Eng kam uchraydigan sinf uchun sinf vaznlari va chegarani sozlashni qoʻshing; uning precision va recall ini oldin va keyin keltiring.
+4. Testdagi 50 ta xatoni oʻqing, ularni sabablar boʻyicha guruhlang (belgilash shovqini, noaniqlik, kontekst yetishmasligi, model xatosi) va eng katta maʼlumot muammosini tuzating.
+
+## Xulosa
+
+- Enkoderlar matnni ikki tomonga oʻqiydi; ustidagi kichik bosh butun ketma-ketlikni klassifikatsiya qiladi.
+- Yumshoq dooʻqiting: past learning rate, kam epoxa, warmup, eng yaxshi checkpointni tanlash, bir nechta seed.
+- Maʼlumot sifati — belgilash qoʻllanmalari, kelishuv, vaqt boʻyicha sizib chiqishsiz boʻlinishlar — model tanlovidan muhimroq.
+- Nomutanosiblikni vaznlar, sempllash va chegaralar bilan hal qiling; koʻp belgili masalalarda sigmoid chiqishlardan foydalaning.
+- Sinf boʻyicha metrikalar, macro-F1, xatolar matritsasi, kalibrlash va xatolarni oʻqish bilan — klassik va LLM bazaviy modellariga qarshi baholang.

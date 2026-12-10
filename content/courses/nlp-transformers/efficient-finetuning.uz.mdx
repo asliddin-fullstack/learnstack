@@ -1,0 +1,167 @@
+---
+title: "Samarali dooʻqitish: LoRA va kvantlash"
+summary: "Katta modellarni oddiy uskunada moslang: nega toʻliq dooʻqitish qimmat, LoRA kabi parametr jihatidan samarali usullar kichik oʻqitiladigan past rangli matritsalarni qanday qoʻshadi, rang, alpha va maqsadli modullarni tanlash, 4 bitli kvantlangan bazaviy vaznlar bilan QLoRA, chat formatidagi datasetlarni tayyorlash, TRL ning SFTTrainer i bilan oʻqitish, adapterlarni birlashtirish va xizmat koʻrsatish hamda dooʻqitilgan LLM larni vazifa sifati, regressiyalar va xavfsizlik boʻyicha baholash."
+takeaways:
+  - "Toʻliq dooʻqitish har bir vaznni yangilaydi va vaznlar, gradientlar va optimizator holatlari uchun xotira talab qiladi — parametr boshiga taxminan 16 bayt, shuning uchun 8B modelga 100 GB dan ancha koʻp kerak. Parametr jihatidan samarali dooʻqitish bazaviy modelni muzlatib, juda oz sonli yangi parametrlarni oʻqitadi, aksariyat vazifalarda oʻxshash sifat bilan xotira va saqlashni keskin kamaytiradi."
+  - "LoRA tanlangan vazn matritsalari uchun past rangli ΔW = B·A yangilanishni oʻrganadi; r rangi (8–64), alpha va maqsadli modullar sigʻimni boshqaradi. QLoRA muzlatilgan bazani 4 bitli NF4 da yuklaydi va LoRA adapterlarini bf16 da oʻqitadi, shunda 8B model bitta 24 GB li GPU ga sigʻadi. Adapterlar megabaytlar hajmida, ularni mijoz yoki vazifa boʻyicha almashtirish va xizmat koʻrsatish uchun bazaga birlashtirish mumkin."
+  - "Dooʻqitish muvaffaqiyatini asosan maʼlumotlar belgilaydi: modelning chat shablonidagi bir necha yuzdan bir necha minggacha toza, izchil misollar. Ajratilgan toʻplamda promptlangan bazaviy modelga qarshi baholang, umumiy qobiliyat va xavfsizlikdagi regressiyalarni tekshiring va faqat promptlash va retrieval yetarli boʻlmaganda dooʻqiting."
+quiz:
+  - q: "Nega 8B modelni Adam bilan toʻliq dooʻqitish uni ishga tushirishdan ancha koʻp xotira talab qiladi?"
+    options: ["Tokenizator kattalashadi", "Vaznlardan tashqari, parametr boshiga gradientlar va ikkita optimizator holati, shuningdek aktivatsiyalar saqlanadi", "Kontekst oynasi ikki baravar oshadi", "Dooʻqitish doim fp64 dan foydalanadi"]
+  - q: "LoRA da nima oʻqitiladi?"
+    options: ["Bazaviy modelning barcha vaznlari", "Har bir maqsadli qatlam uchun ikkita kichik past rangli matritsa, bazaviy vaznlar esa muzlatilgan qoladi", "Faqat tokenizator", "Faqat embedding qatlami"]
+  - q: "QLoRA dagi “Q” nimani bildiradi?"
+    options: ["Maʼlumotlar bazasiga soʻrov", "Muzlatilgan bazaviy model xotirani tejash uchun 4 bitgacha kvantlanadi, adapterlar esa yuqoriroq aniqlikda oʻqitiladi", "Kamroq epoxa bilan tez oʻqitish", "Faqat query proyeksiyalaridan foydalanish"]
+cards:
+  - q: "LoRA nima?"
+    a: "Low-Rank Adaptation: oldindan oʻqitilgan vaznlarni muzlatib, tanlangan matritsalar uchun past rangli B·A yangilanishni oʻrganish, shunda parametrlarning kichik ulushigina oʻqitiladi."
+  - q: "LoRA rangi va alpha nimani boshqaradi?"
+    a: "r rangi adapter sigʻimini (A va B oʻlchamini) belgilaydi; alpha yangilanishni masshtablaydi (samarali masshtab alpha/r)."
+  - q: "Qachon promptlash yoki RAG oʻrniga dooʻqitish kerak?"
+    a: "Izchil format, uslub yoki xatti-harakat, tor koʻnikma yoki pastroq narx va kechikish kerak boʻlganda — tez-tez oʻzgaradigan faktlarni qoʻshish uchun emas, ularni retrieval yaxshiroq uddalaydi."
+---
+
+Bean There qoʻllab-quvvatlash chatlarida kompaniya ovozi bilan javob beradigan, qaytarish siyosatiga aniq rioya qiladigan va mijoz tilida javob qaytaradigan assistent istaydi. Katta API modelini promptlash ishlaydi, lekin kuniga 4 000 ta chatda sekin va qimmat. Kichik ochiq modelni dooʻqitish tezroq va arzonroq boʻlishi mumkin — agar buni klastersiz qilish mumkin boʻlsa. Parametr jihatidan samarali dooʻqitish buni bitta GPU da amalga oshirish imkonini beradi.
+
+<Analogy title="darslikdagi yopishqoq qogʻozlar">
+
+Butun darslikni kursingizga moslash uchun qayta yozish qimmat. Buning oʻrniga kitobni tegmasdan qoldirib, muhim sahifalarga yopishqoq qogʻozlar yopishtirasiz: “bizning sinfda shu usuldan foydalanamiz”. Qogʻozlar mitti, turli sinflar uchun turli toʻplamlarni saqlash va istalgan vaqtda olib tashlash mumkin. LoRA adapterlari — muzlatilgan modeldagi yopishqoq qogʻozlar.
+
+</Analogy>
+
+## Nega toʻliq dooʻqitish qimmat
+
+```
+memory per parameter with mixed-precision Adam (approx.):
+  weights (bf16)            2 bytes
+  gradients (bf16)          2 bytes
+  fp32 master weights       4 bytes
+  Adam moments (2 × fp32)   8 bytes
+  ≈ 16 bytes / parameter + activations
+8B model → ~128 GB before activations → several 80 GB GPUs
+```
+
+Va har bir dooʻqitilgan nusxa saqlash va xizmat koʻrsatish kerak boʻlgan yana bitta toʻliq 16 GB li checkpoint.
+
+## Parametr jihatidan samarali dooʻqitish (PEFT)
+
+| Usul | Gʻoya | Oʻqitiladigan parametrlar |
+|---|---|---|
+| **LoRA** | vazn matritsalariga qoʻshiladigan past rangli yangilanish | ~0,1–1% |
+| prefix / prompt tuning | kirish oldiga qoʻyiladigan virtual tokenlarni oʻrganish | juda kichik; qiyin vazifalarda zaifroq |
+| adapterlar (bottleneck qatlamlar) | qatlamlar orasiga qoʻyilgan kichik MLP lar | ~1–5%; kechikish qoʻshadi |
+| IA³ | oʻrganiladigan masshtablash vektorlari | juda kichik |
+| **DoRA**, rsLoRA, LoRA+ | LoRA variantlari: kattalik va yoʻnalishga ajratish, yaxshiroq masshtablash yoki learning rate | ~LoRA kabi |
+
+LoRA (va uning variantlari) sukut boʻyicha tanlov, chunki birlashtirilgandan keyin inferens kechikishini qoʻshmaydi va aksariyat vazifalarda toʻliq dooʻqitishdan qolishmaydi.
+
+## LoRA qanday ishlaydi
+
+```
+original layer:  h = W x                  W: d × k, frozen (e.g. 4096 × 4096 = 16.8M)
+LoRA:            h = W x + (α / r) · B A x
+                 A: r × k  (random init)   B: d × r  (zero init → starts as no change)
+r = 16  →  16·4096 + 4096·16 = 131k trainable params for this matrix (0.8%)
+```
+
+- Uning ortidagi gipoteza: vazifa uchun kerakli oʻzgarish past “ichki rang”ga ega.
+- **r rangi**: uslub va format uchun 8–16, qiyinroq yangi koʻnikmalar uchun 32–64.
+- **Alpha**: odatda r yoki 2r; samarali masshtab α/r.
+- **Maqsadli modullar**: attention proyeksiyalari (`q_proj`, `k_proj`, `v_proj`, `o_proj`) va yaxshiroq sifat uchun MLP proyeksiyalari (`gate_proj`, `up_proj`, `down_proj`) — “barcha chiziqli qatlamlar” kuchli sukut boʻyicha tanlov.
+- **Learning rate**: toʻliq dooʻqitishdagidan yuqoriroq, odatda 1e-4 – 2e-4.
+
+## QLoRA: 4 bitli baza, oʻqitiladigan adapterlar
+
+- Muzlatilgan bazaviy vaznlar **4 bitli NormalFloat (NF4)** da — normal taqsimlangan vaznlarga mos formatda — masshtab konstantalarini ikki marta kvantlash bilan saqlanadi.
+- Hisoblashlar vaznlarni bf16 ga darhol dekvantlaydi; gradientlar muzlatilgan vaznlar orqali faqat LoRA matritsalariga oʻtadi.
+- **Sahifalangan optimizatorlar** choʻqqilar paytida optimizator holatlarini CPU xotirasiga koʻchiradi.
+- Natija: 8B modellar bitta 24 GB li GPU da, 70B lar bitta 80 GB li GPU da, 16 bitli LoRA ga yaqin sifat bilan dooʻqitiladi.
+
+## TRL bilan dooʻqitish
+
+```python
+import torch
+from datasets import load_dataset
+from transformers import AutoTokenizer, AutoModelForCausalLM, BitsAndBytesConfig
+from peft import LoraConfig
+from trl import SFTTrainer, SFTConfig
+
+base = "Qwen/Qwen2.5-7B-Instruct"
+bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
+                         bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_use_double_quant=True)
+model = AutoModelForCausalLM.from_pretrained(base, quantization_config=bnb, device_map="auto")
+tok = AutoTokenizer.from_pretrained(base)
+
+# each row: {"messages": [{"role": "system", ...}, {"role": "user", ...}, {"role": "assistant", ...}]}
+ds = load_dataset("json", data_files={"train": "support_train.jsonl", "test": "support_val.jsonl"})
+
+peft_cfg = LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05,
+                      target_modules="all-linear", task_type="CAUSAL_LM")
+cfg = SFTConfig(output_dir="support-qlora", num_train_epochs=2, learning_rate=2e-4,
+                per_device_train_batch_size=4, gradient_accumulation_steps=4,
+                lr_scheduler_type="cosine", warmup_ratio=0.05, bf16=True,
+                gradient_checkpointing=True, max_length=2048,
+                assistant_only_loss=True, eval_strategy="steps", eval_steps=100)
+trainer = SFTTrainer(model=model, args=cfg, train_dataset=ds["train"], eval_dataset=ds["test"],
+                     processing_class=tok, peft_config=peft_cfg)
+trainer.train()
+trainer.save_model("support-qlora/adapter")      # a few tens of MB
+```
+
+Siz foydalanadigan xotira tejash usullari: **gradient checkpointing** (aktivatsiyalarni saqlash oʻrniga qayta hisoblash), gradient yigʻish, qisqaroq `max_length`, qisqa misollarni birga qadoqlash va FlashAttention.
+
+## Maʼlumotlar: sifat qayerdan keladi
+
+- **Format**: bazaviy modelning aynan chat shabloni; production dagidek system prompt.
+- **Hajm**: 500–5 000 ta kuchli misol odatda 50 000 ta shovqinlisidan yaxshiroq.
+- **Izchillik**: bir xil ohang, bir xil siyosat, bir xil javob tuzilmasi. Qarama-qarshi misollar modelni tasodifiy boʻlishga oʻrgatadi.
+- **Qamrov**: soʻrovlarning real taqsimoti va chegaraviy holatlar — jahldor mijozlar, siyosatdan istisnolar, boshqa tillar, assistent rad etishi yoki yuqoriga yoʻnaltirishi kerak boʻlgan soʻrovlar.
+- **Manbalar**: odamlarning yaxshi javoblari loglari (anonimlashtirilgan), kuchli model qoralagan va ekspertlar koʻrib chiqqan misollar.
+- **Ajratilgan toʻplam**: model hech qachon koʻrmaydigan, yangi real trafikdan olingan test.
+
+## Birlashtirish va xizmat koʻrsatish
+
+```python
+from peft import PeftModel
+base_model = AutoModelForCausalLM.from_pretrained(base, torch_dtype=torch.bfloat16)
+merged = PeftModel.from_pretrained(base_model, "support-qlora/adapter").merge_and_unload()
+merged.save_pretrained("support-merged")      # a normal model — quantize again for serving if needed
+```
+
+- **Birlashtirilgan**: qoʻshimcha kechikishsiz; vazifa boshiga bitta model.
+- **Birlashtirilmagan, koʻp adapterli**: vLLM va shunga oʻxshash dvigatellar bitta bazaviy modelga talab boʻyicha yuklanadigan koʻplab LoRA adapterlari (mijoz, til yoki vazifa boʻyicha) bilan xizmat koʻrsata oladi.
+- Birlashtirgandan keyin inferens uchun kvantlash mumkin (AWQ, GPTQ, llama.cpp uchun GGUF) — har bir oʻzgartirishdan keyin qayta baholang.
+
+## Dooʻqitilgan LLM ni baholash
+
+1. Ajratilgan toʻplamda **vazifa metrikalari**: siyosatga aniq rioya, format yaroqliligi (JSON parse boʻladimi?), kerak boʻlsa klassifikatsiya yoki ajratib olish F1 i.
+2. Odamlar yoki kalibrlangan LLM hakam baholaydigan promptlangan bazaviy model va joriy production tizimi bilan **yonma-yon solishtirish**.
+3. **Regressiya tekshiruvlari**: umumiy qobiliyat benchmarklari (MMLU yoki IFEval ning kichik qismi) va koʻptilli sifat — tor dooʻqitish modelni unutishga majbur qilishi mumkin.
+4. **Xavfsizlik**: rad etish xatti-harakati, prompt injection ga chidamlilik va oʻqitish misollaridan shaxsiy maʼlumotlar sizib chiqmasligi.
+5. API muqobiliga nisbatan **narx va kechikish**.
+
+<Warning>Dooʻqitish hatto zararsiz maʼlumotlarda ham modelning xavfsizlik oʻqitishini zaiflashtirishi mumkin, modellar esa oʻqitish misollarini yodlab, takrorlashi mumkin. Oʻqitishdan oldin shaxsiy maʼlumotlarni olib tashlang, toʻgʻri rad etish misollarini qoʻshing va har bir dooʻqitilgan versiya mijozlar bilan gaplashishidan oldin xavfsizlik baholarini qayta ishga tushiring.</Warning>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- Tez-tez oʻzgaradigan **faktlarni qoʻshish uchun dooʻqitish** — retrieval dan foydalaning.
+- **Chat shablonini eʼtiborsiz qoldirish** yoki foydalanuvchi tokenlarida ham oʻqitish.
+- Oʻqitish javoblarini takrorlaydigan toʻtiqush yaratadigan **kam maʼlumotda juda koʻp epoxa**.
+- Toʻliq dooʻqitishdan koʻchirilgan **learning rate** (LoRA uchun juda past) yoki haddan tashqari yuqori.
+- **Faqat oʻqitishga oʻxshash promptlarda baholash** va regressiyalarni oʻtkazib yuborish.
+- **Birlashtirish va kvantlashdan keyin qayta baholashni unutish.**
+
+## Amaliyot
+
+1. 1B, 8B va 70B modellar uchun toʻliq dooʻqitish, LoRA (16 bitli baza) va QLoRA xotirasini hisoblang.
+2. `model.print_trainable_parameters()` bilan kichik modelning faqat attention va barcha chiziqli qatlamlari uchun r = 8, 16 va 64 boʻlgan LoRA ning oʻqitiladigan parametrlarini sanang.
+3. 1–8B li instruct modelni 1 000 ta qoʻllab-quvvatlash suhbatida QLoRA bilan dooʻqiting; rubrika boʻyicha 100 ta ajratilgan chatda promptlangan bazaviy model bilan solishtiring.
+4. Adapterni birlashtiring, xizmat koʻrsatish uchun 4 bitga kvantlang va sifat hamda kechikishni yana tekshiring.
+
+## Xulosa
+
+- Toʻliq dooʻqitish parametr boshiga taxminan 16 bayt va aktivatsiyalarni talab qiladi; PEFT esa juda kichik ulushini oʻqitadi.
+- LoRA past rangli B·A yangilanishlarni oʻrganadi; rang, alpha, maqsadli modullar va learning rate — asosiy sozlamalar.
+- QLoRA bazani 4 bitli NF4 da saqlaydi, shunda katta modellar bitta GPU da dooʻqitiladi.
+- Maʼlumot sifati, izchilligi va toʻgʻri chat shabloni natijani belgilaydi.
+- Adapterlarni birlashtiring yoki ular bilan xizmat koʻrsating, ehtiyotkorlik bilan qayta kvantlang va vazifa sifati, regressiyalar, xavfsizlik va narxni baholang.
