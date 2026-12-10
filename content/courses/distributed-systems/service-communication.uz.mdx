@@ -1,0 +1,168 @@
+---
+title: "Servislar aloqasi: REST, gRPC va hodisalar"
+summary: "Servislar bir-biri bilan qanday gaplashishini tanlang. Sinxron soʻrov-javobni asinxron xabar almashish bilan solishtiring, oqimlar va deadline lari bilan gRPC va Protocol Buffers ni, xabar navbatlari va hodisalar jurnallarini, API shlyuzlari va servislarni topishni hamda API kontraktlarini versiyalash, orqaga moslik va isteʼmolchi boshqaradigan kontrakt testlari bilan qanday rivojlantirishni oʻrganing."
+takeaways:
+  - "Sinxron chaqiruvlar (REST, gRPC) oddiy va darhol javob beradi, lekin chaqiruvchining mavjudligi va kechikishini chaqiriluvchiga bogʻlaydi. Asinxron xabarlar (navbatlar, hodisalar) ularni vaqt boʻyicha ajratadi — ishlab chiqaruvchi kutmaydi — yakuniy izchillik va qiyinroq disk raskadrovka evaziga."
+  - "gRPC HTTP/2 va Protocol Buffers dan foydalanadi: .proto fayl servislar va xabarlarni tasvirlaydi, kod koʻp tillar uchun yaratiladi, maʼlumot ixcham binar formatda boʻladi, oqimlar va deadline lar qoʻllab-quvvatlanadi. Bu servislar orasidagi ichki chaqiruvlar uchun kuchli tanlov; ochiq chegaralarda REST/JSON keng tarqalgan boʻlib qoladi."
+  - "Servislar orasidagi APIʼlar — kontraktlar. Ularni mos ravishda rivojlantiring — ixtiyoriy maydonlar qoʻshing, protobuf maydon raqamlarini hech qachon qayta ishlatmang, eskirish davrisiz oʻchirmang yoki qayta nomlamang — va buzuvchi oʻzgarishlarni sxema tekshiruvlari hamda isteʼmolchi boshqaradigan kontrakt testlari bilan ushlang."
+quiz:
+  - q: "Bildirishnomalar servisi ishlamayapti. Qaysi dizaynda buyurtmalar servisi hali ham buyurtma qabul qila oladi?"
+    options: ["Buyurtmalar servisi bildirishnomalar servisini REST orqali sinxron chaqiradi", "Buyurtmalar servisi bildirishnomalar keyinroq isteʼmol qiladigan OrderPlaced hodisasini eʼlon qiladi", "Ikkala servis bazadagi umumiy jadvaldan foydalanadi", "Buyurtmalar servisi cheksiz qayta urinadi"]
+  - q: "Protobuf xabaridagi qaysi oʻzgarish orqaga mos?"
+    options: ["Eski maydon raqamini yangi maydon uchun qayta ishlatish", "Maydon turini string dan int64 ga oʻzgartirish", "Yangi raqamli yangi maydon qoʻshish", "Mavjud maydonlarni qayta raqamlash"]
+  - q: "API shlyuzining asosiy vazifasi nima?"
+    options: ["Biznes maʼlumotlarini saqlash", "Soʻrovlarni yoʻnaltiradigan hamda klientlar uchun autentifikatsiya, chastota cheklovi va TLS ni bajaradigan yagona kirish nuqtasi", "Xabar brokerini almashtirish", "Protobuf fayllarini kompilyatsiya qilish"]
+cards:
+  - q: "Navbat yoki hodisalar jurnali?"
+    a: "Navbat (RabbitMQ, SQS) har bir xabarni bitta isteʼmolchiga beradi va tasdiqlangandan keyin oʻchiradi; hodisalar jurnali (Kafka) hodisalarni saqlash muddati davomida saqlaydi, shunda koʻp isteʼmolchi guruhlari ularni oʻqiy va qayta oʻqiy oladi."
+  - q: "gRPC deadline nima?"
+    a: "Klient chaqiruvga beradigan mutlaq vaqt chegarasi; u quyi chaqiruvlarga uzatiladi, shunda chaqiruvchi endi kutmayotganda barcha servislar ishni toʻxtatadi."
+  - q: "Isteʼmolchi boshqaradigan kontrakt testi nima?"
+    a: "Har bir isteʼmolchi oʻzi tayanadigan soʻrov va javoblarni qayd etadigan, taʼminotchining yigʻilishi esa ularga hali ham mos kelishini tekshiradigan test."
+---
+
+Bean Thereʼda bir nechta servis paydo boʻlgach, har bir oʻzaro taʼsir loyiha qaroriga aylanadi: buyurtmalar servisi oshxonani *chaqirishi* kerakmi yoki buyurtma toʻlanganini *eʼlon qilib*, oshxonaga reaksiya qilish imkonini berishi kerakmi? Javob kechikish, mavjudlik va jamoalar oʻz servislarini qanchalik oson oʻzgartira olishini belgilaydi.
+
+<Analogy title="telefon qoʻngʻirogʻi va eʼlonlar taxtasi">
+
+Telefon qoʻngʻirogʻi (sinxron) darhol javob beradi, lekin ikkala odam bir vaqtda boʻsh boʻlishi kerak, suhbatdosh sekin boʻlsa, siz kutasiz. Eʼlonlar taxtasi (asinxron) xabarni ilib, ketish imkonini beradi; kimga kerak boʻlsa, siz ilganingizda yoʻq boʻlsa ham, imkoni boʻlganda oʻqiydi. Eʼlonlar taxtasi koʻp oʻquvchilarga kengayadi, lekin kimdir yozuvingizga amal qildimi — darhol bilmaysiz.
+
+</Analogy>
+
+## Sinxron yoki asinxron
+
+| | Sinxron (REST, gRPC) | Asinxron (navbat, hodisalar jurnali) |
+|---|---|---|
+| Chaqiruvchi kutadimi? | ha | yoʻq |
+| Mavjudlik | chaqiriluvchi ishlamasa, chaqiruvchi ham xato beradi | ishlab chiqaruvchi ishlayveradi; isteʼmolchi keyinroq yetib oladi |
+| Kechikish | zanjir boʻylab qoʻshiladi | ishlab chiqaruvchi tez; boshidan oxirigacha — yakuniy |
+| Bogʻliqlik | chaqiruvchi chaqiriluvchini va uning APIʼsini biladi | ishlab chiqaruvchi kim isteʼmol qilishini bilmaydi |
+| Izchillik | darhol javob | yakuniy |
+| Disk raskadrovka | oddiyroq | trassirovka, xabarlarni koʻrish kerak |
+
+Amaliy qoidalar:
+
+- Davom etish uchun chaqiruvchiga javob kerak boʻlsa, **sinxron** chaqiruvlardan foydalaning (tasdiqlashdan oldin zaxirani tekshirish, narxni olish).
+- Yon taʼsirlar va koʻpchilikka tarqatish uchun **asinxron** xabarlardan foydalaning (chek yuborish, sodiqlik ballarini yangilash, oshxonani xabardor qilish, tahlilga maʼlumot berish).
+- Uzun sinxron zanjirlardan qoching: A → B → C → D har birining mavjudligi 99,9% boʻlsa, zanjirniki taxminan 99,6%, kechikishlar esa qoʻshiladi.
+
+## Servislar orasida REST
+
+REST/JSON — sukut boʻyicha tanlov: uni barcha tillar va vositalar qoʻllab-quvvatlaydi, curl bilan oson tekshiriladi, HTTP keshlash va proksilar shunchaki ishlaydi. Ichki chaqiruvlar uchun qoʻshing:
+
+- taymautlar, idempotent soʻrovlar uchun pauza bilan qayta urinishlar va circuit breaker (6-dars);
+- idempotent boʻlmagan POST lar uchun idempotentlik kaliti;
+- taqsimlangan trassirovka uchun trassirovka sarlavhalari (`traceparent`) (7-dars);
+- kontrakt sifatida OpenAPI spetsifikatsiyasi.
+
+## gRPC va Protocol Buffers
+
+```protobuf
+syntax = "proto3";
+package beanthere.kitchen.v1;
+
+service KitchenService {
+  rpc StartOrder(StartOrderRequest) returns (StartOrderResponse);
+  rpc WatchQueue(WatchQueueRequest) returns (stream QueueUpdate);   // server streaming
+}
+
+message StartOrderRequest {
+  int64 order_id = 1;
+  repeated Line lines = 2;
+  string note = 3;              // optional in proto3: absent = ""
+}
+
+message Line {
+  string drink = 1;
+  int32 quantity = 2;
+}
+
+message StartOrderResponse { int32 estimated_minutes = 1; }
+message WatchQueueRequest  { int32 shop_id = 1; }
+message QueueUpdate        { int64 order_id = 1; string status = 2; }
+```
+
+- `protoc` (yoki Buf) Java, Go, Python, TypeScript va boshqa tillar uchun tiplangan klient va serverlarni yaratadi.
+- Xabarlar ixcham binar formatda — JSON dan kichikroq va tezroq tahlil qilinadi.
+- **HTTP/2** ustida ishlaydi: bitta ulanish koʻp chaqiruvlarni multiplekslaydi; **unary**, **server oqimi**, **klient oqimi** va **ikki tomonlama oqim** qoʻllab-quvvatlanadi.
+- **Deadline**lar uzatiladi: chaqiruvchining deadline i oʻtsa, butun zanjir bekor qilinadi.
+- Boy holat kodlari (`NOT_FOUND`, `DEADLINE_EXCEEDED`, `UNAVAILABLE`…).
+
+Kamchiliklari: brauzerlar gRPC ni toʻgʻridan-toʻgʻri chaqira olmaydi (gRPC-Web yoki REST shlyuzi kerak), binar maʼlumotni koʻrish qiyinroq, HTTP/2 esa baʼzi balanslovchilarda eʼtibor talab qiladi (ulanish emas, soʻrov boʻyicha balanslash). Odatiy sxema: veb va mobil uchun **chegarada REST/JSON**, **ichkarida gRPC**.
+
+## Xabar almashish: navbatlar va hodisalar jurnallari
+
+```
+Queue (RabbitMQ, Amazon SQS):
+  producer → [ m1 m2 m3 ] → one consumer takes m1, acks → m1 deleted
+
+Event log (Kafka, Redpanda, Kinesis):
+  producer → [ e1 e2 e3 e4 … ] kept for days
+             ├─ kitchen group reads at offset 3
+             └─ analytics group reads at offset 1 (can replay from 0)
+```
+
+| | Vazifalar navbati | Hodisalar jurnali |
+|---|---|---|
+| Xabar maʼnosi | vazifa (“bu xatni yubor”) | fakt (“1842-buyurtma toʻlandi”) |
+| Isteʼmolchilar | raqobatlashuvchi workerlar; har bir xabar bir marta qayta ishlanadi | koʻp mustaqil guruhlar, har biri hammasini oʻqiydi |
+| Qayta ishlangandan keyin | oʻchiriladi | saqlash muddati tugaguncha saqlanadi |
+| Qayta oʻqish | yoʻq | ha |
+| Tartib | taxminan FIFO | partitsiya ichida qatʼiy |
+
+**Buyruqlar** bitta qabul qiluvchiga nima qilishni aytadi (`ChargeCard`); **hodisalar** nima boʻlganini bildiradi (`OrderPaid`) va istalgan sondagi servisga reaksiya qilish imkonini beradi. Ajratish uchun hodisalarni afzal koʻring: buyurtmalar servisiga sodiqlik, tahlil va bildirishnomalar mavjudligini bilish shart emas.
+
+## API shlyuzlari va servislarni topish
+
+- **API shlyuzi** (Kong, AWS API Gateway, Envoy, Spring Cloud Gateway) — klientlar uchun yagona kirish nuqtasi: yoʻnaltirish, TLS, autentifikatsiya, chastota cheklovi, soʻrovlarni birlashtirish. **BFF** (backend for frontend) — bitta klientga, masalan, mobil ilovaga moslangan shlyuz.
+- **Servislarni topish**: servislar bir-birini IP orqali emas, nom orqali topadi. Kubernetesʼda Service barqaror DNS nomini oladi (`payments.default.svc.cluster.local`); boshqa joylarda buni Consul yoki bulut balanslovchilari qiladi.
+- **Service mesh** (Istio, Linkerd) qayta urinishlar, taymautlar, mTLS va telemetriyani sidecar proksilarga koʻchiradi, shunda har bir servis ularni kod oʻzgarishisiz oladi — kuchli, lekin ekspluatatsiyada ogʻir.
+
+## Kontraktlar va versiyalash
+
+Servis APIʼsi — uning isteʼmolchilariga berilgan vaʼda. Uni buzish ularni buzadi — koʻpincha productionda.
+
+Orqaga mos oʻzgarishlar:
+
+- yangi ixtiyoriy maydon yoki endpoint qoʻshish;
+- isteʼmolchilar nomaʼlum qiymatlarni qayta ishlasagina yangi enum qiymatini qoʻshish;
+- avvalgidan koʻproq kirishni qabul qilish.
+
+Buzuvchi oʻzgarishlar:
+
+- maydon yoki endpointni oʻchirish yoki qayta nomlash, turni oʻzgartirish, ixtiyoriy maydonni majburiy qilish;
+- protobufda **maydon raqamini qayta ishlatish** — oʻchirilgan raqamlarni `reserved` deb belgilang.
+
+Strategiyalar:
+
+- **Bagʻrikeng oʻquvchi** (tolerant reader): isteʼmolchilar nomaʼlum maydonlarni eʼtiborsiz qoldiradi.
+- **Versiyalash**: `/v2/orders` yoki `beanthere.kitchen.v2` paketi; migratsiya davomida ikkalasi ishlaydi, eskisi eskirish davridan keyin oʻchiriladi.
+- **Kengaytir va qisqartir** (expand and contract): yangi maydonni qoʻshing, isteʼmolchilarni koʻchiring, keyin eski maydonni oʻchiring.
+- **CI da sxema tekshiruvlari**: protobuf uchun `buf breaking`, OpenAPI farqlash vositalari, hodisalar uchun sxema reyestridagi moslik qoidalari.
+- **Isteʼmolchi boshqaradigan kontrakt testlari** (Pact, Spring Cloud Contract): isteʼmolchilar oʻz kutishlarini eʼlon qiladi; taʼminotchining konveyeri birontasini buzsa, muvaffaqiyatsiz tugaydi.
+
+<Warning>Hech qachon ikki servisning bazadagi umumiy jadvallar orqali “gaplashishi”ga yoʻl qoʻymang. Bu ularni koʻrinmas tarzda bogʻlaydi — bir jamoaning migratsiyasi boshqasini buzadi — va alohida servislar maʼnosini yoʻqqa chiqaradi. Har bir servis oʻz maʼlumotiga egalik qiladi va uni API yoki hodisalar orqali taqdim etadi.</Warning>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- Kechikish va nosozlikni koʻpaytiradigan **uzun sinxron chaqiruvlar zanjirlari**.
+- Darhol javob talab qiladigan **savollar uchun hodisalar** yoki “yubor va unut” yon taʼsirlari uchun sinxron chaqiruvlar.
+- Servislar orasida **umumiy maʼlumotlar bazalari**.
+- Versiyalash yoki eskirish davrisiz **buzuvchi oʻzgarishlar**.
+- **Protobuf maydon raqamlarini qayta ishlatish.**
+- Ichki chaqiruvlarda **taymaut yoki deadline yoʻqligi**.
+
+## Amaliyot
+
+1. Unary va server oqimli RPC bilan `kitchen.proto` ni aniqlang, ikki tilda kod yarating va birini ikkinchisidan deadline bilan chaqiring.
+2. Buyurtmalar servisi `OrderPaid` ni RabbitMQ yoki Kafkaʼga eʼlon qilsin, ikki isteʼmolchi (oshxona, bildirishnomalar) esa mustaqil reaksiya qilsin; birini toʻxtating va ikkinchisi ishlashini koʻrsating.
+3. Protoga maydon qoʻshing va `reserved` bilan maydonni oʻchiring; `buf breaking` ni ishga tushirib, qaysi oʻzgarishni rad etishini koʻring.
+4. Buyurtmalar servisini chaqiradigan mobil BFF uchun Pact isteʼmolchi testini yozing va uni taʼminotchida tekshiring.
+
+## Xulosa
+
+- Sinxron chaqiruvlar darhol javob beradi, lekin mavjudlik va kechikishni bogʻlaydi; asinxron xabarlar yakuniy izchillik evaziga servislarni ajratadi.
+- gRPC + Protocol Buffers: tiplangan, ixcham, oqimli, deadline li — ichki chaqiruvlar uchun ajoyib; ochiq chegaralarda REST/JSON.
+- Navbatlar vazifalarni raqobatlashuvchi workerlarga taqsimlaydi; hodisalar jurnallari faktlarni koʻp isteʼmolchilar uchun saqlaydi va qayta oʻqishga imkon beradi.
+- Shlyuzlar, servislarni topish va mesh yoʻnaltirish, xavfsizlik va umumiy vazifalarni bajaradi.
+- APIʼlarga kontrakt sifatida qarang: mos ravishda rivojlantiring, buzuvchi oʻzgarishlarni versiyalang va kontraktlarni CI da tekshiring.

@@ -1,0 +1,172 @@
+---
+title: "Taqsimlangan tranzaksiyalar: sagalar va outbox"
+summary: "Bitta biznes amali bir nechta servisga tegsa ham maʼlumotni toʻgʻri saqlang. Nega ikki fazali commit mikroservislar orasida kam ishlatilishini, sagalar ishni kompensatsiya amallari bilan mahalliy tranzaksiyalarga qanday boʻlishini, xoreografiya va orkestratsiya farqini, transactional outbox va inbox naqshlarini, idempotent isteʼmolchilarni va oxirgi himoya sifatida solishtirishni bilib oling."
+takeaways:
+  - "Ikki fazali commit bir nechta resursdagi oʻzgarishlarni atomar commit qiladi, lekin koordinator ishdan chiqsa bloklanadi, tarmoq orqali qulflarni ushlab turadi va koʻp brokerlar hamda APIʼlar tomonidan qoʻllab-quvvatlanmaydi — shuning uchun mikroservislar sagalardan foydalanadi: har birining semantik bekor qiluvchi kompensatsiya amali bor mahalliy tranzaksiyalar ketma-ketligi."
+  - "Xoreografik sagalar bir-birining hodisalariga reaksiya qiladi (oddiy, lekin oqim servislar boʻylab tarqalgan); orkestratsiya qilingan sagalarda har bir servisga keyin nima qilishni aytadigan va holatni kuzatadigan koordinator bor (aniq, kuzatish osonroq). Keng tarqalgan orkestratorlar — Temporal, Camunda va AWS Step Functions."
+  - "Transactional outbox biznes oʻzgarishi va hodisani bitta bazaga bitta tranzaksiyada yozadi, relay esa hodisani keyinroq eʼlon qiladi — yoʻqolgan yoki soxta hodisalar boʻlmaydi. Uni idempotent isteʼmolchilar (qayta ishlangan hodisa ID lari bilan inbox) va davriy solishtirish bilan toʻldiring."
+quiz:
+  - q: "Sagada toʻlov oʻtdi, lekin oshxona buyurtmani rad etdi (mahsulot tugagan). Nima boʻladi?"
+    options: ["Maʼlumotlar bazasi toʻlovni avtomatik orqaga qaytaradi", "Kompensatsiya amali pulni qaytaradi", "Hech narsa — mijozdan pul yechilgan", "Ikki fazali commit barcha servislarni bekor qiladi"]
+  - q: "Nega “buyurtmani saqlash, keyin kafka.send(event)” xavfli?"
+    options: ["Kafka sekin", "Ikki qadam orasidagi ishdan chiqish hodisani yoʻqotadi yoki keyin orqaga qaytariladigan tranzaksiya uchun hodisa yuboriladi", "JSON ni yuborib boʻlmaydi", "Juda koʻp oqim ishlatiladi"]
+  - q: "Qaysi saga uslubida holatni kuzatadigan va har bir servisga nima qilishni aytadigan markaziy komponent bor?"
+    options: ["Xoreografiya", "Orkestratsiya", "Ikki fazali commit", "Event sourcing"]
+cards:
+  - q: "Kompensatsiya amali nima?"
+    a: "Sagadagi tugallangan qadamni semantik bekor qiluvchi amal, masalan, toʻlovni qaytarish yoki band qilingan zaxirani boʻshatish."
+  - q: "Transactional outbox nima?"
+    a: "Biznes maʼlumotlari bilan bir tranzaksiyada yoziladigan jadval; alohida relay uni oʻqib, hodisalarni eʼlon qiladi va hodisa faqat oʻzgarish commit qilingan boʻlsagina eʼlon qilinishini kafolatlaydi."
+  - q: "Nega mikroservislar orasida ikki fazali commitdan qochiladi?"
+    a: "U koordinator ishdan chiqsa bloklanadi, sekin tarmoqlar orqali qulflarni ushlab turadi, barcha ishtirokchilarning mavjudligini bogʻlaydi va koʻp xabar brokerlari hamda HTTP APIʼlar tomonidan qoʻllab-quvvatlanmaydi."
+---
+
+Bean Thereʼda buyurtma rasmiylashtirish endi bir nechta servisga tegadi: buyurtmalar servisi uni yozadi, toʻlovlar kartadan pul yechadi, oshxona ingredientlarni band qiladi, sodiqlik ball qoʻshadi. Monolitda bitta maʼlumotlar bazasi tranzaksiyasi bularning hammasini atomar qilardi. Servislar orasida umumiy tranzaksiya yoʻq — xoʻsh, oshxona tayyorlay olmaydigan buyurtma uchun pul yechmaslikka qanday erishamiz?
+
+<Analogy title="sayohatni bron qilish">
+
+Sayohat — uchta turli kompaniyadagi parvoz, mehmonxona va avtomobil ijarasi. Hech bir turagentlik uchalasini bitta atomar qadamda qulflay olmaydi. Oʻrniga agent ularni birma-bir bron qiladi, mashina boʻlmasa, mehmonxona va parvozni bekor qiladi — ehtimol bekor qilish jarimasini toʻlab. Bu **saga**: “hammasi yoki hech narsa” tranzaksiyasi oʻrniga har birining oldindan oʻylangan **kompensatsiyasi** bor real qadamlar ketma-ketligi.
+
+</Analogy>
+
+## Ikki fazali commit va nega u bu yerda kam uchraydi
+
+```
+coordinator → all participants: PREPARE   (each writes to disk, locks resources, votes yes/no)
+all yes     → all participants: COMMIT
+any no      → all participants: ABORT
+```
+
+2PC (XA tranzaksiyalari) haqiqatan resurslar orasida atomarlikni beradi va baʼzi maʼlumotlar bazalari ichida hamda korporativ tizimlarda baza va xabar brokeri orasida ishlatiladi. Mikroservislar orasida undan qochiladi, chunki:
+
+- **Bloklanish**: koordinator PREPARE dan keyin oʻlsa, ishtirokchilar u tiklanguncha qulflarni ushlab turadi.
+- **Mavjudlik**: istalgan tranzaksiya commit qilinishi uchun barcha ishtirokchilar ishlashi kerak.
+- **Kechikish**: qulflar ushlab turilgan holda tarmoq boʻylab ikki marta aylanish.
+- **Qoʻllab-quvvatlash**: Kafka, koʻp bulut servislari va HTTP APIʼlar XA da ishtirok eta olmaydi.
+
+## Sagalar
+
+**Saga** — mahalliy tranzaksiyalar ketma-ketligi. Har bir qadam oʻz servisida commit qilinadi; keyingi qadam muvaffaqiyatsiz boʻlsa, oldingilari **kompensatsiya amallari** bilan bekor qilinadi.
+
+```
+1. Order:    create order (PENDING)          compensate: cancel order
+2. Payment:  charge card                     compensate: refund
+3. Kitchen:  reserve ingredients             compensate: release ingredients
+4. Order:    mark CONFIRMED                  (no compensation needed — the last step)
+failure at 3 → run compensations for 2 and 1 in reverse order → order CANCELLED, money refunded
+```
+
+Bilish muhim boʻlgan narsalar:
+
+- Kompensatsiyalar orqaga qaytarish emas, **semantik**: qaytarish — yangi tranzaksiya, pul yechish tarixda qoladi, xat kabi yon taʼsirlarni esa “bekor qilib” boʻlmaydi (keyingi xatni yuboring).
+- Sagalarda **izolyatsiya yoʻq**: boshqa soʻrovlar oraliq holatlarni koʻradi (PENDING buyurtma, band qilingan zaxira). Qarshi choralar: aniq “kutilmoqda” holatlari, **semantik qulflar** (“1842-buyurtma uchun band qilingan”) va muvaffaqiyatsiz boʻlish ehtimoli yuqori yoki bekor qilish qiyin qadamlarni toʻgʻri joyga qoʻyadigan tartib.
+- **Qaytib boʻlmaydigan nuqta**dan (pivot, masalan, tovarni joʻnatish) keyingi qadamlar kompensatsiya qilinmaydi, muvaffaqiyatga erishguncha qayta urinilishi kerak.
+- Har bir qadam va har bir kompensatsiya **idempotent** boʻlishi kerak — xabarlar qayta yetkaziladi.
+
+### Xoreografiya yoki orkestratsiya
+
+**Xoreografiya**: servislar hodisalarga reaksiya qiladi, markaziy koordinator yoʻq.
+
+```
+OrderPlaced → payments charges → PaymentSucceeded → kitchen reserves → IngredientsReserved → order confirms
+                                 PaymentFailed    → order cancels
+```
+
+2–3 qadam uchun oddiy va juda kuchsiz bogʻlangan, lekin umumiy oqim hech bir joyda yashamaydi, sikllar paydo boʻladi va “1842-buyurtma qayerda qotib qoldi?” degan savolga javob berish qiyin.
+
+**Orkestratsiya**: saga orkestratori buyruqlar yuboradi va holatni kuzatadi.
+
+```java
+// pseudo-code of an orchestrator (Temporal-style workflow)
+public OrderResult placeOrder(Order order) {
+    payments.charge(order);                       // retried automatically, durable state
+    try {
+        kitchen.reserve(order);
+    } catch (OutOfStock e) {
+        payments.refund(order);                   // compensation
+        orders.cancel(order, "out of stock");
+        return OrderResult.cancelled();
+    }
+    orders.confirm(order);
+    return OrderResult.confirmed();
+}
+```
+
+Oqim aniq, uni kuzatish va oʻzgartirish oson; orkestratorning oʻzi ishonchli boʻlishi kerak. Ish oqimi dvigatellari — **Temporal**, Camunda, AWS Step Functions yoki oʻz bazangizdagi holat mashinasi jadvali — har bir qadamni saqlaydi, shuning uchun saga ishdan chiqishlardan keyin davom etadi.
+
+| | Xoreografiya | Orkestratsiya |
+|---|---|---|
+| Bogʻliqlik | servislar faqat hodisalarni biladi | orkestrator barcha ishtirokchilarni biladi |
+| Koʻrinuvchanlik | oqim servislar boʻylab tarqalgan | holat bir joyda koʻrinadi |
+| Mos keladi | qisqa, oddiy oqimlarga | uzun, murakkab yoki biznes uchun muhim oqimlarga |
+
+## Transactional outbox
+
+Klassik xato:
+
+```java
+@Transactional
+public void pay(long orderId) {
+    order.markPaid();                  // DB change
+    kafka.send("orders", event);       // ← crash after this but before commit → event about a rollback
+}                                      // ← or crash after commit but before send → event lost
+```
+
+**Outbox** buni hodisani jadvalga **xuddi shu tranzaksiyada** yozish orqali tuzatadi:
+
+```sql
+BEGIN;
+UPDATE orders SET status = 'PAID' WHERE id = 1842;
+INSERT INTO outbox (id, aggregate_id, type, payload, created_at)
+VALUES (gen_random_uuid(), 1842, 'OrderPaid', '{"orderId":1842,"total":"8.40"}', now());
+COMMIT;
+```
+
+**Relay** outbox qatorlarini brokerga eʼlon qiladi:
+
+- **Soʻrovchi publisher**: rejalashtirilgan vazifa yuborilmagan qatorlarni oʻqiydi (`FOR UPDATE SKIP LOCKED`), eʼlon qiladi va yuborilgan deb belgilaydi.
+- **Maʼlumot oʻzgarishlarini ushlash (CDC)**: Debezium bazaning WAL ini oʻqiydi va outboxʼdagi qoʻshimchalarni eʼlon qiladi — kechikish kamroq, soʻrov yuklamasi yoʻq.
+
+Relay qatorni ikki marta eʼlon qilishi mumkin (eʼlon qilgandan keyin, belgilashdan oldin ishdan chiqish), shuning uchun yetkazish at-least-once va isteʼmolchilar idempotent boʻlishi kerak. Bitta agregat hodisalari tartibli boʻlishi uchun agregat ID sini xabar kaliti sifatida ishlating.
+
+## Inbox va idempotent isteʼmolchilar
+
+```sql
+-- consumer side, one transaction
+INSERT INTO inbox (event_id) VALUES ($1) ON CONFLICT DO NOTHING;   -- 0 rows → duplicate, skip
+UPDATE loyalty_accounts SET points = points + $2 WHERE customer_id = $3;
+COMMIT;
+```
+
+Hodisa ID sini yozish va uning taʼsirini bitta mahalliy tranzaksiyada qoʻllash yetkazish at-least-once boʻlsa ham qayta ishlashni **amalda exactly-once** qiladi.
+
+## Solishtirish
+
+Sagalar va outbox boʻlsa ham xatolar, qoʻlda tuzatishlar va uchinchi tomon tizimlari nomuvofiqliklarga olib keladi. Production tizimlar **solishtirish vazifalarini** ishga tushiradi: har kecha buyurtmalarni toʻlov provayderi yozuvlari bilan solishtiradi, “toʻlangan, lekin tasdiqlanmagan” yoki “tasdiqlangan, lekin toʻlanmagan” holatlarni topadi va ularni tuzatadi yoki ogohlantiradi. Toʻlov jamoalari solishtirishni ikkinchi darajali emas, asosiy funksiya deb hisoblaydi.
+
+<Warning>Iloji boʻlsa, “taqsimlangan tranzaksiyalar”dan loyihalash bosqichidayoq qoching. Agar ikki maʼlumot toʻplami doim birga oʻzgarishi kerak boʻlsa, ular ehtimol bitta servis va bitta bazada boʻlishi kerak. Sagalar haqiqatan turli biznes imkoniyatlarini qamraydigan amallar uchun.</Warning>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- Outboxsiz **baza tranzaksiyasi ichida** (yoki darhol keyin) **brokerni chaqirish**.
+- **Kompensatsiyalarni unutish** yoki ularni oddiy orqaga qaytarish deb hisoblash.
+- Qayta yetkazilgan xabarlar ikki marta pul yechadigan yoki ikki marta band qiladigan **idempotent boʻlmagan saga qadamlari**.
+- Hech kim buyurtma qayerda qotib qolganini ayta olmaguncha **uzun oqimlarni xoreografiya qilish**.
+- Boshqa foydalanuvchilar koʻradigan **oraliq holatlarni eʼtiborsiz qoldirish**.
+- **Solishtirish yoʻqligi** va jimgina toʻplanadigan nomuvofiqliklar.
+
+## Amaliyot
+
+1. Bean There buyurtma sagasini qadamlar va ularning kompensatsiyalari jadvali sifatida yozing va qaytib boʻlmaydigan nuqtani belgilang.
+2. Uni xoreografiya (Kafka hodisalari) bilan, keyin orkestratsiya qilingan ish oqimi (Temporal yoki holat mashinasi jadvali) sifatida amalga oshiring; qotib qolgan buyurtmani qanday topishingizni solishtiring.
+3. Buyurtmalar servisiga soʻrovchi relay bilan outbox qoʻshing; ilovani commit va eʼlon qilish orasida oʻldiring va hech bir hodisa yoʻqolmaganini koʻrsating.
+4. Sodiqlik isteʼmolchisiga inbox jadvalini qoʻshing va topikni 0-offsetdan qayta oʻqing — ballar oʻzgarmasligi kerak.
+5. `orders` va soxta toʻlov provayderi yozuvlari orasida kechki solishtirish soʻrovini yozing.
+
+## Xulosa
+
+- 2PC atomarlikni beradi, lekin bloklanadi va mavjudlikni bogʻlaydi, shuning uchun mikroservislar sagalardan foydalanadi.
+- Saga — kompensatsiya amallari bor mahalliy tranzaksiyalar ketma-ketligi; unda izolyatsiya yoʻq, qadamlar esa idempotent boʻlishi kerak.
+- Xoreografiya kuchsiz bogʻlangan, lekin yashirin; orkestratsiya aniq va kuzatiladigan.
+- Outbox “maʼlumotni oʻzgartirish + hodisani eʼlon qilish”ni atomar qiladi; inbox isteʼmolchilarni amalda exactly-once qiladi.
+- Solishtirish oʻtib ketgan hamma narsani ushlaydi.

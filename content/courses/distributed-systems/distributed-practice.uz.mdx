@@ -1,0 +1,120 @@
+---
+title: "Amaliyot: servisni xavfsiz ajratib oling"
+summary: "Butun kursni qoʻllang: Bean There monolitini oling, chegarani tanlang, toʻlovlarni strangler fig naqshi bilan alohida servisga ajrating, servislarni gRPC chaqiruvi va outbox orqali Kafka hodisalari bilan bogʻlang, buyurtma oqimini saga sifatida yurgizing, taymautlar, qayta urinishlar, circuit breaker va idempotentlik qoʻshing, hammasini OpenTelemetry va SLO lar bilan instrumentlang hamda tizim nosozliklardan omon qolishini isbotlang."
+takeaways:
+  - "Servislarni strangler fig naqshi bilan bosqichma-bosqich ajrating: fasad qoʻying, imkoniyatlarni birma-bir koʻchiring, maʼlumotga egalikni aniq saqlang va yangi yoʻl isbotlanmaguncha eski yoʻlni qoldiring."
+  - "Xavfsiz ajratish kurs naqshlarini birlashtiradi: idempotent APIʼlar, hodisalar uchun outbox va inbox, kompensatsiyali saga, taymautlar va circuit breaker, uchidan-uchigacha trassirovka va SLO lar."
+  - "Isbot nosozlik testlarida: servislarni oʻldiring, kechikishlar qoʻshing, hodisalarni qayta oʻqing va treyslar hamda metrikalar bilan hech bir buyurtma yoʻqolmaganini yoki ikki marta toʻlanmaganini koʻrsating."
+quiz:
+  - q: "Strangler fig naqshi nima qiladi?"
+    options: ["Butun tizimni birdaniga qayta yozadi", "Funksionallikni fasad ortida eski tizimdan yangi servislarga bosqichma-bosqich koʻchiradi, toki eski qismni oʻchirish mumkin boʻlguncha", "Maʼlumotlar bazasini bir kechada qoʻlda boʻladi", "Ishlatilmaydigan kodni oʻchiradi"]
+  - q: "Ajratishdan keyin toʻlov jadvallariga qaysi komponent egalik qilishi kerak?"
+    options: ["Ikkala servis", "Faqat toʻlovlar servisi", "Buyurtmalar servisi", "API shlyuzi"]
+  - q: "Ajratish xavfsiz ekanini qanday isbotlaysiz?"
+    options: ["Faqat kodni koʻrib chiqish", "Yoʻqolgan va takrorlangan buyurtmalar yoʻqligini koʻrsatadigan treyslar va metrikalar bilan nosozlik tajribalari (oʻldirilgan servislar, kechikishlar, qayta oʻqish)", "Mikroservislar sonini sanash", "Unit testlarni bir marta ishga tushirish"]
+cards:
+  - q: "Strangler fig naqshi nima?"
+    a: "Tizimni qismlarga boʻlib koʻchirish: bitta imkoniyat chaqiruvlari fasad ortidagi yangi amalga oshirishga yoʻnaltiriladi, toki eski amalga oshirish ishlatilmay qolib, oʻchirilguncha."
+  - q: "Taqsimlangan tizimlar boʻyicha portfolio loyihasining README si nimani koʻrsatishi kerak?"
+    a: "Arxitektura sxemasi, servis chegaralari va maʼlumotga egalik, tanlangan aloqa usullari va nima uchun, oʻtkazilgan nosozlik testlari va ularning natijalari hamda hammasini bitta buyruq bilan qanday ishga tushirish."
+---
+
+Bu taqsimlangan tizimlar kursining yakuniy loyihasi. Siz monolitni olib, bitta servisni haqiqiy jamoalar qilganidek — bosqichma-bosqich va xavfsiz — ajratasiz va natija nosozliklar ostida toʻgʻri ekanini tajribalar bilan isbotlaysiz. Bu portfolio uchun ajoyib loyiha va tizim dizayni hamda xulq-atvor intervyulari uchun tayyor hikoya.
+
+<Analogy title="restoran oshxonasini yopmasdan koʻchirish">
+
+Oshxonani qayta qurish uchun restoranni bir oyga yopib boʻlmaydi. Oʻrniga yonida yangi stansiya qurasiz, taomlarni birma-bir koʻchirasiz, yangisi oʻzini isbotlamaguncha eski plitani ishlatishda davom etasiz va faqat shundan keyin uni olib tashlaysiz. Mehmonlar bu vaqt davomida ovqatlanishda davom etadi — siz esa notoʻgʻri chiqqan har bir taomni diqqat bilan kuzatasiz.
+
+</Analogy>
+
+## Boshlangʻich nuqta
+
+Java kursidagi `order-service` ingizdan foydalaning yoki istalgan tilda quyidagilarga ega kichik monolit quring:
+
+- buyurtmalar (yaratish, toʻlash, holat oʻzgarishlari);
+- toʻlovlar (tasodifiy kechikish va nosozliklarga ega soxta provayder orqali pul yechish va qaytarish);
+- oshxona navbati va bildirishnomalar;
+- bitta PostgreSQL bazasi.
+
+Uni Docker Compose orqali ishga tushiring. Hozirgi “mijoz buyurtmani toʻlaydi” oqimini yozib qoʻying.
+
+## 1-qadam: chegarani tanlang
+
+Ajratiladigan imkoniyat sifatida **toʻlovlar**ni tanlang. Hujjatlashtiring:
+
+- toʻlovlar nimaga egalik qiladi (`payments`, `refunds` jadvallari; provayder bilan integratsiya);
+- ularga buyurtmalardan nima kerak (buyurtma ID si, summa, mijoz) va buyurtmalarga ulardan nima kerak (toʻlov natijasi);
+- qaysi chaqiruvlar sinxron boʻlishi kerak (mijoz “toʻlandi / rad etildi”ni kutadi) va qaysilari hodisa boʻlishi mumkin (cheklar, sodiqlik, oshxonada boshlash).
+
+## 2-qadam: avval monolit ichida modullashtiring
+
+- Toʻlov kodini interfeys (`PaymentsApi`) ortiga yashiring va boshqa modullarning jadvallarga toʻgʻridan-toʻgʻri kirishini taqiqlang.
+- Toʻlov jadvallarini faqat toʻlovlar moduli uchun ochiq qiling.
+- `charge` ga idempotentlik kalitini qoʻshing.
+
+Shu qadamning oʻzi koʻpincha bogʻliqlikning katta qismini yoʻq qiladi — va u xavfsiz, chunki hali ham bitta deploy birligi.
+
+## 3-qadam: strangler fig bilan ajrating
+
+- Oʻz bazasiga ega `payments-service` yarating; `Charge` va `Refund` bilan `payments.proto` (yoki OpenAPI spetsifikatsiyasi) ni aniqlang.
+- Toʻlov maʼlumotlarini koʻchiring (bir martalik nusxa va oʻtish davrida ikki tomonlama yozish yoki CDC).
+- Monolitga feature flag qoʻshing: `PaymentsApi` chaqiruvlarini mahalliy modulga yoki deadline bilan gRPC orqali yangi servisga yoʻnaltirish.
+- Trafikni bosqichma-bosqich oʻtkazing (ichki foydalanuvchilar → 10% → 100%), natijalarni solishtiring, keyin eski modulni oʻchiring.
+
+## 4-qadam: hodisalar va saga
+
+- Buyurtmalar servisi `OrderPaid` / `OrderPaymentFailed` ni **outbox**ka yozadi; relay ularni buyurtma ID si kaliti bilan Kafkaʼga eʼlon qiladi.
+- Oshxona va bildirishnomalar hodisalarni idempotentlik uchun **inbox** jadvali va “zaharli” xabarlar uchun dead-letter topiklar bilan isteʼmol qiladi.
+- Buyurtma sagasini (pul yechish → oshxona quvvatini band qilish → tasdiqlash; qaytarish va bekor qilish bilan kompensatsiya) orkestratsiya qilingan ish oqimi yoki holat mashinasi jadvali sifatida amalga oshiring va istalgan buyurtma qayerdaligini koʻrsatadigan soʻrov qoʻshing.
+
+## 5-qadam: barqarorlik
+
+- Har bir chaqiruvda taymautlar va deadline lar; faqat idempotent chaqiruvlar uchun toʻliq jitterli qayta urinishlar.
+- Toʻlov provayderi atrofida circuit breaker va bulkhead; provayder ishlamaganda toʻlovni `PENDING` deb belgilab, uni asinxron yakunlaydigan zaxira variant.
+- Shlyuzda chastota cheklovi.
+
+## 6-qadam: kuzatuvchanlik
+
+- Har bir servisda OpenTelemetry, kontekst gRPC va Kafka orqali uzatiladi; treyslar Jaeger yoki Tempoʼga, metrikalar Prometheusʼga, loglar trace ID bilan Lokiʼga.
+- Har bir servis boʻyicha RED metrikalari va isteʼmolchi kechikishiga ega Grafana dashboardi.
+- SLO lar: “toʻlovlarning 99,5% i 2 s ichida yakunlanadi”, “toʻlangan buyurtmalarning 99,9% i 30 s ichida oshxonaga yetadi” — yonish tezligi ogohlantirishlari bilan.
+
+## 7-qadam: nosozliklarga chidamlilikni isbotlang
+
+Yuklama testini (k6) ishga tushiring va uning davomida:
+
+| Tajriba | Kutilgan natija |
+|---|---|
+| `payments-service` ni 60 s ga oʻldirish | buyurtmalar kutadi yoki “kutilmoqda”ni koʻrsatadi, ikki marta pul yechish yoʻq, avtomatik tiklanish |
+| Toʻlov provayderiga 3 s kechikish qoʻshish | circuit breaker ochiladi, zaxira yoʻl ishlatiladi, buyurtmalar servisi sogʻlom |
+| Test oʻrtasida outbox relay ni oʻldirish | hodisalar kechikadi, lekin qayta ishga tushgandan keyin hech biri yoʻqolmaydi |
+| `orders.events` topigini 0-offsetdan qayta oʻqish | oshxona va sodiqlik holati oʻzgarmaydi (idempotentlik) |
+| Kafka brokerini oʻldirish | ishlab chiqaruvchilar va isteʼmolchilar ishlashda davom etadi (replikatsiya faktori 3, `min.insync.replicas=2`) |
+
+Har bir tajriba uchun treys yoki dashboard skrinshotini hamda har bir toʻlangan buyurtma tasdiqlangan yoki qaytarilganini — va hech biri ikki marta toʻlanmaganini — koʻrsatadigan solishtirish soʻrovini saqlang.
+
+## 8-qadam: natijani yozing
+
+`README.md`: arxitektura sxemasi; servis chegaralari va maʼlumotga egalik; har bir aloqa usuli nima uchun tanlangani; kompensatsiyali saga; nosozlik tajribalari va ularning natijalari; SLO lar; hammasini `docker compose up` bilan qanday ishga tushirish; nimani boshqacha qilgan boʻlardingiz.
+
+<Note>Hajmni tugata oladigan darajada cheklang. Outbox, idempotent isteʼmolchilar, trassirovka va uchta nosozlik tajribasi bilan bitta servisni toza ajratish oʻnta chala qurilgan mikroservisdan ancha taʼsirliroq.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- Bosqichma-bosqich ajratish oʻrniga **hammasini birdaniga qayta yozish**.
+- Eski va yangi servisda **umumiy maʼlumotlar bazasi** — “vaqtincha”, yaʼni abadiy.
+- **Idempotentlikni oʻtkazib yuborish**, keyin nosozlik testlari ikki marta pul yechishni aniqlaydi.
+- **Trassirovka yoʻqligi** va nosozliklarni tushuntirib boʻlmasligi.
+- **Nosozlik tajribalarini oʻtkazmasdan barqarorlikni daʼvo qilish.**
+
+## Amaliyot
+
+1–8-qadamlarni bajaring, repozitoriyni CI bilan eʼlon qiling va uni nosozlik tajribasi va uning treysini koʻrsatadigan qisqa demo video yoki GIF bilan portfoliongizga qoʻshing.
+
+## Xulosa
+
+- Chegaralarni biznes imkoniyatlari va maʼlumotga egalik boʻyicha tanlang; ajratishdan oldin modullashtiring.
+- Fasad, feature flag lar va trafikni oʻtkazish bilan bosqichma-bosqich ajrating.
+- Toʻgʻrilik uchun idempotent APIʼlar, outbox/inbox, sagalar va barqarorlik naqshlarini birlashtiring.
+- Xatti-harakat koʻrinib turishi uchun OpenTelemetry va SLO lar bilan instrumentlang.
+- Xavfsizlikni nosozlik tajribalari va solishtirish bilan isbotlang va qarorlarni hujjatlashtiring.

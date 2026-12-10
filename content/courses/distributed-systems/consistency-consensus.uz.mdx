@@ -1,0 +1,139 @@
+---
+title: "Replikatsiya, konsensus va izchillik"
+summary: "Taqsimlangan maʼlumot omborlari aslida qanday kafolatlar berishini tushuning. Chiziqlanuvchandan yakuniygacha boʻlgan izchillik spektrini, kvorumlar (N, R, W) bilan yetakchili va yetakchisiz replikatsiyani, versiyalar va CRDT lar bilan ziddiyatlarni hal qilishni, CAP teoremasi va PACELC ni hamda Raft nosozliklarga qaramay klaster kelishishi uchun yetakchini qanday saylashi va jurnalni qanday replikatsiya qilishini oʻrganing."
+takeaways:
+  - "Izchillik modellari oʻqishlar nima qaytarishi mumkinligini tasvirlaydi. Chiziqlanuvchan (qatʼiy) tizimlar bitta nusxadek ishlaydi; yakuniy izchillik esa faqat yozuvlar toʻxtasa, replikalar yaqinlashishini vaʼda qiladi. Ular orasida read-your-writes, monoton oʻqishlar va sababiy izchillik bor — koʻpincha ular yetarli va arzonroq."
+  - "Yetakchisiz omborlar (Cassandra, DynamoDB uslubidagi) N ta replikaga yozadi, W tasdiqni kutadi va R tadan oʻqiydi; R + W > N boʻlsa, oʻqish oxirgi yozuv bilan kesishadi. Parallel yozuvlar baribir ziddiyatga kiradi va last-write-wins, versiya vektorlari yoki CRDT lar bilan hal qilinadi."
+  - "CAP tarmoq boʻlinishi paytida tizim izchillik yoki mavjudlikni tanlashi kerakligini aytadi; PACELC boʻlinishsiz ham kechikish va izchillik oʻrtasida tanlov borligini qoʻshadi. Raft kabi konsensus algoritmlari koʻpchilik tugunlarga bitta tartiblangan jurnal boʻyicha kelishish imkonini beradi; etcd, Kafka KRaft, CockroachDB va yetakchi saylovi ularga asoslangan."
+quiz:
+  - q: "N = 3 replika. Qaysi sozlama oʻqish oxirgi tasdiqlangan yozuvni koʻrishini kafolatlaydi?"
+    options: ["W = 1, R = 1", "W = 2, R = 2", "W = 1, R = 2", "W = 3, R = 0"]
+  - q: "Raft klasterida 5 ta tugun bor. Yozuvlarni qabul qilishda davom etishi uchun nechtasi ishdan chiqishi mumkin?"
+    options: ["1", "2", "3", "4"]
+  - q: "Tarmoq boʻlinishi paytida tizim ikkala tomonda, ehtimol eskirgan maʼlumot bilan javob berishda davom etadi. CAP atamalarida u tanladi…"
+    options: ["Izchillikni", "Mavjudlikni", "Faqat boʻlinishga chidamlilikni", "Kechikishni"]
+cards:
+  - q: "Chiziqlanuvchanlik (linearizability) nima?"
+    a: "Bitta obyekt uchun eng kuchli izchillik: har bir amal boshi va oxiri orasidagi bir lahzada sodir boʻlgandek koʻrinadi, goʼyo maʼlumotning bitta nusxasi bordek."
+  - q: "Raft koʻpchilikdan (kvorumdan) nima uchun foydalanadi?"
+    a: "Yetakchini saylash va jurnal yozuvlarini commit qilish uchun; istalgan ikki koʻpchilik kesishadi, shuning uchun klaster ikkita zid qaror qabul qila olmaydi."
+  - q: "CRDT nima?"
+    a: "Ziddiyatsiz replikatsiya qilinadigan maʼlumot turi: uning parallel yangilanishlari har bir replikada avtomatik ravishda bir xil natijaga birlashadi, masalan, faqat oʻsadigan hisoblagich yoki qoʻshish/oʻchirish belgili toʻplam."
+---
+
+Maʼlumotlar bazalari ichki tuzilishi kursi bitta asosiy serverli PostgreSQL replikatsiyasini koʻrsatdi. Koʻp taqsimlangan omborlar boshqacha ishlaydi — bir nechta yetakchi, umuman yetakchisiz yoki konsensus guruhlari. Birini tanlab, undan xavfsiz foydalanish uchun u qanday **kafolatlar** berishini va ular qancha turishini bilish kerak. Bu shuningdek intervyulardagi “kalit-qiymat omborini loyihalang” savollari ortidagi nazariya.
+
+<Analogy title="bir nechta telefondagi oilaviy xaridlar roʻyxati">
+
+Oila xaridlar roʻyxatini toʻrtta telefon orasida sinxronlaydi. Agar har bir oʻzgarish kimdir koʻrishidan oldin barcha telefonlarga yetib borishi kerak boʻlsa, roʻyxat hamma joyda bir xil — lekin bitta telefon tarmoqdan tashqarida boʻlsa, tahrirlash toʻxtaydi (**qatʼiy izchillik**). Agar har bir telefon tahrirlarni darhol qabul qilib, keyinroq sinxronlasa, tahrirlash har doim mumkin, lekin bir muddat telefonlar farq qiladi va ikki kishi bir bandni tahrirlashi mumkin (**yakuniy izchillik** va **ziddiyatlar**). “Oʻzgarish toʻrttadan kamida uchta telefonda boʻlsa hisoblanadi” kabi qoida — **kvorum**.
+
+</Analogy>
+
+## Izchillik spektri
+
+| Model | Vaʼda | Misol |
+|---|---|---|
+| **Chiziqlanuvchan** (qatʼiy) | bitta nusxadek ishlaydi; yozuv tugagach, keyingi har bir oʻqish uni koʻradi | etcd, Spanner, bitta asosiy PostgreSQL |
+| **Ketma-ket** | barcha tugunlar amallarni bir xil tartibda koʻradi, lekin real vaqt tartibida boʻlishi shart emas | |
+| **Sababiy** | A B ga sabab boʻlgan boʻlsa, hamma A ni B dan oldin koʻradi; bogʻliq boʻlmagan yozuvlar istalgan tartibda chiqishi mumkin | baʼzi geo-replikatsiya qilingan omborlar |
+| **Read-your-writes** | siz har doim oʻz yozuvlaringizni koʻrasiz | sticky sessiyalar, yozgandan keyin yetakchidan oʻqish |
+| **Monoton oʻqishlar** | maʼlumot hech qachon “oʻtmishga qaytmaydi” | foydalanuvchini bitta replikaga bogʻlash |
+| **Yakuniy** | yozuvlar toʻxtasa, replikalar oxir-oqibat yaqinlashadi | DNS, ONE darajasidagi Cassandra, keshlar |
+
+Kuchliroq modellar bilan dasturlash osonroq, lekin ular koʻproq muvofiqlashtirishni talab qiladi: koʻproq aylanishlar, yuqoriroq kechikish, nosozlik paytida pastroq mavjudlik. Koʻp funksiyalarga toʻliq chiziqlanuvchanlik emas, faqat sessiya kafolatlari (read-your-writes, monoton oʻqishlar) kerak.
+
+## Replikatsiya topologiyalari
+
+- **Bitta yetakchi**: barcha yozuvlar bitta tugunga boradi, izdoshlar replikatsiya qiladi (PostgreSQL, MySQL, MongoDB, Kafka partitsiyalari). Oddiy va izchil; yetakchi — tor joy, almashtirishni esa boshqarish kerak.
+- **Bir nechta yetakchi**: bir nechta tugun yozuvlarni qabul qiladi (koʻp regionli sxemalar, oflayn ishlaydigan ilovalar) va bir-biriga replikatsiya qiladi. Kechikish va oflayn ish uchun yaxshi; parallel yozuvlar **ziddiyatga kiradi**.
+- **Yetakchisiz**: klientlar (yoki koordinator) toʻgʻridan-toʻgʻri bir nechta replikaga yozadi (Cassandra, ScyllaDB, Riak, Amazonʼning Dynamo dizayni). Almashtirish kerak emas; izchillik kvorumlarga bogʻliq.
+
+## Kvorumlar: N, R, W
+
+**N** ta replika bilan yozuv **W** ta tasdiqni kutadi, oʻqish esa **R** ta replikani soʻraydi:
+
+```
+N = 3, W = 2, R = 2   →   R + W = 4 > 3   →   every read overlaps at least one up-to-date replica
+```
+
+| Sozlama | Taʼsiri |
+|---|---|
+| `R + W > N` | oʻqishlar oxirgi tasdiqlangan yozuvni koʻradi (sloppy quorum kabi chekka holatlar boʻlmasa) |
+| `W = N` | sekin yozuvlar, bitta replika ishlamasa — mavjud emas |
+| `R = 1, W = 1` | eng tez, yakuniy izchillik |
+
+Cassandra buni har bir soʻrov uchun ochib beradi: `CONSISTENCY QUORUM`, `ONE`, `ALL`, `LOCAL_QUORUM` (bitta maʼlumot markazidagi kvorum). Tiklash mexanizmlari — **read repair**, **hinted handoff**, Merkle daraxtlari bilan fondagi **anti-entropy** — orqada qolgan replikalarni sinxron holatga qaytaradi.
+
+## Ziddiyatlar va ularni hal qilish
+
+Ikki klient bir xil kalitni turli replikalarda bir vaqtda yangilaydi. Variantlar:
+
+- **Last-write-wins (LWW)**: eng katta vaqt belgili qiymatni qoldirish. Oddiy, lekin bitta yozuvni **jimgina yoʻqotadi** va soatlarga bogʻliq.
+- **Versiya vektorlari**: har bir replika har bir tugun uchun hisoblagich yuritadi, shunda tizim “A B dan keyin boʻldi” ni “A va B parallel” dan ajrata oladi va ilova birlashtirishi uchun ikkala **variantni** (siblings) saqlaydi.
+- **Ilovada birlashtirish**: xaridlar savatini mahsulotlar birlashmasi sifatida birlashtirish mumkin.
+- **CRDT lar** (ziddiyatsiz replikatsiya qilinadigan maʼlumot turlari): birlashmalari har doim yaqinlashadigan tuzilmalar — hisoblagichlar, toʻplamlar, lugʻatlar, matn (Figma kabi hamkorlikdagi muharrirlarda va Yjs yoki Automerge asosidagi vositalarda ishlatiladi).
+- **Ziddiyatlardan qochish**: bitta kalit uchun barcha yozuvlarni bitta yetakchiga yoʻnaltirish (masalan, foydalanuvchining uy regioni boʻyicha).
+
+## CAP va PACELC
+
+**CAP**: tarmoq **boʻlinishi** (**P**artition) sodir boʻlganda tizim **izchillik** (**C**onsistency: izchil bajarib boʻlmaydigan soʻrovlarni rad etish yoki kechiktirish) va **mavjudlik** (**A**vailability: baribir javob berish, ehtimol eskirgan maʼlumot bilan) oʻrtasida tanlashi kerak. Haqiqiy tarmoqlarda boʻlinishlar muqarrar, shuning uchun haqiqiy tanlov boʻlinish *paytida* C yoki A.
+
+- **CP**: etcd, ZooKeeper, Spanner, bitta asosiy serverli baza (ozchilik tomoni yozuvlarni qabul qilishni toʻxtatadi).
+- **AP**: past izchillik darajalaridagi Cassandra va DynamoDB, DNS, keshlar.
+
+**PACELC** uni kengaytiradi: **P**artition boʻlsa, **A** yoki **C** ni tanlang; **E**lse (oddiy ishda) **L**atency yoki **C**onsistency ni tanlang. Masalan, kvorum bilan oʻqish hech narsa buzilmagan boʻlsa ham bitta replikadan oʻqishdan izchilroq, lekin sekinroq. Koʻp real qarorlar aynan “else” qismiga tegishli.
+
+## Konsensus va Raft
+
+Koʻp masalalar tugunlarning nosozliklarga qaramay **kelishishi**ga keltiriladi: yetakchi kim, yozuvlar tartibi qanday, bu qulf menikimi. **Konsensus** algoritmlari (Paxos, Raft, Zab) buni tugunlarning **koʻpchiligi** ishlab tursa va gaplasha olsa hal qiladi.
+
+Raft qisqacha:
+
+```
+roles: follower → candidate → leader
+1. Leader election
+   - followers expect heartbeats; on timeout (randomized 150–300 ms) a follower becomes a candidate,
+     increments the term and asks for votes
+   - a node votes once per term, only for candidates whose log is at least as up to date
+   - majority of votes → leader for that term
+2. Log replication
+   - clients send commands to the leader, which appends them to its log and sends AppendEntries
+   - an entry is committed once a majority has stored it; then it's applied to the state machine
+3. Safety
+   - any two majorities overlap, so a new leader always has every committed entry
+   - higher terms win; an old leader that comes back steps down
+```
+
+- **2f + 1** tugunli klaster **f** ta nosozlikka bardosh beradi: 3 tugun — 1 ta, 5 tugun — 2 ta. Juft oʻlchamlar chidamlilik qoʻshmasdan narxni oshiradi.
+- Har bir yozuvga koʻpchilik bilan aylanish kerak, shuning uchun konsensus guruhlari kichik (3–5 tugun) va regionlar orasida kechikish oʻsadi.
+- etcd (Kubernetesʼning “miyasi”), Consul, Kafka KRaft, CockroachDB/TiDB/YugabyteDB (har bir maʼlumot oraligʻi uchun bitta Raft guruhi) va koʻp yetakchi saylash kutubxonalarida ishlatiladi.
+
+### Ijaralar, fencing va taqsimlangan qulflar
+
+Qulf servisi (etcd, ZooKeeper) yangilanmasa muddati tugaydigan **ijara** (lease) berishi mumkin. Lekin GC tufayli toʻxtab qolgan jarayon muddati oʻtgan ijaraga hali egalik qilyapman deb oʻylashi mumkin. Resursni **fencing tokeni** bilan himoya qiling: har bir ijara bilan beriladigan oʻsib boruvchi raqam; ombor eskiroq tokenli yozuvlarni rad etadi. Fencingsiz bitta Redis nusxasidagi qulflar toʻgʻrilik uchun xavfsiz emas — faqat samaradorlik uchun.
+
+<Note>FLP natijasi toʻliq asinxron tarmoqda hatto bitta nosoz jarayon bilan ham hech bir deterministik algoritm konsensusni kafolatlay olmasligini isbotlaydi. Raft kabi amaliy algoritmlar buni taymautlar bilan chetlab oʻtadi: ular har doim xavfsiz va tarmoq oqilona ishlaganda oldinga siljiydi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Replikatsiya qilingan omborni sukut boʻyicha qatʼiy izchil deb hisoblash.**
+- Yangilanishlarni jimgina yoʻqotadigan **muhim maʼlumotlarda last-write-wins**.
+- Oxirgi yozuvni oʻqishni kutib turib **R + W ≤ N li kvorumlar**.
+- **Juft oʻlchamli konsensus klasterlari** (4 tugun 3 tadan koʻp nosozlikka bardosh bermaydi).
+- **Fencing tokenlarisiz taqsimlangan qulflar.**
+- CAP ni boʻlinish paytidagi tanlov oʻrniga **“uchtadan ikkitasini tanla” deb aytish**.
+
+## Amaliyot
+
+1. Dockerda 3 tugunli etcd klasterini ishga tushiring, kalitlar yozing, yetakchini oʻldiring va yangi saylovni kuzating; keyin ikkinchi tugunni oʻldirib, yozuvlar toʻxtashini koʻring.
+2. 3 tugunli Cassandra yoki ScyllaDB klasterini ishga tushiring, bitta tugun ishlamay turganda `ONE` darajasida yozing, `ONE` va `QUORUM` da oʻqing va natijalarni tushuntiring.
+3. Uchta replika uchun faqat oʻsadigan hisoblagich CRDT sini amalga oshiring va birlashmalar istalgan tartibda yaqinlashishini koʻrsating.
+4. raft.github.io dagi Raft vizualizatsiyasini oʻtib chiqing: ovozlar boʻlinishi, tarmoq boʻlinishi va eski term bilan qaytgan yetakchini keltirib chiqaring.
+
+## Xulosa
+
+- Izchillik modellari chiziqlanuvchandan yakuniygacha; sessiya kafolatlari koʻpincha yetarli.
+- Bitta yetakchili, koʻp yetakchili va yetakchisiz replikatsiya oddiylik, kechikish va ziddiyatlar oʻrtasida turlicha muvozanat beradi.
+- R + W > N li kvorumlar kesishuvchi oʻqish va yozuvlarni beradi; ziddiyatlarga LWW, versiya vektorlari, birlashtirish yoki CRDT kerak.
+- CAP: boʻlinish paytida izchillik yoki mavjudlikni tanlang; PACELC: boshqa paytda kechikish yoki izchillikni.
+- Raft yetakchilarni saylash va jurnal yozuvlarini commit qilish uchun koʻpchilikdan foydalanadi; ijara va qulflar bilan fencing tokenlaridan foydalaning.

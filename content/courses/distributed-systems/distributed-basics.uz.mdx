@@ -1,0 +1,149 @@
+---
+title: "Nega taqsimlangan tizimlar murakkab"
+summary: "Tizim bittadan ortiq mashinada ishlay boshlashi bilan nosozliklarning yangi turlari paydo boʻladi. Nega umuman tizimlar boʻlinishini, taqsimlangan hisoblashning sakkiz notoʻgʻri tasavvurini, qisman nosozlik va nega taymaut nima boʻlganini aytib bera olmasligini, soatlar farqlanishi va nega hodisalarni devor soati vaqti boʻyicha tartiblab boʻlmasligini, idempotentlikni hamda qachon modulli monolit mikroservislardan yaxshiroq ekanini bilib oling."
+takeaways:
+  - "Taqsimlangan tizim — tarmoq orqali hamkorlik qiladigan bir nechta dastur. Tarmoq xabarlarni yoʻqotishi, kechiktirishi, takrorlashi yoki tartibini buzishi mumkin, istalgan mashina esa boshqalari ishlab turganda ishdan chiqishi mumkin — shuning uchun har bir masofaviy chaqiruvning uchta natijasi bor: muvaffaqiyat, xato yoki nomaʼlum."
+  - "Taymautdan keyin boshqa tomon ishni bajarganmi-yoʻqmi bilmaysiz. Ishonchli tizimlar amallarni idempotent qiladi (idempotentlik kaliti yoki tabiiy unikal ID), shunda qayta urinish kartadan ikki marta pul yechmaydi yoki ikkita buyurtma yaratmaydi."
+  - "Turli mashinalardagi devor soatlari farqlanadi va sakrashi mumkin, shuning uchun mashinalar orasidagi hodisalarni vaqt belgisi boʻyicha ishonchli tartiblab boʻlmaydi. Oʻrniga yagona manbadan (bazadagi ketma-ketlik, Kafka partitsiyasi offseti), mantiqiy soatlardan yoki versiyalardan foydalaning."
+quiz:
+  - q: "Buyurtmalar servisi toʻlov servisini chaqiradi va taymaut oladi. Nimani bilasiz?"
+    options: ["Toʻlov oʻtmadi", "Toʻlov oʻtdi", "Aniq hech narsani — u qayta ishlangan boʻlishi ham, boʻlmasligi ham mumkin", "Toʻlov servisi ishlamayapti"]
+  - q: "Quyidagilardan qaysi biri taqsimlangan hisoblashning notoʻgʻri tasavvurlaridan biri?"
+    options: ["Tarmoq ishonchsiz", "Kechikish nolga teng", "Serverlar ishdan chiqishi mumkin", "Oʻtkazuvchanlik cheklangan"]
+  - q: "Nega ikki serverdagi hodisalarni ularning mahalliy vaqt belgilari boʻyicha saralab boʻlmaydi?"
+    options: ["Vaqt belgilari juda uzun", "Soatlar farqlanadi va sakraydi, shuning uchun keyingi hodisa oldingi vaqt belgisini olishi mumkin", "JSON sanalarni qoʻllab-quvvatlamaydi", "Serverlar turli tillarda yozilgan"]
+cards:
+  - q: "Qisman nosozlik nima?"
+    a: "Taqsimlangan tizimning baʼzi qismlari ishdan chiqib, boshqalari ishlashda davom etadi, shuning uchun soʻrov yarim yoʻlda nomaʼlum natija bilan uzilishi mumkin."
+  - q: "Idempotent amal nima?"
+    a: "Bir marta yoki koʻp marta bajarilishidan qatʼi nazar bir xil taʼsir beradigan amal, shuning uchun uni qayta urinish xavfsiz."
+  - q: "Qachon modulli monolit mikroservislardan yaxshiroq?"
+    a: "Jamoa kichik boʻlsa, domen hali toʻliq tushunilmagan boʻlsa yoki mustaqil kengayish va deploy hali kerak boʻlmasa."
+---
+
+Bean There kafelar tarmogʻi bitta Spring Boot ilovasi va bitta PostgreSQL bazasi bilan boshlangan. Endi unda 40 ta kafe, mobil ilova, sodiqlik dasturi va kuryerlar bor, jamoa esa buyurtmalar, toʻlovlar, oshxona va bildirishnomalar uchun alohida servislar xohlaydi. Bu kurs bitta dastur koʻpga aylanganda nima oʻzgarishini oʻrgatadi — har bir middle backend muhandisdan kutiladigan va tizim dizayni intervyularida tekshiriladigan nazariya.
+
+<Analogy title="SMS orqali buyurtma">
+
+Bitta kafeda kassir buyurtmani baristaga baqirib aytadi va “qabul qildim” degan javobni eshitadi. Endi oshxona shaharning narigi chetida ekanini va siz SMS orqali buyurtma berayotganingizni tasavvur qiling. Xabar kechikib, ikki marta keladi yoki umuman kelmaydi. Javob boʻlmasa, oshxona buyurtmani olmadimi, hali tayyorlayaptimi yoki javob berdi-yu, *uning* xabari yoʻqoldimi — bilmaysiz. Qayta buyurtma berish ikkita taomga olib kelishi mumkin. Bu noaniqlik — taqsimlangan tizimlarning mohiyati.
+
+</Analogy>
+
+## Umuman nega taqsimlash kerak?
+
+- **Kengayish**: bitta mashina yuklamani yoki maʼlumotni koʻtara olmaydi.
+- **Mavjudlik**: bitta mashina ishdan chiqsa, boshqalari xizmat qilishda davom etadi.
+- **Kechikish**: foydalanuvchilarga yaqinroq serverlar (regionlar, CDN).
+- **Jamoalar mustaqilligi**: turli jamoalar har bir relizni kelishmasdan turli servislarni deploy qiladi.
+- **Izolyatsiya**: bildirishnomalardagi ishdan chiqish yoki xotira oqishi toʻlovlarni yiqitmasligi kerak.
+
+Har bir afzallikning narxi bor: tarmoq chaqiruvlari funksiya chaqiruvlaridan ~1000 marta sekinroq, nosozliklar koʻpayadi, maʼlumot tarqoq boʻladi va disk raskadrovkaga yangi vositalar kerak.
+
+## Taqsimlangan hisoblashning sakkiz notoʻgʻri tasavvuri
+
+Taqsimlangan tizimlarga yangi kelgan muhandislar quyidagilarni taxmin qilishga moyil:
+
+1. Tarmoq ishonchli.
+2. Kechikish nolga teng.
+3. Oʻtkazuvchanlik cheksiz.
+4. Tarmoq xavfsiz.
+5. Topologiya oʻzgarmaydi.
+6. Administrator bitta.
+7. Maʼlumot uzatish tekin.
+8. Tarmoq bir jinsli.
+
+Sakkizalasi ham notoʻgʻri. Bu kursdagi har bir yechim — taymautlar, qayta urinishlar, idempotentlik, hodisalar, konsensus — aynan ular tufayli mavjud.
+
+## Qisman nosozlik va nomaʼlum natija
+
+Bitta jarayonda funksiya yo natija qaytaradi, yo istisno tashlaydi. Tarmoq orqali chaqiruvning **uchta** natijasi bor:
+
+```
+order-service ──charge(42, 5.40)──► payment-service
+                                     … 3 seconds pass …
+order-service: timeout!  Did the charge happen?
+```
+
+Soʻrov borishda yoʻqolgan, qayta ishlanib, javob qaytishda yoʻqolgan yoki hali bajarilayotgan boʻlishi mumkin. Chaqiruvchi tomondan buni bilib boʻlmaydi. Variantlar:
+
+- **Qayta urinish** — faqat amal idempotent boʻlsa xavfsiz.
+- **Soʻrash** — toʻlov holatini maʼlum ID boʻyicha soʻrash.
+- **Keyinroq solishtirish** — fon vazifasi yozuvlarni solishtiradi va nomuvofiqliklarni tuzatadi.
+
+### Idempotentlik
+
+```http
+POST /payments
+Idempotency-Key: order-1842-pay
+{ "orderId": 1842, "amount": "5.40" }
+```
+
+Toʻlov servisi kalitni natija bilan birga saqlaydi. Xuddi shu kalitli takroriy soʻrov qaytadan pul yechish oʻrniga saqlangan natijani qaytaradi. Tabiiy idempotentlik ham ishlaydi: “holatni PAID ga oʻrnatish” idempotent, “balansga 5.40 qoʻshish” esa yoʻq; unikal `order_id` li `INSERT` dublikatlarni rad etadi.
+
+## Taymautlar
+
+Har bir tarmoq chaqiruviga taymaut kerak — usiz sekin bogʻliqlik oqimlarni abadiy ushlab, servisingizni ham oʻzi bilan yiqitishi mumkin.
+
+- Taymautlarni taxmin bilan emas, oʻlchangan kechikish asosida belgilang (masalan, p99 dan biroz yuqori).
+- Chaqiruvchining umumiy taymauti uning quyi chaqiruvlari yigʻindisidan uzunroq boʻlishi kerak, aks holda ish yarim yoʻlda uziladi.
+- Chaqiruvlar zanjiri boʻylab **deadline** ni uzating (gRPC buni oʻzi qiladi), shunda quyi servislar hech kim kutmayotgan ishni toʻxtatadi.
+
+## Vaqt va tartib
+
+Har bir mashinaning oʻz soati bor. Soatlar **farqlanadi** (soatiga millisekundlar), NTP orqali tuzatiladi — baʼzan **orqaga** sakraydi — va virtual mashina koʻchirilganda yoki GC pauzalarida toʻxtab qoladi.
+
+```
+server A (clock 2 ms fast):   10:00:00.005  order #7 paid
+server B (clock 3 ms slow):   10:00:00.003  order #7 refunded   ← looks earlier, but happened later
+```
+
+Shuning uchun:
+
+- Turli mashinalardagi ikki hodisadan qaysi biri birinchi boʻlganini aniqlash yoki muhim maʼlumotlarda “oxirgi yozuv yutadi” uchun devor soati vaqtidan foydalanmang.
+- Hodisalarni yagona manba orqali tartiblang: bazadagi ketma-ketlik, versiya raqami, Kafka partitsiyasi offseti.
+- **Mantiqiy soatlar** (Lamport vaqt belgilari, vektor soatlar) hodisalarni vaqt boʻyicha emas, sabab-oqibat boʻyicha tartiblaydi: har bir xabar hisoblagich olib yuradi, qabul qiluvchi esa oʻz hisoblagichini undan yuqori qiladi.
+- Davomiylikni oʻlchash uchun **monoton soatlar**dan (`System.nanoTime()`, `performance.now()`) foydalaning — ular hech qachon orqaga sakramaydi.
+
+Google Spanner tartib muammosini atom soatlari va GPS (**TrueTime**) bilan hamda soat noaniqligi oraligʻini kutib hal qiladi — koʻp tizimlarda boʻlmagan qimmat yechim.
+
+## Tarmoq boʻlinishlari
+
+**Boʻlinish** (partition) tarmoqni shunday ajratadiki, tugunlar guruhlari barchasi ishlab tursa ham bir-biri bilan gaplasha olmaydi. Har bir tomon boshqasini oʻlgan deb oʻylashi mumkin. Tizim tanlashi kerak: ikkala tomonda soʻrovlarni qabul qilishda davom etish (ziddiyatli maʼlumot xavfi bilan) yoki baʼzi soʻrovlarni rad etish (mavjudlikni yoʻqotib). 4-dars buni CAP teoremasi sifatida rasmiylashtiradi.
+
+## Monolit, modulli monolit yoki mikroservislar?
+
+| | Monolit | Modulli monolit | Mikroservislar |
+|---|---|---|---|
+| Deploy | bitta birlik | bitta birlik | koʻp mustaqil birliklar |
+| Qismlar orasidagi chaqiruvlar | funksiya chaqiruvlari | modul APIʼlari orqali funksiya chaqiruvlari | tarmoq chaqiruvlari |
+| Maʼlumot | bitta baza | bitta baza, jadvallar modullarga tegishli | har bir servis uchun baza |
+| Eng mos | kichik jamoalar, ilk mahsulotlar | oʻsayotgan mahsulotlarning koʻpi | koʻp jamoalar, juda turli kengayish ehtiyojlari |
+| Asosiy xavf | chigal kod | modul chegaralarida intizom kerak | hamma joyda taqsimlangan murakkablik |
+
+Yaxshi tuzilgan (modulli) monolitdan boshlang. Servisni aniq sabab boʻlganda ajrating: jamoa chegarasi, juda boshqacha kengayish yoki ishonchlilik ehtiyoji, boshqa texnologiya. Biznes imkoniyatlari oʻrniga texnik qatlamlar boʻyicha boʻlish (“maʼlumotlar bazasi servisi”, “validatsiya servisi”) **taqsimlangan monolit** yaratadi — barcha xarajatlar, hech qanday foyda yoʻq.
+
+<Note>Konvey qonuni: tizim tuzilishi uni quradigan tashkilotning kommunikatsiya tuzilishini takrorlaydi. Servis chegaralari odatda jamoa va biznes-domen chegaralariga mos kelganda eng yaxshi ishlaydi (domen-markazli loyihalashdagi chegaralangan kontekstlar).</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- HTTP, maʼlumotlar bazasi yoki navbat klientlarida **taymaut yoʻqligi**.
+- **Idempotent boʻlmagan amallarni qayta urinish** va natijada takroriy toʻlovlar yoki buyurtmalar.
+- Turli serverlardan kelgan **hodisalarni `created_at` boʻyicha tartiblash**.
+- **Taymautni xato deb hisoblash** va toʻlov aslida oʻtganda “toʻlov oʻtmadi” deb koʻrsatish.
+- **Mikroservislarga juda erta boʻlish** yoki texnik qatlamlar boʻyicha boʻlish.
+- Bitta sekin servis hammasini sekinlashtiradigan **sinxron chaqiruvlar zanjirlari**.
+
+## Amaliyot
+
+1. Javoblarni tasodifiy kechiktiradigan, yoʻqotadigan yoki takrorlaydigan kichik HTTP servis yozing (yoki Toxiproxy dan foydalaning) va uni klientdan taymautsiz va taymaut bilan chaqiring.
+2. Toʻlov endpointiga `Idempotency-Key` sarlavhasini qoʻshing va 5 ta bir xil soʻrov bitta toʻlov berishini isbotlang.
+3. Bean There domenini chizing (buyurtmalar, toʻlovlar, oshxona, sodiqlik, bildirishnomalar) va qaysi qismlarni bitta modulli monolitda qoldirishni, qaysilarini (agar boʻlsa) ajratishni hal qiling — har biri uchun sabab bilan.
+4. Xabar almashadigan uchta simulyatsiya qilingan tugun uchun Lamport vaqt belgilarini amalga oshiring va sabab-oqibat jihatidan toʻgʻri tartibni koʻrsating.
+
+## Xulosa
+
+- Taqsimlash tarmoq noaniqligi evaziga kengayish, mavjudlik va jamoalar mustaqilligini beradi.
+- Sakkiz notoʻgʻri tasavvurning hammasi yolgʻon; ishonchsiz, sekin, oʻzgaruvchan tarmoqlar uchun loyihalang.
+- Masofaviy chaqiruv muvaffaqiyatli, xato yoki nomaʼlum natija bilan tugashi mumkin — amallarni idempotent qiling va taymautlar hamda deadline lardan foydalaning.
+- Soatlar farqlanadi; hodisalarni devor soati bilan emas, yagona manba yoki mantiqiy soatlar bilan tartiblang.
+- Aniq sabab alohida servisni oqlamaguncha modulli monolitni afzal koʻring.

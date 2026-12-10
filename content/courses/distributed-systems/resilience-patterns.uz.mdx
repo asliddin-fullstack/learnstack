@@ -1,0 +1,160 @@
+---
+title: "Barqarorlik naqshlari"
+summary: "Bogʻliqliklar ishlamay qolganda ham tizimni ishlashda saqlang. Kaskadli nosozliklar qanday yuzaga kelishini, taymautlar va deadline larni, eksponensial pauza va jitter bilan qayta urinishlarni, qayta urinish byudjetlarini, circuit breaker, bulkhead, chastota cheklovi va yuklamani tashlashni, zaxira variantlar va silliq degradatsiyani, sogʻliq tekshiruvlarini hamda xaos tajribalari tizim nosozliklardan haqiqatan omon qolishini qanday isbotlashini bilib oling."
+takeaways:
+  - "Chaqiruvchilar juda uzoq kutganda va juda koʻp qayta uringanda nosozliklar kaskadlanadi: oqimlar va ulanishlar toʻplanadi va ortiqcha yuklama yuqoriga tarqaladi. Har bir masofaviy chaqiruvga taymaut, qayta urinishlarga esa eksponensial pauza va jitter, kam urinishlar soni va faqat idempotent amallar kerak."
+  - "Circuit breaker ishlamayotgan bogʻliqlikni chaqirishni vaqtincha toʻxtatadi (open), vaqti-vaqti bilan sinab koʻradi (half-open) va u tiklangach chaqiruvlarni qayta tiklaydi (closed). Bulkhead har bir bogʻliqlikka alohida cheklangan pul beradi, shunda bitta sekin servis barcha oqimlarni egallay olmaydi."
+  - "Chastota cheklovi va yuklamani tashlash bilan himoyalaning va silliq degradatsiya qiling: keshlangan yoki standart maʼlumot qaytaring, ixtiyoriy funksiyalarni yashiring va ishni navbatga qoldiring. Buni nazorat qilinadigan xaos tajribalari bilan isbotlang."
+quiz:
+  - q: "Nega qayta urinish pauzalariga tasodifiy jitter qoʻshiladi?"
+    options: ["Loglar chiroyliroq boʻlishi uchun", "Koʻp klientlar bir lahzada qayta urinib, tiklanayotgan servisni bosib ketmasligi uchun", "Qayta urinishlar tezroq boʻlishi uchun", "Taymautlar buni talab qilgani uchun"]
+  - q: "Circuit breaker ochiq (open). Yangi chaqiruv bilan nima boʻladi?"
+    options: ["U servis tiklanishini kutadi", "Bogʻliqlikni chaqirmasdan tezda xato bilan tugaydi (yoki zaxira variantdan foydalanadi)", "U 10 marta qayta urinadi", "U avtomatik boshqa regionga yuboriladi"]
+  - q: "Bulkhead nimadan himoya qiladi?"
+    options: ["SQL inʼeksiyasidan", "Bitta sekin bogʻliqlik servisning barcha oqimlari yoki ulanishlarini egallashidan", "Soatlar farqlanishidan", "Sxema oʻzgarishlaridan"]
+cards:
+  - q: "Kaskadli nosozlik nima?"
+    a: "Bitta komponentning ishdan chiqishi chaqiruvchilarni bosib ketadi (kutayotgan oqimlar, qayta urinishlar), ular ham ishdan chiqib, oʻz chaqiruvchilarini bosib ketadi va nosozlik tizim boʻylab tarqaladi."
+  - q: "Yuklamani tashlash (load shedding) nima?"
+    a: "Ortiqcha yuklama paytida soʻrovlarning bir qismini (koʻpincha past ustuvorlikdagilarni) ataylab tezda rad etish, shunda servis qolganlariga oʻz quvvati doirasida xizmat qilishda davom etadi."
+  - q: "Silliq degradatsiya nima?"
+    a: "Bogʻliqlik ishlamay qolganda asosiy funksionallikni qisqartirilgan imkoniyatlar bilan ishlatishda davom etish, masalan, keshlangan menyuni koʻrsatish yoki tavsiyalarni yashirish."
+---
+
+Juma kechqurun sodiqlik servisi bazasi ortiqcha yuklangani uchun sekinlashadi. Bir necha daqiqadan keyin Bean There buyurtmalar servisi buyurtma qabul qilishni toʻxtatadi — buyurtmalarga sodiqlik kerakligi uchun emas, balki har bir buyurtma oqimi sodiqlik chaqiruvini kutib qotib qolgani uchun. Barqarorlik naqshlari bitta kasal komponent butun tizimni yiqitishiga yoʻl qoʻymaydi.
+
+<Analogy title="uydagi elektr xavfsizligi">
+
+Uyda saqlagichlar shkafi bor. Bitta asbobda qisqa tutashuv boʻlsa, butun uy yonib ketmaydi — uning avtomati (**circuit breaker**) oʻchadi. Oshxona va yotoqxonalar uchun alohida liniyalar (**bulkhead**) choynakdagi muammo chiroqlarni oʻchirmasligini anglatadi. Energiya kompaniyasi ortiqcha yuklanganda butun tarmoq qulamasligi uchun ayrim mahallalarni qisqa vaqtga oʻchiradi (**yuklamani tashlash**). Tortmadagi fonar esa qorongʻida ham davom etishga imkon beradi (**zaxira variant**).
+
+</Analogy>
+
+## Kaskadli nosozliklar qanday yuzaga keladi
+
+```
+loyalty DB slow → loyalty responds in 10 s instead of 50 ms
+→ order service threads wait 10 s each → thread pool (200) fills in seconds
+→ new order requests queue, then time out at the gateway
+→ clients retry → even more load → orders down, gateway overloaded
+```
+
+Tarkibiy qismlar: **taymaut yoʻq yoki juda uzun**, **cheklanmagan qayta urinishlar**, **umumiy resurs pullari** va **ixtiyoriy servislarga sinxron bogʻliqlik**. Quyidagi har bir naqsh bitta qismni olib tashlaydi.
+
+## Taymautlar va deadline lar
+
+- Har bir chiquvchi chaqiruvga taymaut bering: HTTP klientlar, gRPC, maʼlumotlar bazasi drayverlari, kesh klientlari, navbat ishlab chiqaruvchilari.
+- **Ulanish** va **oʻqish** taymautlarini alohida bering; ~1 s ulanish taymauti va oʻlchangan p99 ga asoslangan oʻqish taymauti — keng tarqalgan boshlangʻich nuqta.
+- **Deadline ni uzatish**dan foydalaning: 2 s vaqti qolgan soʻrov 5 s lik quyi chaqiruvni boshlamasligi kerak.
+
+## Toʻgʻri qayta urinishlar
+
+```
+attempt 1 → fail → wait 100 ms ± jitter
+attempt 2 → fail → wait 200 ms ± jitter
+attempt 3 → fail → give up, return error / fallback
+```
+
+- **Faqat idempotent amallarni** (yoki idempotentlik kalitli amallarni) qayta urining.
+- **Faqat vaqtinchalik xatolarni** qayta urining: taymautlar, 503, 429 (`Retry-After` ni hisobga oling), ulanish uzilishi — lekin 400 yoki 404 emas.
+- **Jitterli eksponensial pauza**: `sleep = random(0, base × 2^attempt)` (“toʻliq jitter”) qayta urinishlarni vaqt boʻyicha tarqatadi, shunda klientlar tiklanayotgan servisga toʻda boʻlib yopirilmaydi.
+- **Kichik limitlar**: 2–3 urinish. Har bir qatlamdagi qayta urinishlar koʻpayadi: 3 urinish × 3 qatlam = bitta foydalanuvchi bosishiga 27 chaqiruv.
+- **Qayta urinish byudjetlari**: qayta urinishlarni, aytaylik, oddiy trafikning 10% i bilan cheklang, shunda ular nosozlik paytida yuklamani ikki baravar oshirmaydi.
+
+## Circuit breaker
+
+```
+CLOSED  ──(error rate > 50% over last 20 calls)──►  OPEN
+OPEN    ──(after 30 s)──►  HALF-OPEN (let a few test calls through)
+HALF-OPEN ──(test calls succeed)──► CLOSED
+HALF-OPEN ──(test calls fail)────► OPEN
+```
+
+U ochiq boʻlganda chaqiruvlar taymautlarni kutish oʻrniga **tezda xato bilan tugaydi** (yoki darhol zaxira variantga oʻtadi) — bu sizning oqimlaringizni ham, tiklanishga vaqt oladigan qiynalayotgan bogʻliqlikni ham himoya qiladi.
+
+```java
+@CircuitBreaker(name = "loyalty", fallbackMethod = "skipLoyalty")
+@Retry(name = "loyalty")
+@TimeLimiter(name = "loyalty")
+public CompletableFuture<Points> addPoints(Order order) { … }
+
+private CompletableFuture<Points> skipLoyalty(Order order, Throwable t) {
+    outbox.save(new AddPointsLater(order.id()));          // do it asynchronously later
+    return CompletableFuture.completedFuture(Points.pending());
+}
+```
+
+(Javaʼda Resilience4j; .NETʼda Polly; Node.jsʼda `opossum`; Istio kabi service mesh tarmoq darajasida outlier detection beradi.)
+
+## Bulkhead
+
+Kema korpusi suv oʻtkazmaydigan boʻlimlarga boʻlingan, shunda bitta teshik kemani choʻktirmaydi. Servislarda:
+
+- har bir quyi bogʻliqlikka **alohida ulanishlar puli yoki parallellik limiti** bering (masalan, sodiqlikka 20 ta bir vaqtdagi chaqiruv, toʻlovlarga 50 ta);
+- muhim va muhim boʻlmagan ish uchun oqimlar pullari yoki navbatlarni ajrating;
+- muhim va paketli yuklamalarni alohida nusxalar yoki bazalarda ishga tushiring.
+
+Sodiqlik bulkhead i toʻlganda ortiqcha sodiqlik chaqiruvlari darhol rad etiladi — toʻlovlar va buyurtmalar oʻz quvvatini saqlaydi.
+
+## Chastota cheklovi va yuklamani tashlash
+
+- **Chastota cheklovi** servisni har qanday alohida klientdan himoya qiladi: API kalit yoki foydalanuvchi boʻyicha token bucket yoki siljuvchi oyna, javob **429** va `Retry-After` bilan. Koʻpincha shlyuzda, baʼzan umumiy hisoblagich uchun Redis bilan qilinadi.
+- **Yuklamani tashlash** servisni umumiy ortiqcha yuklamadan himoya qiladi: navbatlar yoki kechikish chegaradan oshganda ortiqcha soʻrovlarni darhol rad eting (503) — buyurtma rasmiylashtirishdan oldin past ustuvorlikdagilarni (tahlil, oldindan yuklash).
+- **Teskari bosim** (backpressure): maʼlumotni xotira tugaguncha buferlash oʻrniga cheklangan navbatlar va isteʼmolchilar orqada qolganda sekinlashadigan ishlab chiqaruvchilar.
+- **Moslashuvchan parallellik limitlari** (TCP dagi tiqilinni boshqarish kabi) kuzatilgan kechikish asosida limitlarni avtomatik sozlaydi.
+
+## Zaxira variantlar va silliq degradatsiya
+
+Har bir funksiya uchun bogʻliqlik ishlamay qolganda nima boʻlishini hal qiling:
+
+| Bogʻliqlik ishlamayapti | Degradatsiya qilingan xatti-harakat |
+|---|---|
+| Tavsiyalar | “sizga yoqishi mumkin” blokini yashirish |
+| Menyu servisi | oxirgi keshlangan menyuni berish (eskirgan, lekin foydali) |
+| Sodiqlik | buyurtmani qabul qilish, ballarni keyinroq navbatdan qoʻshish |
+| Toʻlov provayderi | ikkinchi provayderga oʻtish yoki kassada toʻlashga ruxsat berish |
+| Qidiruv | kamroq imkoniyatli oddiy `ILIKE` baza soʻroviga qaytish |
+
+Bogʻliqliklarni **muhim** (toʻlovlar) va **ixtiyoriy** (tavsiyalar) deb tasniflang; ixtiyoriylari hech qachon asosiy oqimni buzmasligi kerak. Buni mahsulot egalari bilan birga loyihalang — bu biznes qarori.
+
+## Sogʻliq tekshiruvlari va oʻz-oʻzini tiklash
+
+- **Liveness**: jarayon qotib qoldimi? (qayta ishga tushirish). **Readiness**: hozir trafikka xizmat qila oladimi? (balanslovchidan olib tashlash). Liveness ni quyi servislarga bogʻlamang, aks holda bazaning qisqa uzilishi barcha podlarni qayta ishga tushiradi.
+- Orkestratorlar ishdan chiqqan nusxalarni qayta ishga tushiradi, avtoskeylerlar quvvat qoʻshadi, balanslovchilar nosogʻlom nusxalarga trafik yuborishni toʻxtatadi — lekin faqat sogʻliq tekshiruvlaringiz haqiqatni aytsa.
+
+## Xaos muhandisligi
+
+Tekshirilmagan barqarorlik — taxmin. **Xaos tajribalari** nosozliklarni ataylab kiritadi:
+
+1. Barqaror holatni aniqlang (daqiqasiga buyurtmalar, p95 kechikish, xatolar ulushi).
+2. Gipoteza tuzing: “sodiqlik ishlamay qolsa, buyurtmalar xatolar oʻsishi < 1% bilan davom etadi”.
+3. Nosozlikni kiriting: nusxalarni oʻldiring, kechikish qoʻshing, paketlarni yoʻqoting (Toxiproxy, Chaos Mesh, AWS Fault Injection Service, Gremlin).
+4. Kuzating, keyin buzilganini tuzating. Stagingdan boshlang, taʼsir doirasini cheklang va toʻxtatish tugmasini tayyor tuting.
+
+**Game day**lar — jamoa insidentlarni mashq qiladigan rejalashtirilgan mashgʻulotlar — runbook va ogohlantirishlarni ham tekshiradi.
+
+<Note>Barqarorlik naqshlari oʻzaro taʼsir qiladi. Taymaut ichidagi circuit breaker ichidagi qayta urinish, bulkhead ichida, teskari tartibdagidan butunlay boshqacha ishlaydi. Kutubxonalar tavsiya etilgan tartibni hujjatlashtiradi (Resilience4jʼda Retry CircuitBreaker ni oʻraydi, u esa RateLimiter, TimeLimiter va Bulkhead ni oʻraydi) — unga amal qiling va nosozliklar ostida sinang.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Taymaut yoʻqligi yoki juda uzun taymautlar.**
+- **Pauza, jitter yoki limitlarsiz qayta urinishlar** yoki idempotent boʻlmagan chaqiruvlarni qayta urinish.
+- Yuklamani koʻpaytiradigan **har bir qatlamdagi qayta urinishlar**.
+- Har qanday sekin bogʻliqlik tugatib qoʻyadigan **barcha bogʻliqliklar uchun bitta umumiy pul**.
+- Sinxron chaqiriladigan **asosiy yoʻldagi ixtiyoriy funksiyalar**.
+- Qayta ishga tushirish toʻlqinlarini keltirib chiqaradigan **maʼlumotlar bazasini tekshiradigan liveness tekshiruvlari**.
+
+## Amaliyot
+
+1. Buyurtmalar servisi va soxta sodiqlik servisi orasiga Toxiproxy qoʻying; 5 s kechikish qoʻshing va kichik yuklamada buyurtmalar servisi qanday yiqilishini koʻring.
+2. Taymaut, toʻliq jitterli qayta urinishlar, circuit breaker va bulkhead qoʻshing; testni takrorlang va xatolar ulushi hamda kechikishni solishtiring.
+3. Ball qoʻshishni navbatga qoʻyadigan zaxira variantni amalga oshiring va sodiqlik butunlay ishlamaganda buyurtmalar ishlashini isbotlang.
+4. Shlyuzda API kalit boʻyicha token bucket chastota cheklovini qoʻshing va shovqinli klient 429 olishini, boshqalar esa olmasligini tekshiring.
+5. Kichik game day oʻtkazing: gipotezani yozing, nosozlikni kiriting, nima boʻlganini va bitta yaxshilanishni qayd eting.
+
+## Xulosa
+
+- Kaskadli nosozliklar uzoq kutish, cheklanmagan qayta urinishlar va umumiy pullardan kelib chiqadi.
+- Hamma joyda taymautlar; qayta urinishlar — faqat idempotent vaqtinchalik xatolar uchun, eksponensial pauza, jitter va byudjetlar bilan.
+- Circuit breaker chaqiruvlarni tezda xato bilan tugatadi va bogʻliqliklarga tiklanish imkonini beradi; bulkhead resurs pullarini izolyatsiya qiladi.
+- Chastota cheklovi, yuklamani tashlash va teskari bosim ortiqcha yuklamani nazoratda ushlaydi.
+- Zaxira variantlar bilan silliq degradatsiya qiling va barqarorlikni xaos tajribalari bilan tekshiring.

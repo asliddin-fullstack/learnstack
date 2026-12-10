@@ -1,0 +1,155 @@
+---
+title: "Kafka bilan hodisalar oqimi"
+summary: "Apache Kafka qanday ishlashini va undan qanday toʻgʻri foydalanishni bilib oling. Topiklar, partitsiyalar va offsetlar, kalitlar va tartib, yetakchilar, ISR va acks bilan replikatsiya, isteʼmolchi guruhlari va qayta muvozanatlash, at-most-once, at-least-once va exactly-once yetkazish, sxemalar va sxema reyestri hamda hodisaga yoʻnaltirilgan naqshlar: hodisada holatni uzatish, event sourcing va CQRS."
+takeaways:
+  - "Kafka topigi partitsiyalarga boʻlingan; har bir partitsiya — faqat qoʻshiladigan jurnal, unda yozuvlar oʻsib boruvchi offset oladi. Bir xil kalitli yozuvlar bitta partitsiyaga tushadi va tartibli qoladi — tartib faqat partitsiya ichida kafolatlanadi."
+  - "Bitta guruhdagi isteʼmolchilar partitsiyalarni oʻzaro boʻlishadi va progressni eslab qolish uchun offsetlarni commit qiladi. Qayta ishlagandan keyin commit qilish at-least-once yetkazishni beradi, shuning uchun isteʼmolchilar idempotent boʻlishi kerak; acks=all, min.insync.replicas=2 va idempotent ishlab chiqaruvchi yozilgan yozuvlarni xavfsiz saqlaydi."
+  - "Hodisalar servislarga bir-birini bilmasdan reaksiya qilish imkonini beradi. Hodisada holatni uzatish isteʼmolchilarga mahalliy nusxalar saqlash imkonini beradi; event sourcing har bir oʻzgarishni hodisa sifatida saqlaydi va holatni ulardan tiklaydi; CQRS yozish modelini hodisalardan qurilgan oʻqish modellaridan ajratadi."
+quiz:
+  - q: "Bitta buyurtmaning barcha hodisalari tartib bilan qayta ishlanishi kerak. Nima qilasiz?"
+    options: ["Har bir buyurtma uchun bitta topik", "Buyurtma ID sini yozuv kaliti sifatida ishlatish", "Tasodifiy kalit ishlatish", "Butun klaster uchun bitta isteʼmolchi"]
+  - q: "Isteʼmolchi guruhida 3 ta isteʼmolchi, topikda esa 2 ta partitsiya bor. Nima boʻladi?"
+    options: ["Uchalasi ikkala partitsiyani boʻlishadi", "Bitta isteʼmolchi boʻsh turadi", "Kafka uchinchi partitsiya yaratadi", "Xabarlar uchalasiga takrorlanadi"]
+  - q: "Isteʼmolchi offsetni commit qiladi, keyin yozuvni qayta ishlashdan oldin ishdan chiqadi. Bu qaysi yetkazish kafolati?"
+    options: ["At-least-once", "At-most-once", "Exactly-once", "Kafolatlangan tartib"]
+cards:
+  - q: "Kafka isteʼmolchi offseti nima?"
+    a: "Isteʼmolchi guruhi yozuvlarni qayta ishlab boʻlgan partitsiyadagi pozitsiya; qayta ishga tushgandan keyin guruh shu joydan davom etishi uchun commit qilinadi."
+  - q: "acks=all va min.insync.replicas=2 nimani kafolatlaydi?"
+    a: "Yozuv kamida ikkita sinxron replikaga yetib borgandan keyingina tasdiqlanadi, shuning uchun bitta brokerni yoʻqotish tasdiqlangan yozuvlarni yoʻqotmaydi."
+  - q: "CQRS nima?"
+    a: "Command Query Responsibility Segregation: yozish (buyruqlar) va oʻqish (soʻrovlar) uchun alohida modellar, oʻqish modellari koʻpincha hodisalardan quriladi."
+---
+
+Java kursi Kafka hodisalarini Springdan qanday eʼlon qilish va isteʼmol qilishni koʻrsatdi. Bu dars chuqurroq tushadi: Kafka maʼlumotni qanday saqlaydi va replikatsiya qiladi, uning yetkazish kafolatlari aslida nimani anglatadi va isteʼmolchilar ishdan chiqqanda, qayta muvozanatlanganda va hodisalarni qayta oʻqiganda ham toʻgʻri qoladigan hodisaga yoʻnaltirilgan tizimlarni qanday loyihalash kerak.
+
+<Analogy title="xatchoʻplari bor umumiy daftar">
+
+Kotiblar faqat oxiriga qator qoʻshadigan va har birini raqamlaydigan daftarlar toʻplamini (partitsiyalar) tasavvur qiling. Hech kim qatorni oʻchirmaydi; eski sahifalar bir haftadan keyin arxivlanadi. Har bir boʻlim (isteʼmolchi guruhi) daftarlarni oʻz surʼatida oʻqiydi va oxirgi qayta ishlangan qatorda xatchoʻp (offset) saqlaydi. Kotib kasal boʻlib qolsa, hamkasbi uning daftarini xatchoʻpdan davom ettiradi. Bitta mijoz haqidagi barcha qatorlar bitta daftarga tushadi, shuning uchun ular doim yozilgan tartibda oʻqiladi.
+
+</Analogy>
+
+## Topiklar, partitsiyalar va offsetlar
+
+```
+topic orders.events (3 partitions)
+partition 0: [0][1][2][3][4][5] …
+partition 1: [0][1][2][3] …
+partition 2: [0][1][2][3][4] …
+               ↑ offsets: per partition, increasing, never reused
+```
+
+- **Yozuv**ning kaliti, qiymati (baytlar — odatda JSON, Avro yoki Protobuf), sarlavhalari va vaqt belgisi bor.
+- Partitsiyani ishlab chiqaruvchi tanlaydi: `hash(key) % partitions`. Kalit yoʻq → partitsiyalarga tarqatiladi (tartibsiz).
+- Yozuvlar kimdir oʻqiganmi-yoʻqmi, vaqt yoki hajm boʻyicha (masalan, 7 kun) **saqlanadi**. **Zichlanadigan** (compacted) topiklar har bir kalit boʻyicha kamida oxirgi yozuvni saqlaydi — “joriy holat” topiklari uchun foydali.
+- Partitsiyalar — parallellik birligi: koʻproq partitsiya → parallel koʻproq isteʼmolchi. Keyinroq partitsiya qoʻshish kalit qaysi partitsiyaga tushishini oʻzgartiradi, shuning uchun sonini oldindan rejalashtiring.
+
+```java
+producer.send(new ProducerRecord<>("orders.events", order.id().toString(), event));
+// same key "1842" → same partition → OrderPlaced, OrderPaid, OrderReady stay in order
+```
+
+## Replikatsiya: brokerlar, yetakchilar va ISR
+
+Kafka klasterida bir nechta **broker** bor. Har bir partitsiyaning **yetakchi** replikasi (oʻqish va yozishni bajaradi) va uni nusxalaydigan **izdoshlari** bor. Orqada qolmagan izdoshlar **sinxron replikalar toʻplami (ISR)** ni tashkil qiladi. Yetakchining brokeri oʻlsa, ISR dagi izdosh yetakchiga aylanadi. (Zamonaviy Kafka klaster metamaʼlumotlarini ZooKeeper oʻrniga Raft ga asoslangan oʻz **KRaft** kontrollerlari bilan boshqaradi.)
+
+Ishlab chiqaruvchining ishonchlilik sozlamalari:
+
+| Sozlama | Maʼnosi |
+|---|---|
+| `acks=0` | kutmaslik — eng tez, maʼlumot yoʻqolishi mumkin |
+| `acks=1` | yetakchi yozdi — izdoshlar nusxalashidan oldin yetakchi oʻlsa, yoʻqoladi |
+| `acks=all` + `min.insync.replicas=2` | kamida 2 ta sinxron replikada bor — bitta broker ishdan chiqishidan himoyalangan |
+| `enable.idempotence=true` | broker ishlab chiqaruvchining qayta urinishlaridagi dublikatlarni olib tashlaydi, partitsiyadagi tartibni saqlaydi (zamonaviy klientlarda sukut boʻyicha) |
+
+Odatiy production topik: replikatsiya faktori 3, `min.insync.replicas=2`, `acks=all` li ishlab chiqaruvchilar.
+
+## Isteʼmolchi guruhlari va qayta muvozanatlash
+
+```
+topic with 4 partitions, group "kitchen" with 2 consumers:
+  consumer A ← p0, p1
+  consumer B ← p2, p3
+add consumer C → rebalance → A ← p0, p1 · B ← p2 · C ← p3
+5th consumer in a 4-partition topic → idle
+```
+
+- Har bir partitsiyani **guruhdagi aynan bitta isteʼmolchi** oʻqiydi; turli guruhlar mustaqil oʻqiydi.
+- Isteʼmolchilar qoʻshilganda, chiqib ketganda yoki soʻrovni toʻxtatganda (`max.poll.interval.ms` dan oshganda) guruh **qayta muvozanatlanadi**. Poll siklidagi uzoq qayta ishlash cheksiz qayta muvozanatlashga olib keladi — tez qayta ishlang yoki ishni ehtiyotkorlik bilan pulga topshiring.
+- **Isteʼmolchi kechikishi** (consumer lag) = oxirgi offset − commit qilingan offset; isteʼmolchilar ulgurayotganini koʻrsatadigan asosiy metrika.
+
+## Yetkazish kafolatlari
+
+| Kafolat | Qanday | Xavf |
+|---|---|---|
+| **At-most-once** | offsetni commit qilish, keyin qayta ishlash | commitdan keyin ishdan chiqish → yozuv yoʻqoladi |
+| **At-least-once** | qayta ishlash, keyin commit qilish | commitdan oldin ishdan chiqish → yozuv qayta ishlanadi |
+| **Exactly-once** (Kafka ichida) | tranzaksiyalar: `isolation.level=read_committed` bilan consume-transform-produce | faqat Kafka→Kafka ni qamraydi; tashqi yon taʼsirlarga baribir idempotentlik kerak |
+
+Odatiy tanlov — at-least-once, demak **isteʼmolchilar idempotent boʻlishi kerak**:
+
+```sql
+-- in the same DB transaction as the side effect
+INSERT INTO processed_events (event_id) VALUES ($1) ON CONFLICT DO NOTHING;
+-- 0 rows inserted → already processed → skip
+```
+
+Yoki taʼsirni tabiiy idempotent qiling (`UPDATE … SET status = 'READY'`, kalit boʻyicha upsert). Qayta-qayta muvaffaqiyatsiz boʻladigan yozuvlar bir nechta urinishdan keyin **dead-letter topik**ka tushadi, shunda bitta yomon yozuv partitsiyani bloklamaydi.
+
+## Sxemalar va ularning rivojlanishi
+
+Hodisalar kunlab yashaydi va siz tanimaydigan jamoalar tomonidan oʻqiladi, shuning uchun ularning formati — kontrakt:
+
+- Sxemadan (Avro, Protobuf yoki JSON Schema) va mos kelmaydigan oʻzgarishlarni rad etadigan **sxema reyestri**dan (Confluent, Apicurio) foydalaning.
+- **Orqaga moslik**: yangi isteʼmolchilar eski hodisalarni oʻqiy oladi (sukut qiymatli ixtiyoriy maydonlar qoʻshing).
+- Har bir hodisaga `eventId`, `eventType`, `occurredAt` va agregat ID sini kiriting; CloudEvents formatini koʻrib chiqing.
+- Fakt-hodisalarni oʻtgan zamonda nomlang: `PayOrder` emas, `OrderPaid`.
+
+## Hodisaga yoʻnaltirilgan naqshlar
+
+### Bildirishnoma yoki hodisada holatni uzatish
+
+- **Bildirishnoma**: `OrderPaid { orderId: 1842 }` — isteʼmolchilar tafsilotlar uchun qayta chaqiradi (oddiy, lekin servislarni yana bogʻlaydi).
+- **Hodisada holatni uzatish**: `OrderPaid { orderId, customerId, lines, total, shopId }` — isteʼmolchilarda kerakli hamma narsa bor va ular mahalliy nusxa saqlay oladi (masalan, sodiqlik mijozlar boʻyicha oʻz yigʻindilarini saqlaydi). Hodisalar kattaroq, lekin haqiqiy ajralish.
+
+### Event sourcing
+
+Joriy holat oʻrniga **har bir oʻzgarishni hodisa sifatida** saqlang va holatni ularni qayta oʻynab tiklang:
+
+```
+OrderPlaced(1842, Aziza, latte×2) → OrderPaid(1842, 8.40) → OrderReady(1842) → OrderPickedUp(1842)
+current state = fold(events)
+```
+
+Afzalliklari: audit uchun toʻliq tarix, vaqt boʻylab sayohat (“bu buyurtma 10:05 da qanday edi?”), qayta oʻynash orqali yangi oʻqish modellarini qurish. Kamchiliklari: eski hodisalar sxemasining rivojlanishi, uzun oqimlar uchun snapshotlar, fikrlash tarzini oʻzgartirish va murakkabroq ixtiyoriy soʻrovlar. Undan tarixning oʻzi biznes boʻlgan joyda (hisob daftarlari, bron qilishlar) foydalaning, hamma joyda emas.
+
+### CQRS
+
+**Command Query Responsibility Segregation** yozish tomonini (buyruqlarni tekshiradi, hodisalar yoki normallashtirilgan jadvallarni saqlaydi) soʻrovlar uchun optimallashtirilgan va hodisalardan yangilanadigan bir yoki bir nechta **oʻqish modeli**dan (denormallashtirilgan “oshxona ekrani” jadvali, qidiruv indeksi, kesh) ajratadi. Oʻqish tez va oddiy boʻladi; narxi — yozish va oʻqish modellari orasidagi yakuniy izchillik.
+
+<Note>Kafka yagona variant emas. RabbitMQ vazifalar navbatlari va yoʻnaltirish uchun ajoyib, bulut servislari (SQS/SNS, Google Pub/Sub, Azure Service Bus) ekspluatatsiya ishini olib tashlaydi, Redpanda esa Kafka bilan mos muqobil. Qayta oʻqiladigan jurnallar, kalit boʻyicha qatʼiy tartib va juda yuqori oʻtkazuvchanlik kerakligiga qarab tanlang.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- Tartibli qolishi kerak boʻlgan hodisalar uchun **kalit yoʻqligi** (yoki tasodifiy kalit).
+- At-least-once yetkazishda **idempotent boʻlmagan isteʼmolchilar**.
+- Doimiy qayta muvozanatlashga sabab boʻladigan **poll sikli ichidagi sekin ish**.
+- Muhim maʼlumotlar uchun **`acks=1` yoki replikatsiya faktori 1**.
+- Reyestr yoki moslik qoidalarisiz **hodisa sxemalarini buzish**.
+- Oddiy jadval yetarli boʻlganda **hamma narsani event sourcing qilish**.
+
+## Amaliyot
+
+1. Docker Compose da uchta brokerli Kafkaʼni (KRaft rejimida) ishga tushiring; 6 partitsiyali va replikatsiya faktori 3 boʻlgan `orders.events` ni yarating.
+2. Buyurtma ID si boʻyicha kalitli hodisalarni eʼlon qiling va har bir buyurtmaning hodisalari tartibli qolishini, turli buyurtmalar esa aralashishini koʻrsating.
+3. 1, keyin 3, keyin 7 isteʼmolchili guruhni ishga tushiring va partitsiyalar taqsimoti hamda boʻsh isteʼmolchilarni kuzating.
+4. Isteʼmolchini qayta ishlash oʻrtasida oʻldiring, qayta yetkazishni kuzating va isteʼmolchini `processed_events` jadvali bilan idempotent qiling.
+5. CQRS oʻqish modelini quring: buyurtma hodisalaridan yangilanadigan PostgreSQLdagi “oshxona navbati” jadvali va uni 0-offsetdan qayta quring.
+
+## Xulosa
+
+- Topiklarda partitsiyalar bor; har bir partitsiya — offsetli, tartiblangan, replikatsiya qilinadigan, faqat qoʻshiladigan jurnal.
+- Kalitlar partitsiyalarni belgilaydi, tartib esa faqat partitsiya ichida saqlanadi.
+- Isteʼmolchi guruhlari partitsiyalarni boʻlishadi; offsetlar progressni kuzatadi; kechikish salomatlikni koʻrsatadi.
+- At-least-once — standart, shuning uchun isteʼmolchilar idempotent boʻlishi kerak; `acks=all`, `min.insync.replicas=2` va idempotent ishlab chiqaruvchilardan foydalaning.
+- Hodisa sxemalarini versiyalang; hodisada holatni uzatish, event sourcing va CQRS ni oʻrinli joyda qoʻllang.

@@ -1,0 +1,161 @@
+---
+title: "Kuzatuvchanlik: metrikalar, treyslar va SLO"
+summary: "Ishlab turgan taqsimlangan tizim ichiga nazar tashlang. Uchta signalni — tuzilgan loglar, metrikalar va treyslar — va ular qanday bogʻlanishini, RED va USE usullarini, gistogrammalar va persentillarni, kontekstni uzatish va OpenTelemetry bilan taqsimlangan trassirovkani, SLI, SLO va xatolar byudjetlarini, byudjet yonish tezligi boʻyicha simptomga asoslangan ogohlantirishlarni hamda navbatchi muhandislar insidentni qanday tahlil qilishini oʻrganing."
+takeaways:
+  - "Loglar alohida hodisalarni qayd etadi, metrikalar — dashboardlar va ogohlantirishlar uchun arzon sonli vaqt qatorlari, treyslar esa bitta soʻrovni servislar boʻylab spanlar daraxti sifatida kuzatadi. Ularni umumiy trace ID bilan bogʻlang, shunda ogohlantirishdan sekin treysga va uning loglariga oʻtish mumkin."
+  - "Servislarni RED (chastota, xatolar, davomiylik), resurslarni esa USE (yuklanish, toʻyinganlik, xatolar) usuli bilan oʻlchang. Oʻrtachalar emas, gistogrammalar va persentillardan (p50, p95, p99) foydalaning va teglar kardinalligini past saqlang."
+  - "SLI foydalanuvchilar nimani boshdan kechirishini oʻlchaydi (300 ms dan tez muvaffaqiyatli soʻrovlar ulushi); SLO maqsadni belgilaydi (30 kunda 99,9%); xatolar byudjeti — ruxsat etilgan nosozliklar. Har bir CPU sakrashida emas, xatolar byudjeti tez yonayotganda — foydalanuvchiga koʻrinadigan simptomlar boʻyicha ogohlantiring."
+quiz:
+  - q: "Oʻrtacha kechikish 80 ms, lekin foydalanuvchilar sekinlikdan shikoyat qilmoqda. Qaysi metrika muammoni koʻrsatadi?"
+    options: ["Oʻrtacha", "p99 kechikish", "Soʻrovlar soni", "CPU yuklanishi"]
+  - q: "Treysni buyurtmalar servisidan toʻlovlar servisiga davom ettirishga nima imkon beradi?"
+    options: ["Umumiy maʼlumotlar bazasi", "Soʻrov bilan trassirovka kontekstini (traceparent sarlavhasi) uzatish", "Bir xil log fayli", "Soatlarni sinxronlash"]
+  - q: "SLO — 30 kunda 99,9% muvaffaqiyatli soʻrovlar. Xatolar byudjeti taxminan qancha nosozlikka ruxsat beradi?"
+    options: ["Soʻrovlarning 0,1% i (taxminan 43 daqiqa toʻliq toʻxtash)", "Soʻrovlarning 1% i", "Hech qanday nosozlik", "Soʻrovlarning 10% i"]
+cards:
+  - q: "RED metrikalari nima?"
+    a: "Rate (soniyadagi soʻrovlar), Errors (muvaffaqiyatsiz soʻrovlar) va Duration (kechikish taqsimoti) — soʻrovlarni qayta ishlaydigan servis sogʻligʻining standart metrikalari."
+  - q: "Span nima?"
+    a: "Treysdagi nomi, boshlanish va tugash vaqti, atributlari va ota spani bor bitta vaqti oʻlchangan amal; spanlar bitta soʻrov yoʻlini tasvirlaydigan daraxt hosil qiladi."
+  - q: "Nega ogohlantirishlar CPU ga emas, SLO yonish tezligiga qoʻyiladi?"
+    a: "Yonish tezligi foydalanuvchiga koʻrinadigan nosozliklarni kelishilgan maqsadga nisbatan oʻlchaydi, shuning uchun ogohlantirishlar foydalanuvchilar qiynalganda ishlaydi va qiynalmaganda jim turadi."
+---
+
+Bitta servis bilan uning logini oʻqib, xatoni topish mumkin. Oʻnta servis bilan sekin buyurtma rasmiylashtirishga sizdan ikki qadam narida joylashgan zaxira servisidagi maʼlumotlar bazasi sabab boʻlishi mumkin. **Kuzatuvchanlik** — tizim chiqaradigan maʼlumotlar asosida, disk raskadrovka uchun yangi kod chiqarmasdan, uning xatti-harakati haqidagi yangi savollarga tashqaridan javob bera olish qobiliyati.
+
+<Analogy title="kasalxonadagi bemor">
+
+Kasalxona bemor oʻzini yomon his qilyapman deyishini kutmaydi. Monitorlar puls va qon bosimini uzluksiz kuzatadi (**metrikalar**) va qiymatlar xavfsiz oraliqdan chiqsa, signal beradi (**ogohlantirishlar**). Hamshiraning yozuvlari nima va qachon boʻlganini qayd etadi (**loglar**). Biror narsa notoʻgʻri ketganda shifokorlar bemorning boʻlimlar boʻylab yoʻlini — qabul, rentgen, operatsiya xonasi — kuzatib, vaqt qayerda ketganini koʻradi (**treys**). Kasalxonaning esa “shoshilinch bemorlarning 95% i 30 daqiqa ichida koʻrikdan oʻtadi” kabi maqsadlari bor (**SLO**).
+
+</Analogy>
+
+## Uchta signal
+
+| Signal | Bu nima | Nima uchun yaxshi | Narxi |
+|---|---|---|---|
+| **Loglar** | vaqt belgili hodisa yozuvlari | bitta soʻrov yoki xato tafsilotlari | katta hajm, saqlash va qidirish qimmat |
+| **Metrikalar** | teglar bilan sonli vaqt qatorlari | dashboardlar, ogohlantirishlar, trendlar | arzon, agregatsiya qilingan, soʻrovlar boʻyicha tafsilot yoʻq |
+| **Treyslar** | bitta soʻrovning servislar boʻylab vaqti oʻlchangan spanlar daraxti | vaqt qayerga ketgani, qaysi servis ishdan chiqqani | oʻrtacha; odatda sempllash bilan |
+
+Profillar (CPU/xotirani uzluksiz profillash) koʻpincha toʻrtinchi signal deb ataladi.
+
+### Tuzilgan loglar
+
+```json
+{"ts":"2026-12-10T18:04:11.532Z","level":"ERROR","service":"payments",
+ "trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"00f067aa0ba902b7",
+ "msg":"charge failed","order_id":1842,"provider":"stripe","error":"card_declined"}
+```
+
+- Loglarni erkin matn emas, bir xil maydon nomlari bilan JSON da yozing, shunda `order_id` yoki `trace_id` boʻyicha filtrlash mumkin.
+- Har bir log qatoriga **trace ID** ni kiriting — aynan u loglarni treyslar bilan bogʻlaydi.
+- Darajalardan izchil foydalaning; issiq yoʻllarda har bir muvaffaqiyatli soʻrovni INFO da loglamang; hech qachon sirlar va shaxsiy maʼlumotlarni loglamang.
+- Loglarni markazlashtiring (Loki, Elasticsearch/OpenSearch, CloudWatch, Datadog).
+
+### Metrikalar
+
+Metrika turlari: **counter** (faqat oʻsadi: soʻrovlar, xatolar), **gauge** (oʻsadi va kamayadi: navbat uzunligi, xotira), **gistogramma** (qiymatlarning savatlar boʻyicha taqsimoti: kechikish, maʼlumot hajmi).
+
+```
+http_server_requests_seconds_bucket{service="orders",route="/api/orders",status="201",le="0.3"} 15234
+```
+
+- Oʻrtachalar ogʻriqni yashiradi: soʻrovlarning 1% i 5 s olsa, oʻrtacha yaxshi koʻrinadi. Gistogrammalardan olingan **persentillar**dan foydalaning — p50 (odatiy), p95, p99 (dum).
+- Persentillarni nusxalar boʻyicha oʻrtachalab boʻlmaydi; gistogramma savatlarini agregatsiya qiling va persentillarni ulardan hisoblang.
+- **Kardinallik**: teglarning har bir noyob kombinatsiyasi — alohida vaqt qatori. `route` va `status` kabi teglar — normal; teglardagi `user_id` yoki `order_id` xotirani portlatadi — ular loglar va treyslarga tegishli.
+
+Servislar uchun **RED** usuli: **R**ate, **E**rrors, **D**uration. Resurslar (CPU, disklar, pullar, navbatlar) uchun **USE** usuli: **U**tilization, **S**aturation (navbatdagi ish), **E**rrors. Googleʼning “toʻrtta oltin signali” kechikish, trafik va xatolarga **toʻyinganlik**ni qoʻshadi.
+
+## Taqsimlangan trassirovka
+
+```
+trace 4bf92f…  POST /api/orders                                   820 ms
+├─ order-service  validate                                          4 ms
+├─ order-service  INSERT orders                                    12 ms
+├─ payments       POST /payments                                  690 ms   ← here
+│  └─ payments    stripe.charge                                   675 ms
+└─ order-service  kafka send OrderPlaced                            3 ms
+```
+
+- **Treys** — bitta soʻrov yoʻli; u ota-bola munosabatlari, vaqt va atributlarga ega **spanlar**dan (amallardan) iborat.
+- **Kontekstni uzatish**: chaqiruvchi har bir soʻrov bilan trace ID va ota span ID sini yuboradi — HTTP/gRPC uchun W3C `traceparent` sarlavhasi, Kafka uchun xabar sarlavhalari — chaqiriluvchi esa treysni davom ettiradi.
+- **Sempllash**: har bir treysni saqlash qimmat. **Head sampling** boshida qaror qiladi (10% ni saqlash); **tail sampling** treys tugagandan keyin qaror qiladi (barcha xatolar va sekin treyslarni hamda qolganlarning 1% ini saqlash).
+
+### OpenTelemetry
+
+**OpenTelemetry (OTel)** — telemetriya yaratish uchun vendorga bogʻliq boʻlmagan standart: koʻp tillar uchun API va SDK lar, mashhur freymvorklar uchun **avtoinstrumentatsiya** (Spring, Express, Django, JDBC, Kafka klientlari, HTTP klientlar) va maʼlumotlarni qabul qilib, qayta ishlab, istalgan backendga eksport qiladigan **OTel Collector**.
+
+```
+services (OTel SDK / agent) ──OTLP──► OTel Collector ──► Prometheus / Mimir (metrics)
+                                                     ──► Tempo / Jaeger (traces)
+                                                     ──► Loki / Elasticsearch (logs)
+                                                     ──► or Datadog, Honeycomb, New Relic, Grafana Cloud
+```
+
+```bash
+# Java: zero-code instrumentation
+java -javaagent:opentelemetry-javaagent.jar \
+     -Dotel.service.name=order-service \
+     -Dotel.exporter.otlp.endpoint=http://otel-collector:4317 \
+     -jar order-service.jar
+```
+
+Avtoinstrumentatsiya yetib bormaydigan joylarda biznes qadamlari uchun qoʻlda spanlar va atributlar (`order.id`, `shop.id`) qoʻshing.
+
+## SLI, SLO va xatolar byudjetlari
+
+- **SLI** (service level indicator): foydalanuvchi tajribasining oʻlchovi, odatda yaxshi hodisalarning barcha hodisalarga nisbati. Misol: “300 ms dan tez muvaffaqiyatli bajarilgan `POST /api/orders` soʻrovlari ulushi”.
+- **SLO** (objective): maʼlum davr uchun SLI maqsadi. Misol: “30 kunda 99,9%”.
+- **SLA** (agreement): jarimalar bilan mijozlar bilan shartnoma — ichki SLO dan yumshoqroq belgilanadi.
+- **Xatolar byudjeti** = 100% − SLO. 30 kunda 99,9% da taxminan 43 daqiqa toʻliq toʻxtash yoki soʻrovlarning 0,1% i ishdan chiqishi mumkin.
+
+| SLO | 30 kunda ruxsat etilgan toʻxtash |
+|---|---|
+| 99% | ~7,2 soat |
+| 99,9% | ~43 daqiqa |
+| 99,99% | ~4,3 daqiqa |
+
+Byudjet ishonchlilikni qaror qabul qilish vositasiga aylantiradi: byudjet qolgan boʻlsa, funksiyalarni tezroq chiqaring; tugagan boʻlsa, ishonchlilikka eʼtibor qarating. 100% — notoʻgʻri maqsad: foydalanuvchilar 99,99% ni 100% dan farqlay olmaydi, unga intilish esa ishlab chiqishni muzlatadi.
+
+## Ogohlantirishlar
+
+- Har bir sabab boʻyicha emas (CPU 85%), **foydalanuvchilar sezadigan simptomlar** boʻyicha (SLO yonishi) ogohlantiring. Sabablarning joyi — dashboardlar.
+- **Yonish tezligi ogohlantirishlari**: xatolar byudjeti tez yonayotganda navbatchini uygʻoting (masalan, 1 soat va 5 daqiqada barqaror surʼatdan 14 baravar tez) va sekin yonayotganda tiket oching (masalan, 3 kunda 1 baravar). Shunda haqiqiy insidentlar tez ushlanadi, qisqa sakrashlar esa eʼtiborsiz qoladi.
+- Navbatchini har bir chaqirish **amalga oshiriladigan** boʻlishi va dashboard hamda **runbook**ka (“X ni tekshiring, keyin Y ni qiling”) havola qilishi kerak.
+- Juda koʻp shovqinli ogohlantirishlar **ogohlantirishlardan charchash**ga olib keladi — odamlar ularni eʼtiborsiz qoldira boshlaydi.
+
+## Insidentni tahlil qilish
+
+1. Ogohlantirish ishlaydi: muvaffaqiyatli buyurtma rasmiylashtirish SLO si tez yonmoqda.
+2. RED dashboardi 18:02 dan beri `POST /api/orders` da p99 kechikish va 5xx xatolar oʻsganini koʻrsatadi.
+3. Kechikish grafigidagi exemplar dan sekin treysni olamiz: `payments` spani 690 ms oladi, asosan `stripe.charge` da.
+4. Shu trace ID boʻyicha loglarga oʻtamiz: `provider timeout` xatolari 18:01 dagi konfiguratsiya deployidan keyin boshlangan.
+5. Avval oqibatlarni bartaraf etamiz (orqaga qaytarish, ikkinchi provayderga oʻtish), keyin asosiy sababni qidiramiz.
+6. **Ayblovsiz postmortem** yozamiz: xronologiya, taʼsir, asosiy sabab, nima yaxshi ketdi, yaxshilash vazifalari.
+
+<Note>Kuzatuvchanlik real pul turadi — telemetriya hisoblari hisoblash hisoblari bilan raqobatlasha oladi. Ularni sempllash, log darajalari, saqlash siyosatlari, ishlatilmaydigan metrikalarni oʻchirish va past teg kardinalligi bilan nazorat qiling. Qaysi savollarga javob berishingiz kerakligini hal qiling va maʼlumotni shular uchun yigʻing.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Trace ID siz tuzilmagan loglar.**
+- Kechikish uchun **persentillar oʻrniga oʻrtachalar**.
+- Metrikalarda **yuqori kardinallikdagi teglar** (foydalanuvchi ID lari).
+- Treyslar servis yoki xabar navbati chegaralarida uziladigan **buzilgan kontekst uzatish**.
+- Foydalanuvchi SLO lari oʻrniga **sabablar boʻyicha ogohlantirishlar** (CPU, xotira) va runbooksiz navbatchini chaqirish.
+- **100% li SLO lar.**
+
+## Amaliyot
+
+1. Ikki servisni (istalgan tillarda) OpenTelemetry avtoinstrumentatsiyasi bilan instrumentlang va Docker Composeʼdagi OTel Collector orqali treyslarni Jaeger yoki Tempoʼga yuboring.
+2. Kontekstni Kafka sarlavhalari orqali uzating va bitta treys ishlab chiqaruvchi va isteʼmolchini qamrab olishini tekshiring.
+3. RED metrikalari va gistogrammalardan p50/p95/p99 kechikishli Grafana dashboardini yarating.
+4. Buyurtma yaratish uchun SLI va SLO ni aniqlang, xatolar byudjetini hisoblang va Prometheusʼda koʻp oynali yonish tezligi ogohlantirish qoidasini yozing.
+5. Bitta servisga kechikish kiriting va uni ogohlantirishdan treys orqali loglargacha topishni mashq qiling; qisqa postmortem yozing.
+
+## Xulosa
+
+- Loglar, metrikalar va treyslar turli savollarga javob beradi; ularni trace ID bilan bogʻlang.
+- Servislar uchun RED, resurslar uchun USE, kechikish uchun gistogrammalar va persentillar hamda past kardinallikdagi teglardan foydalaning.
+- Taqsimlangan trassirovkaga kontekstni uzatish kerak; OpenTelemetry instrumentatsiya va eksportni standartlashtiradi.
+- SLI lar foydalanuvchi tajribasini oʻlchaydi, SLO lar maqsadlarni belgilaydi, xatolar byudjetlari ishonchlilik va ishlab chiqish tezligini muvozanatlaydi.
+- SLO yonishiga runbook bilan ogohlantirish qoʻying; insidentni ogohlantirish → treys → loglar boʻyicha tahlil qiling va ayblovsiz postmortem yozing.
