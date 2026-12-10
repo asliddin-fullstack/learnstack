@@ -1,17 +1,196 @@
 ---
 title: "LLM inference & serving"
-summary: "how inference works: KV cache and batching"
-stub: true
-minutes: 8
-xp: 20
+summary: "Understand what happens on the GPU when a model answers: the prefill and decode phases, why generation is limited by memory bandwidth, how the KV cache works and how big it gets, continuous batching and PagedAttention, quantization, speculative decoding and parallelism, serving engines like vLLM, and how to measure latency, throughput and cost per token to decide between an API and self-hosting."
+minutes: 18
+xp: 50
+takeaways:
+  - "Inference has two phases. Prefill processes the whole prompt in parallel and is compute-bound; it sets time to first token. Decode generates one token at a time, reading all model weights for each step, so it is limited by memory bandwidth; it sets time per output token."
+  - "The KV cache stores attention keys and values of earlier tokens so they are not recomputed. It grows with layers × KV heads × head size × context length × batch size and often uses more GPU memory than the weights. Continuous batching and PagedAttention pack many requests onto one GPU, which is where throughput and low cost come from."
+  - "Quantization (fp8, int8, int4) shrinks weights and KV cache so models fit on fewer GPUs and decode faster, at some quality cost you must measure with evals. Track time to first token, inter-token latency, throughput and cost per million tokens under realistic load before choosing between an API and self-hosting."
+quiz:
+  - q: "Why is generating tokens one at a time limited by memory bandwidth rather than compute?"
+    options: ["GPUs can't multiply matrices quickly", "Each decode step must read all the model's weights from GPU memory to produce just one token per sequence", "The tokenizer is slow", "The KV cache is stored on disk"]
+    answer: 1
+  - q: "A serving engine adds new requests to the running batch as soon as others finish, instead of waiting for the whole batch to complete. What is this called?"
+    options: ["Static batching", "Continuous (in-flight) batching", "Speculative decoding", "Tensor parallelism"]
+    answer: 1
+  - q: "Your self-hosted 8B model runs out of GPU memory when many users send long conversations, even though the weights fit easily. What is most likely filling memory?"
+    options: ["The tokenizer vocabulary", "The KV cache, which grows with context length and the number of concurrent sequences", "Python objects", "The model's training data"]
+    answer: 1
 cards:
   - q: "What does the KV cache store?"
     a: "Attention keys and values of earlier tokens, so they are not recomputed for each new token."
+  - q: "What are TTFT and inter-token latency?"
+    a: "Time to first token (mostly prefill and queueing) and the time between subsequent tokens during decode; together they describe how fast a streamed answer feels."
+  - q: "What does quantization trade?"
+    a: "Lower precision weights (and sometimes KV cache and activations) for less memory and faster inference, at some loss of quality that must be checked with evals."
 ---
-<Draft />
 
-## What you'll learn
+Most AI features start with a hosted API, and that's usually right. But sooner or later someone asks: "Why is the first token slow?", "Why did the bill triple when we added chat history?", or "Should we host an open model ourselves?" Answering those needs a mental model of what the GPU actually does while a model talks. This lesson gives you that model — the theory every engineer running LLMs in production is expected to know.
 
-- how inference works: KV cache and batching
-- quantization and serving engines like vLLM
-- latency, throughput and GPU cost
+<Analogy title="the barista and the order notes">
+
+A barista first reads the whole order slip at once — fast, because they take it in at a glance (**prefill**). Then they make drinks one at a time, and for each drink they must walk to the back shelf for ingredients (**decode**: each token needs a trip to memory for the weights). Notes on what they have already done stop them re-reading the slip each time (**KV cache**). A good barista doesn't wait for one customer's full order before starting the next — they interleave drinks for several customers on the same trip to the shelf (**continuous batching**).
+
+</Analogy>
+
+## The two phases of inference
+
+```
+prompt: "Summarise this review: …" (1,200 tokens)
+
+prefill  → all 1,200 prompt tokens go through the model in parallel
+           → builds the KV cache, produces the 1st output token        (sets TTFT)
+decode   → token 2, token 3, … one forward pass per token
+           → each pass reads every weight + the KV cache so far        (sets time per token)
+stop     → end-of-sequence token or max_tokens reached
+```
+
+| | Prefill | Decode |
+|---|---|---|
+| Work | whole prompt at once | one token per step per sequence |
+| Bottleneck | GPU compute (matrix multiplies) | GPU memory bandwidth |
+| Metric it drives | **time to first token (TTFT)** | **inter-token latency (ITL)** / time per output token |
+| Grows with | prompt length | output length |
+
+This explains everyday observations: long prompts slow the first token; long answers slow the total; and output tokens are priced higher than input tokens by most APIs because decode uses the GPU less efficiently.
+
+## Why decode is memory-bound
+
+To produce one token, the GPU must read **all** model weights from its memory. An 8B-parameter model in 16-bit precision is about 16 GB. A GPU with roughly 3.35 TB/s of memory bandwidth (an H100 SXM) can read those weights about 200 times per second — so one sequence can't decode much faster than ~200 tokens/s, no matter how much compute is idle.
+
+The fix is **batching**: one read of the weights serves many sequences at once. Decoding 32 sequences together costs little more time per step than decoding one, so total throughput rises almost linearly until compute or memory runs out. This is why a busy self-hosted GPU is cheap per token and an idle one is expensive.
+
+## The KV cache
+
+In attention, every new token looks at the keys and values of all earlier tokens. Recomputing them each step would be quadratic work, so the engine stores them: the **KV cache**.
+
+```
+KV cache per token = 2 (K and V) × layers × KV heads × head size × bytes per value
+
+Llama 3.1 8B (32 layers, 8 KV heads, head size 128, fp16 = 2 bytes):
+  2 × 32 × 8 × 128 × 2 = 131,072 bytes ≈ 128 KB per token
+  one 8,000-token conversation ≈ 1 GB
+  40 such conversations at once ≈ 40 GB  — more than twice the weights
+```
+
+What follows from that:
+
+- Memory per GPU = **weights + KV cache + activations/overhead**. Long contexts and many concurrent users are limited by KV cache, not weights.
+- **Grouped-query attention (GQA)** and multi-query attention share K/V heads across query heads, shrinking the cache (Llama 3 uses 8 KV heads instead of 32).
+- **PagedAttention** (introduced by vLLM) stores the cache in fixed-size blocks like virtual memory pages, so memory isn't wasted on reserved-but-unused space and sequences can share blocks.
+- **Prefix caching** keeps the KV cache of a shared prefix (system prompt, tool definitions, a long document) and reuses it across requests — the same idea as prompt caching in hosted APIs, which is why stable prefixes cut both latency and cost.
+
+## Batching and scheduling
+
+- **Static batching**: wait for N requests, run them together, return when the longest finishes. Short requests wait for long ones; GPUs sit half idle.
+- **Continuous (in-flight) batching**: the scheduler adds new requests and removes finished ones at every decode step. Standard in modern engines; huge throughput gain.
+- **Chunked prefill**: long prompts are split into chunks mixed with decode steps, so one giant prompt doesn't freeze everyone else's token stream.
+- **Preemption**: when the KV cache is full, the scheduler pauses or swaps out some sequences — visible to users as latency spikes. Leave memory headroom.
+
+## Making models smaller and faster
+
+### Quantization
+
+| Format | Bytes per weight | 8B model weights | Notes |
+|---|---|---|---|
+| fp32 | 4 | ~32 GB | training precision; rarely served |
+| bf16 / fp16 | 2 | ~16 GB | default serving baseline |
+| fp8 | 1 | ~8 GB | supported on newer GPUs (Hopper and later); usually small quality loss |
+| int8 | 1 | ~8 GB | weight-only or weight + activation |
+| int4 (GPTQ, AWQ, GGUF Q4) | ~0.5 | ~4–5 GB | big savings; quality loss varies by model and task |
+
+- **Weight-only** quantization speeds up decode (fewer bytes to read) with little change to compute.
+- **KV cache quantization** (e.g. fp8) doubles how many tokens fit in memory.
+- Smaller models quantize worse than large ones; reasoning, maths and non-English text often degrade first. **Run your evals** on the quantized model — never assume.
+
+### Other techniques
+
+- **FlashAttention**: computes attention in GPU on-chip memory tiles, avoiding slow reads and writes; standard in serving engines.
+- **Speculative decoding**: a small draft model (or extra prediction heads) proposes several tokens; the big model verifies them in one pass and keeps the ones it agrees with. Same output distribution, fewer slow steps — works best when text is predictable.
+- **Tensor parallelism**: splits each layer across GPUs in one server (needs fast links like NVLink) to fit bigger models and cut latency. **Pipeline parallelism**: splits layers across GPUs or servers. **Data parallelism / replicas**: identical copies behind a load balancer for more throughput.
+- **CUDA graphs and compilation**: reduce per-step overhead for small batches.
+
+## Serving engines
+
+| Engine | Typical use |
+|---|---|
+| **vLLM** | general-purpose open-source server; PagedAttention, continuous batching, OpenAI-compatible API, many quantization formats |
+| **SGLang** | high-throughput serving with strong prefix reuse (RadixAttention), structured outputs |
+| **TensorRT-LLM** (NVIDIA) | maximum performance on NVIDIA GPUs with compiled engines; more setup |
+| **Hugging Face TGI** | server integrated with the Hugging Face ecosystem |
+| **llama.cpp / Ollama** | local and CPU/Apple-silicon inference with GGUF quantized models; great for development and edge |
+
+A minimal vLLM deployment:
+
+```bash
+pip install vllm
+vllm serve meta-llama/Llama-3.1-8B-Instruct \
+  --max-model-len 8192 \
+  --gpu-memory-utilization 0.90
+
+curl http://localhost:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model": "meta-llama/Llama-3.1-8B-Instruct",
+       "messages": [{"role": "user", "content": "Suggest a name for a winter latte."}],
+       "max_tokens": 50, "stream": true}'
+```
+
+Because it speaks the OpenAI-compatible API, your application code (and your evals) can switch between a hosted model and a self-hosted one by changing the base URL.
+
+## Measuring latency, throughput and cost
+
+| Metric | Meaning |
+|---|---|
+| **TTFT** | time to first token — queueing + prefill |
+| **ITL / TPOT** | time between output tokens during streaming |
+| **End-to-end latency** | TTFT + output tokens × ITL |
+| **Throughput** | output tokens/s (and requests/s) across all users |
+| **Goodput** | requests per second that still meet your latency SLO |
+
+Bigger batches raise throughput but also raise ITL; there's always a trade-off curve. Benchmark with **realistic prompt and output lengths** and concurrency, and report p50 and p95, not averages.
+
+Cost per token for self-hosting:
+
+```
+cost per 1M output tokens = GPU $/hour ÷ (output tokens/s × 3,600) × 1,000,000
+
+example: $2.50/hour GPU, 1,500 tokens/s aggregate at your latency target
+  → 2.50 ÷ (1,500 × 3,600) × 1,000,000 ≈ $0.46 per 1M tokens
+  … but only while the GPU is busy. At 20% average utilisation it is ~$2.30.
+```
+
+| Choose a hosted API when… | Consider self-hosting when… |
+|---|---|
+| you need frontier-level quality | an open model passes your evals for the task |
+| traffic is low, spiky or unpredictable | traffic is high and steady enough to keep GPUs busy |
+| the team has no GPU operations experience | data must stay in your network or on-premises |
+| you want the newest models immediately | you need fine-tuned weights, custom decoding or fixed costs |
+
+<Note>Self-hosting isn't free after the GPU bill: you also own autoscaling, upgrades, monitoring, security patches, capacity planning and on-call. Compare total cost, not just the per-token number.</Note>
+
+<Warning>Open-weight models come with licences — some restrict commercial use, user counts or use for training other models. Check the licence before you deploy, and record which model version and quantization you serve.</Warning>
+
+## Common beginner mistakes
+
+- **Sizing GPUs for the weights only** and forgetting the KV cache for long contexts and many users.
+- **Benchmarking with one request at a time** or with short toy prompts, then being surprised in production.
+- **Comparing averages** instead of p95 TTFT and inter-token latency.
+- **Shipping a quantized model without running evals** on your own tasks.
+- **Putting changing data at the start of prompts**, which defeats prefix caching.
+- **Computing self-hosting cost at 100% utilisation** when real traffic is spiky.
+
+## Practice
+
+1. Calculate the KV cache per token and for a 16k-token conversation for an 8B and a 70B model (70B: 80 layers, 8 KV heads, head size 128). How many concurrent 16k conversations fit on an 80 GB GPU next to each model's fp16 weights?
+2. Run a small model with Ollama or llama.cpp at two quantization levels; compare speed and the answers on 20 questions from your eval set.
+3. If you have GPU access (cloud or Colab), serve a model with vLLM and load-test it at 1, 8 and 32 concurrent requests; plot throughput against p95 inter-token latency.
+4. Using your numbers, compute cost per million output tokens at 100% and 25% utilisation and compare with a hosted API price for a model of similar quality.
+
+## Recap
+
+- Prefill processes the prompt in parallel and sets TTFT; decode makes one token per step and is limited by memory bandwidth.
+- The KV cache avoids recomputation but grows with context and concurrency; GQA, PagedAttention and prefix caching keep it manageable.
+- Continuous batching is where self-hosted throughput comes from; bigger batches trade latency for throughput.
+- Quantization, FlashAttention, speculative decoding and parallelism make models faster or let them fit — verify quality with evals.
+- Measure TTFT, inter-token latency, throughput and goodput under realistic load, and compare total cost before choosing API vs self-hosting.
