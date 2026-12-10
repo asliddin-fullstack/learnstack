@@ -1,0 +1,142 @@
+---
+title: "Frontend xavfsizligi"
+summary: "Brauzer koʻp manbadan kelgan kodni bajaradi, shuning uchun frontendning oʻz hujumlari bor. XSS sahifangizga skript kiritadi, CSRF brauzerni soʻrov yuborishga majburlaydi, clickjacking esa sahifangizni boshqasi ostiga yashiradi. Ularni xavfsiz render, Content Security Policy, toʻgʻri cookie sozlamalari va CORS toʻxtatadi."
+takeaways:
+  - "XSS — ishonchsiz maʼlumotning sahifangizda kod sifatida bajarilishi. React matnni sukut boʻyicha ekranlaydi; xavf dangerouslySetInnerHTML, javascript: havolalari va innerHTML kabi DOM APIʼlaridan keladi."
+  - "Content Security Policy brauzerga qaysi skriptlar bajarilishi mumkinligini aytadi, shuning uchun kiritilgan skriptlar bloklanadi."
+  - "CSRFni SameSite cookieʼlar va CSRF tokenlari toʻxtatadi; CORS qaysi saytlar API javoblaringizni oʻqiy olishini belgilaydi — lekin APIning oʻzini himoya qilmaydi."
+quiz:
+  - q: "Qaysi React kodi XSSga olib kelishi mumkin?"
+    options: ["<p>{comment}</p>", "<div dangerouslySetInnerHTML={{ __html: comment }} />", "<input value={comment} />", "<h1>{title}</h1>"]
+  - q: "Cookieʼdagi SameSite=Lax asosan nimadan himoya qiladi?"
+    options: ["XSS", "CSRF", "SQL inyeksiya", "Sekin sahifalar"]
+  - q: "CORS nimani boshqaradi?"
+    options: ["Qaysi saytlar API javoblaringizni brauzerda oʻqiy olishini", "Umuman kim APIʼingizni chaqira olishini", "Qaysi foydalanuvchilar tizimga kirganini", "Parollar qanday xeshlanishini"]
+cards:
+  - q: "Content Security Policy nima qiladi?"
+    a: "Brauzerga skriptlar va boshqa resurslar qaysi manbalardan yuklanishi mumkinligini aytadi va kiritilganlarini bloklaydi."
+  - q: "XSS nima?"
+    a: "Saytlararo skripting: hujumchining skripti sahifangizda foydalanuvchilaringiz huquqlari bilan bajariladi."
+  - q: "Clickjacking nima va undan qanday himoyalanish mumkin?"
+    a: "Bosishlarni aldab olish uchun sahifangiz koʻrinmas iframeʼga yashiriladi; buni CSPdagi frame-ancestors (yoki X-Frame-Options) bilan bloklang."
+---
+
+Backend kurslari sizga serverda kirish maʼlumotlariga hech qachon ishonmaslikni oʻrgatdi. Brauzerga ham xuddi shunday ehtiyotkorlik kerak: sahifangizda sizning kodingiz, uchinchi tomon skriptlari va foydalanuvchi kontenti aralashadi, hujumchiga esa foydalanuvchingiz nomidan oʻz skriptini bajarish uchun bitta teshik yetarli.
+
+<Analogy title="umumiy eʼlonlar taxtasi bor doʻkon">
+
+Har kim doʻkonning eʼlonlar taxtasiga xat ilishi mumkin (foydalanuvchi kontenti). Agar xatda “Xodimlarga: kassaning kalitini xat egasiga bering” deyilgan boʻlsa, eʼtiborsiz xodim bunga boʻysunishi mumkin — bu **XSS**. “Xodimlar faqat boshqaruvchi xonasidan kelgan koʻrsatmalarga amal qiladi” degan qoida — **Content Security Policy**. **CSRF** — doimiy mijozdan kelgandek koʻrinadigan soxta buyurtma blanki.
+
+</Analogy>
+
+## XSS: saytlararo skripting
+
+XSS foydalanuvchidan kelgan maʼlumot oxir-oqibat kod sifatida bajarilganda yuz beradi:
+
+```tsx
+// ✅ safe: React escapes text, so <script> is shown as text
+<p>{review.text}</p>
+
+// ❌ dangerous: raw HTML from users
+<div dangerouslySetInnerHTML={{ __html: review.html }} />
+
+// ❌ dangerous: a user-supplied link can be "javascript:alert(document.cookie)"
+<a href={user.website}>Website</a>
+```
+
+Qoidalar:
+
+- Foydalanuvchi kontentini matn sifatida render qiling. Agar haqiqatan HTML kerak boʻlsa (formatlangan matn muharriri), avval uni **DOMPurify** bilan tozalang.
+- Foydalanuvchilardan faqat `http:` va `https:` havolalariga ruxsat bering.
+- Ishonchsiz maʼlumot bilan `innerHTML`, `outerHTML`, `document.write` va `eval` dan qoching.
+- Uchinchi tomon skriptlari bilan ehtiyot boʻling: ularning har biri sahifangizga toʻliq kirish huquqi bilan ishlaydi.
+
+```ts
+import DOMPurify from 'dompurify';
+const safe = DOMPurify.sanitize(review.html);   // strips scripts and event handlers
+
+const isSafeUrl = (url: string) => /^https?:\/\//i.test(url);
+```
+
+## Content Security Policy
+
+CSP — skriptlar, uslublar, rasmlar va freymlar qayerdan yuklanishi mumkinligini sanab oʻtadigan HTTP sarlavhasi. Hujumchi `<script>` kiritsa ham, brauzer uni bajarishdan bosh tortadi:
+
+```
+Content-Security-Policy:
+  default-src 'self';
+  script-src 'self' 'nonce-r4nd0m';
+  img-src 'self' https://images.beanthere.cafe data:;
+  connect-src 'self' https://api.beanthere.cafe;
+  frame-ancestors 'none';
+```
+
+- `script-src 'self'` faqat oʻz domeningizdagi skriptlarga ruxsat beradi; **nonce** server belgilagan alohida ichki skriptlarga ruxsat beradi.
+- `frame-ancestors 'none'` boshqa saytlarga sizning saytingizni freymga joylashga yoʻl qoʻymaydi (clickjacking).
+- Nima buzilishini koʻrish uchun `Content-Security-Policy-Report-Only` bilan boshlang, keyin siyosatni haqiqatan yoqing.
+
+## CSRF: saytlararo soʻrovni soxtalashtirish
+
+Sessiyangiz cookieʼda boʻlsa, brauzer uni **istalgan** saytdan kelgan soʻrovlarga qoʻshadi — jumladan APIʼingizga yashirin forma yuboradigan zararli sahifaga ham. Himoya:
+
+- `SameSite=Lax` (yoki `Strict`), `Secure` va `HttpOnly` cookieʼlar:
+
+```
+Set-Cookie: session=abc123; HttpOnly; Secure; SameSite=Lax; Path=/
+```
+
+- Holatni oʻzgartiradigan formalar uchun CSRF tokeni (Django va Rails kabi freymvorklar buni siz uchun qiladi).
+- Hech qachon GET soʻrovlari bilan maʼlumotni oʻzgartirmang.
+
+## CORS: javoblarni kim oʻqiy oladi
+
+Sukut boʻyicha `evil.example` dagi sahifa APIʼingizga soʻrov yubora oladi, lekin brauzer unga javobni **oʻqishga** yoʻl qoʻymaydi. CORS sarlavhalari bu qoidani tanlangan manbalar uchun yumshatadi:
+
+```
+Access-Control-Allow-Origin: https://beanthere.cafe
+Access-Control-Allow-Credentials: true
+```
+
+CORS — brauzer qoidasi, autentifikatsiya emas: curl va serverlar unga eʼtibor bermaydi. APIʼingiz baribir kim chaqirayotganini tekshirishi kerak.
+
+## Brauzerdagi tokenlar
+
+| Qayerda | XSS uni oʻgʻirlay oladimi? | CSRF xavfi? |
+|---|---|---|
+| localStorage | ha | yoʻq |
+| httpOnly cookie | yoʻq (skriptlar uni oʻqiy olmaydi) | ha → SameSite va tokenlardan foydalaning |
+| xotira (oʻzgaruvchi) | faqat sahifa ochiq turganda | yoʻq, lekin qayta yuklashda yoʻqoladi |
+
+Veb-ilovalar uchun odatiy tanlov — httpOnly, Secure, SameSite cookie.
+
+## Qoʻyishga arziydigan boshqa sarlavhalar
+
+- `Strict-Transport-Security`: doim HTTPS ishlatish.
+- `X-Content-Type-Options: nosniff`: fayl turlarini taxmin qilmaslik.
+- `Referrer-Policy: strict-origin-when-cross-origin`: toʻliq URLlarni oshkor qilmaslik.
+- CDN skriptlari uchun **Subresource Integrity** (`integrity="sha384-…"`).
+
+<Note>Sarlavhalaringizni securityheaders.com yoki Mozilla Observatory bilan tekshiring va bogʻliqliklarni yangilab turing (`npm audit`, Dependabot): buzilgan npm paketi ham sahifangiz ichida ishlaydi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Foydalanuvchi kontenti bilan `dangerouslySetInnerHTML` ishlatish**, uni tozalamasdan.
+- **Tokenlarni localStorage ga qoʻyish**, chunki qoʻllanmada shunday qilingan.
+- **`Access-Control-Allow-Origin: *` ni hisob maʼlumotlari bilan birga qoʻyish** yoki CORS APIni himoya qiladi deb oʻylash.
+- **Maʼlumotni GET havolalari bilan oʻzgartirish** — ularni soxtalashtirish oson.
+- **Uchinchi tomon skriptlarini oʻylamay qoʻshish** — har biri butun sahifangizni oʻqiy oladi.
+
+## Amaliyot
+
+1. `<img src=x onerror=alert(1)>` boʻlgan izohni oddiy JSX bilan, keyin `dangerouslySetInnerHTML` bilan, keyin DOMPurify bilan tozalab render qiling. Solishtiring.
+2. Loyihangizga report-only rejimidagi CSP qoʻshing va u xabar bergan buzilishlarni tuzating.
+3. Sessiya cookieʼsini `HttpOnly; Secure; SameSite=Lax` qilib qoʻying va DevTools → Application → Cookies da tekshiring.
+4. Saytingizni securityheaders.com da skanerlang va yetishmayotgan sarlavhalarni qoʻshing.
+
+## Xulosa
+
+- XSS hujumchi skriptini sahifangizda bajaradi: matn render qiling, HTMLni tozalang, URLlarni tekshiring.
+- CSP ruxsat berilmagan manbalardagi skriptlarni bloklaydi.
+- SameSite cookieʼlar va CSRF tokenlari soxta soʻrovlarni toʻxtatadi.
+- CORS faqat qaysi saytlar javoblarni oʻqiy olishini belgilaydi; API baribir avtorizatsiyani tekshiradi.
+- httpOnly cookieʼlar sessiya tokenlarini skriptlardan yashiradi.

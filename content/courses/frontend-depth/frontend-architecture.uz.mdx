@@ -1,0 +1,142 @@
+---
+title: "Frontend arxitekturasi va monorepozitoriylar"
+summary: "Ilova oʻsgan sari eng qiyin qismi alohida komponentlar emas, kod bazasining shakli boʻlib qoladi: papkalar qanday tuzilgani, funksiyalar bir-biriga qanday bogʻliqligi, bir nechta ilova kodni qanday boʻlishishi. Asosiy vositalar — funksiyalar boʻyicha tuzilma, aniq chegaralar, monorepozitoriylar va (kamdan-kam) mikrofrontendlar."
+takeaways:
+  - "Kodni fayl turi boʻyicha emas, funksiyalar boʻyicha tashkil qiling (orders/, menu/, account/) va har bir funksiyaga kichik ochiq kirish nuqtasi bering."
+  - "Bogʻliqliklar bir yoʻnalishda boradi: ilova → funksiyalar → umumiy UI va kutubxonalar. Umumiy kod hech qachon funksiyani import qilmaydi."
+  - "Monorepozitoriy bir nechta ilova va paketni umumiy vositalar bilan bitta repozitoriyda saqlaydi; Turborepo yoki Nx vazifalarni keshlaydi va faqat oʻzgargan narsalar uchun ishga tushiradi."
+quiz:
+  - q: "Katta ilova uchun qaysi tuzilma yaxshiroq kengayadi?"
+    options: ["Hamma narsa uchun components/, hooks/, utils/", "Funksiya papkalari (orders/, menu/) va alohida umumiy UI", "Bitta ulkan components papkasi", "Har bir sahifa uchun bitta fayl"]
+  - q: "Turborepo monorepozitoriyga nima qoʻshadi?"
+    options: ["UI kutubxonasi", "Faqat oʻzgargan paketlar qayta yigʻilishi uchun keshli vazifa ishga tushirgichi", "Maʼlumotlar bazasi", "Serverda render"]
+  - q: "Mikrofrontendlar qachon oʻrinli?"
+    options: ["Har bir yangi loyiha uchun", "Koʻp mustaqil jamoalar bitta katta ilovaning qismlarini alohida chiqarishi kerak boʻlganda", "Portfolio sayti uchun", "TypeScriptsiz ishlash uchun"]
+cards:
+  - q: "Monorepozitoriy nima uchun kerak?"
+    a: "Bir nechta ilova va paket bitta repozitoriyda kod, vositalar va atomar oʻzgarishlarni boʻlishadi."
+  - q: "Funksiyaning ochiq APIʼsi nima?"
+    a: "Faqat boshqalar ishlatishi mumkin boʻlgan narsalarni eksport qiladigan va funksiyaning ichki qismini yashiradigan index fayli."
+  - q: "Mikrofrontend nima?"
+    a: "Oʻz jamoasi mustaqil quradigan va deploy qiladigan veb-ilova qismi; bitta sahifada qismlar ishlash yoki yigʻish vaqtida birlashtiriladi."
+---
+
+Kichik loyihalar har qanday papka tuzilmasida yashay oladi. Lekin 200 ta komponent va beshta dasturchi boʻlganda tuzilma oʻzgarish oʻn daqiqa yoki ikki kun olishini hal qiladi. Frontend arxitekturasi — oʻsib borayotgan kod bazasini oʻzgartirishga qulay saqlash haqida.
+
+<Analogy title="savdo markazi">
+
+Savdo markazi doʻkonlarga (funksiyalar) boʻlingan. Har bir doʻkonning old eshigi (ochiq API) va yopiq ombori (ichki qism) bor. Doʻkonlar yoʻlaklar, hojatxonalar va liftlarni (umumiy UI va kutubxonalar) boʻlishadi, lekin bir doʻkon boshqasining omboriga kirmaydi. Monorepozitoriy — bitta tom ostidagi koʻp doʻkonli savdo markazi; mikrofrontendlar — oʻtish yoʻllari bilan bogʻlangan alohida binolar.
+
+</Analogy>
+
+## Funksiyalar boʻyicha tashkil qilish
+
+```
+src/
+├─ app/                    ← routing, providers, layout
+├─ features/
+│  ├─ menu/
+│  │  ├─ components/       ← MenuList, DrinkCard
+│  │  ├─ api.ts            ← fetching menu data
+│  │  ├─ hooks.ts
+│  │  └─ index.ts          ← the public API
+│  ├─ cart/
+│  └─ orders/
+└─ shared/
+   ├─ ui/                  ← Button, Input, Dialog (design system)
+   ├─ lib/                 ← formatPrice, http client
+   └─ config/
+```
+
+Buni turlar boʻyicha tuzilma (`components/`, `hooks/`, `utils/`) bilan solishtiring: unda bitta funksiya koʻp papkalarga tarqalgan va uni oʻchirish uchun butun loyihani qidirish kerak. Funksiyalar boʻyicha tashkil qilishda buyurtmalarga oid hamma narsa `features/orders` da turadi.
+
+## Chegaralar va bogʻliqlik qoidalari
+
+```ts
+// features/cart/index.ts — what others may import
+export { CartButton } from './components/CartButton';
+export { useCart } from './hooks';
+// CartItemRow and internal helpers stay private
+```
+
+Kodni chalkashtirmaydigan qoidalar:
+
+- **Ilova** funksiyalarni import qilishi mumkin; **funksiyalar** — umumiy kodni; **umumiy kod** oʻzidan yuqoridagi hech narsani import qilmaydi.
+- Funksiyalar bir-birining ichiga kirmaydi — faqat `index.ts` orqali.
+- Buni faqat yaxshi niyat bilan emas, linter qoidalari bilan mustahkamlang (`eslint-plugin-boundaries` yoki `import/no-restricted-paths`).
+
+Jamoaga umumiy lugʻat kerak boʻlsa, **Feature-Sliced Design** kabi metodologiyalar bu qatlamlarni rasmiylashtiradi.
+
+## Holatni qayerda saqlash
+
+Arxitektura — bu **holat qayerda yashashi** haqidagi qaror ham:
+
+| Holat | Qayerda |
+|---|---|
+| server maʼlumotlari (menyu, buyurtmalar) | React Query / server komponentlari |
+| URL holati (filtrlar, sahifa) | URL qidiruv parametrlari |
+| forma holati | forma (React Hook Form) |
+| UI holati (ochiq dialog) | komponent |
+| global klient holati (savat, mavzu) | kichik store (Zustand) yoki kontekst |
+
+Koʻpchilik “bizga Redux kerak” muammolari aslida yashiringan server maʼlumotlari yoki URL holatidir.
+
+## Monorepozitoriylar
+
+Monorepozitoriy bir nechta loyihani bitta repozitoriyda saqlaydi:
+
+```
+bean-there/
+├─ apps/
+│  ├─ web/            ← Next.js site
+│  ├─ admin/          ← internal dashboard
+│  └─ mobile/         ← Expo app
+├─ packages/
+│  ├─ ui/             ← shared components
+│  ├─ api-client/     ← typed API calls
+│  └─ config/         ← shared ESLint and tsconfig
+├─ package.json       ← "workspaces": ["apps/*", "packages/*"]
+└─ turbo.json
+```
+
+```json
+// turbo.json
+{
+  "tasks": {
+    "build": { "dependsOn": ["^build"], "outputs": ["dist/**", ".next/**"] },
+    "test": {},
+    "lint": {}
+  }
+}
+```
+
+`npx turbo run build` paketlarni toʻgʻri tartibda yigʻadi va keshlangan natijalardan qayta foydalanadi, shuning uchun CI faqat oʻzgarganini qayta yigʻadi. Afzalliklari: bitta oʻzgarish API klientini va barcha ilovalarni birdaniga yangilashi mumkin, vositalar va versiyalar umumiy. Kamchiliklari: repozitoriy kattaroq, vazifalarni keshlashsiz esa CI sekinlashadi. (Bu oʻquv ilovasi — npm workspaces dagi kichik monorepozitoriy: `content`, `api` va `web`.)
+
+## Mikrofrontendlar
+
+Mikrofrontendlar bitta veb-ilovani mustaqil jamoalar oʻrtasida boʻladi, har bir jamoa oʻz qismini deploy qiladi (Module Federation orqali yoki sahifalarni marshrutlar boʻyicha birlashtirib). Ular **tashkiliy** muammoni — koʻp jamoalar bir-biriga xalaqit berishini — texnik murakkablik evaziga hal qiladi: takrorlanuvchi bogʻliqliklar, bir xillikni saqlash qiyinligi, murakkabroq deploylar. Bitta yoki bir nechta jamoa uchun yaxshi tuzilgan monolit yoki monorepozitoriy deyarli doim yaxshiroq.
+
+<Note>Tuzilma yoki holat kutubxonasini tanlaganingizda Architecture Decision Record yozing, shunda kelajakdagi dasturchilar sababini bilishadi — ADRlar dasturlash jarayoni kursida koʻrib chiqiladi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Katta ilovada fayllarni turlari boʻyicha saralash** — bitta funksiya hamma joyga tarqalib ketadi.
+- **Funksiyalar bir-birining ichki qismini import qiladi** — birini oʻzgartirish boshqasini buzadi.
+- **Hamma narsani global holatga qoʻyish** — server maʼlumotlari va URL holatining oʻz joyi bor.
+- **Axlat qutisiga aylanadigan `utils` papkasi.**
+- **Kichik jamoa uchun mikrofrontendlarni tanlash**, chunki katta kompaniya shunday qiladi.
+
+## Amaliyot
+
+1. React loyihalaringizdan birini har bir funksiya uchun `index.ts` bilan `features/` va `shared/` ga qayta tashkil qiling.
+2. `shared/` ga `features/` dan import qilishni taqiqlaydigan linter qoidasini qoʻshing.
+3. Ilovangizdagi barcha holatni sanab chiqing va har birini yuqoridagi jadval boʻyicha toʻgʻri joyga koʻchiring.
+4. npm workspaces bilan kichik monorepozitoriy yarating: ilova va umumiy `ui` paketi, keyin Turborepo qoʻshing va keshlangan yigʻishni ikki marta ishga tushiring.
+
+## Xulosa
+
+- Kodni kichik ochiq API va yopiq ichki qismlarga ega funksiyalar boʻyicha tashkil qiling.
+- Bogʻliqliklar bir yoʻnalishda boradi va linter qoidalari bilan mustahkamlanadi.
+- Har bir turdagi holatni oʻz joyiga qoʻying.
+- Monorepozitoriylar ilovalar oʻrtasida kod va vositalarni boʻlishadi; Turborepo yoki Nx ularni tez saqlaydi.
+- Mikrofrontendlar jamoa koʻlami muammolarini hal qiladi va kamdan-kam kerak boʻladi.

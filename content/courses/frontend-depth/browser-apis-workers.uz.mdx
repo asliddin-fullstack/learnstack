@@ -1,0 +1,158 @@
+---
+title: "Brauzer xotirasi, vorkerlar va PWA"
+summary: "Brauzer — kichik operatsion tizim. U maʼlumot saqlay oladi (cookies, localStorage, IndexedDB), ogʻir ishni asosiy oqimdan tashqarida bajaradi (veb-vorkerlar) va saytni oflayn ishlaydigan hamda oʻrnatiladigan qiladi (service workers va PWA)."
+takeaways:
+  - "Cookies har bir soʻrov bilan yuboriladi (sessiyalar); localStorage bitta sayt uchun kichik satrlarni saqlaydi; IndexedDB katta strukturalangan maʼlumot va fayllarni saqlaydi."
+  - "Veb-vorker JavaScriptni boshqa oqimda bajaradi, shuning uchun ogʻir hisob-kitob sahifani muzlatmaydi. U sahifa bilan postMessage orqali gaplashadi."
+  - "Service worker sahifa va tarmoq orasida turadi: u fayl va javoblarni keshlaydi, shunda sayt oflayn yuklanadi va PWA sifatida oʻrnatilishi mumkin."
+quiz:
+  - q: "API uchun sessiya tokeni odatda qayerda saqlanishi kerak?"
+    options: ["localStorage", "httpOnly cookie", "Global oʻzgaruvchi", "URL"]
+  - q: "Veb-vorker nimani qila OLMAYDI?"
+    options: ["Sikllarni bajarish", "fetch chaqirish", "DOMga toʻgʻridan-toʻgʻri murojaat qilish", "Xabarlar qabul qilish"]
+  - q: "Saytni oflayn ishlaydigan nima qiladi?"
+    options: ["Veb-vorker", "Keshli service worker", "Faqat localStorage", "HTTP/2"]
+cards:
+  - q: "Ishni nega veb-vorkerga koʻchirish kerak?"
+    a: "Uzoq hisob-kitoblar asosiy oqimni band qilib, interfeysni muzlatib qoʻymasligi uchun."
+  - q: "localStorage yoki IndexedDB?"
+    a: "localStorage kichik, sinxron va faqat satrlarni saqlaydi; IndexedDB katta, asinxron va obyektlar hamda fayllarni saqlaydi."
+  - q: "Veb-saytni oʻrnatiladigan PWAga nima aylantiradi?"
+    a: "HTTPS, nomi va ikonkalari bor veb-ilova manifesti va service worker."
+---
+
+Hozirgacha brauzerni sahifa chizish va API chaqirish uchun ishlatdingiz. U ancha koʻp narsa qila oladi: tashriflar orasida maʼlumotni eslab qolish, kodni fonda bajarish va tarmoqsiz ishlash. Google Docs, Figma va Spotifyʼning veb-versiyalari aynan shu vositalarga qurilgan.
+
+<Analogy title="kafening orqa xonalari">
+
+Zal (asosiy oqim) mehmonlar uchun tinch va tez qolishi kerak. **Xotira** — kafening omborxonasi va muzlatgichi. **Veb-vorker** — orqa oshxonada sekin tayyorgarlikni qiladigan ikkinchi oshpaz, shunda ofitsiant hech qachon tiqilib qolmaydi. **Service worker** — eshik ogʻasi: yetkazib berish mashinasi kelmasa (tarmoq yoʻq), mehmonlarga ombordan xizmat qiladi.
+
+</Analogy>
+
+## Saqlash variantlari
+
+| Xotira | Hajmi | Serverga yuboriladi | API | Nima uchun |
+|---|---|---|---|---|
+| Cookie | har biri ~4 KB | ha, har bir soʻrov bilan | `document.cookie` / server sarlavhalari | sessiyalar (httpOnly) |
+| localStorage | ~5 MB | yoʻq | sinxron, satrlar | mavzu, kichik sozlamalar |
+| sessionStorage | ~5 MB | yoʻq | localStorage kabi, bitta yorliq | koʻp qadamli forma jarayoni |
+| IndexedDB | yuzlab MB va undan koʻp | yoʻq | asinxron, obyektlar va fayllar | oflayn maʼlumot, qoralamalar, keshlar |
+| Cache Storage | katta | yoʻq | `caches` (service workers) | fayllar va HTTP javoblari |
+
+```ts
+// small settings
+localStorage.setItem('theme', 'dark');
+const theme = localStorage.getItem('theme');      // a string or null
+
+// objects need JSON
+localStorage.setItem('cart', JSON.stringify(items));
+const cart = JSON.parse(localStorage.getItem('cart') ?? '[]');
+```
+
+IndexedDB uchun xom API oʻrniga `idb-keyval` yoki `Dexie` kabi kichik oʻramdan foydalaning:
+
+```ts
+import { get, set } from 'idb-keyval';
+await set('draft-order', { drinks: ['latte'], note: 'oat milk' });
+const draft = await get('draft-order');
+```
+
+<Warning>localStorage dagi har qanday narsani sahifangizdagi istalgan skript, jumladan kiritilgan skript (XSS) ham oʻqiy oladi. Avtorizatsiya tokenlarini httpOnly cookieʼlarda saqlang.</Warning>
+
+## Veb-vorkerlar: ogʻir ish asosiy oqimdan tashqarida
+
+Sahifada JavaScript, joylashuv va chizish uchun bitta asosiy oqim bor. U yerdagi 2 soniyalik hisob-kitob hamma narsani muzlatadi. Vorker uni parallel bajaradi:
+
+```ts
+// stats.worker.ts
+self.onmessage = (e: MessageEvent<number[]>) => {
+  const sorted = [...e.data].sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  self.postMessage({ median });
+};
+```
+
+```ts
+// in the page
+const worker = new Worker(new URL('./stats.worker.ts', import.meta.url), { type: 'module' });
+worker.onmessage = (e) => setMedian(e.data.median);
+worker.postMessage(bigArrayOfPrices);
+```
+
+Vorkerlarning DOMga kirishi yoʻq; ular faqat xabar almashadi. Yaxshi qoʻllanishlar: katta fayllarni tahlil qilish, rasmlarni qayta ishlash, qidiruv indekslari, kriptografiya va brauzerda ML modellarini ishga tushirish. **Comlink** kabi kutubxonalar vorkerni oddiy asinxron funksiya kabi chaqirish imkonini beradi.
+
+## Service workers: tarmoq uchun proksi
+
+Service worker — brauzer sahifangiz va tarmoq orasida saqlab turadigan skript. U soʻrovlarga keshdan javob bera oladi:
+
+```ts
+// sw.js
+const CACHE = 'bean-v1';
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/', '/offline.html', '/styles.css'])));
+});
+self.addEventListener('fetch', (e) => {
+  e.respondWith(
+    fetch(e.request).catch(() => caches.match(e.request).then((r) => r ?? caches.match('/offline.html')))
+  );
+});
+```
+
+```ts
+// register it once from the page
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
+```
+
+Keng tarqalgan keshlash strategiyalari:
+
+- **Avval tarmoq** (network first): yangi maʼlumot, zaxira sifatida kesh (sahifalar, API).
+- **Avval kesh** (cache first): darhol, keyinroq yangilash (shriftlar, rasmlar, versiyalangan JS).
+- **Stale-while-revalidate**: keshdagi nusxani koʻrsatib, fonda yangisini yuklash.
+
+Haqiqiy loyihalarda bularni qoʻlda yozish oʻrniga **Workbox** (yoki `vite-plugin-pwa` yoki Next.js uchun Serwist kabi freymvork plaginini) ishlating.
+
+## Progressiv veb-ilovalar
+
+PWA — ilova kabi oʻrnatish mumkin boʻlgan veb-sayt. Unga kerak:
+
+1. HTTPS.
+2. Nomi, ikonkalari, ranglari va boshlangʻich URLi bor **veb-ilova manifesti**.
+3. Service worker (oflayn ishlash uchun).
+
+```json
+{
+  "name": "Bean There",
+  "short_name": "Bean",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#6b3e26",
+  "icons": [{ "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }]
+}
+```
+
+Uni `<link rel="manifest" href="/manifest.json">` bilan ulang. Shundan keyin brauzerlar “Ilovani oʻrnatish” ni taklif qiladi, sayt oʻz oynasida ochiladi, koʻp platformalarda esa push bildirishnomalar ham mumkin.
+
+<Note>Service workerʼlar kuchli va “yopishqoq”: buzilgani eski fayllarni berishda davom etadi. Keshlarni versiyalang, eskilarini `activate` hodisasida oʻchiring va DevTools → Application → Service workers (“Update on reload”) bilan tekshiring.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Tokenlar yoki shaxsiy maʼlumotlarni localStorage da saqlash** — har qanday kiritilgan skript ularni oʻqiy oladi.
+- **localStorage faqat satrlarni saqlashini unutish** — obyektlar `"[object Object]"` boʻlib qaytadi.
+- **Vorkerdan DOMga tegishga urinish** — buning oʻrniga sahifaga xabar yuboring.
+- **Hech qachon yangilanmaydigan service worker** — foydalanuvchilar eski versiyada qolib ketadi.
+- **API javoblarini abadiy keshlash** — foydalanuvchilar eskirgan narx va buyurtmalarni koʻradi.
+
+## Amaliyot
+
+1. Foydalanuvchi mavzusini va savatni xotirada saqlang va qayta yuklashda tiklang.
+2. Sekin hisob-kitobni (1 million sonni saralash) veb-vorkerga koʻchiring va sahifa sezgir qolishini tekshiring.
+3. Tarmoq oʻchirilganda (DevTools → Network → Offline) oflayn sahifani koʻrsatadigan service worker qoʻshing.
+4. Manifest va ikonkalar qoʻshing, keyin saytingizni Chromeʼdan oʻrnating.
+
+## Xulosa
+
+- Cookies — sessiyalar uchun, localStorage — kichik sozlamalar uchun, IndexedDB — katta yoki oflayn maʼlumot uchun.
+- Veb-vorkerlar ogʻir JavaScriptni parallel bajaradi va sahifa bilan xabarlar orqali gaplashadi.
+- Service workerʼlar fayl va javoblarni keshlaydi, shunda saytlar tez yuklanadi va oflayn ishlaydi.
+- HTTPS, manifest va service worker saytni oʻrnatiladigan PWAga aylantiradi.

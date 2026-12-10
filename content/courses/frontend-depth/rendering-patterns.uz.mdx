@@ -1,0 +1,145 @@
+---
+title: "Render qilish usullari"
+summary: "HTML qayerda va qachon qurilishi sahifa qanchalik tez chiqishi, maʼlumot qanchalik yangi boʻlishi va brauzer qancha JavaScript bajarishini belgilaydi. CSR, SSR, SSG, ISR va striming — asosiy variantlar, yaxshi ilova esa ularni sahifama-sahifa aralashtiradi."
+takeaways:
+  - "CSR sahifani brauzerda quradi; SSR HTMLʼni har bir soʻrovda serverda quradi; SSG uni yigʻishda bir marta quradi; ISR statik sahifalarni fonda qayta quradi."
+  - "Gidratatsiya komponentlarni brauzerda qayta ishga tushirib, server HTMLʼini interaktiv qiladi. Orolchalar va server komponentlari faqat interaktiv qismlarni gidratatsiya qiladi."
+  - "Striming sahifani boʻlaklab yuboradi, shuning uchun sekin maʼlumot hali yuklanayotganda tez qismlar chiqib turadi."
+quiz:
+  - q: "Marketing sahifasi oyiga bir marta oʻzgaradi. Qaysi usul eng mos?"
+    options: ["CSR", "Har bir soʻrovda SSR", "SSG (yoki ISR)", "Faqat striming"]
+  - q: "Gidratatsiya nima?"
+    options: ["Rasmlarni siqish", "Serverda render qilingan HTMLʼga hodisa va holatni ulash uchun komponentlarni brauzerda ishga tushirish", "API javoblarini keshlash", "CSS yuklash"]
+  - q: "Sahifani nega striming qilish kerak?"
+    options: ["Kamroq CSS ishlatish uchun", "Sekin qismlar yuklanayotganda tez qismlar darhol chiqishi uchun", "JavaScriptsiz ishlash uchun", "Kontentni yashirib SEOni yaxshilash uchun"]
+cards:
+  - q: "Gidratatsiya nima?"
+    a: "React server allaqachon render qilgan HTMLʼga hodisa ishlovchilari va holatni ulaydi."
+  - q: "SSG yoki ISR?"
+    a: "SSG sahifalarni yigʻishda bir marta quradi; ISR esa ularni belgilangan vaqtdan keyin yoki talab boʻyicha fonda qayta ham quradi."
+  - q: "Orolcha nima?"
+    a: "Qolgan qismi statik boʻlgan sahifa ichida oʻzi alohida gidratatsiya qilinadigan interaktiv komponent."
+---
+
+Oxir-oqibat har qanday veb-sahifa — bu HTML. Asosiy savol — **bu HTMLʼni kim va qachon quradi**: brauzermi, har bir soʻrovda servermi yoki bir marta yigʻish bosqichimi. Bu variantlarni React va Next.js kurslarida koʻrgansiz. Bu dars ularni yonma-yon qoʻyadi, shunda siz ongli ravishda tanlaysiz.
+
+<Analogy title="restoran oshxonasi">
+
+**CSR** — tayyorlash toʻplami: restoran sizga mahsulotlar va retseptni beradi, siz esa uyda pishirasiz. **SSR** — buyurtma boʻyicha pishirish: yangi, lekin oshxonani kutish kerak. **SSG** — ertalab tayyorlangan sendvichlar: darhol, lekin hamma uchun bir xil. **ISR** — sendvich javonini har soatda toʻldirish. **Striming** — asosiy taom hali pishayotganda salatni olib kelish.
+
+</Analogy>
+
+## Beshta usul
+
+| Usul | HTML qayerda quriladi | Birinchi koʻrinish | Yangi maʼlumot | Nima uchun mos |
+|---|---|---|---|---|
+| CSR (klientda render) | brauzerda | sekin (boʻsh, keyin kontent) | ha | login ortidagi panellar |
+| SSR (serverda render) | serverda, har bir soʻrovda | tez | ha | shaxsiy yoki tez-tez oʻzgaradigan sahifalar |
+| SSG (statik generatsiya) | bir marta, yigʻishda | eng tez (CDNdan) | faqat qayta yigʻishdan keyin | hujjatlar, bloglar, marketing |
+| ISR (bosqichma-bosqich statik regeneratsiya) | yigʻishda, keyin fonda qayta quriladi | eng tez | bir necha daqiqa ichida | doʻkonlar, menyular, yangiliklar roʻyxatlari |
+| Striming SSR | serverda, boʻlaklab yuboriladi | tez, keyin toʻldiriladi | ha | bitta sekin qismi bor sahifalar |
+
+## Qadamma-qadam: brauzer nimani oladi
+
+**CSR:**
+
+```html
+<body>
+  <div id="root"></div>              <!-- empty until JS runs -->
+  <script src="/assets/app.js"></script>
+</body>
+```
+
+**SSR / SSG:**
+
+```html
+<body>
+  <div id="root"><h1>Menu</h1><ul><li>Latte</li>…</ul></div>  <!-- content already here -->
+  <script src="/_next/static/chunks/page.js"></script>
+</body>
+```
+
+Ikkinchi sahifani hech qanday JavaScript kelmasdan oldin ham oʻqish mumkin. Bu sekin telefonlar va qidiruv tizimlariga yordam beradi.
+
+## Gidratatsiya: HTMLʼni interaktiv qilish
+
+Server HTMLʼi shunchaki matn. Tugmalar ishlashi uchun freymvork komponentlar kodini yuklab, uni brauzerda yana ishga tushiradi. Keyin natijani tayyor HTML bilan solishtiradi va hodisa ishlovchilarini ulaydi. Bu qadam **gidratatsiya** deyiladi.
+
+```
+server HTML arrives → visible but not clickable
+JS downloads       → components run again in the browser
+hydration done     → buttons, state and effects work
+```
+
+Gidratatsiyaning narxi bor: brauzer baribir butun sahifa uchun JavaScript yuklaydi va bajaradi. Ikki gʻoya buni kamaytiradi:
+
+- **Orolchalar** (masalan, Astro): sahifa statik HTML, faqat belgilangan komponentlar (savat tugmasi, karusel) gidratatsiya qilinadi.
+- **React server komponentlari** (Next.js App Router): server komponentlari umuman JavaScript yubormaydi; faqat `'use client'` komponentlari gidratatsiya qilinadi.
+
+## Gidratatsiyadagi nomuvofiqliklar
+
+Server va brauzer turli HTML render qilsa, React **gidratatsiya nomuvofiqligi** (hydration mismatch) haqida ogohlantiradi va sahifa miltillashi yoki holatini yoʻqotishi mumkin:
+
+```tsx
+// ❌ different on server and client
+<p>Rendered at {new Date().toLocaleTimeString()}</p>
+
+// ✅ render time-dependent values only in the browser
+const [time, setTime] = useState<string | null>(null);
+useEffect(() => setTime(new Date().toLocaleTimeString()), []);
+```
+
+Koʻp uchraydigan sabablar — sanalar, tasodifiy sonlar, `window` tekshiruvlari va DOMni oʻzgartiradigan brauzer kengaytmalari.
+
+## Striming
+
+Strimingda server avval sahifa karkasini, sekin qismlarni esa keyinroq, oʻsha javobning oʻzida yuboradi:
+
+```tsx
+export default function DrinkPage() {
+  return (
+    <main>
+      <DrinkDetails />                                   {/* fast */}
+      <Suspense fallback={<p>Loading reviews…</p>}>
+        <Reviews />                                      {/* slow: streamed in later */}
+      </Suspense>
+    </main>
+  );
+}
+```
+
+Tashrif buyuruvchi ichimlik tafsilotlarini darhol oʻqiydi, sharhlar esa maʼlumotlari tayyor boʻlganda zaxira kontent oʻrnini egallaydi.
+
+## Har bir sahifa uchun tanlash
+
+Har bir sahifa uchun uchta savol bering:
+
+1. **U hamma uchun bir xilmi?** Ha → SSG yoki ISR. Yoʻq (har bir foydalanuvchiga oʻziniki) → SSR yoki CSR.
+2. **U qanchalik yangi boʻlishi kerak?** Soniyalar → SSR. Daqiqalar → ISR. Kunlar → SSG.
+3. **SEO yoki tez birinchi koʻrinish kerakmi?** Ha → sof CSRdan boshqa hammasi.
+
+Odatiy kafe sayti: bosh sahifa va menyu — ISR, ichimlik sahifalari — SSG va ISR, akkaunt sahifasi — SSR, admin panel — CSR.
+
+<Note>Render usuli butun ilova uchun emas, har bir sahifa uchun tanlanadi. Zamonaviy freymvorklar (Next.js, Nuxt, SvelteKit, Astro, Remix) har bir marshrutga oʻzinikini tanlashga imkon beradi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Ochiq sayt uchun CSRni tanlash** — qidiruv tizimlari va sekin telefonlar avval boʻsh sahifani koʻradi.
+- **Foydalanuvchiga xos sahifalarni statik render qilish** — bir foydalanuvchining maʼlumoti hamma uchun keshlanib qolishi mumkin.
+- **Render paytida `Date.now()`, `Math.random()` yoki `window` ishlatish** — bu gidratatsiya nomuvofiqliklariga olib keladi.
+- **SSR JavaScript yoʻq degani deb oʻylash** — server komponentlari yoki orolchalar ishlatilmasa, sahifa baribir gidratatsiya qilinadi.
+
+## Amaliyot
+
+1. Oʻzingiz ishlatadigan uchta saytni (yangiliklar sayti, veb-ilova, hujjatlar sayti) oching va Ctrl+U ni bosing. Har bir sahifa qaysi usulni ishlatishini aniqlang.
+2. Next.js ilovasida `npm run build` ni ishga tushiring va ○ (statik) va ƒ (dinamik) belgilarini shu darsdagi usullar bilan solishtiring.
+3. Ataylab sekin komponentni `<Suspense>` ga oʻrang va uning striming bilan kelishini kuzating.
+4. `Math.random()` bilan ataylab gidratatsiya nomuvofiqligini yarating, ogohlantirishni oʻqing, keyin uni tuzating.
+
+## Xulosa
+
+- CSR, SSR, SSG, ISR va striming HTMLʼni kim va qachon qurishi bilan farq qiladi.
+- Serverda qurilgan HTML kontentni tez koʻrsatadi; keyin gidratatsiya uni interaktiv qiladi.
+- Orolchalar va server komponentlari gidratatsiya qilinishi kerak boʻlgan JavaScriptni kamaytiradi.
+- Striming avval tez qismlarni koʻrsatadi, keyin sekinlarini toʻldiradi.
+- Har bir sahifa uchun auditoriya, yangilik va SEO ehtiyojiga qarab tanlang.
