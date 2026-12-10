@@ -1,0 +1,131 @@
+---
+title: "Segmentatsiya"
+summary: "Tasvirlarni piksel-piksel belgilang: semantik, instance va panoptik segmentatsiya, U-Net kabi enkoder-dekoderlar skip-ulanishlar bilan toʻliq ruxsatni qanday tiklashi, Mask R-CNN detektorga maskalarni qanday qoʻshishi, Segment Anything kabi soʻrov bilan ishlaydigan fundamental modellar, nomutanosib sinflar uchun loss funksiyalari va IoU, Dice hamda mask AP kabi metrikalar."
+takeaways:
+  - "Semantik segmentatsiya har bir pikselga sinf beradi, lekin obyektlarni ajratmaydi; instance segmentatsiya har bir obyektni alohida maska bilan ajratadi; panoptik ikkalasini birlashtiradi va sanaladigan obyektlarni ham, devor kabi amorf fonni ham qamraydi."
+  - "U-Net uslubidagi enkoder-dekoderlar kontekstni oʻrganish uchun tasvirni kichraytiradi, keyin toʻliq ruxsatgacha qayta kattalashtiradi va mayda tafsilotlarni skip-ulanishlar bilan tiklaydi. Mask R-CNN ikki bosqichli detektorni har bir obyekt uchun kichik maska boshi bilan kengaytiradi. Segment Anything sizning sinflaringizda oʻqitilmasdan nuqta yoki ramka soʻrovlari boʻyicha maskalarni bashorat qiladi."
+  - "Ingichka tuzilmalar va kichik obyektlar sinflarni kuchli nomutanosib qiladi, shuning uchun kross-entropiya bilan birga Dice yoki focal loss dan foydalaning va fon ustunlik qiladigan pixel accuracy emas, sinflar boʻyicha IoU, mean IoU, Dice va mask AP bilan baholang."
+quiz:
+  - q: "Patnisda bir-biriga tegib turgan alohida pishiriqlarni sanash kerak. Qaysi vazifa mos?"
+    options: ["Semantik segmentatsiya", "Instance segmentatsiya", "Tasvir klassifikatsiyasi", "Tasvir generatsiyasi"]
+  - q: "Nega U-Net enkoder va dekoder orasida skip-ulanishlardan foydalanadi?"
+    options: ["Sinflar sonini kamaytirish uchun", "Kichraytirishda yoʻqolgan mayda fazoviy tafsilotlarni qaytarish va maska chetlarini aniq qilish uchun", "Oʻqitishni oʻqituvchisiz qilish uchun", "Belgilarga ehtiyojni yoʻqotish uchun"]
+  - q: "Model har bir pikselni fon deb belgilaydi va 97% pixel accuracy oladi. Nega bu chalgʻituvchi?"
+    options: ["Yaxshi modellarda pixel accuracy doim 100%", "Piksellarning aksariyati fon; haqiqiy obyektlar uchun sinf boʻyicha IoU nolga yaqin boʻlardi", "Tasvirlar juda kichik", "Segmentatsiya uchun accuracy ni hisoblab boʻlmaydi"]
+cards:
+  - q: "Semantik va instance segmentatsiya?"
+    a: "Semantik har bir pikselga sinf beradi; instance segmentatsiya bir sinfdagi alohida obyektlarni ham alohida maskalar bilan ajratadi."
+  - q: "Dice koeffitsiyenti nima?"
+    a: "2 × |A ∩ B| / (|A| + |B|) — bashorat qilingan va haqiqiy maskalar ustma-ust tushishining 0 dan 1 gacha boʻlgan bahosi, IoU bilan chambarchas bogʻliq va nomutanosib maskalar uchun loss sifatida ishlatiladi."
+  - q: "Segment Anything (SAM) nima qiladi?"
+    a: "U nuqta, ramka yoki taxminiy maska kabi soʻrovlar boʻyicha, maxsus oʻqitilmagan obyektlar uchun ham sifatli obyekt maskalarini yaratadi."
+---
+
+Ramkalar pishiriqlar kamerasiga narsalar taxminan qayerdaligini aytadi. Lekin baʼzi savollar aniq shakllarni talab qiladi: patnisning qancha qismi hali band? Bu pechenye singanmi? Bir-biriga tegib turgan ikkita dolchinli bulochka aynan qayerda ajraladi? **Segmentatsiya** alohida piksellar darajasida javob beradi.
+
+<Analogy title="boʻyash kitobi va qirqimlar">
+
+Bolaga vitrina fotosi va qalamlar bering. **Semantik segmentatsiya** — har bir kruassan pikselini sariq, maffin pikselini jigarrang boʻyash, lekin bir-biriga tegib turgan ikkita kruassan bitta sariq dogʻga aylanadi. **Instance segmentatsiya** — har bir pishiriqni qaychi bilan alohida boʻlak qilib qirqish. **Panoptik** — ikkalasini qilish: har bir pishiriqni qirqish va patnis, oyna hamda devorni ham boʻyash.
+
+</Analogy>
+
+## Segmentatsiyaning uch turi
+
+| Vazifa | Chiqish | Obyektlarni ajratadimi? | Savol misoli |
+|---|---|---|---|
+| **Semantik** | har bir piksel uchun sinf | yoʻq | patnisning qancha qismi band? |
+| **Instance** | har bir obyekt uchun maska + sinf | ha | nechta kruassan va ularning shakli? |
+| **Panoptik** | har bir piksel sinf oladi, sanaladigan “narsalar” esa instance ID oladi | ha, plyus “fon” | sahnani toʻliq tushunish |
+
+Maskalar odatda sinf ID lari bilan PNG (semantik) yoki obyekt boshiga binar maskalar / poligonlar / run-length kodlashlar (instance, COCO formati) sifatida saqlanadi.
+
+## Enkoder-dekoderlar va U-Net
+
+Klassifikator tasvirni bitta vektorgacha siqadi. Segmentatsiyaga toʻliq ruxsatdagi chiqish kerak, shuning uchun tarmoq pastga tushib, yana yuqoriga chiqadi:
+
+```
+input 512×512 ─► enc1 (64ch, 512) ─────────────────────────► dec1 ─► 1×1 conv → classes × 512 × 512
+                  │ down                                       ▲ up
+                 enc2 (128ch, 256) ────────────────────► dec2 ─┘
+                  │ down                                 ▲ up
+                 enc3 (256ch, 128) ──────────────► dec3 ─┘
+                  │ down                           ▲ up
+                 bottleneck (512ch, 64) ───────────┘
+          ──── skip connections copy encoder features to the decoder ────
+```
+
+- **Enkoder** (koʻpincha oldindan oʻqitilgan backbone) katta retseptiv maydon bilan tasvirda *nima* borligini ushlaydi.
+- **Dekoder** ruxsatni oshiradi (transponirlangan konvolyutsiyalar yoki interpolyatsiya + konvolyutsiya).
+- **Skip-ulanishlar** *qayerda* ekanini — aniq chetlar va ingichka qismlarni — tiklash uchun enkoderning yuqori ruxsatli belgilarini dekoderga qoʻshadi.
+- U-Net kam belgili tibbiy tasvirlar uchun yaratilgan va hamon kuchli sukut tanlovi. **DeepLabV3+** ruxsatni yoʻqotmasdan keng kontekstni koʻrish uchun kengaytirilgan (atrous) konvolyutsiyalardan foydalanadi. **SegFormer** va **Mask2Former** transformerlardan foydalanadi.
+
+```python
+import segmentation_models_pytorch as smp
+
+model = smp.Unet(encoder_name="resnet34", encoder_weights="imagenet",
+                 in_channels=3, classes=4)          # background, tray, pastry, crumbs
+logits = model(images)                               # (N, 4, H, W)
+pred = logits.argmax(dim=1)                          # (N, H, W) class per pixel
+```
+
+## Instance segmentatsiya: Mask R-CNN va boshqalar
+
+**Mask R-CNN** = Faster R-CNN + har bir aniqlangan ramka ichida 28 × 28 maskani bashorat qiladigan kichik toʻliq konvolyutsion bosh; maska keyin ramka oʻlchamiga keltiriladi. **RoI Align** maskalar obyektlar bilan mos tushishi uchun belgilarni aniq (yaxlitlamasdan) oladi. Real vaqt muqobillari (YOLO segmentatsiya modellari, YOLACT) bitta oʻtishda prototip maskalar va har bir obyekt koeffitsiyentlarini bashorat qiladi; **Mask2Former** semantik, instance va panoptik vazifalarni bitta transformer arxitekturasi bilan hal qiladi.
+
+## Segment Anything va soʻrov bilan segmentatsiya
+
+Milliarddan ortiq maskada oʻqitilgan **Segment Anything (SAM)** — soʻrov bilan ishlaydigan model: unga bosish, ramka yoki taxminiy maska bering, u aniq maskalar qaytaradi — hatto nomlashga hech qachon oʻrgatilmagan obyektlar uchun ham. SAM 2 buni videoga kengaytiradi va maskalarni kadrlar boʻylab kuzatadi.
+
+- SAM sinf belgilarisiz maskalar beradi — uni detektor yoki ochiq lugʻatli model bilan birlashtiring (masalan, matn → ramkalar uchun Grounding DINO, keyin ramkalar → maskalar uchun SAM).
+- U **belgilash**da katta vaqtni tejaydi: poligonlarni qoʻlda chizish oʻrniga har bir pishiriqqa bir marta bosish, keyin xatolarni tuzatish.
+- U real vaqtdagi edge uchun ogʻir; vazifaga xos kichik modelga distillyatsiya qiling yoki yengil variantlardan foydalaning.
+
+## Segmentatsiya uchun loss funksiyalari
+
+| Loss | Gʻoya | Nima uchun yaxshi |
+|---|---|---|
+| piksel boʻyicha kross-entropiya | har bir pikselni klassifikatsiya qilish | sukut boʻyicha |
+| vaznli kross-entropiya | kam uchraydigan sinflar vaznini oshirish | nomutanosiblik |
+| **Dice loss** | sinf boʻyicha 1 − Dice ustma-ustligi | kichik obyektlar, ingichka tuzilmalar |
+| focal loss | qiyin piksellarga eʼtibor | kuchli fon nomutanosibligi |
+| kombinatsiyalar (CE + Dice) | barqarorlik + ustma-ustlik | keng tarqalgan amaliy tanlov |
+
+## Metrikalar
+
+```
+IoU (Jaccard) = |pred ∩ true| / |pred ∪ true|
+Dice (F1)     = 2 |pred ∩ true| / (|pred| + |true|)
+```
+
+- **Mean IoU (mIoU)**: har bir sinf IoU si, oʻrtachalangan — standart semantik metrika.
+- **Dice**: tibbiy tasvirlashda keng tarqalgan; IoU bilan monoton bogʻliq.
+- **Mask AP**: detektsiya AP siga oʻxshash, lekin moslashtirish maska IoU si bilan — instance segmentatsiya uchun standart.
+- **Panoptic Quality (PQ)**: panoptik vazifalar uchun segmentatsiya sifati × tanib olish sifati.
+- Chetlar aniqligi muhim boʻlganda **chegara metrikalari** (boundary IoU, boundary F-score).
+- Faqat **pixel accuracy** dan qoching: fon ustunlik qiladi.
+
+<Note>Piksel darajasidagi belgilar qimmat — koʻpincha tasvir boshiga daqiqalar. Xarajatni model yordamida belgilash (SAM bosishlari, keyin tuzatish), faqat mahsulotga kerakli sinflarni belgilash va maskalarga kirishishdan oldin ramkalar biznes savoliga javob bera olmasligini tekshirish orqali kamaytiring.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Obyektlarni sanash kerak boʻlganda semantik segmentatsiyadan foydalanish.**
+- Notoʻgʻri sinf ID larini yaratadigan **maskalarni bilinear interpolyatsiya bilan kichraytirish**.
+- Sinflar boʻyicha IoU oʻrniga **pixel accuracy ni keltirish**.
+- Model eʼtiborsiz qoldirishni oʻrganadigan **juda kichik obyektlarda oddiy kross-entropiya**.
+- **SAM ni klassifikator sifatida ishlatish** — u obyekt nima ekanini bilmaydi.
+- Ramkalar yoki sanoqlar yetarli boʻlganda **piksel maskalari uchun pul toʻlash**.
+
+## Amaliyot
+
+1. Kichik ochiq segmentatsiya datasetida (masalan, Oxford-IIIT Pets trimaplari) oldindan oʻqitilgan ResNet-34 enkoderli U-Net ni oʻqiting; mIoU va Dice ni keltiring.
+2. Eng kichik sinfda faqat kross-entropiyani kross-entropiya + Dice bilan solishtiring.
+3. 50 ta tasvir uchun instance maskalar yaratishda pishiriq detektoringizdan ramka soʻrovlari bilan SAM dan foydalaning; vaqtini qoʻlda poligon chizish bilan solishtiring.
+4. Instance segmentatsiya modelini (torchvisionʼdagi Mask R-CNN yoki YOLO segmentatsiya modeli) dooʻqiting va sinflar boʻyicha mask AP ni keltiring.
+
+## Xulosa
+
+- Semantik segmentatsiya piksellarni belgilaydi, instance obyektlarni ajratadi, panoptik ikkalasini qiladi.
+- U-Net kabi enkoder-dekoderlar toʻliq ruxsatni skip-ulanishlar bilan tiklaydi; Mask R-CNN detektorga obyekt maskalarini qoʻshadi.
+- Segment Anything soʻrovlar boʻyicha maskalar yaratadi va belgilashni tezlashtiradi, lekin sinf bermaydi.
+- Nomutanosiblikni Dice, focal yoki vaznli loss lar bilan hal qiling.
+- Sinflar boʻyicha IoU, mIoU, Dice, mask AP yoki PQ bilan baholang — pixel accuracy bilan emas.

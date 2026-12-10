@@ -1,0 +1,164 @@
+---
+title: "Zamonaviy CNN arxitekturalari"
+summary: "Oddiy CNN dan nariga oʻting: nega juda chuqur tarmoqlar qoldiq ulanishlar paydo boʻlgunga qadar oʻqitilmagani, ResNet bloklari va batch normallashtirish qanday ishlashi, depthwise separable konvolyutsiyalar va murakkab masshtablash bilan MobileNet va EfficientNet kabi samarali arxitekturalar, ConvNeXt ning zamonaviylashtirilgan konvolyutsiyalari hamda aniqlik, tezlik va oʻlchamni hisobga olib backbone ni qanday tanlash va dooʻqitish."
+takeaways:
+  - "Oddiy chuqur tarmoqlar oʻsgani sari yomonlashadi, chunki gradientlar soʻnadi va optimallashtirish uddalay olmaydi. ResNet skip-ulanishlar qoʻshadi: har bir blok kirish x ga qoʻshiladigan qoldiq F(x) ni oʻrganadi; gradientlar aylanma yoʻl orqali oʻtadi va 50–150+ qatlamli tarmoqlar oʻqitiladigan boʻladi. Batch normallashtirish ular bilan birga oʻqitishni barqarorlashtiradi."
+  - "Samarali arxitekturalar hisoblashni qisqartiradi: depthwise separable konvolyutsiyalar (MobileNet) fazoviy filtrlash va kanallarni aralashtirishni ajratadi; EfficientNet chuqurlik, kenglik va ruxsatni birga masshtablaydi; ConvNeXt ResNet ni katta yadrolar, LayerNorm va kamroq aktivatsiyalar bilan zamonaviylashtirib, vizual transformerlarga yetib oladi."
+  - "Backbone ni oʻz maʼlumotlaringizdagi oʻlchangan aniqlik hamda maqsadli qurilmadagi kechikish, xotira va oʻlcham boʻyicha tanlang. Oldindan oʻqitilgan vaznlardan boshlang, boshni almashtiring, kichikroq learning rate bilan dooʻqiting va lider jadvallari reytinglariga ishonish oʻrniga bir nechta nomzodni solishtiring."
+quiz:
+  - q: "Qoldiq (skip) ulanishlar qanday muammoni hal qiladi?"
+    options: ["Sinflar sonini kamaytiradi", "Juda chuqur oddiy tarmoqlarni optimallashtirish qiyin; aylanma yoʻllar gradientlar va maʼlumotni oʻtkazadi, shuning uchun chuqur modellar yaxshi oʻqitiladi", "Belgilarga ehtiyojni yoʻqotadi", "Tasvirlarni kichraytiradi"]
+  - q: "Depthwise separable konvolyutsiya oddiy konvolyutsiyani nima bilan almashtiradi?"
+    options: ["Ikkita toʻliq bogʻlangan qatlam", "Har bir kanal uchun alohida fazoviy konvolyutsiya va undan keyin kanallarni aralashtiradigan 1 × 1 konvolyutsiya", "Pooling qatlami", "Attention qatlami"]
+  - q: "Kafedagi GPU siz mini kompyuterda ishlaydigan pishiriqlar klassifikatori kerak. Birinchi navbatda nimani tanlash oqilona?"
+    options: ["Lider jadvalidagi eng katta model", "Qurilmada dooʻqitilgan va sinalgan kichik samarali backbone (masalan, MobileNetV3 yoki EfficientNet-B0)", "150 qatlamli ResNet ni noldan oʻqitish", "Generativ diffuziya modeli"]
+cards:
+  - q: "Qoldiq blok nimani hisoblaydi?"
+    a: "y = F(x) + x — blok oʻz kirishiga tuzatish F ni oʻrganadi, identik aylanma yoʻl esa signal va gradientlar oqimini saqlaydi."
+  - q: "Backbone nima?"
+    a: "Tarmoqning belgilarni ajratib oladigan oldindan oʻqitilgan qismi; u klassifikatsiya, detektsiya yoki segmentatsiya kabi vazifalarga xos boshlar ostida qayta ishlatiladi."
+  - q: "EfficientNet ning murakkab masshtablashi nima?"
+    a: "Faqat bittasini emas, tarmoq chuqurligi, kengligi va kirish ruxsatini qatʼiy nisbatlarda birga oshirish."
+---
+
+Chuqur oʻrganish kursi kichik CNN qurdi va klassik arxitekturalarni nomladi. Middle muhandisga koʻproq kerak: zamonaviy backbone lar *nega* aynan shunday tuzilganini tushunish ularni oqilona tanlash, oʻqitishni disk raskadrovka qilish va dizayn koʻriklari hamda intervyularda murosalarni tushuntirish imkonini beradi. Pishiriqlar kamerasi uchun bu tanlov model kafedagi arzon kompyuterda ishlaydimi yoki bulut GPU sini talab qiladimi — shuni hal qiladi.
+
+<Analogy title="uzun oshxonadagi tezkor yoʻlak">
+
+Har biri taomga nimadir qoʻshadigan ellikta stansiyali oshxona liniyasini tasavvur qiling. Agar har bir stansiya olgan narsasidan taomni qaytadan yigʻishi kerak boʻlsa, bitta adashgan stansiya oʻzidan keyingi hamma narsani buzadi. Endi yoniga tezkor yoʻlak qoʻshamiz: har bir stansiya taomni *va* uning asl holatidagi nusxasini oladi va faqat ustiga oʻz yaxshilanishini qoʻshadi. Qoʻshadigan foydali narsasi yoʻq stansiya taomni shunchaki uzatib yuborishi mumkin. Bu tezkor yoʻlak — qoldiq ulanish.
+
+</Analogy>
+
+## Degradatsiya muammosi
+
+2015 yilgacha taxminan 20 tadan ortiq qatlam qoʻshish tarmoqlarni *yomonroq* qilardi — hatto oʻqitish maʼlumotlarida ham, demak gap ortiqcha moslashishda emas edi. Gradientlar koʻp qatlamlar orqali orqaga oʻtganda kichrayardi yoki portlardi va optimizatorlar yaxshi vaznlarni topa olmasdi. Chuqurroq tarmoq kamida shunchalik yaxshi boʻlishi kerak (qoʻshimcha qatlamlar identiklikni oʻrganishi mumkin edi), lekin amalda oddiy steklar buni oʻrgana olmasdi.
+
+## ResNet va qoldiq ulanishlar
+
+```
+       x ─────────────────────────┐
+       │                          │ identity shortcut
+   conv 3×3 → BN → ReLU           │
+   conv 3×3 → BN                  │
+       │                          │
+       └────────── + ◄────────────┘
+                   │
+                 ReLU → y = F(x) + x
+```
+
+```python
+import torch.nn as nn
+
+class BasicBlock(nn.Module):
+    def __init__(self, c):
+        super().__init__()
+        self.f = nn.Sequential(
+            nn.Conv2d(c, c, 3, padding=1, bias=False), nn.BatchNorm2d(c), nn.ReLU(inplace=True),
+            nn.Conv2d(c, c, 3, padding=1, bias=False), nn.BatchNorm2d(c),
+        )
+        self.relu = nn.ReLU(inplace=True)
+
+    def forward(self, x):
+        return self.relu(self.f(x) + x)     # the residual connection
+```
+
+- Blok foydasiz boʻlsa, u F(x) ni nolga yaqinlashtirib, x ni oʻtkazib yuborishi mumkin — chuqurlik endi zarar qilmaydi.
+- Gradientlar aylanma yoʻllar orqali dastlabki qatlamlarga toʻgʻridan-toʻgʻri yetib boradi.
+- **Bottleneck bloklar** (ResNet-50 va undan yuqori): kanallarni kamaytirish uchun 1 × 1 konvolyutsiya → 3 × 3 konvolyutsiya → kengaytirish uchun 1 × 1 konvolyutsiya, shunda chuqur tarmoqlar hisoblash jihatidan arzon qoladi.
+- Shakl oʻzgarganda (stride 2, koʻproq kanallar) aylanma yoʻl moslashtirish uchun 1 × 1 konvolyutsiyadan foydalanadi.
+- Skip-ulanishlar endi hamma joyda: transformerlar, U-Net, diffuziya modellari.
+
+### Batch normallashtirish
+
+BatchNorm har bir kanal aktivatsiyalarini batch boʻyicha normallashtiradi, keyin oʻrganiladigan masshtab va siljishni qoʻllaydi. U yuqoriroq learning rate larga imkon beradi va oʻqitishni barqarorroq qiladi. Ikki amaliy oqibat:
+
+- U **oʻqitish** (batch statistikalari) va **baholash**da (sirpanuvchi oʻrtachalar) turlicha ishlaydi — inferensdan oldin doim `model.eval()` ni chaqiring.
+- Juda kichik batchlar (1–4, detektsiya va segmentatsiyada keng tarqalgan) shovqinli statistikalar beradi; muzlatilgan BN, GroupNorm yoki LayerNorm dan foydalaning.
+
+## Samarali arxitekturalar
+
+### Depthwise separable konvolyutsiyalar (MobileNet)
+
+```
+standard 3×3 conv, 128 → 128 channels:   3·3·128·128 ≈ 147k weights
+depthwise 3×3 (one filter per channel):  3·3·128     ≈ 1.2k
++ pointwise 1×1 mixing channels:         128·128     ≈ 16k
+                                          total ≈ 17k  → ~8× fewer weights and FLOPs
+```
+
+MobileNetV2 **teskari qoldiqlarni** qoʻshadi (kengaytirish → depthwise → proyeksiya, aylanma yoʻl bilan); MobileNetV3 squeeze-and-excitation va arxitektura qidiruvini qoʻshadi. Telefonlar va edge qurilmalar uchun yaratilgan.
+
+### EfficientNet va murakkab masshtablash
+
+Tarmoqni faqat chuqurroq, *yoki* kengroq qilish, *yoki* kattaroq tasvirlar berish oʻrniga EfficientNet uchalasini qatʼiy nisbatlarda birga masshtablaydi — B0 (kichik) dan B7 (katta) gacha. U shuningdek **squeeze-and-excitation** dan foydalanadi: kanallar vaznlarini oʻrganadigan kichik tarmoq (“bu kanal bu tasvir uchun muhim”). EfficientNetV2 fused konvolyutsiyalar tufayli tezroq oʻqitiladi.
+
+### ConvNeXt
+
+Vizual transformerlar paydo boʻlgach (5-dars), ConvNeXt (2022) sof CNN ularning dizayn qarorlarini oʻzlashtirib, ular bilan tenglasha olishini koʻrsatdi: kattaroq 7 × 7 depthwise yadrolar, BatchNorm oʻrniga LayerNorm, GELU aktivatsiyalari, kamroq normallashtirish va aktivatsiya qatlamlari, transformerga oʻxshash bosqich nisbatlari va oʻqitish retseptlari. U hamon kuchli va oddiy backbone.
+
+## Backbone larni solishtirish
+
+| Backbone | Parametrlar (taxm.) | Kuchli tomonlari | Odatiy qoʻllanish |
+|---|---|---|---|
+| ResNet-18 / 50 | 12M / 25M | oddiy, ishonchli, hamma joyda | bazaviy modellar, detektor backbone lari |
+| MobileNetV3 | 2–5M | CPU va mobilda juda tez | edge va real vaqt |
+| EfficientNet-B0 / B3 | 5M / 12M | FLOP ga nisbatan yuqori aniqlik | aniqlik va oʻlcham muvozanati |
+| ConvNeXt-T | 28M | yuqori aniqlik, zamonaviy retsept | serverda aniqlik |
+| ViT-B / Swin-T | 86M / 28M | maʼlumot bilan yaxshi masshtablanadi, keng oldindan oʻqitilgan | 5-darsga qarang |
+
+FLOPs va parametrlar soni real tezlikni yomon bashorat qiladi: xotiraga kirish, operatorlarni qoʻllab-quvvatlash va batch oʻlchami muhim. **Maqsadli qurilmada oʻlchang.**
+
+## Backbone ni tanlash va dooʻqitish
+
+```python
+import timm, torch
+
+model = timm.create_model("efficientnet_b0", pretrained=True, num_classes=6)  # new head for 6 pastries
+cfg = timm.data.resolve_data_config({}, model=model)      # the right input size and normalisation
+
+# stage 1: train the head only
+for p in model.parameters():
+    p.requires_grad = False
+for p in model.get_classifier().parameters():
+    p.requires_grad = True
+
+# stage 2: unfreeze everything with a smaller learning rate for the backbone
+optimizer = torch.optim.AdamW([
+    {"params": model.get_classifier().parameters(), "lr": 1e-3},
+    {"params": [p for n, p in model.named_parameters() if "classifier" not in n], "lr": 1e-4},
+], weight_decay=0.05)
+```
+
+Qaror cheklisti:
+
+1. **Avval cheklovlar**: kechikish byudjeti, qurilma (CPU, mobil, GPU), xotira, model oʻlchami, litsenziya.
+2. **Mos keladigan 2–4 backbone ni tanlang** (masalan, MobileNetV3, EfficientNet-B0, ResNet-50, ConvNeXt-T).
+3. **Har birini bir xil retsept bilan dooʻqiting** va validatsiya toʻplamida solishtiring.
+4. **Kechikishni oʻlchang**: real qurilmada real batch oʻlchami bilan, eksportdan (ONNX, TensorRT, OpenVINO, Core ML) va rejalashtirilgan boʻlsa kvantlashdan keyin.
+5. Aniqlik maqsadiga mos keladigan eng kichik modelni tanlang.
+
+<Note>`timm` (PyTorch Image Models) yagona API va mos oldindan ishlov konfiguratsiyalari bilan yuzlab oldindan oʻqitilgan backbone larni taklif qiladi; torchvision model zoopargi — “standart kutubxona” muqobili. Tijoriy foydalanishdan oldin har bir vazn faylining litsenziyasi va oʻqitish maʼlumotlarini tekshiring.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- Oldindan oʻqitilgan vaznlarni dooʻqitish oʻrniga bir necha ming tasvirda **noldan oʻqitish**.
+- Oʻz maʼlumotlaringiz va qurilmangizda oʻlchamasdan **lider jadvalidagi oʻrin boʻyicha tanlash**.
+- **`model.eval()` ni unutish**, natijada BatchNorm inferensda batch statistikalaridan foydalanadi.
+- Oldindan oʻqitilgan belgilarni buzadigan **backbone va yangi bosh uchun bir xil yuqori learning rate**.
+- Tanlangan backbone uchun **notoʻgʻri kirish oʻlchami yoki normallashtirish**.
+- Oʻlchangan kechikish oʻrniga **tezlikni FLOPs boʻyicha baholash**.
+
+## Amaliyot
+
+1. Qoldiq va oddiy blokni amalga oshiring; har birining 20 va 56 qatlamli versiyalarini CIFAR-10 da bir necha epoxa oʻqiting va oʻqitish loss ini solishtiring.
+2. PyTorchʼda 64, 128 va 256 kanal uchun oddiy va depthwise separable 3 × 3 konvolyutsiyaning parametrlarini sanang.
+3. MobileNetV3, EfficientNet-B0 va ResNet-50 ni pishiriqlar datasetingizda bir xil retsept bilan dooʻqiting; accuracy, macro-F1 va CPU da tasvir boshiga kechikishni keltiring.
+4. Eng yaxshisini ONNX ga eksport qiling, ONNX Runtime bilan ishga tushiring va bashoratlar PyTorch bilan mos kelishini tasdiqlang.
+
+## Xulosa
+
+- Oddiy chuqur steklar degradatsiyaga uchraydi; qoldiq ulanishlar (y = F(x) + x) juda chuqur tarmoqlarni oʻqitiladigan qildi.
+- BatchNorm oʻqitishni barqarorlashtiradi, lekin oʻqitish va baholashda farq qiladi va juda kichik batchlarda yomon ishlaydi.
+- MobileNet, EfficientNet va ConvNeXt aniqlik, hisoblash va soddalikni turlicha muvozanatlaydi.
+- Backbone larni cheklovlaringiz boʻyicha tanlang, turli learning rate lar bilan dooʻqiting va bir nechta nomzodni solishtiring.
+- Eksportdan keyin maqsadli qurilmada real kechikishni oʻlchang.

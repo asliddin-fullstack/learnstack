@@ -1,0 +1,117 @@
+---
+title: "Loyiha: kompyuter koʻrish modeli"
+summary: "Butun kursni bitta real tizimga qoʻllang: koʻrish vazifasi va muvaffaqiyat metrikasini belgilang, sizib chiqishsiz boʻlinish bilan oʻz tasvirlaringizni yigʻing va belgilang, zero-shot va oddiy bazaviy modellarni quring, detektor yoki segmentatsiya modelini dooʻqiting, xatolarni tahlil qilib chegaralarni tanlang, modelni eksport qilib optimallashtiring, uni monitoring bilan API ortida ishga tushiring va model kartasida hujjatlashtiring."
+takeaways:
+  - "Model qoʻllab-quvvatlaydigan qarordan va unga bogʻlangan metrikadan (patnis boʻyicha sanash xatosi, “mahsulot kam” signallari recall i) boshlang, keyin sizib chiqishsiz boʻlinish va belgilash qoʻllanmasi bilan productionga oʻxshash dataset quring."
+  - "Bazaviy modellardan dooʻqitilganlarga koʻtariling: avval zero-shot yoki muzlatilgan belgilar, keyin dooʻqitilgan detektor yoki segmentator; xatolarni sinf va sharoit boʻyicha tahlil qiling, chegaralarni biznes xarajatlaridan tanlang va shundan keyingina maqsadli qurilma uchun optimallashtiring va eksport qiling."
+  - "Serving — bu yagona oldindan ishlov yoʻli, kirishni tekshiradigan API, kechikish va ishonch monitoringi, yangi tasvirlarda drift tekshiruvlari va qayta oʻqitish sikli — hammasi maʼlumotlar, metrikalar, cheklovlar va maqsad bilan model kartasida hujjatlashtirilgan."
+quiz:
+  - q: "Kompyuter koʻrish loyihasida birinchi navbatda nima keladi?"
+    options: ["Eng katta modelni tanlash", "Model qoʻllab-quvvatlaydigan qarorni va oʻlchanadigan muvaffaqiyat metrikasini belgilash", "GPU sotib olish", "500 epoxa oʻqitish"]
+  - q: "Modelning validatsiya toʻplamidagi aniqligi aʼlo, lekin u yangi kafedagi tasvirlarda muvaffaqiyatsiz. Ehtimolli sabab nima?"
+    options: ["Model juda kichik", "Taqsimot siljishi: yangi kafedagi yoritish, kamera burchagi yoki pishiriq turlari oʻqitish maʼlumotlaridan farq qiladi", "API sekin", "JPEG siqish"]
+cards:
+  - q: "Model kartasi nima?"
+    a: "Modelning maqsadi, oʻqitish maʼlumotlari, kichik guruhlar va sharoitlar boʻyicha baholash natijalari, cheklovlari hamda moʻljallangan va moʻljallanmagan foydalanishlarini tasvirlaydigan qisqa hujjat."
+  - q: "Joylashtirilgan koʻrish modelida nimani kuzatish kerak?"
+    a: "Kechikish va xatolar, bashorat va ishonch taqsimotlari, drift uchun kirish statistikalari (yorqinlik, ruxsat, kamera) hamda haqiqiy aniqlikni kuzatish uchun davriy belgilangan namunalar."
+---
+
+Bu loyiha kursni portfolioda koʻrsatish va intervyularda tushuntirib berish mumkin boʻlgan bitta tizimga birlashtiradi: har bir patnisdagi mahsulotlarni sanaydigan va “mahsulot kam” signallarini beradigan pishiriqlar vitrinasi monitori. Boshqa sohani ham tanlashingiz mumkin — javonlardagi mahsulotlar, avtoturargoh joylari, detallardagi nuqsonlar — faqat oʻz tasvirlaringizni yigʻib, belgilasangiz boʻldi.
+
+<Analogy title="eskizdan vitrinagacha">
+
+Qandolatchi toʻy tortidan boshlamaydi. U buyurtmachi bilan tort nima uchun ekanini kelishib oladi, eskiz chizadi, oddiy sinov biskvitini pishiradi, tatib koʻradi, tuzatadi va shundan keyingina yakuniy tortni yigʻib bezaydi — va baribir u vitrinaga yetib borguncha choʻkib qolmaganini tekshiradi. Kompyuter koʻrish loyihasi ham shunday boradi: belgilash, bazaviy model, yaxshilash, yetkazish, kuzatishda davom etish.
+
+</Analogy>
+
+## 1-qadam: vazifani belgilang
+
+Bir sahifa yozing:
+
+- **Qaror**: patnisda 3 tadan kam mahsulot qolganda baristalar uni toʻldiradi.
+- **Vazifa**: obyektlarni aniqlash (patnis boʻyicha sinflar soni) — yoki mahsulotlar kuchli ustma-ust tushsa, instance segmentatsiya.
+- **Muvaffaqiyat metrikasi**: “mahsulot kam” signallari recall i ≥ 95%, precision ≥ 80%; patnis boʻyicha oʻrtacha mutlaq sanash xatosi ≤ 0,5.
+- **Cheklovlar**: har bir kamerada 30 soniyada bitta kadr, faqat CPU li mini kompyuter, kechikish < 1 s, mijozlar tasvirlari saqlanmaydi.
+
+## 2-qadam: maʼlumotlar
+
+- Bir necha kun davomida, kunning turli vaqtlarida va turli yoritishda 500–1 500 ta tasvir yigʻing; boʻsh, toʻla va tartibsiz patnislarni ham kiriting.
+- Belgilash qoʻllanmasini yozing (nima mahsulot hisoblanadi, qisman yashiringan mahsulotlar, ushoqlar), CVAT yoki Label Studio da belgilang va kelishuvni oʻlchash uchun 50 ta tasvirni ikki marta belgilang.
+- Oldindan belgilash uchun SAM yoki oldindan oʻqitilgan detektordan foydalaning, keyin qoʻlda tuzating.
+- **Kun yoki kamera boʻyicha** boʻling, deyarli bir xil kadrlarni olib tashlang va model hech qachon koʻrmaydigan kundan test toʻplamini saqlang.
+- Odamlarni xiralashtiring yoki kesib tashlang.
+
+## 3-qadam: bazaviy modellar
+
+| Bazaviy model | Nima uchun |
+|---|---|
+| zero-shot ochiq lugʻatli detektor (masalan, Grounding DINO / OWL-ViT) | oʻqitishsiz qanchalik uzoqqa borish mumkin |
+| muzlatilgan DINOv2 yoki CLIP belgilari + kesmalarda klassifikator | sinflar boʻyicha arzon tanib olish |
+| 10 epoxa dooʻqitilgan oldindan oʻqitilgan COCO detektori | birinchi haqiqiy model |
+
+Har bir natijani bir xil test toʻplami va metrika bilan bitta jadvalga yozing.
+
+## 4-qadam: oʻqiting va yaxshilang
+
+- Mos augmentatsiya bilan kichik detektorni (yoki segmentatsiya modelini) dooʻqiting; ikkita backbone yoki model oʻlchamini sinab koʻring.
+- **Xatolar tahlili**: false positive va false negative larni sinf, yoritish, ustma-ust tushish va kamera boʻyicha guruhlang; faqat raqamlarga emas, tasvirlarga qarang.
+- Avval eng katta xato manbasini tuzating — koʻpincha bu arxitektura emas, maʼlumotlar (qiyin holatning koʻproq misollari, aniqroq belgilar).
+- 1-qadamdagi signal xarajatlaridan foydalanib, precision-recall egri chiziqlaridan **sinflar boʻyicha ishonch chegaralarini** tanlang.
+
+## 5-qadam: optimallashtiring va eksport qiling
+
+- ONNX ga (yoki aniq qurilma uchun OpenVINO / TensorRT / Core ML ga) eksport qiling va 100 ta tasvirda chiqishlar PyTorch bilan mos kelishini tekshiring.
+- fp16 yoki int8 kvantlashni sinab koʻring; test toʻplamini qayta ishga tushiring va metrikalar saqlansagina uni qoldiring.
+- Maqsadli qurilmada real kirish oʻlchami bilan p50/p95 kechikishni oʻlchang.
+
+## 6-qadam: API ortida ishga tushiring
+
+```python
+from fastapi import FastAPI, UploadFile, HTTPException
+import onnxruntime as ort, numpy as np, io
+from PIL import Image, ImageOps
+
+app = FastAPI()
+session = ort.InferenceSession("pastry_detector.onnx")
+
+@app.post("/v1/trays/count")
+async def count(file: UploadFile):
+    if file.content_type not in ("image/jpeg", "image/png"):
+        raise HTTPException(415, "JPEG or PNG only")
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(await file.read()))).convert("RGB")
+    x = preprocess(img)                                   # the SAME function used in training
+    boxes, scores, classes = postprocess(session.run(None, {"images": x}))
+    return {"counts": summarise(classes, scores), "model_version": "pastry-det-1.3.0"}
+```
+
+- Konteynerga joylang, sogʻliq tekshiruvlarini qoʻshing va model versiyasi, kechikish hamda bashoratlar sonini loglang (siyosat ruxsat bermasa, tasvirlarni emas).
+- **Driftni kuzating**: kirish yorqinligi va ruxsati, ishonch taqsimotlari, sinflar boʻyicha sanoqlar; ular siljiganda (yangi kamera, yangi pishiriq, qayta joylashtirilgan vitrina) signal bering.
+- **Qayta aloqa sikli**: har kuni belgilash uchun bir nechta tasvir tanlang, haqiqiy aniqlikni vaqt boʻyicha kuzating va u pasayganda qayta oʻqiting.
+
+## 7-qadam: model kartasi va README
+
+Quyidagilarni kiriting: vazifa va moʻljallangan foydalanish; maʼlumot manbalari, hajmi va boʻlinishi; umumiy hamda sinflar, kameralar va yoritish boʻyicha metrikalar; chegaralar va nima uchun; kechikish va qurilma; maʼlum cheklovlar (yangi pishiriq turlari, yaltirash, kuchli ustma-ust tushish); maxfiylik choralari; qanday ishga tushirish (`docker compose up`); va keyin nima qilgan boʻlardingiz.
+
+<Note>Tugallangan halol kichik loyiha tugallanmagan ulkan loyihadan yaxshiroq. Oʻzingiz belgilagan 600 ta tasvirdagi YOLO modeli — toza baholash, xatolar tahlili, ishlaydigan API va model kartasi bilan — yarim oʻqitilgan ulkan modeldan ancha koʻproq mahoratni koʻrsatadi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- Qaror va metrikani belgilamasdan **modeldan boshlash**.
+- Deyarli dublikatlarni testga sizdiradigan **kadrlarni tasodifiy boʻlish**.
+- **Test toʻplamida sozlash.**
+- **API da oʻqitishdagidan boshqacha oldindan ishlov.**
+- **Monitoring yoʻqligi**, natijada siljigan kameradan kelgan drift haftalab sezilmay qoladi.
+- **Model kartasi** va cheklovlarni **tashlab ketish**.
+
+## Amaliyot
+
+1–7-qadamlarni bajaring, repozitoriyni jonli sanoqlarni koʻrsatadigan qisqa demo video yoki GIF bilan eʼlon qiling va README ga topgan eng katta xatoingiz hamda uni qanday tuzatganingiz haqida boʻlim qoʻshing.
+
+## Xulosa
+
+- Qaror, metrika va cheklovlardan boshlang.
+- Belgilash qoʻllanmasi va sizib chiqishsiz boʻlinish bilan productionga oʻxshash dataset quring.
+- Xatolar tahliliga tayanib, zero-shot va muzlatilgan belgilar bazaviy modellaridan dooʻqitilgan modellarga oʻting.
+- Maqsadli qurilma uchun optimallashtiring va eksport qiling, keyin bir xil oldindan ishlov, monitoring va qayta aloqa sikli bilan xizmat qiling.
+- Maʼlumotlar, metrikalar, chegaralar va cheklovlarni model kartasida hujjatlashtiring.

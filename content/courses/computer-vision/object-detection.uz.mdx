@@ -1,0 +1,169 @@
+---
+title: "Obyektlarni aniqlash"
+summary: "Tasvirdagi har bir obyektni toping va joylashuvini aniqlang: ramka formatlari, intersection over union, maksimal boʻlmaganlarni bostirish, ankerlar va ankersiz boshlar, Faster R-CNN kabi ikki bosqichli detektorlar va YOLO kabi bir bosqichlilar, DETR kabi transformer detektorlar, YOLO ni oʻz datasetingizda oʻqitish hamda precision, recall va mAP bilan baholash."
+takeaways:
+  - "Detektor ramkalar, sinf belgilari va ishonch baholarini chiqaradi. Ramkalar bir necha formatda boʻladi (burchaklar yoki markaz, piksellar yoki normallashtirilgan), IoU ikki ramka qanchalik ustma-ust tushishini oʻlchaydi, maksimal boʻlmaganlarni bostirish esa bitta obyektning takroriy bashoratlarini olib tashlaydi."
+  - "Ikki bosqichli detektorlar (Faster R-CNN) avval hududlarni taklif qilib, keyin ularni klassifikatsiya qiladi — aniq, lekin sekinroq. Bir bosqichli detektorlar (YOLO, RetinaNet, SSD) ramkalarni bitta oʻtishda bashorat qiladi — real vaqt uchun yetarlicha tez. DETR uslubidagi transformerlar ramkalar toʻplamini NMS siz toʻgʻridan-toʻgʻri bashorat qiladi."
+  - "IoU chegarasida precision va recall hamda mAP (sinflar boʻyicha oʻrtacha aniqlik, koʻpincha IoU 0,5–0,95 boʻyicha oʻrtachalangan) bilan baholang. Keyin ishonch chegarasini vazifangizga qarab tanlang: boʻsh patnisni oʻtkazib yuborish va soxta signal turli narxga ega."
+quiz:
+  - q: "A va B ramkalarning har birining yuzi 100; ularning kesishmasi yuzi 50. IoU nechaga teng?"
+    options: ["0,5", "0,33", "0,25", "1,0"]
+  - q: "Maksimal boʻlmaganlarni bostirish nima qiladi?"
+    options: ["Fonni olib tashlaydi", "Bir sinfning ustma-ust tushgan bashoratlari orasidan eng yuqori baholisini qoldiradi va dublikatlarni tashlaydi", "Ramkalarni kattalashtiradi", "Tasvirlarni normallashtiradi"]
+  - q: "mAP@0.5 yuqori, lekin mAP@0.5:0.95 past. Bu nimani bildiradi?"
+    options: ["Model obyektlarning koʻpini oʻtkazib yuboradi", "Model obyektlarni topadi, lekin ramkalari noaniq", "Datasetda sinflar juda koʻp", "Model mukammal"]
+cards:
+  - q: "IoU nima?"
+    a: "Intersection over union: ikki ramka ustma-ust tushgan yuzni ular birgalikda egallagan yuzga boʻlish; 1 — bir xil, 0 — ustma-ust tushmaydi."
+  - q: "Bir bosqichli va ikki bosqichli detektorlar?"
+    a: "Ikki bosqichlilar avval nomzod hududlarni taklif qilib, keyin ularni klassifikatsiya qiladi va aniqlashtiradi; bir bosqichlilar sinf va ramkalarni bitta oʻtishda zich bashorat qiladi, tezlik uchun biroz aniqlikdan voz kechadi."
+  - q: "mAP nima?"
+    a: "Mean average precision: har bir sinfning precision-recall egri chizigʻi ostidagi yuz, sinflar boʻyicha (va koʻpincha IoU chegaralari boʻyicha) oʻrtachalangan."
+---
+
+Klassifikatsiya “bu rasmda kruassan bormi?” degan savolga javob beradi. Pishiriqlar kamerasiga koʻproq kerak: *nechta* kruassan, qaysi patnisda *qayerda*, maffin uyasi boʻshmi. Bu **obyektlarni aniqlash** — har bir obyektni topish, uni ramkaga olish va nomlash.
+
+<Analogy title="fotodagi yopishqoq qogʻozlar">
+
+Kimgadir vitrina fotosi va yopishqoq qogʻozlar dastasini bering. U har bir pishiriqni toʻrtburchak bilan oʻraydi va nomini hamda qanchalik ishonchligini yozadi. Agar tasodifan bitta kruassanga ikkita qogʻoz yopishtirsa, koʻproq ishongan qogʻozini qoldirib, boshqasini olib tashlaydi. Bu detektor: ramkalar, belgilar, ishonch baholari — va dublikatlarni olib tashlaydigan NMS.
+
+</Analogy>
+
+## Ramkalar va ularning formatlari
+
+| Format | Qiymatlar | Kim ishlatadi |
+|---|---|---|
+| `xyxy` | x_min, y_min, x_max, y_max (piksellar) | torchvision, Pascal VOC |
+| `xywh` | x_min, y_min, kenglik, balandlik | COCO |
+| normallashtirilgan `cxcywh` | markaz x, markaz y, w, h tasvir oʻlchamiga boʻlingan (0–1) | YOLO belgi fayllari |
+
+Formatlarni aralashtirish jimgina axlat ramkalar beradi — aniq oʻgiring (`torchvision.ops.box_convert`) va tekshirish uchun bir nechta ramkani tasvirlarga chizing.
+
+```
+YOLO label file tray_0412.txt (one object per line: class cx cy w h)
+0 0.312 0.441 0.120 0.095      # croissant
+3 0.655 0.430 0.101 0.088      # muffin
+```
+
+## IoU: ikki ramka qanchalik ustma-ust tushadi
+
+```
+IoU = area(A ∩ B) / area(A ∪ B)
+
+A = 100, B = 100, overlap = 50  →  union = 100 + 100 − 50 = 150  →  IoU = 0.33
+```
+
+IoU bashorat haqiqiy obyektga mos kelishini aniqlash uchun (odatda IoU ≥ 0,5), dublikatlarni olib tashlash uchun va loss funksiyalarida (GIoU, DIoU, CIoU yomon joylashgan ramkalarni jazolaydi) ishlatiladi.
+
+## Maksimal boʻlmaganlarni bostirish
+
+Detektorlar har bir obyekt uchun koʻp ustma-ust tushadigan taxminlar qiladi.
+
+```
+1. sort predictions of a class by confidence
+2. take the best; remove all others with IoU > 0.5 to it
+3. repeat with the remaining boxes
+```
+
+```python
+from torchvision.ops import nms
+keep = nms(boxes, scores, iou_threshold=0.5)   # indices of boxes to keep
+```
+
+Zich sahnalar (bir-biriga tegib turgan pishiriqlar) qiyin: juda past chegara haqiqiy qoʻshnilarni oʻchiradi, juda yuqorisi dublikatlarni qoldiradi.
+
+## Detektorlar qanday ishlaydi
+
+### Ikki bosqichli: Faster R-CNN
+
+```
+image → backbone (ResNet + FPN) → Region Proposal Network: ~1,000 "maybe an object" boxes
+      → RoI Align crops features for each proposal → head: class + refined box
+```
+
+Aniq, ayniqsa kichik obyektlar uchun; sekinroq; Mask R-CNN uchun asos (4-dars).
+
+### Bir bosqichli: YOLO, SSD, RetinaNet
+
+Tasvir bir marta qayta ishlanadi; bir nechta masshtabdagi belgilar xaritalaridagi har bir joylashuv sinf baholari va ramka koordinatalarini toʻgʻridan-toʻgʻri bashorat qiladi.
+
+- **Ankerlar**: eski arxitekturalar har bir joylashuvda oldindan belgilangan ramka shakllaridan siljishlarni bashorat qiladi. **Ankersiz** boshlar (FCOS, YOLO ning yangi versiyalari) ramka chetlari yoki markazlarigacha masofani toʻgʻridan-toʻgʻri bashorat qiladi — oddiyroq, giperparametrlar kamroq.
+- **Belgilar piramidalari (FPN)** kichik va katta obyektlar ham topilishi uchun dagʻal semantik chuqur belgilarni nozik yuqori ruxsatli dastlabki belgilar bilan birlashtiradi.
+- **Focal loss** (RetinaNet) juda koʻp oson fon joylashuvlarining vaznini kamaytiradi, shunda oʻqitish qiyin misollarga qaratiladi.
+
+### Transformer detektorlar: DETR va uning davomchilari
+
+DETR detektsiyani **toʻplamni bashorat qilish** sifatida koʻradi: transformer qatʼiy sondagi obyekt soʻrovlarini chiqaradi, har biri Venger algoritmi bilan haqiqiy obyektga birma-bir moslashtiriladi. Ankerlar ham, NMS ham yoʻq. Asl model sekin oʻqitilardi; davomchilari (Deformable DETR, DINO, RT-DETR) tez va aniq. **Ochiq lugʻatli** detektorlar (Grounding DINO, OWL-ViT, YOLO-World) obyektlarni shu sinflarda oʻqitilmasdan matnli soʻrovlar boʻyicha topadi.
+
+| Oila | Tezlik | Aniqlik | Izohlar |
+|---|---|---|---|
+| Faster R-CNN | sekinroq | yuqori, kichik obyektlarda yaxshi | moslashuvchan tadqiqot asosi |
+| YOLO oilasi | real vaqt | yuqori | oʻqitish va joylashtirish eng oson |
+| RetinaNet / SSD | tez | oʻrta–yuqori | klassik bir bosqichli |
+| DETR oilasi | oʻrta–real vaqt | yuqori | NMS siz; zich sahnalarda kuchli |
+
+## YOLO ni oʻz datasetingizda oʻqitish
+
+```yaml
+# pastries.yaml
+path: datasets/pastries
+train: images/train
+val: images/val
+names: {0: croissant, 1: pain_au_chocolat, 2: cinnamon_roll, 3: muffin, 4: cookie, 5: almond_tart}
+```
+
+```python
+from ultralytics import YOLO
+
+model = YOLO("yolo11n.pt")                 # small pretrained COCO model
+model.train(data="pastries.yaml", epochs=100, imgsz=640, batch=16)
+metrics = model.val()                      # mAP50, mAP50-95 per class
+results = model.predict("tray_live.jpg", conf=0.4)
+```
+
+Amaliy maslahatlar:
+
+- Har bir tasvirdagi har bir sinfning **har bir** nusxasini belgilang — belgilanmagan obyektlar modelga ular fon ekanini oʻrgatadi.
+- Yoritish va burchak boʻyicha xilma-xil boʻlgan har sinf uchun bir necha yuz belgilangan tasvir minglab oʻxshash tasvirlardan yaxshiroq.
+- Sizga muhim eng kichik obyektlar uchun yetarli kirish oʻlchamidan foydalaning.
+- Detektsiya freymvorki va vaznlar litsenziyasini tekshiring: mashhur YOLO paketlari AGPL-3.0 litsenziyasidan foydalanadi, u tijoriy litsenziya sotib olinmasa, tarmoq servislari uchun majburiyatlar yuklaydi.
+
+## Baholash: precision, recall va mAP
+
+Bashorat sinfi mos kelsa va hali moslashtirilmagan haqiqiy ramka bilan IoU ≥ chegara boʻlsa — **true positive**; aks holda — **false positive**; oʻtkazib yuborilgan obyektlar — **false negative**.
+
+```
+precision = TP / (TP + FP)      "of what I flagged, how much was right?"
+recall    = TP / (TP + FN)      "of what was there, how much did I find?"
+```
+
+- Ishonch chegarasini oʻzgartirib borish **precision-recall egri chizigʻi**ni beradi; uning yuzi bitta sinf uchun **average precision (AP)**.
+- **mAP@0.5**: IoU 0,5 da sinflar boʻyicha oʻrtacha AP. **mAP@0.5:0.95** (COCO metrikasi): 0,5 dan 0,95 gacha IoU chegaralari boʻyicha oʻrtachalangan — aniq ramkalarni ragʻbatlantiradi.
+- **Har bir sinf boʻyicha AP** ni keltiring — oʻrtacha hech qachon topilmaydigan sinfni yashirishi mumkin.
+- Sanash uchun patnis boʻyicha son xatosini ham oʻlchang; signallar uchun signalning oʻzi precision va recall ini oʻlchang.
+
+<Note>mAP modelni barcha chegaralar boʻyicha baholaydi, productionga esa bitta chegara kerak. Uni precision-recall egri chizigʻidan biznes xarajatlari asosida tanlang: oʻtkazib yuborilgan “patnis boʻsh” savdoga tushadi, soxta signal esa baristaning yurishiga. Turli sinflarda turli chegaralar boʻlishi mumkin.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Ramka formatlari chalkashligi** (piksellar yoki normallashtirilgan, burchaklar yoki markaz).
+- Modelga haqiqiy obyektlarni eʼtiborsiz qoldirishni oʻrgatadigan **qisman belgilangan tasvirlar**.
+- **Faqat umumiy mAP ga qarash** va recall i nol boʻlgan sinfni oʻtkazib yuborish.
+- Productionda sozlanmagan **sukut boʻyicha ishonch va NMS chegaralari**.
+- Kichik obyektlar uchun **juda past kirish ruxsati**.
+- Detektsiya freymvorklari va oldindan oʻqitilgan vaznlar **litsenziyalarini eʼtiborsiz qoldirish**.
+
+## Amaliyot
+
+1. IoU va NMS ni NumPy da noldan yozing va `torchvision.ops` bilan solishtiring.
+2. CVAT yoki Label Studio da 150 ta vitrina fotosini ramkalar bilan belgilang va YOLO formatiga eksport qiling; tekshirish uchun ramkalarni tasvirlarga qayta chizing.
+3. Kichik YOLO modelini dooʻqiting; mAP@0.5, mAP@0.5:0.95 va sinflar boʻyicha AP ni keltiring hamda 20 ta false positive va 20 ta false negative ga qarang.
+4. “Mahsulot kam” signali uchun precision-recall egri chiziqlaridan sinflar boʻyicha ishonch chegaralarini tanlang va asoslang.
+
+## Xulosa
+
+- Detektorlar ramkalar, sinflar va baholarni chiqaradi; ramka formatingizni biling.
+- IoU ustma-ust tushishni oʻlchaydi; NMS takroriy ramkalarni olib tashlaydi.
+- Ikki bosqichli detektorlar aniq, bir bosqichlilar tez, DETR uslubidagi modellar toʻplamlarni NMS siz bashorat qiladi.
+- Oldindan oʻqitilgan vaznlardan boshlab, toʻliq belgilangan xilma-xil maʼlumotlarda oʻqiting.
+- Sinflar boʻyicha AP va mAP bilan baholang, keyin chegaralarni biznes xarajatlaridan tanlang.

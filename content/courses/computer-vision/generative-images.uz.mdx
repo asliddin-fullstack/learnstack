@@ -1,0 +1,157 @@
+---
+title: "Generativ modellar: VAE, GAN va diffuziya"
+summary: "Modellar tasvirlarni qanday yaratishini bilib oling: avtoenkoderlar va latent fazolar, variatsion avtoenkoderlar va reparametrizatsiya hiylasi, generator va diskriminatorli GAN lar va ularni oʻqitish nega qiyinligi, shovqinni qadamma-qadam olib tashlashni oʻrganadigan diffuziya modellari, Stable Diffusion dagi latent diffuziya va matnli shartlash, guidance, sempllash qadamlari, image-to-image va inpainting, LoRA bilan dooʻqitish hamda yaratilgan tasvirlarni baholash."
+takeaways:
+  - "Avtoenkoderlar tasvirlarni latent kodga siqadi va qayta tiklaydi. VAE lar latent fazoni silliq ehtimollik taqsimotiga aylantiradi, shunda nuqtani tanlab, uni dekodlash yangi tasvirlar beradi; ular barqaror, lekin xira boʻlishga moyil."
+  - "GAN lar generatorni haqiqiy va soxtani ajratadigan diskriminatorni aldashga oʻrgatadi. Ular tez aniq tasvirlar beradi, lekin beqaror oʻqitish va mod qulashidan aziyat chekadi. Diffuziya modellari koʻp qadamda shovqinni bashorat qilib, olib tashlashni oʻrganadi; ular barqaror oʻqitiladi, maʼlumotni yaxshi qamraydi va hozir tasvir generatsiyasida ustun."
+  - "Stable Diffusion diffuziyani VAE ning siqilgan latent fazosida bajaradi va U-Net yoki transformerni cross-attention orqali matn embeddinglari bilan shartlaydi. Classifier-free guidance xilma-xillikni soʻrovga rioya qilishga, rejalashtiruvchilar qadamlarni sifatga almashtiradi, LoRA dooʻqitish esa modelni mahsulot yoki uslubga arzon moslashtiradi. FID, CLIP score va inson koʻrigi bilan baholang."
+quiz:
+  - q: "GAN dagi diskriminator nima qiladi?"
+    options: ["Matndan tasvirlar yaratadi", "Haqiqiy tasvirlarni yaratilganlaridan ajratishga urinadi va generator uchun oʻqitish signalini beradi", "Shovqinni qadamma-qadam olib tashlaydi", "Tasvirlarni latent kodga siqadi"]
+  - q: "Oʻqitish paytida diffuziya modeli nimani bashorat qilishni oʻrganadi?"
+    options: ["Sinf belgisini", "Berilgan qadamda tasvirga qoʻshilgan shovqinni", "Tasvir izohini", "Diskriminator chiqishini"]
+  - q: "Classifier-free guidance masshtabini oshirish odatda…"
+    options: ["Tasvirlarni soʻrovga yaqinroq qiladi, lekin xilma-xillikni kamaytiradi va ranglarni haddan tashqari toʻyintirishi mumkin", "Generatsiyani tezlashtiradi", "Matn enkoderiga ehtiyojni yoʻqotadi", "Tasvir ruxsatini pasaytiradi"]
+cards:
+  - q: "Mod qulashi nima?"
+    a: "GAN nosozligi: generator maʼlumotlardagi xilma-xillikni qamrash oʻrniga diskriminatorni aldaydigan bir necha xil natijani chiqaradi."
+  - q: "Nega Stable Diffusion latent fazoda ishlaydi?"
+    a: "Siqilgan latentdan (masalan, 512 × 512 tasvir uchun 64 × 64 × 4) shovqinni olib tashlash piksellardan olib tashlashdan ancha arzon, VAE dekoderi esa natijani qayta tasvirga aylantiradi."
+  - q: "FID nima?"
+    a: "Fréchet Inception Distance: haqiqiy va yaratilgan tasvirlar belgilari statistikalarini solishtiradi; qanchalik past boʻlsa, yaratilgan taqsimot real maʼlumotga shunchalik yaqin."
+---
+
+Hozirgacha kurs modellarga tasvirlarni *tushunishni* oʻrgatdi. Generativ modellar teskari yoʻldan boradi: ular tasvirlarni *yaratadi*. Bean There marketing jamoasiga mavsumiy mahsulot suratlari va menyu illyustratsiyalari kerak; koʻrish jamoasiga esa detektorni oʻqitish uchun kam uchraydigan pishiriqlarning sintetik tasvirlari. Ikkalasiga ham generatorlar qanday ishlashini, ularni qanday boshqarishni va qayerda xato qilishini tushunish kerak.
+
+<Analogy title="eski fotosuratni restavratsiya qilish">
+
+Ataylab tobora qalinroq chang bilan qoplangan minglab fotolarda mashq qilgan restavratorni tasavvur qiling. U har bir ifloslik darajasida biroz changni olib tashlashni oʻrgangan. Unga butunlay changdan iborat varaq va “marmar peshtaxtadagi kruassan” degan yozuvni bering — u uni qadamma-qadam tozalaydi va hech qachon suratga olinmagan kruassan paydo boʻladi. Bu diffuziya modeli.
+
+</Analogy>
+
+## Avtoenkoderlar va latent fazolar
+
+```
+image (64×64×3 = 12,288 numbers) → encoder → latent z (e.g. 128 numbers) → decoder → reconstruction
+loss: reconstruction error (e.g. MSE between input and output)
+```
+
+Tor boʻgʻiz tarmoqni faqat muhim narsani saqlashga majbur qiladi — oʻxshash tasvirlar yonma-yon joylashgan **latent fazo**. Oddiy avtoenkoderlar siqish, shovqinni olib tashlash va anomaliyalarni aniqlash uchun foydali (kuygan kruassan yomon tiklanadi), lekin ularning latent fazosida teshiklar bor: tasodifiy nuqtani dekodlash axlat beradi.
+
+## Variatsion avtoenkoderlar (VAE)
+
+VAE enkoderi bitta nuqta oʻrniga **taqsimot** (oʻrtacha μ va standart chetlanish σ) chiqaradi, oʻqitish esa bu taqsimotlarni standart normalga yaqin saqlaydi.
+
+```
+z = μ + σ · ε,   ε ~ N(0, 1)                 # reparameterisation trick: sampling stays differentiable
+loss = reconstruction error + β · KL(q(z|x) ‖ N(0, 1))
+generate: sample z ~ N(0, 1) → decoder → new image
+```
+
+- Silliq latent fazo: ikki latent orasida interpolyatsiya bir tasvirni boshqasiga silliq aylantiradi.
+- Barqaror oʻqitish va ehtimollikka asoslangan prinsipial maqsad.
+- Kamchiligi: natijalar **xira** boʻlishga moyil. VAE lar latent diffuziyaning siqish bosqichi sifatida yashashda davom etmoqda.
+
+## GAN: generator va diskriminator
+
+```
+noise z → Generator G → fake image ┐
+                                    ├→ Discriminator D → "real or fake?"
+real images ────────────────────────┘
+D learns to separate real from fake; G learns to make D say "real"
+```
+
+- **Kuchli tomonlari**: aniq, real koʻrinishdagi tasvirlar; tasvir boshiga bitta toʻgʻri oʻtish (tez). StyleGAN fotorealistik yuzlar va boshqariladigan uslublar bilan mashhur boʻlgan.
+- **Zaif tomonlari**: beqaror raqobatli oʻqitish, sezgir giperparametrlar, **mod qulashi** (kam turdagi natijalar), katta masshtabda oson matnli shartlash yoʻq.
+- Hamon super-ruxsat, tasvirdan tasvirga tarjima va tez real vaqt generatsiyasi uchun hamda boshqa modellarda loss komponenti sifatida ishlatiladi.
+
+## Diffuziya modellari
+
+**Toʻgʻri jarayon** (qatʼiy): tasvir sof shovqinga aylanguncha T qadamda (masalan, 1 000) oz-ozdan gauss shovqini qoʻshish.
+**Teskari jarayon** (oʻrganiladigan): tarmoq shovqinni bir qadamdan olib tashlashni oʻrganadi.
+
+```python
+# training step (simplified DDPM)
+x0 = images                                   # clean images
+t = torch.randint(0, T, (batch,))             # random timestep per image
+noise = torch.randn_like(x0)
+xt = sqrt(alpha_bar[t]) * x0 + sqrt(1 - alpha_bar[t]) * noise    # noisy version at step t
+pred = unet(xt, t)                            # predict the noise
+loss = F.mse_loss(pred, noise)
+```
+
+- Oʻqitish — oddiy regressiya: barqaror va masshtablanadigan.
+- Maʼlumot taqsimotini yaxshi qamraydi (xilma-xil natijalar, mod qulashi deyarli yoʻq).
+- Sempllash tarmoqni koʻp marta ishga tushirishni talab qiladi; **rejalashtiruvchilar/semplerlar** (DDIM, DPM-Solver, Euler) 1 000 qadamni 20–50 gacha, distillyatsiya qilingan modellar (consistency models, kam qadamli “turbo” variantlar) esa 1–4 gacha qisqartiradi.
+- Yangi modellar ishlatadigan **flow matching** / rectified flow tez va sifatli sempllash uchun shovqindan maʼlumotgacha toʻgʻriroq yoʻllarni oʻrganadi.
+
+## Latent diffuziya va Stable Diffusion
+
+```
+text prompt → text encoder (CLIP / T5) → text embeddings ─┐ cross-attention
+noise latent 64×64×4 → denoiser (U-Net or diffusion transformer) × N steps → clean latent
+clean latent → VAE decoder → 512×512×3 image
+```
+
+- **Latent fazo**: diffuziya VAE bilan siqilgan latentda ishlaydi, unda qiymatlar piksellardan taxminan 48 baravar kam — aynan shu yuqori ruxsatli generatsiyani isteʼmol GPU larida arzon qildi.
+- **Matnli shartlash**: matn embeddinglari shovqin tozalovchiga cross-attention orqali kiradi.
+- **Classifier-free guidance (CFG)**: model shovqinni soʻrov bilan va soʻrovsiz bashorat qiladi va soʻrov yoʻnalishiga ekstrapolyatsiya qiladi. Kattaroq masshtab (masalan, 7) → soʻrovga yaqinroq, kamroq xilma-xillik, haddan tashqari toʻyinish xavfi; kichikroq → xilma-xilroq, kamroq aniq.
+- **Salbiy soʻrovlar** keraksiz xususiyatlardan uzoqlashtiradi.
+- **Yangi arxitekturalar** U-Net ni Stable Diffusion 3 va FLUX dagidek diffuziya transformerlari (DiT) bilan almashtiradi.
+
+```python
+from diffusers import StableDiffusionXLPipeline
+import torch
+
+pipe = StableDiffusionXLPipeline.from_pretrained(
+    "stabilityai/stable-diffusion-xl-base-1.0", torch_dtype=torch.float16).to("cuda")
+image = pipe("a flaky butter croissant on a marble café counter, morning light, product photo",
+             negative_prompt="blurry, deformed, text, watermark",
+             num_inference_steps=30, guidance_scale=6.0,
+             generator=torch.Generator("cuda").manual_seed(42)).images[0]
+image.save("croissant.png")
+```
+
+### Generatsiyani boshqarish
+
+| Usul | Nima qiladi |
+|---|---|
+| **image-to-image** | mavjud tasvirning shovqinli versiyasidan boshlash; strength qanchalik oʻzgarishini belgilaydi |
+| **inpainting** | faqat niqoblangan hududni qayta yaratish (fonni almashtirish, obyektni olib tashlash) |
+| **ControlNet / adapterlar** | kompozitsiyani qatʼiylashtirish uchun konturlar, chuqurlik, poza yoki joylashuv boʻyicha shartlash |
+| **IP-Adapter / namunalar** | namuna tasvirdan uslub yoki identiklikni olish |
+| **LoRA dooʻqitish** | mahsulot, uslub yoki tushunchani oʻrganish uchun 10–50 tasvirda kichik past rangli adapterlarni (megabaytlar) oʻqitish |
+| **DreamBooth** | yangi tokenni aniq obyektga bogʻlaydigan dooʻqitish |
+
+## Yaratilgan tasvirlarni baholash
+
+- **FID** (Fréchet Inception Distance): haqiqiy va yaratilgan toʻplamlar belgilari statistikalari orasidagi masofa; qanchalik past boʻlsa, shunchalik yaxshi. Minglab namunalar kerak va oldindan ishlovga sezgir.
+- **CLIP score**: tasvirlar oʻz soʻrovlariga qanchalik mos.
+- **Inson baholashi**: juft-juft afzallik, soʻrovga sodiqlik, artefaktlar (qoʻllar, matn, mahsulot tafsilotlari). Hamon oltin standart.
+- **Sintetik oʻqitish maʼlumotlari** uchun haqiqiy sinov keyingi vazifada: yaratilgan tasvirlarni qoʻshish detektor metrikalarini *real* test tasvirlarida yaxshilaydimi?
+
+<Warning>Generativ modellar haqiqiy huquqiy va axloqiy muammolarni keltirib chiqaradi: mualliflik huquqi bilan himoyalangan oʻqitish maʼlumotlari, real odamlarning tashqi koʻrinishi, chalgʻituvchi mahsulot tasvirlari va dipfeyklar. Model litsenziyalari va kompaniya siyosatiga amal qiling, hech qachon real odamlarni roziligisiz tasvirlamang, talab qilinadigan joyda AI yaratgan marketingni oshkor qiling va yaratilgan mahsulot tasvirlarini xaridorlar oladigan narsaning fotosi sifatida koʻrsatmang.</Warning>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **VAE lardan aniq tasvirlar** yoki GAN lardan sozlashsiz oʻqitish kutish.
+- Haddan tashqari toʻyingan artefaktlar beradigan **“soʻrovga yaxshiroq rioya uchun” maksimal guidance masshtabi**.
+- Qatʼiy soʻrovlar toʻplami va seedlar oʻrniga **bir hovuch tanlangan namunalar boʻyicha modelni baholash**.
+- Real maʼlumotlarda tekshirmasdan **detektorlarni faqat sintetik tasvirlarda oʻqitish**.
+- Oʻqitish maʼlumotlari, natijalar va odamlar uchun **litsenziyalar va rozilikni eʼtiborsiz qoldirish**.
+- LoRA yetarli boʻlganda **butun modelni dooʻqitish**.
+
+## Amaliyot
+
+1. Fashion-MNIST da kichik VAE ni oʻqiting; yangi tasvirlar yarating va ikki latent orasida interpolyatsiya qiling.
+2. Yuqoridagi DDPM oʻqitish qadamini 32 × 32 tasvirlar uchun amalga oshiring va qisqa oʻqitishdan keyin 50 ta DDIM qadami bilan semplang.
+3. Oldindan oʻqitilgan Stable Diffusion bilan bitta soʻrovni bir xil seed da 2, 5, 8 va 12 guidance masshtablarida yarating; oʻzgarishlarni tasvirlang.
+4. Kam uchraydigan pishiriqning 200 ta sintetik tasvirini yarating, ularni detektsiya oʻqitish toʻplamiga qoʻshing va real test tasvirlarida shu sinf AP sining oʻzgarishini oʻlchang.
+
+## Xulosa
+
+- Avtoenkoderlar latent fazolarni oʻrganadi; VAE lar ularni xiralik evaziga silliq va sempllanadigan qiladi.
+- GAN lar generatorni diskriminatorga qarshi qoʻyadi: aniq va tez, lekin beqaror va mod qulashiga moyil.
+- Diffuziya modellari shovqinni qadamma-qadam olib tashlashni oʻrganadi: barqaror, xilma-xil, hozir ustun.
+- Stable Diffusion matnli cross-attention bilan latent fazoda shovqinni tozalaydi; CFG, rejalashtiruvchilar, ControlNet va LoRA boshqaruv beradi.
+- FID, CLIP score, inson koʻrigi va keyingi vazifaga taʼsir bilan baholang — va litsenziyalar hamda rozilikni hurmat qiling.

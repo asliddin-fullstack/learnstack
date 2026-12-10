@@ -1,0 +1,149 @@
+---
+title: "Vizual transformerlar va CLIP"
+summary: "Transformerlar kompyuter koʻrishni qanday egallaganini koʻring: ViT da tasvirlarni patchlarga boʻlish va ularni token sifatida ishlatish, nega transformerlarga koʻp maʼlumot kerakligi va oldindan oʻqitish buni qanday hal qilishi, Swin kabi ierarxik arxitekturalar, kontrastiv oʻrganish, niqoblangan avtoenkoderlar va DINO bilan oʻz-oʻzini oʻqitish hamda zero-shot klassifikatsiya va tasvir qidiruvi uchun tasvir va matnni bogʻlaydigan CLIP."
+takeaways:
+  - "Vision Transformer tasvirni qatʼiy oʻlchamdagi patchlarga (masalan, 16 × 16) kesadi, har birini pozitsiya qoʻshilgan embeddingga aylantiradi va ularni standart transformer enkoderidan oʻtkazadi, shunda har bir patch birinchi qatlamdan boshlab boshqa har qanday patchga eʼtibor bera oladi. Kuchsiz oʻrnatilgan taxminlar tufayli unga katta hajmdagi oldindan oʻqitish kerak, shundan keyin u juda yaxshi masshtablanadi."
+  - "Oʻz-oʻzini oʻqitish belgilarsiz belgilarni oʻrganadi: kontrastiv usullar bitta tasvirning ikki koʻrinishini yaqinlashtiradi, niqoblangan avtoenkoderlar yashirilgan patchlarni tiklaydi, DINO uslubidagi oʻz-oʻzini distillyatsiya esa qidiruv, segmentatsiya va few-shot vazifalar uchun yaxshi ishlaydigan belgilarni beradi."
+  - "CLIP tasvir enkoderi va matn enkoderini mos tasvir–izoh juftliklari oʻxshash embeddinglarga ega boʻladigan qilib oʻqitadi. Tasvir embeddingini “a photo of a croissant” kabi soʻrovlar embeddinglari bilan solishtirish vazifaga xos oʻqitishsiz klassifikatsiya qiladi, xuddi shu embeddinglar esa tasvir qidiruvi va vizual-til modellarini quvvatlaydi."
+quiz:
+  - q: "224 × 224 tasvir 16 × 16 patchlarga boʻlingan. ViT nechta patch tokenini qayta ishlaydi (class tokenisiz)?"
+    options: ["16", "196", "224", "50 176"]
+  - q: "Nega vizual transformerlarga noldan oʻqitishda odatda CNN larga qaraganda koʻproq oʻqitish maʼlumoti kerak?"
+    options: ["Ularda parametrlar yoʻq", "Ularda lokallik va siljishga ekvivariantlik kabi oʻrnatilgan taxminlar yoʻq, shuning uchun ularni maʼlumotdan oʻrganishi kerak", "Ular faqat matn bilan ishlaydi", "Ular GPU dan foydalana olmaydi"]
+  - q: "CLIP tasvirni zero-shot qanday klassifikatsiya qiladi?"
+    options: ["Har bir yangi sinfda dooʻqitiladi", "Tasvir embeddingini sinf soʻrovlarining matn embeddinglari bilan solishtiradi va eng oʻxshashini tanlaydi", "Detektordan foydalanadi", "Yangi tasvir yaratadi"]
+cards:
+  - q: "Patch embedding nima?"
+    a: "Tasvir patchini tekislash va chiziqli proyeksiya qilish (qadamli konvolyutsiyaga teng) orqali olingan vektor, shunda patchni transformer tokeni sifatida ishlatish mumkin."
+  - q: "Kontrastiv oʻrganish nima?"
+    a: "Embeddinglarni bogʻliq juftliklar (bitta tasvirning ikki koʻrinishi yoki tasvir va uning izohi) yaqin, bogʻliq boʻlmaganlari esa uzoq boʻladigan qilib oʻqitish."
+  - q: "Niqoblangan avtoenkoder (MAE) nima?"
+    a: "Tasvir patchlarining koʻp qismini yashirib, modelni ularni tiklashga oʻrgatadigan va shu orqali foydali vizual belgilarni oʻrganishga majbur qiladigan oʻz-oʻzini oʻqitish usuli."
+---
+
+Chuqur oʻrganish kursidagi attention darsi transformerlarni matnda koʻrsatdi. 2020 yilda tadqiqotchilar oddiy savol berishdi: tasvirni soʻzlar ketma-ketligi deb hisoblasak-chi? Javob — Vision Transformer — CLIP bilan birga kompyuter koʻrishni qayta shakllantirdi. Bugun ular tasvir qidiruvi, “koʻradigan” multimodal LLM lar hamda koʻp detektsiya va segmentatsiya modellarining backbone lari.
+
+<Analogy title="stoldagi jumboq">
+
+CNN fotoni kichik lupa orqali koʻzdan kechiradi, uni rasm boʻylab yurgizib, butunni mahalliy tafsilotlardan yigʻadi. Vizual transformer fotoni jumboq boʻlaklariga kesadi va hammasini birdaniga stolga yoyadi; har bir boʻlak butun rasm nimani koʻrsatayotganini tushunish uchun darhol boshqa har qanday boʻlakka “qaray” oladi. Har bir boʻlak orqasidagi yozuvlar u qayerdan kelganini aytadi (pozitsion embeddinglar).
+
+</Analogy>
+
+## Tasvirdan tokenlarga
+
+```
+image 224 × 224 × 3
+→ split into 16 × 16 patches → 14 × 14 = 196 patches, each 16·16·3 = 768 numbers
+→ linear projection → 196 tokens of dimension D (e.g. 768)
+→ prepend a learnable [CLS] token, add position embeddings → 197 tokens
+→ transformer encoder (L layers of multi-head self-attention + MLP)
+→ [CLS] output → linear head → class scores
+```
+
+```python
+import torch.nn as nn
+
+class PatchEmbed(nn.Module):
+    def __init__(self, patch=16, dim=768):
+        super().__init__()
+        self.proj = nn.Conv2d(3, dim, kernel_size=patch, stride=patch)  # one "conv step" per patch
+
+    def forward(self, x):                      # (N, 3, 224, 224)
+        x = self.proj(x)                       # (N, 768, 14, 14)
+        return x.flatten(2).transpose(1, 2)    # (N, 196, 768) — a sequence of tokens
+```
+
+- Self-attention narxi tokenlar sonining **kvadrati** bilan oʻsadi: kichikroq patchlar yoki kattaroq tasvirlar tez qimmatlashadi (448 × 448 tasvirda tokenlar 4 baravar koʻp va attention narxi taxminan 16 baravar yuqori).
+- Dooʻqitishda tasvir oʻlchamini oʻzgartirish **pozitsion embeddinglarni interpolyatsiya qilishni** talab qiladi.
+
+## Nega maʼlumot muhim: induktiv moyillik
+
+CNN larda oʻrnatilgan taxminlar bor: qoʻshni piksellar bogʻliq (lokallik) va naqsh har qanday joyda bir xil maʼnoni bildiradi (siljishga ekvivariantlik). ViT da ular deyarli yoʻq, shuning uchun u ularni *oʻrganishi* kerak. Faqat ImageNet-1k da dastlabki ViT lar ResNet ga yutqazgan; yuzlab million tasvirda oldindan oʻqitilganda esa yutgan va masshtab bilan yaxshilanishda davom etgan. Bu boʻshliqni yopish usullari:
+
+- **Kuchli oʻqitish retseptlari** (DeiT): kuchli augmentatsiya, regulyarizatsiya va distillyatsiya ViT larni ImageNet hajmidagi maʼlumotlarda raqobatbardosh qiladi.
+- **Ierarxik transformerlar** (Swin): qatlamlar orasida siljiydigan mahalliy oynalar ichida attention va CNN ga oʻxshash piramida quradigan patchlarni birlashtirish — yuqori ruxsatli tasvirlar uchun samarali va detektsiya hamda segmentatsiya uchun yaxshi backbone lar.
+- **Gibridlar**: transformer bloklaridan oldin konvolyutsion stemlar yoki bosqichlar.
+- Eng muhimi: **oldindan oʻqitilgan vaznlardan boshlang**.
+
+| | CNN | ViT |
+|---|---|---|
+| Oʻrnatilgan taxminlar | kuchli (lokallik) | kuchsiz |
+| Kam maʼlumot, noldan | yaxshiroq | yomonroq |
+| Maʼlumot va hisoblash bilan masshtablanish | yaxshi | aʼlo |
+| Global kontekst | chuqurlik bilan sekin oʻsadi | birinchi qatlamdan |
+| Ruxsatga nisbatan narx | chiziqli | kvadratik (oddiy ViT) |
+
+## Oʻz-oʻzini oʻqitish
+
+Belgilar qimmat; milliardlab belgilanmagan tasvirlar esa yoʻq. Oʻz-oʻzini oʻqitish usullari oʻqitish signalini tasvirlarning oʻzidan yaratadi.
+
+- **Kontrastiv oʻrganish** (SimCLR, MoCo): bitta tasvirning ikki tasodifiy augmentatsiyasini yarating; enkoderni ularning embeddinglari yaqin, boshqa tasvirlarniki esa uzoq boʻladigan qilib oʻqiting.
+- **Niqoblangan tasvir modellashtirish** (MAE): patchlarning ~75% ini yashiring; enkoder faqat koʻrinadigan patchlarni koʻradi, yengil dekoder esa qolganini tiklaydi. Oddiy, samarali, yaxshi masshtablanadi.
+- **Oʻz-oʻzini distillyatsiya** (DINO, DINOv2): talaba tarmoq turli koʻrinishlarda sekin yangilanadigan oʻqituvchining chiqishlarini takrorlaydi. DINOv2 belgilari tayyor holda aʼlo — eng yaqin qoʻshni qidiruvi, chiziqli klassifikatorlar, chuqurlik va segmentatsiya sinovlari — koʻpincha dooʻqitishsiz.
+
+Pishiriqlar kamerasi uchun muzlatilgan DINOv2 belgilari + har bir pishiriqning bir necha oʻnta misolida oʻqitilgan kichik chiziqli klassifikator — kuchli va arzon bazaviy model.
+
+## CLIP: tasvir va matnni bogʻlash
+
+CLIP internetdan olingan taxminan 400 million tasvir–izoh juftligida oʻqitilgan.
+
+```
+image encoder (ViT)  → image embedding  ┐
+                                         ├─ cosine similarity matrix for a batch of N pairs
+text encoder         → text embedding   ┘
+training: make the N matching pairs (diagonal) most similar — a contrastive loss in both directions
+```
+
+### Zero-shot klassifikatsiya
+
+```python
+import torch, open_clip
+from PIL import Image
+
+model, _, preprocess = open_clip.create_model_and_transforms("ViT-B-32", pretrained="laion2b_s34b_b79k")
+tokenizer = open_clip.get_tokenizer("ViT-B-32")
+
+classes = ["croissant", "pain au chocolat", "cinnamon roll", "blueberry muffin", "empty tray"]
+text = tokenizer([f"a photo of a {c}" for c in classes])
+image = preprocess(Image.open("tray_0412.jpg")).unsqueeze(0)
+
+with torch.no_grad():
+    img_emb = model.encode_image(image)
+    txt_emb = model.encode_text(text)
+    img_emb /= img_emb.norm(dim=-1, keepdim=True)
+    txt_emb /= txt_emb.norm(dim=-1, keepdim=True)
+    probs = (100 * img_emb @ txt_emb.T).softmax(dim=-1)
+
+print(dict(zip(classes, probs[0].tolist())))
+```
+
+- **Soʻrov matni muhim**: “a photo of a …” va bir nechta shablonni oʻrtachalash aniqlikni oshiradi.
+- Zero-shot — ajoyib **bazaviy model va belgilash yordamchisi**; productionda odatda dooʻqitish yoki CLIP belgilaridagi chiziqli sinov yutadi.
+- CLIP uslubidagi embeddinglar **matn boʻyicha tasvir qidiruvi** (“kuygan kruassanlar fotolari”), **tasvirlar dublikatini olib tashlash** imkonini beradi va koʻp **vizual-til modellari** ichidagi vizual enkoderlardir (LLaVA uslubidagi modellar CLIP/SigLIP enkoderini LLM ga ulaydi).
+- **SigLIP** softmax kontrastiv loss ni sigmoid loss bilan almashtiradi va mashhur davomchiga aylangan; ochiq nusxalar (OpenCLIP) LAION kabi ochiq datasetlarda oʻqitilgan.
+
+<Warning>Vebda oʻqitilgan modellar vebning moyilliklari va boʻshliqlarini oʻzlashtiradi. CLIP odamlarni stereotiplar bilan bogʻlashi va internetda kam uchraydigan mintaqaviy taomlar yoki mahsulotlarda yomon ishlashi mumkin. Bunday modellarni qaror qabul qilishda ishlatishdan oldin oʻz maʼlumotlaringizda baholang va odamlar tasvirlaridagi xatti-harakatini tekshiring.</Warning>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **ViT ni kichik datasetda noldan oʻqitish.**
+- Pozitsion embeddinglarni interpolyatsiya qilmasdan **boshqa oʻlchamdagi tasvir berish**.
+- Yuqori ruxsatda **kvadratik attention narxini kam baholash**.
+- Kosinus oʻxshashligidan oldin **embeddinglarni normallashtirishni unutish**.
+- Dooʻqitilgan bazaviy model bilan **oʻlchamasdan zero-shot CLIP ni chiqarish**.
+- **Veb modellar sizning tor sinflaringizni biladi deb taxmin qilish.**
+
+## Amaliyot
+
+1. Patch embedding ni amalga oshiring va 224 × 224 tasvirlar uchun 32, 16 va 8 patch oʻlchamlarida tokenlar sonini tekshiring.
+2. Pishiriq fotolaringizda uchta soʻrov shabloni bilan zero-shot CLIP ni ishga tushiring; har biri va ularning oʻrtachasi uchun aniqlikni keltiring.
+3. Muzlatilgan DINOv2 yoki CLIP belgilarini ajratib oling va har sinf uchun 10, 25 va 50 ta tasvirda logistik regressiyani oʻqiting; 2-darsdagi dooʻqitilgan CNN bilan solishtiring.
+4. CLIP embeddinglari va vektor indeksi bilan 500 ta foto boʻyicha kichik matndan tasvirga qidiruv quring.
+
+## Xulosa
+
+- ViT tasvir patchlarini transformer tokenlari sifatida qayta ishlaydi; attention global, lekin tokenlar soniga nisbatan kvadratik.
+- Kuchsiz induktiv moyillik ViT larga oldindan oʻqitish yoki kuchli retseptlar kerakligini bildiradi; Swin ierarxiya va mahalliy oynalarni qoʻshadi.
+- Oʻz-oʻzini oʻqitish usullari (kontrastiv, MAE, DINO) belgilarsiz kuchli belgilarni oʻrganadi.
+- CLIP tasvir va matnni moslashtiradi, zero-shot klassifikatsiya, qidiruv va multimodal modellarga imkon beradi.
+- Zero-shot va muzlatilgan belgilar bazaviy modellarini oʻz maʼlumotlaringizda dooʻqitish bilan solishtiring.

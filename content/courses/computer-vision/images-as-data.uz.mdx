@@ -1,0 +1,183 @@
+---
+title: "Tasvirlar maʼlumot sifatida"
+summary: "Tasvirlarga kompyuter koʻrish modellari koʻradigandek qarang: piksellar, kanallar, bit chuqurligi va rang fazolari, tasvir fayllari qanday saqlanishi va dekodlanishi, oʻlchamni oʻzgartirish va normallashtirish, toʻgʻri boʻlingan datasetni yigʻish va belgilash, real dunyoga mos augmentatsiya hamda GPU boʻsh turmasligi uchun tasvirlarni yetarlicha tez yuklash."
+takeaways:
+  - "Model uchun tasvir — sonlar tenzori: balandlik × kenglik × kanallar, odatda RGB da har kanal uchun 0–255 oraligʻidagi 8-bitli qiymatlar. Kutubxonalar kanallar tartibida farq qiladi (OpenCV BGR yuklaydi, PyTorch kanallarni birinchi kutadi), shuning uchun koʻrish kodidagi jim xatolarning aksariyati shakl, tartib yoki masshtab xatolaridir."
+  - "Oʻqitishdan oldin tasvirlar oʻlchami oʻzgartiriladi, float ga oʻtkaziladi, masshtablanadi va oldindan oʻqitilgan model ishlatgan oʻrtacha va standart chetlanish bilan normallashtiriladi. Datasetga izchil belgilar, deyarli dublikatlar va bir sahnani birga saqlaydigan boʻlinish hamda productionga oʻxshash ajratilgan test toʻplami kerak."
+  - "Augmentatsiya (aks ettirish, kesish, rangni oʻzgartirish, xiralashtirish) real dunyoga kerakli invariantliklarni oʻrgatadi — lekin faqat belgini toʻgʻri saqlaydigan oʻzgarishlar. Tez yuklash (worker jarayonlarida dekodlash, pinned memory, bir marta kichraytirish, samarali formatlar) GPU ni CPU ni kutish oʻrniga band ushlaydi."
+quiz:
+  - q: "OpenCV bilan yuklangan tasvirlarda oʻqitilgan model servisda Pillow bilan yuklangan tasvirlarda yomon ishlaydi. Eng ehtimolli sabab nima?"
+    options: ["Pillow tasvirlari siqilgan", "OpenCV kanallarni BGR, Pillow esa RGB sifatida yuklaydi, shuning uchun qizil va koʻk oʻrin almashgan", "Pillow JPEG ni oʻqiy olmaydi", "GPU boshqa"]
+  - q: "Bir xil pishiriqlar patnisining soniyalar farqi bilan olingan fotolari ham oʻqitish, ham test toʻplamiga tushgan. Muammo nimada?"
+    options: ["Hech qanday — koʻproq maʼlumot yaxshiroq", "Sizib chiqish: test toʻplamida oʻqitish tasvirlarining deyarli nusxalari bor, shuning uchun baho real sifatni oshirib koʻrsatadi", "Tasvirlar augmentatsiya uchun juda oʻxshash", "Belgilar notoʻgʻri boʻladi"]
+  - q: "Narx yorliqlaridagi raqamlarni oʻqiydigan model uchun qaysi augmentatsiya notoʻgʻri?"
+    options: ["Yorqinlikni biroz oʻzgartirish", "Biroz xiralashtirish", "Gorizontal aks ettirish", "Kichik burilishlar"]
+cards:
+  - q: "PyTorch tasvirlar batchi uchun qanday shaklni kutadi?"
+    a: "N × C × H × W — batch oʻlchami, kanallar, balandlik, kenglik — odatda normallashtirilgan float tenzorlar sifatida."
+  - q: "Dooʻqitishda nega ImageNet oʻrtachasi va std si bilan normallashtiriladi?"
+    a: "Oldindan oʻqitilgan vaznlar aynan shunday masshtablangan kirishlarda oʻrganilgan; bir xil statistikalar kirishlaringizni model kutadigan taqsimotda saqlaydi."
+  - q: "Augmentatsiyani nima yaxshi qiladi?"
+    a: "Real maʼlumotlarda uchrashi mumkin boʻlgan va toʻgʻri belgini oʻzgartirmaydigan oʻzgarish."
+---
+
+Bean There har bir pishiriqlar vitrinasi ustiga kamera oʻrnatmoqchi: u patnislarda nima borligini taniydi, qolganini sanaydi va kruassanlar tugashidan oldin baristalarni ogohlantiradi. Bu kurs shunday tizimni qadamma-qadam quradi — klassifikatsiya, detektsiya, segmentatsiya, zamonaviy arxitekturalar va generativ modellar. U eng koʻp xato keltirib chiqaradigan eng kamtar qismdan boshlanadi: tasvirlar maʼlumot sifatida.
+
+<Analogy title="rangli plitkalardan mozaika">
+
+Yaqindan qaraganda mozaika — kichik plitkalar toʻri, har biri bir nechta asosiy boʻyoqdan aralashtirilgan bitta rangda. Orqaga chekinsangiz, kruassanni koʻrasiz. Kompyuter faqat yaqindan koʻrinishni oladi: sonlar toʻri, har biri qizil, yashil va koʻkning aralashmasi. Koʻrish modeli qiladigan hamma narsa — shu sonlardan kruassangacha “orqaga chekinish”ni oʻrganish.
+
+</Analogy>
+
+## Piksellar, kanallar va bit chuqurligi
+
+```
+an RGB photo 1920 × 1080:
+  shape (height, width, channels) = (1080, 1920, 3)
+  dtype uint8 → each value 0–255
+  size in memory = 1080 × 1920 × 3 bytes ≈ 6.2 MB   (the JPEG on disk may be 300 KB)
+
+pixel (row 540, col 960) = [212, 168, 97]   → a golden-brown crust
+```
+
+| Atama | Maʼnosi |
+|---|---|
+| **kanal** | bitta rang komponenti: R, G, B (+ shaffoflik uchun A); kulrang tasvirda 1 ta |
+| **bit chuqurligi** | kanal uchun bitlar: odatda 8 (0–255); HDR, tibbiy va RAW kamera tasvirlari uchun 10–16 |
+| **ruxsat** | piksellardagi kenglik × balandlik |
+| **tomonlar nisbati** | kenglik ÷ balandlik; uni saqlamasdan oʻlchamni oʻzgartirish shakllarni buzadi |
+
+### Rang fazolari
+
+- **RGB**: ekranlar va koʻp modellar shunday ishlaydi.
+- **BGR**: OpenCV ning sukut boʻyicha tartibi — klassik xato. `cv2.cvtColor(img, cv2.COLOR_BGR2RGB)` bilan oʻgiring.
+- **Kulrang**: bitta kanal; rang maʼlumot bermaganda mos.
+- **HSV / HSL**: tus, toʻyinganlik, yorqinlik — rang boʻyicha qoidaga asoslangan chegaralar uchun qulay (“jigarrang piksellarni top”).
+- **YUV / YCbCr**: yorqinlik rangdan ajratilgan; video kodeklar va JPEG ishlatadi.
+
+## Fayllar, dekodlash va yoʻnalish
+
+- **JPEG**: yoʻqotishli, kichik, fotolar uchun ajoyib; qayta saqlash artefaktlar qoʻshadi. **PNG**: yoʻqotishsiz, kattaroq, maskalar va skrinshotlar uchun yaxshi. **WebP/AVIF**: zamonaviy, kichikroq. Video kadrlar H.264 kabi kodeklardan keladi.
+- Dekodlash siqilgan faylni piksellar massiviga aylantiradi — koʻpincha yuklashning eng sekin qismi.
+- Telefon fotolari burilishni piksellarni burish oʻrniga **EXIF** metamaʼlumotlarida saqlaydi. Uni qoʻllang (Pillowʼda `ImageOps.exif_transpose`), aks holda “tik” tasvirlaringiz model uchun yonboshlab yotadi.
+- Maskalar va belgi tasvirlari yoʻqotishsiz (PNG) saqlanishi va **eng yaqin qoʻshni** interpolyatsiyasi bilan oʻlchami oʻzgartirilishi kerak, aks holda sinf ID lari maʼnosiz qiymatlarga aralashib ketadi.
+
+## Fayldan tenzorgacha
+
+```python
+from PIL import Image, ImageOps
+import torch
+from torchvision.transforms import v2 as T
+
+img = ImageOps.exif_transpose(Image.open("tray_0412.jpg")).convert("RGB")
+
+transform = T.Compose([
+    T.ToImage(),                                 # PIL → uint8 tensor, C × H × W
+    T.Resize(256),                               # shorter side 256, keeps aspect ratio
+    T.CenterCrop(224),
+    T.ToDtype(torch.float32, scale=True),        # 0–255 → 0.0–1.0
+    T.Normalize(mean=[0.485, 0.456, 0.406],      # ImageNet statistics
+                std=[0.229, 0.224, 0.225]),
+])
+x = transform(img)            # shape (3, 224, 224)
+batch = x.unsqueeze(0)        # shape (1, 3, 224, 224) — N × C × H × W
+```
+
+- PyTorchʼda **kanallar birinchi** (C × H × W); NumPy, OpenCV, Pillow va TensorFlowʼda kanallar oxirida (H × W × C).
+- Oldindan oʻqitilgan model oʻqitilgan aynan oʻsha oldindan ishlovdan foydalaning — buni model kartasi yoki torchvisionʼdagi `weights.transforms()` aytadi.
+- **Bir xil kod** oʻqitish, baholash va servingda ishlashi kerak. Oldindan ishlovning mos kelmasligi — oflayn yaxshi baholangan modelning productionda muvaffaqiyatsiz boʻlishining eng keng tarqalgan sababi.
+
+## Datasetni yigʻish
+
+### Belgilar
+
+| Vazifa | Belgi |
+|---|---|
+| klassifikatsiya | tasvirga bitta sinf (`croissant`) yoki bir nechta (multi-label) |
+| detektsiya | har bir obyekt uchun ramka + sinf |
+| segmentatsiya | har bir piksel uchun sinf (maska) |
+| kalit nuqtalar | aniq nuqtalarning (x, y) koordinatalari |
+
+- Misollar va chegaraviy holatlar bilan **belgilash qoʻllanmasini** yozing (“tishlangan pishiriq → baribir `croissant`”; “obyekt yarmidan koʻp yashiringan → oʻtkazib yuborish”).
+- Vositadan (Label Studio, CVAT, Roboflow) foydalaning va namunada ikki belgilovchi oʻrtasidagi kelishuvni oʻlchang; kelishmovchiliklar noaniq sinflarni ochib beradi.
+- **Sinflar nomutanosibligini** kuzating: 3 000 kruassan va 40 bodomli tart degani accuracy yaxshi koʻrinadi, tartlar esa hech qachon topilmaydi.
+
+### Sizib chiqishsiz boʻlinish
+
+- Tasodifiy tasvir boʻyicha emas, **sahna, kamera, kafe yoki kun boʻyicha** boʻling — ketma-ket video kadrlar deyarli dublikat.
+- Boʻlishdan oldin perseptiv xeshlar yoki embeddinglar bilan dublikatlarni olib tashlang.
+- **Productionga oʻxshash test toʻplamini** saqlang: haqiqiy kameralar, yoritish, burchaklar va tartibsizlik — va unda sozlamang.
+
+## Maʼlumotlar augmentatsiyasi
+
+Augmentatsiya oʻqitish paytida variatsiyalar yaratadi, shunda model nima muhim emasligini oʻrganadi.
+
+```python
+train_tf = T.Compose([
+    T.ToImage(),
+    T.RandomResizedCrop(224, scale=(0.6, 1.0)),
+    T.RandomHorizontalFlip(),
+    T.ColorJitter(brightness=0.3, contrast=0.3, saturation=0.2),
+    T.RandomApply([T.GaussianBlur(5)], p=0.2),
+    T.ToDtype(torch.float32, scale=True),
+    T.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
+])
+# evaluation: no randomness — resize + center crop + normalise only
+```
+
+| Augmentatsiya | Nimaga invariantlikni oʻrgatadi | Qachon xavfli |
+|---|---|---|
+| gorizontal aks ettirish | chap/oʻng yoʻnalish | matn, raqamlar, chap/oʻng muhim boʻlsa |
+| tasodifiy kesish / masshtab | joylashuv va oʻlcham | obyekt kesilib ketishi mumkin boʻlsa |
+| rangni oʻzgartirish | yoritish, oq balans | rangning oʻzi belgi boʻlsa (pishgan/pishmagan) |
+| burish | kamera qiyshayishi | yoʻnalishning oʻzi belgi boʻlsa |
+| xiralik, shovqin, JPEG artefaktlari | arzon kameralar, harakat | mayda tafsilotning oʻzi belgi boʻlsa |
+| Mixup / CutMix | tasvirlarni aralashtirib regulyarizatsiya | yumshoq belgilarni qoʻllab-quvvatlash kerak |
+
+Detektsiya va segmentatsiya uchun geometrik augmentatsiyalar ramka va maskalarni ham oʻzgartirishi kerak — torchvision v2 va Albumentations ularni birga uzatganingizda buni qiladi.
+
+## Yetarlicha tez yuklash
+
+GPU soniyasiga minglab kichik tasvirlarni qayta ishlay oladi; bitta CPU yadrosida JPEG dekodlash ulgurmaydi.
+
+```python
+loader = torch.utils.data.DataLoader(
+    dataset, batch_size=64, shuffle=True,
+    num_workers=8,            # decode and augment in parallel processes
+    pin_memory=True,          # faster host → GPU copies
+    persistent_workers=True,
+)
+```
+
+- Ulkan originallarni bir marta kichraytiring (224 × 224 li model uchun 12 megapikselli foto kerak emas).
+- Katta datasetlar uchun millionlab kichik fayllar oʻrniga shardlangan formatlardan (WebDataset tar shardlari, TFRecord, LMDB) foydalaning, ayniqsa bulut xotirasida.
+- GPU da dekodlash va augmentatsiya (NVIDIA DALI, CUDA dagi `torchvision.io.decode_jpeg`) tor joy CPU boʻlganda yordam beradi.
+- Tekshiruv: oʻqitish paytida GPU yuklanishi 90% dan ancha past boʻlsa, tor joy ehtimol maʼlumot yuklashda.
+
+<Warning>Kafelardagi kamera tasvirlarida odamlar bor. Kerak boʻlmaganda yuzlarni xiralashtiring yoki kesib tashlang, mahalliy qonun talab qilganidek mijozlarga kameralar haqida xabar bering, xom yozuvlarga kirishni cheklang va ularni faqat zarur muddatgacha saqlang.</Warning>
+
+<Note>Maʼlumotlaringizga qarang. Biror narsani oʻqitishdan oldin bir necha yuz tasvirni belgilari va oldindan ishlov konveyeringiz natijasi bilan koʻrib chiqing. Almashgan kanallar, yonboshlagan fotolar, notoʻgʻri belgilar va buzilgan maskalar koʻz bilan daqiqalarda, metrikalarni disk raskadrovka qilish bilan esa kunlarda topiladi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **BGR/RGB va kanallar birinchi/oxirida chalkashligi.**
+- **Oʻqitish va servingda turli oldindan ishlov.**
+- **EXIF yoʻnalishini eʼtiborsiz qoldirish.**
+- Deyarli dublikatlarni testga sizdiradigan **video kadrlarni tasodifiy boʻlish**.
+- Matnni aks ettirish kabi **belgini oʻzgartiradigan augmentatsiyalar**.
+- **Maskalarni bilinear interpolyatsiya bilan kichraytirish.**
+
+## Amaliyot
+
+1. Bitta fotoni Pillow va OpenCV bilan yuklang, shakllar va piksel qiymatini chiqaring va ikkalasi mos kelishi uchun kanallar tartibini tuzating.
+2. 4 xil pishiriqning 200 ta fotosini yigʻing (yoki ochiq oziq-ovqat datasetidan foydalaning), bir sahifalik belgilash qoʻllanmasini yozing va kun yoki joy boʻyicha boʻling.
+3. Oʻqitish va baholash transformatsiyalarini tuzing, keyin 16 ta augmentatsiya qilingan namunadan toʻr chizing va har bir belgi toʻgʻri qolganini tekshiring.
+4. DataLoader ni `num_workers` 0, 2, 4 va 8 bilan vaqtini oʻlchang va soniyadagi tasvirlar sonini yozing.
+
+## Xulosa
+
+- Tasvir — 0–255 qiymatli H × W × C massiv; modellar odatda normallashtirilgan N × C × H × W float tenzorlarni oladi.
+- Rang tartibi, EXIF burilishi, tomonlar nisbati va interpolyatsiyaga eʼtibor bering; hamma joyda bir xil oldindan ishlovdan foydalaning.
+- Yaxshi datasetlarda belgilash qoʻllanmasi, muvozanatlangan yoki qayta vaznlangan sinflar va sahna boʻyicha sizib chiqishsiz boʻlinish bor.
+- Faqat real hayotda uchraydigan va belgini saqlaydigan oʻzgarishlar bilan augmentatsiya qiling.
+- GPU ni parallel workerlar, oldindan kichraytirilgan tasvirlar va samarali formatlar bilan taʼminlang.
