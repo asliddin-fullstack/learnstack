@@ -1,17 +1,165 @@
 ---
 title: "Resilience patterns"
-summary: "retries with backoff and jitter"
-stub: true
-minutes: 8
-xp: 20
+summary: "Keep a system working when its dependencies don't. Learn how cascading failures happen, timeouts and deadlines, retries with exponential backoff and jitter, retry budgets, circuit breakers, bulkheads, rate limiting and load shedding, fallbacks and graceful degradation, health checks, and how chaos experiments prove the system really survives failures."
+minutes: 18
+xp: 40
+takeaways:
+  - "Failures cascade when callers wait too long and retry too much: threads and connections pile up, and the overload spreads upstream. Every remote call needs a timeout, and retries need exponential backoff with jitter, a small attempt limit and only idempotent operations."
+  - "A circuit breaker stops calling a failing dependency for a while (open), probes it occasionally (half-open) and resumes when it recovers (closed). Bulkheads give each dependency its own limited pool, so one slow service can't use up all threads."
+  - "Protect yourself with rate limits and load shedding, and degrade gracefully: serve cached or default data, hide optional features and queue work for later. Prove it with chaos experiments in a controlled way."
+quiz:
+  - q: "Why add random jitter to retry delays?"
+    options: ["To make logs prettier", "So that many clients don't retry at the same moment and overload the recovering service", "To make retries faster", "Because timeouts need it"]
+    answer: 1
+  - q: "A circuit breaker is open. What happens to a new call?"
+    options: ["It waits until the service recovers", "It fails fast (or uses a fallback) without calling the dependency", "It is retried 10 times", "It is sent to another region automatically"]
+    answer: 1
+  - q: "What does a bulkhead protect against?"
+    options: ["SQL injection", "One slow dependency consuming all threads or connections of the service", "Clock drift", "Schema changes"]
+    answer: 1
 cards:
-  - q: "What does a circuit breaker do?"
-    a: "Stops calling a failing service for a while so it can recover and callers fail fast."
+  - q: "What is a cascading failure?"
+    a: "A failure in one component that overloads its callers (waiting threads, retries), which then fail and overload their callers, spreading through the system."
+  - q: "What is load shedding?"
+    a: "Deliberately rejecting some requests (often low-priority ones) quickly when overloaded, so the service keeps serving the rest within its capacity."
+  - q: "What is graceful degradation?"
+    a: "Continuing to provide core functionality with reduced features when a dependency fails, for example showing a cached menu or hiding recommendations."
 ---
-<Draft />
 
-## What you'll learn
+On a Friday evening the loyalty service slows down because its database is busy. Within minutes, Bean There's order service stops taking orders — not because orders need loyalty, but because every order thread is stuck waiting for a loyalty call. Resilience patterns stop one sick component from taking the whole system down.
 
-- retries with backoff and jitter
-- circuit breakers, bulkheads and timeouts
-- graceful degradation
+<Analogy title="electrical safety in a house">
+
+A house has a fuse box. When one appliance shorts, its fuse trips (**circuit breaker**) instead of setting the whole house on fire. Separate circuits for the kitchen and the bedrooms (**bulkheads**) mean a kettle problem doesn't turn off the lights. When the power company is overloaded, it switches off some districts briefly (**load shedding**) rather than letting the whole grid collapse. And a torch in a drawer lets you keep going in the dark (**fallback**).
+
+</Analogy>
+
+## How cascading failures happen
+
+```
+loyalty DB slow → loyalty responds in 10 s instead of 50 ms
+→ order service threads wait 10 s each → thread pool (200) fills in seconds
+→ new order requests queue, then time out at the gateway
+→ clients retry → even more load → orders down, gateway overloaded
+```
+
+Ingredients: **no or long timeouts**, **unbounded retries**, **shared resource pools**, and **synchronous dependencies on non-essential services**. Each pattern below removes one ingredient.
+
+## Timeouts and deadlines
+
+- Set a timeout on every outbound call: HTTP clients, gRPC, database drivers, cache clients, queue producers.
+- Set **connect** and **read** timeouts separately; a connect timeout of ~1 s and a read timeout from measured p99 are common starting points.
+- Use **deadline propagation**: a request with 2 s left shouldn't start a downstream call that takes 5 s.
+
+## Retries done right
+
+```
+attempt 1 → fail → wait 100 ms ± jitter
+attempt 2 → fail → wait 200 ms ± jitter
+attempt 3 → fail → give up, return error / fallback
+```
+
+- **Only retry idempotent operations** (or ones with an idempotency key).
+- **Only retry transient errors**: timeouts, 503, 429 (respect `Retry-After`), connection resets — not 400 or 404.
+- **Exponential backoff with jitter**: `sleep = random(0, base × 2^attempt)` ("full jitter") spreads retries out so clients don't stampede a recovering service.
+- **Small limits**: 2–3 attempts. Retries at every layer multiply: 3 retries × 3 layers = 27 calls for one user click.
+- **Retry budgets**: cap retries at, say, 10% of normal traffic so retries can't double the load during an outage.
+
+## Circuit breakers
+
+```
+CLOSED  ──(error rate > 50% over last 20 calls)──►  OPEN
+OPEN    ──(after 30 s)──►  HALF-OPEN (let a few test calls through)
+HALF-OPEN ──(test calls succeed)──► CLOSED
+HALF-OPEN ──(test calls fail)────► OPEN
+```
+
+While open, calls **fail fast** (or go straight to a fallback) instead of waiting for timeouts — protecting both your threads and the struggling dependency, which gets time to recover.
+
+```java
+@CircuitBreaker(name = "loyalty", fallbackMethod = "skipLoyalty")
+@Retry(name = "loyalty")
+@TimeLimiter(name = "loyalty")
+public CompletableFuture<Points> addPoints(Order order) { … }
+
+private CompletableFuture<Points> skipLoyalty(Order order, Throwable t) {
+    outbox.save(new AddPointsLater(order.id()));          // do it asynchronously later
+    return CompletableFuture.completedFuture(Points.pending());
+}
+```
+
+(Resilience4j in Java; Polly in .NET; `opossum` in Node.js; service meshes like Istio offer outlier detection at the network level.)
+
+## Bulkheads
+
+Ship hulls are split into watertight compartments so one leak doesn't sink the ship. In services:
+
+- give each downstream dependency its **own connection pool or concurrency limit** (for example, 20 concurrent loyalty calls, 50 payment calls);
+- separate thread pools or queues for critical and non-critical work;
+- run critical and batch workloads on separate instances or databases.
+
+When the loyalty bulkhead is full, extra loyalty calls are rejected immediately — payments and orders keep their capacity.
+
+## Rate limiting and load shedding
+
+- **Rate limiting** protects a service from any single client: token bucket or sliding window per API key or user, returning **429** with `Retry-After`. Often done at the gateway, sometimes with Redis for a shared count.
+- **Load shedding** protects the service from total overload: when queues or latency pass a threshold, reject excess requests immediately (503) — preferably low-priority ones (analytics, prefetch) before checkout.
+- **Backpressure**: bounded queues and producers that slow down when consumers fall behind, instead of buffering until memory runs out.
+- **Adaptive concurrency limits** (like TCP congestion control) adjust limits automatically from observed latency.
+
+## Fallbacks and graceful degradation
+
+Decide per feature what happens when a dependency fails:
+
+| Dependency down | Degraded behaviour |
+|---|---|
+| Recommendations | hide the “you might like” block |
+| Menu service | serve the last cached menu (stale but useful) |
+| Loyalty | accept the order, add points later from a queue |
+| Payment provider | switch to a second provider, or let customers pay at the counter |
+| Search | fall back to a simple database `ILIKE` with fewer features |
+
+Classify dependencies as **critical** (payment) or **optional** (recommendations); optional ones should never be able to break the core flow. Design this with product owners — it's a business decision.
+
+## Health checks and self-healing
+
+- **Liveness**: is the process stuck? (restart it). **Readiness**: can it serve traffic now? (remove it from the load balancer). Don't make liveness depend on downstream services, or a database blip restarts every pod.
+- Orchestrators restart failed instances, autoscalers add capacity, and load balancers stop sending traffic to unhealthy instances — but only if your health checks tell the truth.
+
+## Chaos engineering
+
+Resilience you haven't tested is a guess. **Chaos experiments** inject failures deliberately:
+
+1. Define steady state (orders per minute, p95 latency, error rate).
+2. Hypothesize: “if loyalty is down, orders continue with < 1% extra errors”.
+3. Inject: kill instances, add latency, drop packets (Toxiproxy, Chaos Mesh, AWS Fault Injection Service, Gremlin).
+4. Observe, then fix what broke. Start in staging, limit the blast radius, and have a stop button.
+
+**Game days** — scheduled exercises where the team practises incidents — also test runbooks and alerts.
+
+<Note>Resilience patterns interact. A retry inside a circuit breaker, inside a timeout, inside a bulkhead behaves very differently from the reverse order. Libraries document their recommended order (in Resilience4j: Retry wraps CircuitBreaker, which wraps RateLimiter, TimeLimiter and Bulkhead) — follow it and test under failure.</Note>
+
+## Common beginner mistakes
+
+- **Missing or very long timeouts.**
+- **Retries without backoff, jitter or limits**, or retrying non-idempotent calls.
+- **Retrying at every layer**, multiplying load.
+- **One shared pool for all dependencies**, so any slow one exhausts it.
+- **Optional features on the critical path**, called synchronously.
+- **Liveness probes that check the database**, causing restart storms.
+
+## Practice
+
+1. Put Toxiproxy between the order service and a fake loyalty service; add 5 s latency and watch the order service fail under a small load test.
+2. Add a timeout, retries with full jitter, a circuit breaker and a bulkhead; repeat the test and compare error rates and latency.
+3. Implement a fallback that queues loyalty points for later and prove orders keep working when loyalty is completely down.
+4. Add a token-bucket rate limiter per API key at the gateway and test that one noisy client gets 429s while others don't.
+5. Run a small game day: write a hypothesis, inject a failure, record what happened and one improvement.
+
+## Recap
+
+- Cascading failures come from long waits, unbounded retries and shared pools.
+- Timeouts everywhere; retries only for idempotent, transient failures, with exponential backoff, jitter and budgets.
+- Circuit breakers fail fast and let dependencies recover; bulkheads isolate resource pools.
+- Rate limiting, load shedding and backpressure keep overload under control.
+- Degrade gracefully with fallbacks, and verify resilience with chaos experiments.

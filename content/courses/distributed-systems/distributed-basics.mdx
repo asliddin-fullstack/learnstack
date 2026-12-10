@@ -1,17 +1,154 @@
 ---
 title: "Why distributed systems are hard"
-summary: "networks fail, clocks drift"
-stub: true
-minutes: 8
-xp: 20
+summary: "Once a system runs on more than one machine, new kinds of failure appear. Learn why teams split systems at all, the eight fallacies of distributed computing, partial failure and why a timeout can't tell you what happened, clock drift and why you can't order events by wall-clock time, idempotency, and when a modular monolith beats microservices."
+minutes: 17
+xp: 40
+takeaways:
+  - "A distributed system is several programs cooperating over a network. The network can drop, delay, duplicate or reorder messages, and any machine can fail while others keep running — so every remote call has three outcomes: success, failure, or unknown."
+  - "After a timeout you don't know whether the other side did the work. Safe systems make operations idempotent (an idempotency key or natural unique ID), so a retry can't charge a card twice or create two orders."
+  - "Wall clocks on different machines drift and can jump, so you can't reliably order events across machines by timestamp. Use a single authority (database sequence, Kafka partition offset), logical clocks, or versions instead."
+quiz:
+  - q: "The order service calls the payment service and gets a timeout. What do you know?"
+    options: ["The payment failed", "The payment succeeded", "Nothing for sure — it may or may not have been processed", "The payment service is down"]
+    answer: 2
+  - q: "Which of these is one of the fallacies of distributed computing?"
+    options: ["Networks are unreliable", "Latency is zero", "Servers can fail", "Bandwidth is limited"]
+    answer: 1
+  - q: "Why can't you sort events from two servers by their local timestamps?"
+    options: ["Timestamps are too long", "Clocks drift and can jump, so a later event can get an earlier timestamp", "JSON doesn't support dates", "Servers use different languages"]
+    answer: 1
 cards:
-  - q: "What is a partial failure?"
-    a: "Some parts of the system fail while others keep working, so outcomes are uncertain."
+  - q: "What is partial failure?"
+    a: "Some parts of a distributed system fail while others keep running, so a request can fail halfway with an unknown result."
+  - q: "What is an idempotent operation?"
+    a: "One that has the same effect whether it runs once or many times, so it's safe to retry."
+  - q: "When is a modular monolith a better choice than microservices?"
+    a: "When the team is small, the domain isn't fully understood or independent scaling and deployment aren't needed yet."
 ---
-<Draft />
 
-## What you'll learn
+The Bean There café chain started as one Spring Boot app and one PostgreSQL database. Now it has 40 shops, a mobile app, a loyalty program and couriers, and the team wants separate services for orders, payments, the kitchen and notifications. This course teaches what changes when one program becomes many — the theory every middle backend engineer is expected to know, and what system design interviews test.
 
-- networks fail, clocks drift
-- the fallacies of distributed computing
-- partial failure and timeouts
+<Analogy title="ordering by text message">
+
+In one café, the cashier shouts the order to the barista and hears “got it”. Now imagine the kitchen is across town and you order by text message. The message might arrive late, twice, or not at all. If no reply comes, you don't know whether the kitchen never got it, is still cooking, or replied and *their* message got lost. Calling again might produce two meals. That uncertainty is the heart of distributed systems.
+
+</Analogy>
+
+## Why distribute at all?
+
+- **Scale**: one machine can't handle the load or the data.
+- **Availability**: if one machine dies, others keep serving.
+- **Latency**: servers closer to users (regions, CDNs).
+- **Team independence**: separate teams deploy separate services without coordinating every release.
+- **Isolation**: a crash or memory leak in notifications shouldn't take down payments.
+
+Each benefit comes with costs: network calls are ~1,000× slower than function calls, failures multiply, data is spread out, and debugging needs new tools.
+
+## The eight fallacies of distributed computing
+
+Engineers new to distributed systems tend to assume:
+
+1. The network is reliable.
+2. Latency is zero.
+3. Bandwidth is infinite.
+4. The network is secure.
+5. Topology doesn't change.
+6. There is one administrator.
+7. Transport cost is zero.
+8. The network is homogeneous.
+
+All eight are false. Every design in this course — timeouts, retries, idempotency, events, consensus — exists because of them.
+
+## Partial failure and the unknown outcome
+
+In a single process, a function either returns or throws. Over a network, a call has **three** outcomes:
+
+```
+order-service ──charge(42, 5.40)──► payment-service
+                                     … 3 seconds pass …
+order-service: timeout!  Did the charge happen?
+```
+
+The request may have been lost on the way, processed with the response lost on the way back, or still be in progress. You can't tell from the caller's side. Options:
+
+- **Retry** — safe only if the operation is idempotent.
+- **Ask** — query the payment status by a known ID.
+- **Reconcile later** — a background job compares records and fixes mismatches.
+
+### Idempotency
+
+```http
+POST /payments
+Idempotency-Key: order-1842-pay
+{ "orderId": 1842, "amount": "5.40" }
+```
+
+The payment service stores the key with the result. A repeated request with the same key returns the stored result instead of charging again. Natural idempotency also works: “set status to PAID” is idempotent, “add 5.40 to balance” is not; an `INSERT` with a unique `order_id` rejects duplicates.
+
+## Timeouts
+
+Every network call needs a timeout — without one, a slow dependency can hold threads forever and take your service down with it.
+
+- Set timeouts from measured latency (for example, a bit above p99), not guesses.
+- The caller's total timeout must be longer than the sum of its downstream calls, or work gets cancelled halfway.
+- Pass a **deadline** along the call chain (gRPC does this natively) so downstream services stop work nobody is waiting for.
+
+## Time and ordering
+
+Each machine has its own clock. Clocks **drift** (milliseconds per hour), get corrected by NTP — sometimes jumping **backwards** — and pause during VM migrations or GC pauses.
+
+```
+server A (clock 2 ms fast):   10:00:00.005  order #7 paid
+server B (clock 3 ms slow):   10:00:00.003  order #7 refunded   ← looks earlier, but happened later
+```
+
+So:
+
+- Don't use wall-clock timestamps to decide which of two events on different machines happened first, or for “last write wins” on important data.
+- Use a single authority to order events: a database sequence, a version number, a Kafka partition offset.
+- **Logical clocks** (Lamport timestamps, vector clocks) order events by causality instead of time: each message carries a counter, and the receiver sets its counter above it.
+- Use **monotonic clocks** (`System.nanoTime()`, `performance.now()`) to measure durations — they never jump backwards.
+
+Google Spanner solves ordering with atomic clocks and GPS (**TrueTime**) and by waiting out the clock uncertainty — an expensive option most systems don't have.
+
+## Network partitions
+
+A **partition** splits the network so groups of nodes can't talk to each other, even though all are running. Each side may think the other is dead. A system must then choose: keep accepting requests on both sides (and risk conflicting data) or refuse some requests (and lose availability). Lesson 4 formalizes this as the CAP theorem.
+
+## Monolith, modular monolith or microservices?
+
+| | Monolith | Modular monolith | Microservices |
+|---|---|---|---|
+| Deploy | one unit | one unit | many independent units |
+| Calls between parts | function calls | function calls through module APIs | network calls |
+| Data | one database | one database, tables owned by modules | a database per service |
+| Best for | small teams, early products | most growing products | many teams, very different scaling needs |
+| Main risk | tangled code | discipline needed at module borders | distributed complexity everywhere |
+
+Start with a well-structured (modular) monolith. Extract a service when there's a concrete reason: a team boundary, a very different scaling or reliability need, or a different technology. Splitting by technical layer (a “database service”, a “validation service”) instead of by business capability creates a **distributed monolith** — all the costs, none of the benefits.
+
+<Note>Conway's law: a system's structure mirrors the communication structure of the organization that builds it. Service boundaries usually work best when they follow team and business-domain boundaries (bounded contexts from domain-driven design).</Note>
+
+## Common beginner mistakes
+
+- **No timeouts** on HTTP, database or queue clients.
+- **Retrying non-idempotent operations** and creating duplicate charges or orders.
+- **Ordering events by `created_at`** from different servers.
+- **Treating a timeout as a failure** and showing “payment failed” when it actually succeeded.
+- **Splitting into microservices too early** or by technical layer.
+- **Chains of synchronous calls** where one slow service slows everything.
+
+## Practice
+
+1. Write a tiny HTTP service that randomly delays, drops or duplicates responses (or use Toxiproxy), and call it from a client without and with timeouts.
+2. Add an `Idempotency-Key` header to a payment endpoint and prove that 5 identical requests produce one payment.
+3. Draw Bean There's domain (orders, payments, kitchen, loyalty, notifications) and decide which parts you'd keep in one modular monolith and which, if any, you'd extract — with a reason for each.
+4. Implement Lamport timestamps for three simulated nodes exchanging messages and show a causally correct order.
+
+## Recap
+
+- Distribution brings scale, availability and team independence at the cost of network uncertainty.
+- The eight fallacies are all false; design for unreliable, slow, changing networks.
+- A remote call can succeed, fail or have an unknown outcome — make operations idempotent and use timeouts and deadlines.
+- Clocks drift; order events with a single authority or logical clocks, not wall-clock timestamps.
+- Prefer a modular monolith until a concrete reason justifies a separate service.

@@ -1,17 +1,173 @@
 ---
 title: "Service communication: REST, gRPC & events"
-summary: "synchronous vs asynchronous calls"
-stub: true
-minutes: 8
-xp: 20
+summary: "Choose how services talk to each other. Compare synchronous request/response with asynchronous messaging, learn gRPC and Protocol Buffers with streaming and deadlines, message queues versus event logs, API gateways and service discovery, and how to evolve API contracts with versioning, backward compatibility and consumer-driven contract tests."
+minutes: 18
+xp: 40
+takeaways:
+  - "Synchronous calls (REST, gRPC) are simple and give an immediate answer but couple the caller's availability and latency to the callee. Asynchronous messages (queues, events) decouple them in time — the producer doesn't wait — at the cost of eventual consistency and harder debugging."
+  - "gRPC uses HTTP/2 and Protocol Buffers: a .proto file defines services and messages, code is generated for many languages, payloads are compact binary, and it supports streaming and deadlines. It's a strong choice for internal service-to-service calls; REST/JSON stays common at public edges."
+  - "APIs between services are contracts. Evolve them compatibly — add optional fields, never reuse protobuf field numbers, don't remove or rename without a deprecation period — and catch breaking changes with schema checks and consumer-driven contract tests."
+quiz:
+  - q: "The notification service is down. With which design can the order service still accept orders?"
+    options: ["Order service calls notification service synchronously over REST", "Order service publishes an OrderPlaced event that notifications consume later", "Both services share a database table", "Order service retries forever"]
+    answer: 1
+  - q: "Which change to a protobuf message is backward compatible?"
+    options: ["Reusing an old field number for a new field", "Changing a field's type from string to int64", "Adding a new field with a new number", "Renumbering existing fields"]
+    answer: 2
+  - q: "What is the main job of an API gateway?"
+    options: ["Store business data", "A single entry point that routes requests and handles auth, rate limiting and TLS for clients", "Replace the message broker", "Compile protobuf files"]
+    answer: 1
 cards:
-  - q: "Why use gRPC between services?"
-    a: "Compact binary messages, strict contracts and generated clients make internal calls fast and typed."
+  - q: "Queue vs event log?"
+    a: "A queue (RabbitMQ, SQS) hands each message to one consumer and deletes it after acknowledgement; an event log (Kafka) keeps events for a retention period so many consumer groups can read and replay them."
+  - q: "What is a gRPC deadline?"
+    a: "An absolute time limit the client sets for a call; it propagates to downstream calls so all services stop work when the caller no longer waits."
+  - q: "What is a consumer-driven contract test?"
+    a: "A test where each consumer records the requests and responses it relies on, and the provider's build verifies it still satisfies them."
 ---
-<Draft />
 
-## What you'll learn
+Once Bean There has several services, every interaction becomes a design decision: should the order service *call* the kitchen, or *announce* that an order was paid and let the kitchen react? The answer shapes latency, availability and how easily teams can change their services.
 
-- synchronous vs asynchronous calls
-- gRPC and Protocol Buffers
-- API contracts and versioning
+<Analogy title="a phone call versus a notice board">
+
+A phone call (synchronous) gets you an answer right away, but both people must be available at the same moment, and if the other person is slow, you wait. A notice board (asynchronous) lets you post a message and leave; whoever needs it reads it when they can, even if they were out when you posted. Notice boards scale to many readers, but you don't know immediately whether anyone acted on your note.
+
+</Analogy>
+
+## Synchronous vs asynchronous
+
+| | Synchronous (REST, gRPC) | Asynchronous (queue, event log) |
+|---|---|---|
+| Caller waits? | yes | no |
+| Availability | caller fails if callee is down | producer keeps working; consumer catches up later |
+| Latency | adds up along the chain | producer is fast; end-to-end is eventual |
+| Coupling | caller knows the callee and its API | producer doesn't know who consumes |
+| Consistency | immediate answer | eventual |
+| Debugging | simpler | needs tracing, message inspection |
+
+Rules of thumb:
+
+- Use **synchronous** calls when the caller needs the answer to continue (check stock before confirming, get a price).
+- Use **asynchronous** messages for side effects and fan-out (send a receipt, update loyalty points, notify the kitchen, feed analytics).
+- Avoid long synchronous chains: if A → B → C → D each have 99.9% availability, the chain has about 99.6%, and latencies add up.
+
+## REST between services
+
+REST/JSON is the default: every language and tool supports it, it's easy to debug with curl, and HTTP caching and proxies just work. For internal calls, add:
+
+- timeouts, retries with backoff for idempotent requests, and circuit breakers (lesson 6);
+- an idempotency key for non-idempotent POSTs;
+- trace headers (`traceparent`) for distributed tracing (lesson 7);
+- an OpenAPI spec as the contract.
+
+## gRPC and Protocol Buffers
+
+```protobuf
+syntax = "proto3";
+package beanthere.kitchen.v1;
+
+service KitchenService {
+  rpc StartOrder(StartOrderRequest) returns (StartOrderResponse);
+  rpc WatchQueue(WatchQueueRequest) returns (stream QueueUpdate);   // server streaming
+}
+
+message StartOrderRequest {
+  int64 order_id = 1;
+  repeated Line lines = 2;
+  string note = 3;              // optional in proto3: absent = ""
+}
+
+message Line {
+  string drink = 1;
+  int32 quantity = 2;
+}
+
+message StartOrderResponse { int32 estimated_minutes = 1; }
+message WatchQueueRequest  { int32 shop_id = 1; }
+message QueueUpdate        { int64 order_id = 1; string status = 2; }
+```
+
+- `protoc` (or Buf) generates typed clients and servers for Java, Go, Python, TypeScript and more.
+- Messages are compact binary — smaller and faster to parse than JSON.
+- Runs over **HTTP/2**: one connection multiplexes many calls, and it supports **unary**, **server streaming**, **client streaming** and **bidirectional streaming**.
+- **Deadlines** propagate: if the caller's deadline passes, the whole chain cancels.
+- Rich status codes (`NOT_FOUND`, `DEADLINE_EXCEEDED`, `UNAVAILABLE`…).
+
+Downsides: browsers can't call gRPC directly (use gRPC-Web or a REST gateway), binary payloads are harder to inspect, and HTTP/2 needs care with some load balancers (per-request balancing rather than per-connection). Typical setup: **REST/JSON at the edge** for web and mobile, **gRPC inside**.
+
+## Messaging: queues and event logs
+
+```
+Queue (RabbitMQ, Amazon SQS):
+  producer → [ m1 m2 m3 ] → one consumer takes m1, acks → m1 deleted
+
+Event log (Kafka, Redpanda, Kinesis):
+  producer → [ e1 e2 e3 e4 … ] kept for days
+             ├─ kitchen group reads at offset 3
+             └─ analytics group reads at offset 1 (can replay from 0)
+```
+
+| | Work queue | Event log |
+|---|---|---|
+| Message meaning | a task (“send this email”) | a fact (“order 1842 was paid”) |
+| Consumers | competing workers; each message processed once | many independent groups, each reads everything |
+| After processing | deleted | kept until retention expires |
+| Replay | no | yes |
+| Ordering | roughly FIFO | strict within a partition |
+
+**Commands** tell one receiver what to do (`ChargeCard`); **events** state what happened (`OrderPaid`) and let any number of services react. Prefer events for decoupling: the order service doesn't need to know that loyalty, analytics and notifications exist.
+
+## API gateways and service discovery
+
+- An **API gateway** (Kong, AWS API Gateway, Envoy, Spring Cloud Gateway) is the single entry point for clients: routing, TLS, authentication, rate limiting, request aggregation. A **BFF** (backend for frontend) is a gateway tailored to one client, such as the mobile app.
+- **Service discovery**: services find each other by name, not IP. In Kubernetes, a Service gets a stable DNS name (`payments.default.svc.cluster.local`); elsewhere Consul or cloud load balancers do it.
+- A **service mesh** (Istio, Linkerd) moves retries, timeouts, mTLS and telemetry into sidecar proxies so every service gets them without code changes — powerful but operationally heavy.
+
+## Contracts and versioning
+
+A service's API is a promise to its consumers. Breaking it breaks them — often in production.
+
+Backward-compatible changes:
+
+- add a new optional field or endpoint;
+- add a new enum value only if consumers handle unknown values;
+- accept more input than before.
+
+Breaking changes:
+
+- remove or rename a field or endpoint, change a type, make an optional field required;
+- in protobuf, **reuse a field number** — mark removed numbers `reserved`.
+
+Strategies:
+
+- **Tolerant reader**: consumers ignore unknown fields.
+- **Versioning**: `/v2/orders` or package `beanthere.kitchen.v2`; run both during migration and remove the old one after a deprecation period.
+- **Expand and contract**: add the new field, migrate consumers, then remove the old field.
+- **Schema checks in CI**: `buf breaking` for protobuf, OpenAPI diff tools, schema registry compatibility rules for events.
+- **Consumer-driven contract tests** (Pact, Spring Cloud Contract): consumers publish their expectations; the provider's pipeline fails if it breaks one.
+
+<Warning>Never let two services share the same database tables as a way of “communicating”. It couples them invisibly — one team's migration breaks the other — and defeats the point of separate services. Each service owns its data and exposes it through an API or events.</Warning>
+
+## Common beginner mistakes
+
+- **Long synchronous call chains** that multiply latency and failure.
+- **Using events for questions** that need an immediate answer, or synchronous calls for fire-and-forget side effects.
+- **Shared databases** between services.
+- **Breaking changes without versioning** or a deprecation period.
+- **Reusing protobuf field numbers.**
+- **No timeout or deadline** on internal calls.
+
+## Practice
+
+1. Define `kitchen.proto` with a unary and a server-streaming RPC, generate code in two languages and call one from the other with a deadline.
+2. Make the order service publish `OrderPaid` to RabbitMQ or Kafka and have two consumers (kitchen, notifications) react independently; stop one and show the other still works.
+3. Add a field to the proto and a field removal with `reserved`; run `buf breaking` to see which change it rejects.
+4. Write a Pact consumer test for the mobile BFF calling the order service and verify it in the provider.
+
+## Recap
+
+- Synchronous calls give immediate answers but couple availability and latency; asynchronous messages decouple services at the cost of eventual consistency.
+- gRPC + Protocol Buffers: typed, compact, streaming, deadlines — great for internal calls; REST/JSON at public edges.
+- Queues distribute tasks to competing workers; event logs keep facts for many consumers and replay.
+- Gateways, discovery and meshes handle routing, security and cross-cutting concerns.
+- Treat APIs as contracts: evolve compatibly, version breaking changes and test contracts in CI.

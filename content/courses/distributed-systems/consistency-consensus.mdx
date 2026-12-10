@@ -1,17 +1,144 @@
 ---
 title: "Replication, consensus & consistency"
-summary: "strong vs eventual consistency"
-stub: true
-minutes: 8
-xp: 20
+summary: "Understand the guarantees distributed data stores actually give. Learn the consistency spectrum from linearizable to eventual, leader-based and leaderless replication with quorums (N, R, W), conflict resolution with versions and CRDTs, the CAP theorem and PACELC, and how Raft elects a leader and replicates a log so a cluster agrees despite failures."
+minutes: 19
+xp: 40
+takeaways:
+  - "Consistency models describe what reads can return. Linearizable (strong) systems behave like a single copy; eventual consistency only promises replicas converge if writes stop. In between sit read-your-writes, monotonic reads and causal consistency, which are often enough and cheaper."
+  - "Leaderless stores (Cassandra, DynamoDB-style) write to N replicas and wait for W, read from R; if R + W > N, a read overlaps the latest write. Concurrent writes still conflict and are resolved by last-write-wins, version vectors or CRDTs."
+  - "CAP says that during a network partition a system must choose consistency or availability; PACELC adds that even without partitions it trades latency for consistency. Consensus algorithms like Raft let a majority of nodes agree on a single ordered log, powering etcd, Kafka KRaft, CockroachDB and leader election."
+quiz:
+  - q: "N = 3 replicas. Which setting guarantees that a read sees the latest acknowledged write?"
+    options: ["W = 1, R = 1", "W = 2, R = 2", "W = 1, R = 2", "W = 3, R = 0"]
+    answer: 1
+  - q: "A Raft cluster has 5 nodes. How many can fail while it keeps accepting writes?"
+    options: ["1", "2", "3", "4"]
+    answer: 1
+  - q: "During a network partition, a system keeps answering on both sides, possibly with stale data. In CAP terms it chose…"
+    options: ["Consistency", "Availability", "Partition tolerance only", "Latency"]
+    answer: 1
 cards:
-  - q: "What does a consensus algorithm do?"
-    a: "Lets a group of machines agree on a value or order of events even if some fail."
+  - q: "What is linearizability?"
+    a: "The strongest single-object consistency: every operation appears to happen at one instant between its start and end, as if there were one copy of the data."
+  - q: "What does Raft use a majority (quorum) for?"
+    a: "To elect a leader and to commit log entries; any two majorities overlap, so the cluster can't make two conflicting decisions."
+  - q: "What is a CRDT?"
+    a: "A conflict-free replicated data type whose concurrent updates merge automatically to the same result on every replica, like a grow-only counter or a set with add/remove tags."
 ---
-<Draft />
 
-## What you'll learn
+The database internals course showed PostgreSQL replication from a single primary. Many distributed stores work differently — multiple leaders, no leader at all, or consensus groups. To pick one and use it safely, you need to know which **guarantees** it gives and what it costs. This is also the theory behind “design a key-value store” interview questions.
 
-- strong vs eventual consistency
-- leader election and Raft
-- quorums and CAP/PACELC
+<Analogy title="a family shopping list on several phones">
+
+A family keeps the shopping list synced across four phones. If every change must reach all phones before anyone sees it, the list is always the same everywhere — but editing stops when one phone is offline (**strong consistency**). If each phone accepts edits immediately and syncs later, everyone can always edit, but for a while phones disagree, and two people may edit the same item (**eventual consistency** and **conflicts**). A rule like “a change counts once at least three of the four phones have it” is a **quorum**.
+
+</Analogy>
+
+## The consistency spectrum
+
+| Model | Promise | Example |
+|---|---|---|
+| **Linearizable** (strong) | behaves like one copy; once a write completes, every later read sees it | etcd, Spanner, a single PostgreSQL primary |
+| **Sequential** | all nodes see operations in the same order, though not necessarily real-time order | |
+| **Causal** | if A caused B, everyone sees A before B; unrelated writes may appear in any order | some geo-replicated stores |
+| **Read-your-writes** | you always see your own writes | sticky sessions, reading from the leader after writing |
+| **Monotonic reads** | you never see data go back in time | pinning a user to one replica |
+| **Eventual** | if writes stop, replicas converge eventually | DNS, Cassandra at consistency ONE, caches |
+
+Stronger models are easier to program against but need more coordination: more round trips, higher latency, lower availability during failures. Many features only need the session guarantees (read-your-writes, monotonic reads) — not full linearizability.
+
+## Replication topologies
+
+- **Single leader**: all writes go to one node, followers replicate (PostgreSQL, MySQL, MongoDB, Kafka partitions). Simple and consistent; the leader is a bottleneck and failover must be handled.
+- **Multi-leader**: several nodes accept writes (multi-region setups, offline-capable apps) and replicate to each other. Good for latency and offline work; concurrent writes **conflict**.
+- **Leaderless**: clients (or a coordinator) write to several replicas directly (Cassandra, ScyllaDB, Riak, Amazon's Dynamo design). No failover needed; consistency depends on quorums.
+
+## Quorums: N, R, W
+
+With **N** replicas, a write waits for **W** acknowledgements and a read queries **R** replicas:
+
+```
+N = 3, W = 2, R = 2   →   R + W = 4 > 3   →   every read overlaps at least one up-to-date replica
+```
+
+| Setting | Effect |
+|---|---|
+| `R + W > N` | reads see the latest acknowledged write (in the absence of edge cases like sloppy quorums) |
+| `W = N` | slow writes, unavailable if one replica is down |
+| `R = 1, W = 1` | fastest, eventual consistency |
+
+Cassandra exposes this per query: `CONSISTENCY QUORUM`, `ONE`, `ALL`, `LOCAL_QUORUM` (quorum within one datacenter). Repair mechanisms — **read repair**, **hinted handoff**, background **anti-entropy** with Merkle trees — bring stale replicas back in sync.
+
+## Conflicts and how to resolve them
+
+Two clients update the same key concurrently on different replicas. Options:
+
+- **Last-write-wins (LWW)**: keep the value with the highest timestamp. Simple, but silently **loses** one write and depends on clocks.
+- **Version vectors**: each replica tracks a counter per node, so the system can tell “A happened after B” from “A and B are concurrent” and keep both **siblings** for the app to merge.
+- **Application merge**: for a shopping cart, merge as the union of items.
+- **CRDTs** (conflict-free replicated data types): data structures whose merges always converge — counters, sets, maps, text (used by collaborative editors like Figma and tools built on Yjs or Automerge).
+- **Avoid conflicts**: route all writes for one key to one leader (for example, by user's home region).
+
+## CAP and PACELC
+
+**CAP**: when a network **P**artition happens, a system must choose between **C**onsistency (refuse or delay requests that can't be made consistent) and **A**vailability (answer anyway, maybe with stale data). Partitions aren't optional in real networks, so the real choice is C or A *during* a partition.
+
+- **CP**: etcd, ZooKeeper, Spanner, a single-primary database (the minority side stops accepting writes).
+- **AP**: Cassandra and DynamoDB at low consistency levels, DNS, caches.
+
+**PACELC** extends it: if **P**artition, choose **A** or **C**; **E**lse (normal operation), choose **L**atency or **C**onsistency. For example, a quorum read is more consistent but slower than reading one replica, even when nothing is broken. Most real decisions are about the “else” part.
+
+## Consensus and Raft
+
+Many problems reduce to getting nodes to **agree** despite failures: who is the leader, what is the order of writes, does this lock belong to me. **Consensus** algorithms (Paxos, Raft, Zab) solve it as long as a **majority** of nodes is up and can talk.
+
+Raft in brief:
+
+```
+roles: follower → candidate → leader
+1. Leader election
+   - followers expect heartbeats; on timeout (randomized 150–300 ms) a follower becomes a candidate,
+     increments the term and asks for votes
+   - a node votes once per term, only for candidates whose log is at least as up to date
+   - majority of votes → leader for that term
+2. Log replication
+   - clients send commands to the leader, which appends them to its log and sends AppendEntries
+   - an entry is committed once a majority has stored it; then it's applied to the state machine
+3. Safety
+   - any two majorities overlap, so a new leader always has every committed entry
+   - higher terms win; an old leader that comes back steps down
+```
+
+- A cluster of **2f + 1** nodes tolerates **f** failures: 3 nodes tolerate 1, 5 tolerate 2. Even sizes add cost without adding tolerance.
+- Writes need a majority round trip, so consensus groups are small (3–5 nodes) and latency grows across regions.
+- Used by etcd (Kubernetes' brain), Consul, Kafka KRaft, CockroachDB/TiDB/YugabyteDB (one Raft group per data range) and many leader-election libraries.
+
+### Leases, fencing and distributed locks
+
+A lock service (etcd, ZooKeeper) can grant a **lease** that expires unless renewed. But a process paused by GC may believe it still holds an expired lease. Protect the resource with a **fencing token**: an increasing number issued with each lease; the storage rejects writes with an older token. Locks built on a single Redis instance without fencing are not safe for correctness — only for efficiency.
+
+<Note>The FLP result proves no deterministic algorithm can guarantee consensus in a fully asynchronous network with even one faulty process. Practical algorithms like Raft get around it with timeouts: they're always safe, and make progress when the network behaves reasonably.</Note>
+
+## Common beginner mistakes
+
+- **Assuming a replicated store is strongly consistent** by default.
+- **Last-write-wins on important data**, silently losing updates.
+- **Quorums with R + W ≤ N** while expecting to read the latest write.
+- **Even-sized consensus clusters** (4 nodes tolerate no more failures than 3).
+- **Distributed locks without fencing tokens.**
+- **Quoting CAP as “pick two of three”** instead of a choice during partitions.
+
+## Practice
+
+1. Run a 3-node etcd cluster in Docker, write keys, kill the leader and watch a new election; then kill a second node and see writes stop.
+2. Run a 3-node Cassandra or ScyllaDB cluster, write at `ONE` while a node is down, read at `ONE` and `QUORUM`, and explain the results.
+3. Implement a grow-only counter CRDT for three replicas and show merges converge in any order.
+4. Play through the Raft visualization at raft.github.io: cause a split vote, a partition and a leader rejoining with an old term.
+
+## Recap
+
+- Consistency models range from linearizable to eventual; session guarantees are often enough.
+- Single-leader, multi-leader and leaderless replication trade simplicity, latency and conflicts.
+- Quorums with R + W > N give overlapping reads and writes; conflicts need LWW, version vectors, merges or CRDTs.
+- CAP: choose consistency or availability during partitions; PACELC: latency vs consistency otherwise.
+- Raft uses majorities to elect leaders and commit log entries; use fencing tokens with leases and locks.

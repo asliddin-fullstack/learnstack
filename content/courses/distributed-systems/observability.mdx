@@ -1,17 +1,166 @@
 ---
 title: "Observability: metrics, traces & SLOs"
-summary: "logs, metrics and traces"
-stub: true
-minutes: 8
-xp: 20
+summary: "See inside a running distributed system. Learn the three signals — structured logs, metrics and traces — and how they connect, the RED and USE methods, histograms and percentiles, distributed tracing with context propagation and OpenTelemetry, SLIs, SLOs and error budgets, alerting on symptoms with burn rates, and how on-call engineers debug an incident."
+minutes: 18
+xp: 40
+takeaways:
+  - "Logs record individual events, metrics are cheap numeric time series for dashboards and alerts, and traces follow one request across services as a tree of spans. Link them with a shared trace ID so you can jump from an alert to the slow trace to its logs."
+  - "Measure services with RED (rate, errors, duration) and resources with USE (utilization, saturation, errors). Use histograms and percentiles (p50, p95, p99), not averages, and keep label cardinality low."
+  - "An SLI measures what users experience (share of successful requests under 300 ms); an SLO sets the target (99.9% over 30 days); the error budget is the allowed failure. Alert on fast error-budget burn — user-visible symptoms — rather than on every CPU spike."
+quiz:
+  - q: "Average latency is 80 ms, but users complain about slowness. Which metric reveals the problem?"
+    options: ["The average", "p99 latency", "Request count", "CPU usage"]
+    answer: 1
+  - q: "What lets a trace continue from the order service into the payment service?"
+    options: ["Sharing a database", "Propagating the trace context (traceparent header) with the request", "Using the same log file", "Synchronizing clocks"]
+    answer: 1
+  - q: "An SLO is 99.9% successful requests over 30 days. Roughly how much failure does the error budget allow?"
+    options: ["0.1% of requests (about 43 minutes of full downtime)", "1% of requests", "No failures", "10% of requests"]
+    answer: 0
 cards:
-  - q: "What is an error budget?"
-    a: "The amount of unreliability an SLO allows, used to balance speed and stability."
+  - q: "What are the RED metrics?"
+    a: "Rate (requests per second), Errors (failed requests) and Duration (latency distribution) — the standard health metrics for a request-driven service."
+  - q: "What is a span?"
+    a: "One timed operation in a trace, with a name, start and end time, attributes and a parent span; spans form a tree describing one request's path."
+  - q: "Why alert on SLO burn rate instead of CPU?"
+    a: "Burn rate measures user-visible failure against the agreed target, so alerts fire when users are affected and quiet when they aren't."
 ---
-<Draft />
 
-## What you'll learn
+With one service, you can read its log and find the bug. With ten services, a slow checkout might be caused by a database in the inventory service two hops away. **Observability** is the ability to answer new questions about your system's behaviour from the outside, using the data it emits — without shipping new code to debug it.
 
-- logs, metrics and traces
-- OpenTelemetry and distributed tracing
-- SLIs, SLOs and error budgets
+<Analogy title="a hospital patient">
+
+A hospital doesn't wait for a patient to say they feel bad. Monitors track heart rate and blood pressure continuously (**metrics**) and beep when values leave a safe range (**alerts**). The nurse's notes record what happened and when (**logs**). When something goes wrong, doctors follow the patient's path through departments — ER, X-ray, surgery — and see where time was spent (**trace**). And the hospital has targets like “95% of emergency patients seen within 30 minutes” (**SLO**).
+
+</Analogy>
+
+## The three signals
+
+| Signal | What it is | Good for | Cost |
+|---|---|---|---|
+| **Logs** | timestamped records of events | details of one request or error | high volume, expensive to store and search |
+| **Metrics** | numeric time series with labels | dashboards, alerts, trends | cheap, aggregated, no per-request detail |
+| **Traces** | a tree of timed spans for one request across services | where time went, which service failed | medium; usually sampled |
+
+Profiles (continuous CPU/memory profiling) are often called the fourth signal.
+
+### Structured logs
+
+```json
+{"ts":"2026-12-10T18:04:11.532Z","level":"ERROR","service":"payments",
+ "trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"00f067aa0ba902b7",
+ "msg":"charge failed","order_id":1842,"provider":"stripe","error":"card_declined"}
+```
+
+- Log JSON with consistent field names, not free text, so you can filter by `order_id` or `trace_id`.
+- Include the **trace ID** in every log line — that's what connects logs to traces.
+- Use levels consistently; don't log every successful request at INFO in hot paths; never log secrets or personal data.
+- Centralize logs (Loki, Elasticsearch/OpenSearch, CloudWatch, Datadog).
+
+### Metrics
+
+Metric types: **counter** (only goes up: requests, errors), **gauge** (goes up and down: queue length, memory), **histogram** (distribution of values in buckets: latency, payload size).
+
+```
+http_server_requests_seconds_bucket{service="orders",route="/api/orders",status="201",le="0.3"} 15234
+```
+
+- Averages hide pain: if 1% of requests take 5 s, the average looks fine. Use **percentiles** from histograms — p50 (typical), p95, p99 (tail).
+- Percentiles can't be averaged across instances; aggregate histogram buckets and compute percentiles from them.
+- **Cardinality**: each unique label combination is a separate time series. Labels like `route` and `status` are fine; `user_id` or `order_id` as labels will explode storage — put those in logs and traces.
+
+**RED** method for services: **R**ate, **E**rrors, **D**uration. **USE** method for resources (CPU, disks, pools, queues): **U**tilization, **S**aturation (queued work), **E**rrors. Google's “four golden signals” add **saturation** to latency, traffic and errors.
+
+## Distributed tracing
+
+```
+trace 4bf92f…  POST /api/orders                                   820 ms
+├─ order-service  validate                                          4 ms
+├─ order-service  INSERT orders                                    12 ms
+├─ payments       POST /payments                                  690 ms   ← here
+│  └─ payments    stripe.charge                                   675 ms
+└─ order-service  kafka send OrderPlaced                            3 ms
+```
+
+- A **trace** is one request's journey; it's made of **spans** (operations) with parent-child links, timings and attributes.
+- **Context propagation**: the caller sends the trace ID and parent span ID with each request — the W3C `traceparent` header for HTTP/gRPC, message headers for Kafka — and the callee continues the trace.
+- **Sampling**: storing every trace is expensive. **Head sampling** decides at the start (keep 10%); **tail sampling** decides after the trace completes (keep all errors and slow traces, 1% of the rest).
+
+### OpenTelemetry
+
+**OpenTelemetry (OTel)** is the vendor-neutral standard for producing telemetry: APIs and SDKs for most languages, **auto-instrumentation** for common frameworks (Spring, Express, Django, JDBC, Kafka clients, HTTP clients), and the **OTel Collector**, which receives, processes and exports data to any backend.
+
+```
+services (OTel SDK / agent) ──OTLP──► OTel Collector ──► Prometheus / Mimir (metrics)
+                                                     ──► Tempo / Jaeger (traces)
+                                                     ──► Loki / Elasticsearch (logs)
+                                                     ──► or Datadog, Honeycomb, New Relic, Grafana Cloud
+```
+
+```bash
+# Java: zero-code instrumentation
+java -javaagent:opentelemetry-javaagent.jar \
+     -Dotel.service.name=order-service \
+     -Dotel.exporter.otlp.endpoint=http://otel-collector:4317 \
+     -jar order-service.jar
+```
+
+Add manual spans and attributes for business steps (`order.id`, `shop.id`) where auto-instrumentation doesn't reach.
+
+## SLIs, SLOs and error budgets
+
+- **SLI** (service level indicator): a measurement of user experience, usually a ratio of good events to total events. Example: “share of `POST /api/orders` requests that succeed in under 300 ms”.
+- **SLO** (objective): the target for an SLI over a window. Example: “99.9% over 30 days”.
+- **SLA** (agreement): a contract with customers, with penalties — set looser than the internal SLO.
+- **Error budget** = 100% − SLO. At 99.9% over 30 days, about 43 minutes of full downtime or 0.1% of requests may fail.
+
+| SLO | Allowed downtime per 30 days |
+|---|---|
+| 99% | ~7.2 hours |
+| 99.9% | ~43 minutes |
+| 99.99% | ~4.3 minutes |
+
+The budget turns reliability into a decision tool: if budget remains, ship features faster; if it's spent, focus on reliability. 100% is the wrong target — users can't tell 99.99% from 100%, and chasing it freezes development.
+
+## Alerting
+
+- Alert on **symptoms users feel** (SLO burn), not on every cause (CPU 85%). Causes go on dashboards.
+- **Burn-rate alerts**: page when the error budget is burning fast (for example, 14× the sustainable rate over 1 hour and 5 minutes), open a ticket when it burns slowly (for example, 1× over 3 days). This catches real incidents quickly while ignoring brief blips.
+- Every page must be **actionable** and link to a dashboard and a **runbook** (“check X, then do Y”).
+- Too many noisy alerts cause **alert fatigue** — people start ignoring them.
+
+## Debugging an incident
+
+1. An alert fires: checkout success SLO is burning fast.
+2. The RED dashboard shows p99 latency up and 5xx errors on `POST /api/orders` since 18:02.
+3. Pick a slow trace from the exemplar on the latency graph: the `payments` span takes 690 ms, mostly in `stripe.charge`.
+4. Jump to logs with that trace ID: `provider timeout` errors started after a config deploy at 18:01.
+5. Mitigate first (roll back, fail over to the second provider), then investigate the root cause.
+6. Write a **blameless postmortem**: timeline, impact, root cause, what went well, action items.
+
+<Note>Observability costs real money — telemetry bills can rival compute bills. Control it with sampling, log levels, retention policies, dropping unused metrics and keeping label cardinality low. Decide what questions you need to answer, then collect for those.</Note>
+
+## Common beginner mistakes
+
+- **Unstructured logs without trace IDs.**
+- **Averages instead of percentiles** for latency.
+- **High-cardinality labels** (user IDs) on metrics.
+- **Broken context propagation**, so traces stop at service boundaries or message queues.
+- **Alerting on causes** (CPU, memory) instead of user-facing SLOs, and pages without runbooks.
+- **An SLO of 100%.**
+
+## Practice
+
+1. Instrument two services (any languages) with OpenTelemetry auto-instrumentation and send traces to Jaeger or Tempo through an OTel Collector in Docker Compose.
+2. Propagate context through Kafka headers and see one trace span the producer and the consumer.
+3. Build a Grafana dashboard with RED metrics and p50/p95/p99 latency from histograms.
+4. Define an SLI and SLO for order creation, compute the error budget, and write a multi-window burn-rate alert rule in Prometheus.
+5. Inject latency into one service and practise finding it from the alert, through a trace, to the logs; write a short postmortem.
+
+## Recap
+
+- Logs, metrics and traces answer different questions; connect them with trace IDs.
+- Use RED for services, USE for resources, histograms and percentiles for latency, and low-cardinality labels.
+- Distributed tracing needs context propagation; OpenTelemetry standardizes instrumentation and export.
+- SLIs measure user experience, SLOs set targets, error budgets balance reliability and speed.
+- Alert on SLO burn with runbooks; debug from alert → trace → logs, then write a blameless postmortem.

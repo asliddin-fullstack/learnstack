@@ -1,17 +1,160 @@
 ---
 title: "Event streaming with Kafka"
-summary: "topics, partitions and consumer groups"
-stub: true
-minutes: 8
-xp: 20
+summary: "Learn how Apache Kafka works and how to use it correctly. Topics, partitions and offsets, keys and ordering, replication with leaders, ISR and acks, consumer groups and rebalancing, at-most-once, at-least-once and exactly-once delivery, schemas and a schema registry, plus event-driven patterns: event-carried state, event sourcing and CQRS."
+minutes: 19
+xp: 40
+takeaways:
+  - "A Kafka topic is split into partitions; each partition is an append-only log where records get increasing offsets. Records with the same key go to the same partition, so they stay in order — ordering is only guaranteed within a partition."
+  - "Consumers in one group split the partitions between them and commit offsets to remember progress. Committing after processing gives at-least-once delivery, so consumers must be idempotent; acks=all with min.insync.replicas=2 and an idempotent producer keeps written records safe."
+  - "Events let services react without knowing each other. Event-carried state transfer lets consumers keep local copies; event sourcing stores every change as an event and rebuilds state from them; CQRS separates the write model from read models built from events."
+quiz:
+  - q: "All events for one order must be processed in order. What do you do?"
+    options: ["Use one topic per order", "Use the order ID as the record key", "Use a random key", "Use a single consumer for the whole cluster"]
+    answer: 1
+  - q: "A consumer group has 3 consumers and the topic has 2 partitions. What happens?"
+    options: ["All 3 share both partitions", "One consumer sits idle", "Kafka creates a third partition", "Messages are duplicated to all three"]
+    answer: 1
+  - q: "A consumer commits the offset, then crashes before processing the record. What delivery guarantee is that?"
+    options: ["At-least-once", "At-most-once", "Exactly-once", "Guaranteed ordering"]
+    answer: 1
 cards:
-  - q: "What does a Kafka partition guarantee?"
-    a: "Messages within one partition are read in the order they were written."
+  - q: "What is a Kafka consumer offset?"
+    a: "The position in a partition up to which a consumer group has processed records; committed so the group resumes from there after a restart."
+  - q: "What do acks=all and min.insync.replicas=2 guarantee?"
+    a: "A write is acknowledged only after at least two in-sync replicas have it, so losing one broker doesn't lose acknowledged records."
+  - q: "What is CQRS?"
+    a: "Command Query Responsibility Segregation: separate models for writes (commands) and reads (queries), with read models often built from events."
 ---
-<Draft />
 
-## What you'll learn
+The java-spring course showed how to publish and consume Kafka events from Spring. This lesson goes underneath: how Kafka stores and replicates data, what its delivery guarantees really mean, and how to design event-driven systems that stay correct when consumers crash, rebalance and replay.
 
-- topics, partitions and consumer groups
-- ordering and delivery guarantees
-- event sourcing and CQRS
+<Analogy title="a shared ledger with bookmarks">
+
+Picture a set of ledgers (partitions) where clerks only ever add lines at the end, numbering each line. Nobody erases a line; old pages are archived after a week. Each department (consumer group) reads the ledgers at its own pace and keeps a bookmark (offset) of the last line it handled. If a clerk falls ill, a colleague picks up their ledger from the bookmark. All lines about the same customer go into the same ledger, so they're always read in the order they were written.
+
+</Analogy>
+
+## Topics, partitions and offsets
+
+```
+topic orders.events (3 partitions)
+partition 0: [0][1][2][3][4][5] …
+partition 1: [0][1][2][3] …
+partition 2: [0][1][2][3][4] …
+               ↑ offsets: per partition, increasing, never reused
+```
+
+- A **record** has a key, a value (bytes — usually JSON, Avro or Protobuf), headers and a timestamp.
+- The producer picks the partition: `hash(key) % partitions`. No key → spread across partitions (no ordering).
+- Records are **retained** by time or size (for example, 7 days) whether or not anyone read them. **Compacted** topics keep at least the latest record per key — useful for “current state” topics.
+- Partitions are the unit of parallelism: more partitions → more consumers in parallel. Adding partitions later changes which partition a key maps to, so plan the count up front.
+
+```java
+producer.send(new ProducerRecord<>("orders.events", order.id().toString(), event));
+// same key "1842" → same partition → OrderPlaced, OrderPaid, OrderReady stay in order
+```
+
+## Replication: brokers, leaders and ISR
+
+A Kafka cluster has several **brokers**. Each partition has a **leader** replica (handles reads and writes) and **followers** that copy it. Followers that are caught up form the **in-sync replica set (ISR)**. If the leader's broker dies, a follower from the ISR becomes leader. (Modern Kafka manages cluster metadata with its own Raft-based **KRaft** controllers instead of ZooKeeper.)
+
+Producer durability settings:
+
+| Setting | Meaning |
+|---|---|
+| `acks=0` | don't wait — fastest, can lose data |
+| `acks=1` | leader wrote it — lost if the leader dies before followers copy |
+| `acks=all` + `min.insync.replicas=2` | at least 2 in-sync replicas have it — safe against one broker failure |
+| `enable.idempotence=true` | broker de-duplicates producer retries, keeps per-partition order (default in modern clients) |
+
+Typical production topic: replication factor 3, `min.insync.replicas=2`, producers with `acks=all`.
+
+## Consumer groups and rebalancing
+
+```
+topic with 4 partitions, group "kitchen" with 2 consumers:
+  consumer A ← p0, p1
+  consumer B ← p2, p3
+add consumer C → rebalance → A ← p0, p1 · B ← p2 · C ← p3
+5th consumer in a 4-partition topic → idle
+```
+
+- Each partition is read by **exactly one consumer in a group**; different groups read independently.
+- When consumers join, leave or stop polling (exceed `max.poll.interval.ms`), the group **rebalances**. Long processing in the poll loop causes endless rebalances — process quickly or hand work to a pool carefully.
+- **Consumer lag** = latest offset − committed offset; the key metric for whether consumers keep up.
+
+## Delivery guarantees
+
+| Guarantee | How | Risk |
+|---|---|---|
+| **At-most-once** | commit offset, then process | crash after commit → record lost |
+| **At-least-once** | process, then commit | crash before commit → record processed again |
+| **Exactly-once** (within Kafka) | transactions: consume-transform-produce with `isolation.level=read_committed` | only covers Kafka-to-Kafka; external side effects still need idempotency |
+
+At-least-once is the normal choice, which means **consumers must be idempotent**:
+
+```sql
+-- in the same DB transaction as the side effect
+INSERT INTO processed_events (event_id) VALUES ($1) ON CONFLICT DO NOTHING;
+-- 0 rows inserted → already processed → skip
+```
+
+Or make the effect naturally idempotent (`UPDATE … SET status = 'READY'`, upsert by key). Records that keep failing go to a **dead-letter topic** after a few retries so one bad record doesn't block the partition.
+
+## Schemas and evolution
+
+Events live for days and are read by teams you don't know, so their format is a contract:
+
+- Use a schema (Avro, Protobuf or JSON Schema) and a **schema registry** (Confluent, Apicurio) that rejects incompatible changes.
+- **Backward compatible**: new consumers can read old events (add optional fields with defaults).
+- Include an `eventId`, `eventType`, `occurredAt` and the aggregate ID in every event; consider the CloudEvents format.
+- Name events in the past tense for facts: `OrderPaid`, not `PayOrder`.
+
+## Event-driven patterns
+
+### Event notification vs event-carried state transfer
+
+- **Notification**: `OrderPaid { orderId: 1842 }` — consumers call back to get details (simple, but couples them again).
+- **Event-carried state**: `OrderPaid { orderId, customerId, lines, total, shopId }` — consumers have what they need and can keep a local copy (for example, loyalty keeps its own customer totals). Larger events, but true decoupling.
+
+### Event sourcing
+
+Instead of storing the current state, store **every change as an event** and rebuild state by replaying them:
+
+```
+OrderPlaced(1842, Aziza, latte×2) → OrderPaid(1842, 8.40) → OrderReady(1842) → OrderPickedUp(1842)
+current state = fold(events)
+```
+
+Benefits: full audit history, time travel (“what did this order look like at 10:05?”), new read models built by replaying. Costs: schema evolution of old events, snapshots for long streams, a mindset shift, and harder ad-hoc queries. Use it where history is the business (ledgers, bookings), not everywhere.
+
+### CQRS
+
+**Command Query Responsibility Segregation** splits the write side (validates commands, stores events or normalized tables) from one or more **read models** optimized for queries (a denormalized “kitchen screen” table, a search index, a cache), updated from events. Reads become fast and simple; the price is eventual consistency between write and read models.
+
+<Note>Kafka is not the only option. RabbitMQ is great for task queues and routing, cloud services (SQS/SNS, Google Pub/Sub, Azure Service Bus) remove operations work, and Redpanda is a Kafka-compatible alternative. Choose by whether you need replayable logs, strict per-key ordering and very high throughput.</Note>
+
+## Common beginner mistakes
+
+- **No key** (or a random key) for events that must stay in order.
+- **Non-idempotent consumers** with at-least-once delivery.
+- **Slow work inside the poll loop**, causing constant rebalances.
+- **`acks=1` or replication factor 1** for important data.
+- **Breaking event schemas** without a registry or compatibility rules.
+- **Event sourcing everything** when a normal table would do.
+
+## Practice
+
+1. Run Kafka (KRaft mode) with three brokers in Docker Compose; create `orders.events` with 6 partitions and replication factor 3.
+2. Produce events keyed by order ID and show that each order's events stay in order while different orders interleave.
+3. Start a consumer group with 1, then 3, then 7 consumers and watch partition assignment and idle consumers.
+4. Kill a consumer mid-processing, observe the redelivery and make the consumer idempotent with a `processed_events` table.
+5. Build a CQRS read model: a “kitchen queue” table in PostgreSQL updated from order events, and rebuild it from offset 0.
+
+## Recap
+
+- Topics have partitions; each partition is an ordered, replicated, append-only log with offsets.
+- Keys decide partitions, and ordering holds only within a partition.
+- Consumer groups split partitions; offsets track progress; lag shows health.
+- At-least-once is standard, so consumers must be idempotent; use `acks=all`, `min.insync.replicas=2` and idempotent producers.
+- Version event schemas; use event-carried state, event sourcing and CQRS where they fit.

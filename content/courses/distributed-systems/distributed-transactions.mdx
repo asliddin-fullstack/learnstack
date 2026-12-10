@@ -1,17 +1,177 @@
 ---
 title: "Distributed transactions: sagas & outbox"
-summary: "why two-phase commit is rarely used"
-stub: true
-minutes: 8
-xp: 20
+summary: "Keep data correct when one business operation spans several services. Learn why two-phase commit is rarely used between microservices, how sagas split work into local transactions with compensating actions, choreography versus orchestration, the transactional outbox and inbox patterns, idempotent consumers, and reconciliation as the last safety net."
+minutes: 18
+xp: 40
+takeaways:
+  - "Two-phase commit makes several resources commit atomically, but it blocks when the coordinator fails, holds locks across the network and isn't supported by most brokers and APIs — so microservices use sagas instead: a sequence of local transactions, each with a compensating action that semantically undoes it."
+  - "Choreographed sagas react to each other's events (simple, but the flow is spread out); orchestrated sagas have a coordinator that tells each service what to do next and tracks state (explicit, easier to monitor). Temporal, Camunda and AWS Step Functions are common orchestrators."
+  - "The transactional outbox writes the business change and the event to the same database in one transaction, and a relay publishes the event later — no lost or phantom events. Pair it with idempotent consumers (an inbox of processed event IDs) and periodic reconciliation."
+quiz:
+  - q: "In a saga, payment succeeded but the kitchen rejects the order (an item is out of stock). What happens?"
+    options: ["The database rolls back the payment automatically", "A compensating action refunds the payment", "Nothing — the customer is charged", "Two-phase commit aborts all services"]
+    answer: 1
+  - q: "Why is 'save order, then kafka.send(event)' unsafe?"
+    options: ["Kafka is slow", "A crash between the two steps loses the event, or the event is sent for a transaction that later rolls back", "JSON can't be sent", "It uses too many threads"]
+    answer: 1
+  - q: "Which saga style has a central component that tracks state and tells each service what to do?"
+    options: ["Choreography", "Orchestration", "Two-phase commit", "Event sourcing"]
+    answer: 1
 cards:
-  - q: "What is a saga?"
-    a: "A sequence of local transactions where each failure is undone by compensating actions."
+  - q: "What is a compensating action?"
+    a: "An operation that semantically undoes a completed saga step, like a refund for a payment or releasing reserved stock."
+  - q: "What is the transactional outbox?"
+    a: "A table written in the same transaction as the business data; a separate relay reads it and publishes the events, guaranteeing that an event is published if and only if the change committed."
+  - q: "Why is two-phase commit avoided between microservices?"
+    a: "It's blocking if the coordinator fails, holds locks across slow networks, couples availability of all participants and isn't supported by most message brokers and HTTP APIs."
 ---
-<Draft />
 
-## What you'll learn
+Placing a Bean There order now touches several services: the order service records it, payments charges the card, the kitchen reserves ingredients, loyalty adds points. In a monolith, one database transaction would make all of that atomic. Across services there is no shared transaction — so how do you avoid charging a customer for an order the kitchen can't make?
 
-- why two-phase commit is rarely used
-- sagas and compensating actions
-- the transactional outbox and idempotency
+<Analogy title="booking a trip">
+
+Booking a trip means a flight, a hotel and a rental car from three companies. No travel agent can lock all three in one atomic step. Instead the agent books them one by one, and if the car turns out to be unavailable, they cancel the hotel and the flight — possibly paying a cancellation fee. That's a **saga**: a sequence of real steps, each with a planned **compensation**, instead of an all-or-nothing transaction.
+
+</Analogy>
+
+## Two-phase commit and why it's rare here
+
+```
+coordinator → all participants: PREPARE   (each writes to disk, locks resources, votes yes/no)
+all yes     → all participants: COMMIT
+any no      → all participants: ABORT
+```
+
+2PC (XA transactions) does give atomicity across resources, and it's used inside some databases and between a database and a message broker in enterprise systems. Between microservices it's avoided because:
+
+- **Blocking**: if the coordinator dies after PREPARE, participants hold locks until it recovers.
+- **Availability**: every participant must be up for any transaction to commit.
+- **Latency**: two network round trips while locks are held.
+- **Support**: Kafka, most cloud services and HTTP APIs can't participate in XA.
+
+## Sagas
+
+A **saga** is a sequence of local transactions. Each step commits in its own service; if a later step fails, earlier steps are undone by **compensating actions**.
+
+```
+1. Order:    create order (PENDING)          compensate: cancel order
+2. Payment:  charge card                     compensate: refund
+3. Kitchen:  reserve ingredients             compensate: release ingredients
+4. Order:    mark CONFIRMED                  (no compensation needed — the last step)
+failure at 3 → run compensations for 2 and 1 in reverse order → order CANCELLED, money refunded
+```
+
+Things to know:
+
+- Compensations are **semantic**, not a rollback: a refund is a new transaction, the charge stays in history, and side effects like emails can't be unsent (send a follow-up instead).
+- Sagas have **no isolation**: other requests can see intermediate states (an order PENDING, stock reserved). Countermeasures: explicit pending states, **semantic locks** (“reserved for order 1842”), and ordering steps so the most likely to fail or hardest to undo come first or last as appropriate.
+- Steps after the **pivot** (the point of no return, like shipping) must be retried until they succeed rather than compensated.
+- Every step and compensation must be **idempotent** — messages get redelivered.
+
+### Choreography vs orchestration
+
+**Choreography**: services react to events, with no central coordinator.
+
+```
+OrderPlaced → payments charges → PaymentSucceeded → kitchen reserves → IngredientsReserved → order confirms
+                                 PaymentFailed    → order cancels
+```
+
+Simple for 2–3 steps and very decoupled, but the overall flow lives in no single place, cycles appear, and it's hard to answer “where is order 1842 stuck?”.
+
+**Orchestration**: a saga orchestrator sends commands and tracks state.
+
+```java
+// pseudo-code of an orchestrator (Temporal-style workflow)
+public OrderResult placeOrder(Order order) {
+    payments.charge(order);                       // retried automatically, durable state
+    try {
+        kitchen.reserve(order);
+    } catch (OutOfStock e) {
+        payments.refund(order);                   // compensation
+        orders.cancel(order, "out of stock");
+        return OrderResult.cancelled();
+    }
+    orders.confirm(order);
+    return OrderResult.confirmed();
+}
+```
+
+The flow is explicit, easy to monitor and change; the orchestrator must be durable itself. Workflow engines — **Temporal**, Camunda, AWS Step Functions, or a state machine table in your own database — persist each step so the saga resumes after crashes.
+
+| | Choreography | Orchestration |
+|---|---|---|
+| Coupling | services only know events | orchestrator knows all participants |
+| Visibility | flow spread across services | one place shows state |
+| Good for | short, simple flows | long, complex or business-critical flows |
+
+## The transactional outbox
+
+The classic bug:
+
+```java
+@Transactional
+public void pay(long orderId) {
+    order.markPaid();                  // DB change
+    kafka.send("orders", event);       // ← crash after this but before commit → event about a rollback
+}                                      // ← or crash after commit but before send → event lost
+```
+
+The **outbox** fixes it by writing the event to a table in the **same transaction**:
+
+```sql
+BEGIN;
+UPDATE orders SET status = 'PAID' WHERE id = 1842;
+INSERT INTO outbox (id, aggregate_id, type, payload, created_at)
+VALUES (gen_random_uuid(), 1842, 'OrderPaid', '{"orderId":1842,"total":"8.40"}', now());
+COMMIT;
+```
+
+A **relay** publishes outbox rows to the broker:
+
+- **Polling publisher**: a scheduled job reads unsent rows (`FOR UPDATE SKIP LOCKED`), publishes, marks them sent.
+- **Change data capture**: Debezium reads the database WAL and publishes outbox inserts — lower latency, no polling load.
+
+The relay may publish a row twice (crash after publish, before marking), so delivery is at-least-once — consumers must be idempotent. Keep events ordered per aggregate by using the aggregate ID as the message key.
+
+## The inbox and idempotent consumers
+
+```sql
+-- consumer side, one transaction
+INSERT INTO inbox (event_id) VALUES ($1) ON CONFLICT DO NOTHING;   -- 0 rows → duplicate, skip
+UPDATE loyalty_accounts SET points = points + $2 WHERE customer_id = $3;
+COMMIT;
+```
+
+Recording the event ID and applying its effect in one local transaction makes processing **effectively exactly-once**, even though delivery is at-least-once.
+
+## Reconciliation
+
+Even with sagas and outboxes, bugs, manual fixes and third-party systems cause drift. Production systems run **reconciliation jobs**: compare orders against payment provider records every night, find “paid but not confirmed” or “confirmed but not paid” cases, and fix or alert. Payments teams treat reconciliation as a core feature, not an afterthought.
+
+<Warning>Avoid “distributed transactions” by design where you can. If two pieces of data must always change together, they probably belong in the same service and database. Sagas are for operations that truly span business capabilities.</Warning>
+
+## Common beginner mistakes
+
+- **Calling the broker inside a DB transaction** (or right after it) without an outbox.
+- **Forgetting compensations** or assuming they're simple rollbacks.
+- **Non-idempotent saga steps**, so redelivered messages double-charge or double-reserve.
+- **Choreographing long flows** until nobody can tell where an order is stuck.
+- **Ignoring intermediate states** that other users can see.
+- **No reconciliation**, so silent inconsistencies pile up.
+
+## Practice
+
+1. Model the Bean There order saga as a table of steps with their compensations and mark the pivot step.
+2. Implement it with choreography (Kafka events) and then as an orchestrated workflow (Temporal or a state-machine table); compare how you find a stuck order.
+3. Add an outbox to the order service with a polling relay; kill the app between commit and publish and show no event is lost.
+4. Add an inbox table to the loyalty consumer and replay the topic from offset 0 — points must not change.
+5. Write a nightly reconciliation query between `orders` and a fake payment provider's records.
+
+## Recap
+
+- 2PC gives atomicity but blocks and couples availability, so microservices use sagas.
+- A saga is a sequence of local transactions with compensating actions; it has no isolation and needs idempotent steps.
+- Choreography is decoupled but implicit; orchestration is explicit and observable.
+- The outbox makes “change data + publish event” atomic; the inbox makes consumers effectively exactly-once.
+- Reconciliation catches whatever slips through.

@@ -1,17 +1,125 @@
 ---
 title: "Practice: split a service safely"
-summary: "extract a service from a monolith"
-stub: true
-minutes: 8
-xp: 20
+summary: "Apply the whole course: take Bean There's monolith, choose a boundary, extract the payments capability into its own service with the strangler fig pattern, connect the services with a gRPC call and Kafka events through an outbox, run the order flow as a saga, add timeouts, retries, circuit breakers and idempotency, instrument everything with OpenTelemetry and SLOs, and prove it survives failures."
+minutes: 20
+xp: 60
+takeaways:
+  - "Extract services incrementally with the strangler fig pattern: put a facade in front, move one capability at a time, keep data ownership clear, and keep the old path until the new one is proven."
+  - "A safe split combines the course's patterns: idempotent APIs, outbox and inbox for events, a saga with compensations, timeouts and circuit breakers, and end-to-end tracing with SLOs."
+  - "The proof is in failure tests: kill services, add latency, replay events, and show with traces and metrics that no order is lost or double-charged."
+quiz:
+  - q: "What does the strangler fig pattern do?"
+    options: ["Rewrites the whole system at once", "Gradually routes functionality from the old system to new services behind a facade until the old part can be removed", "Splits the database by hand overnight", "Deletes unused code"]
+    answer: 1
+  - q: "After extracting payments, which component should own the payments tables?"
+    options: ["Both services", "The payments service only", "The order service", "The API gateway"]
+    answer: 1
+  - q: "How do you prove the split is safe?"
+    options: ["Code review only", "Failure experiments (killed services, latency, replays) with traces and metrics showing no lost or duplicate orders", "Counting microservices", "Running unit tests once"]
+    answer: 1
 cards:
-  - q: "How do you keep two services consistent without a shared transaction?"
-    a: "Publish events through an outbox and make consumers idempotent."
+  - q: "What is the strangler fig pattern?"
+    a: "Migrating a system piece by piece by routing calls for one capability to a new implementation behind a facade, until the old implementation is unused and removed."
+  - q: "What should the README of a distributed-systems portfolio project show?"
+    a: "The architecture diagram, service boundaries and data ownership, the communication patterns chosen and why, failure tests performed with results, and how to run it with one command."
 ---
-<Draft />
 
-## What you'll learn
+This is the final project of the distributed systems course. You'll take a monolith, extract one service the way real teams do it — gradually and safely — and prove with experiments that the result is correct under failure. It's an excellent portfolio piece and a ready-made story for system design and behavioural interviews.
 
-- extract a service from a monolith
-- connect them with events and an outbox
-- add tracing and resilience
+<Analogy title="moving a restaurant kitchen while it stays open">
+
+You can't close the restaurant for a month to rebuild the kitchen. Instead you build the new station next door, move one dish at a time, keep the old stove working until the new one is proven, and only then remove it. Customers keep eating the whole time — and you watch closely for any dish that comes out wrong.
+
+</Analogy>
+
+## Starting point
+
+Use your `order-service` from the Java course, or build a small monolith in any language with:
+
+- orders (create, pay, status changes);
+- payments (charge and refund through a fake provider with random latency and failures);
+- kitchen queue and notifications;
+- one PostgreSQL database.
+
+Run it with Docker Compose. Write down the current flow of “customer pays for an order”.
+
+## Step 1: choose the boundary
+
+Pick **payments** as the capability to extract. Document:
+
+- what payments owns (tables `payments`, `refunds`; the provider integration);
+- what it needs from orders (order ID, amount, customer) and what orders needs from it (payment result);
+- which calls must be synchronous (the customer waits for “paid / declined”) and which can be events (receipts, loyalty, kitchen start).
+
+## Step 2: modularize inside the monolith first
+
+- Move payments code behind an interface (`PaymentsApi`) with no direct table access from other modules.
+- Make the payments tables accessible only to the payments module.
+- Add an idempotency key to `charge`.
+
+This step alone often fixes most of the coupling — and it's safe because it's still one deployable.
+
+## Step 3: extract with the strangler fig
+
+- Create `payments-service` with its own database; define `payments.proto` (or an OpenAPI spec) with `Charge` and `Refund`.
+- Migrate payments data (one-off copy plus dual-writes or CDC during the cutover window).
+- Put a feature flag in the monolith: route `PaymentsApi` calls to the local module or to the new service over gRPC with a deadline.
+- Shift traffic gradually (internal users → 10% → 100%), compare results, then delete the old module.
+
+## Step 4: events and the saga
+
+- The order service writes `OrderPaid` / `OrderPaymentFailed` to an **outbox**; a relay publishes to Kafka keyed by order ID.
+- Kitchen and notifications consume with an **inbox** table for idempotency, and dead-letter topics for poison messages.
+- Implement the order saga (charge → reserve kitchen capacity → confirm; compensate with refund and cancel) as an orchestrated workflow or a state-machine table, and add a query to show where any order is.
+
+## Step 5: resilience
+
+- Timeouts and deadlines on every call; retries with full jitter only for idempotent calls.
+- A circuit breaker and bulkhead around the payment provider; a fallback that marks payment `PENDING` and finishes it asynchronously when the provider is down.
+- Rate limiting at the gateway.
+
+## Step 6: observability
+
+- OpenTelemetry in every service, context propagated over gRPC and Kafka; traces in Jaeger or Tempo, metrics in Prometheus, logs in Loki with trace IDs.
+- A Grafana dashboard with RED metrics per service and consumer lag.
+- SLOs: “99.5% of payments complete within 2 s”, “99.9% of paid orders reach the kitchen within 30 s”, with burn-rate alerts.
+
+## Step 7: prove it under failure
+
+Run a load test (k6) and, during it:
+
+| Experiment | Expected result |
+|---|---|
+| Kill `payments-service` for 60 s | orders wait or show “pending”, no double charges, recover automatically |
+| Add 3 s latency to the payment provider | circuit opens, fallback path used, order service stays healthy |
+| Kill the outbox relay mid-run | events delayed, none lost after restart |
+| Replay the `orders.events` topic from offset 0 | kitchen and loyalty state unchanged (idempotency) |
+| Kill a Kafka broker | producers and consumers continue (replication factor 3, `min.insync.replicas=2`) |
+
+For each, capture a trace or dashboard screenshot and a reconciliation query showing every paid order is confirmed or refunded — and none is charged twice.
+
+## Step 8: write it up
+
+`README.md` with: architecture diagram; service boundaries and data ownership; why each communication style was chosen; the saga with compensations; the failure experiments and their results; SLOs; how to run everything with `docker compose up`; and what you would do differently.
+
+<Note>Scope it to what you can finish. A clean extraction of one service with an outbox, idempotent consumers, tracing and three failure experiments is far more impressive than ten half-built microservices.</Note>
+
+## Common beginner mistakes
+
+- **Big-bang rewrites** instead of incremental extraction.
+- **Sharing the database** between the old and new service “temporarily” — forever.
+- **Skipping idempotency**, then discovering double charges in failure tests.
+- **No tracing**, so failures can't be explained.
+- **Claiming resilience without running failure experiments.**
+
+## Practice
+
+Complete steps 1–8, publish the repository with CI, and add it to your portfolio with a short demo video or GIF of a failure experiment and its trace.
+
+## Recap
+
+- Choose boundaries by business capability and data ownership; modularize before extracting.
+- Extract gradually with a facade, feature flags and traffic shifting.
+- Combine idempotent APIs, outbox/inbox, sagas and resilience patterns for correctness.
+- Instrument with OpenTelemetry and SLOs so behaviour is visible.
+- Prove safety with failure experiments and reconciliation, and document the decisions.
