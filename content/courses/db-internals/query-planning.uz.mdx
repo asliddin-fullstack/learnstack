@@ -1,0 +1,177 @@
+---
+title: "Soʻrovlarni rejalashtirish va EXPLAIN"
+summary: "Maʼlumotlar bazasi SQLingiz bilan nima qilishini bilib oling. Soʻrovning tahlil, qayta yozish, rejalashtirish va bajarish bosqichlarini kuzating, narxga asoslangan rejalashtiruvchi jadval statistikasidan qanday foydalanishini oʻrganing, EXPLAIN ANALYZE natijasini qadamma-qadam oʻqing, nested loop, hash va merge join ni tushuning va sekin soʻrovlarning eng koʻp uchraydigan sabablarini tuzating."
+takeaways:
+  - "PostgreSQL SQLni tahlil qiladi, qayta yozadi, keyin narxga asoslangan rejalashtiruvchi jadval statistikasi yordamida koʻplab mumkin boʻlgan rejalarning (skanerlash turlari, birlashtirish tartibi va usullari) narxini baholaydi va eng arzonini tanlaydi. Keyin bajaruvchi rejani qatorlarni yuqoriga uzatadigan tugunlar daraxti sifatida bajaradi."
+  - "EXPLAIN tanlangan rejani taxminiy narx va qatorlar bilan koʻrsatadi; EXPLAIN (ANALYZE, BUFFERS) soʻrovni haqiqatan bajaradi va haqiqiy vaqt, haqiqiy qatorlar soni va oʻqilgan sahifalarni qoʻshadi. Yomon rejaning eng katta belgisi — taxminiy va haqiqiy qatorlar orasidagi katta farq."
+  - "Koʻp sekin soʻrovlar yoʻq yoki ishlatib boʻlmaydigan indeks, yomon qator baholari (eskirgan statistika, bogʻliq ustunlar), N+1 soʻrovlar, diskka toʻkiladigan saralash yoki xeshlash yoki chuqur OFFSET sahifalashdan kelib chiqadi — har birining standart yechimi bor."
+quiz:
+  - q: "EXPLAIN ANALYZE da tugun rows=10 (taxmin), lekin actual rows=480000 koʻrsatadi. Bu odatda nimani anglatadi?"
+    options: ["Soʻrov tez", "Statistika eskirgan yoki rejalashtiruvchi shartni yaxshi baholay olmaydi, shuning uchun reja notoʻgʻri boʻlishi mumkin", "Indeks juda katta", "Disk buzilgan"]
+  - q: "Qaysi birlashtirish usuli kichikroq kirishdan xotirada jadval quradi va uni kattarogʻi bilan tekshiradi?"
+    options: ["Nested loop", "Hash join", "Merge join", "Cross join"]
+  - q: "Jadvalda ANALYZE ni ishga tushirish nima qiladi?"
+    options: ["Undagi barcha soʻrovlarni bajaradi", "Rejalashtiruvchi uchun maʼlumot haqida yangi statistika yigʻadi", "Indekslarni qayta quradi", "Oʻlik qatorlarni oʻchiradi"]
+cards:
+  - q: "EXPLAIN yoki EXPLAIN ANALYZE?"
+    a: "EXPLAIN soʻrovni bajarmasdan rejalashtirilgan daraxtni taxminlar bilan koʻrsatadi; EXPLAIN ANALYZE uni bajaradi va haqiqiy vaqt hamda qatorlar sonini qoʻshadi."
+  - q: "Nested loop join qachon yaxshi?"
+    a: "Tashqi tomonda qatorlar kam boʻlsa va ichki tomonni indeks orqali tez topish mumkin boʻlsa."
+  - q: "Nega OFFSET 100000 sekin?"
+    a: "Maʼlumotlar bazasi oʻtkazib yuborilgan barcha 100 000 qatorni hosil qilib, tashlab yuborishi kerak; keyset sahifalash (WHERE id < last_id) bundan qochadi."
+---
+
+Indeks faqat rejalashtiruvchi undan foydalanishga qaror qilsa yordam beradi. Soʻrov sekin boʻlganda taxmin qilish soatlarni yeydi; rejani oʻqish esa odatda sababni daqiqalarda koʻrsatadi. Bu backend muhandisining eng qimmatli amaliy koʻnikmalaridan biri.
+
+<Analogy title="navigator">
+
+Navigatsiya ilovasi har bir yoʻlni bosib oʻtmaydi. U bilganlari — masofalar, tezlik chegaralari, yaqindagi tirbandliklar (**statistika**) — asosida koʻp marshrutlar vaqtini baholaydi va eng arzonini tanlaydi. Agar tirbandlik maʼlumotlari eski boʻlsa, sizni ishonch bilan tiqilinchga yuboradi. **Soʻrov rejalashtiruvchisi** ham shunday ishlaydi, `EXPLAIN ANALYZE` esa taxmin va haqiqat qayerda farq qilganini koʻrsatadigan sayohat jurnali.
+
+</Analogy>
+
+## Soʻrovning hayoti
+
+```
+SQL text
+ → parser       (syntax → parse tree)
+ → analyzer     (resolve tables, columns, types)
+ → rewriter     (expand views, apply rules / row-level security)
+ → planner      (generate candidate plans, estimate cost, pick the cheapest)
+ → executor     (run the plan tree, return rows)
+```
+
+Rejalashtiruvchi quyidagilarni koʻrib chiqadi:
+
+- har bir jadval uchun **kirish yoʻllari**: Seq Scan, Index Scan, Bitmap Scan, Index Only Scan;
+- **birlashtirish tartibi**: qaysi jadval birinchi (koʻp jadvallar uchun barcha tartiblar emas, evristikalar ishlatiladi);
+- **birlashtirish usullari**: nested loop, hash join, merge join;
+- **saralash va jamlash strategiyalari**: sort yoki hash aggregate, saralashdan qochish uchun indeksdan foydalanish.
+
+Narx — `seq_page_cost` (1.0) va `random_page_cost` (sukut boʻyicha 4.0 — SSD larda ~1.1 qiling) kabi sozlamalar hamda har bir qator uchun CPU xarajatlariga asoslangan abstrakt birlik.
+
+## Statistika
+
+Rejalashtiruvchi maʼlumotlaringizni bilmaydi; u **ANALYZE** yigʻgan namunalarni oʻqiydi (autovacuum uni avtomatik ishga tushiradi):
+
+```sql
+SELECT attname, n_distinct, most_common_vals, most_common_freqs, correlation
+FROM pg_stats WHERE tablename = 'orders' AND attname = 'status';
+```
+
+- `n_distinct`, eng koʻp uchraydigan qiymatlar va ularning chastotalari, qolganlarining gistogrammasi.
+- `correlation`: fizik tartib ustun tartibiga qanchalik mos kelishi (index scan narxiga taʼsir qiladi).
+- Statistika **har bir ustun uchun alohida**. Rejalashtiruvchi ustunlarni mustaqil deb hisoblaydi, shuning uchun `WHERE city = 'Tashkent' AND country = 'UZ'` kam baholanadi. Kengaytirilgan statistika bilan tuzating:
+
+```sql
+CREATE STATISTICS orders_city_country (dependencies) ON city, country FROM orders;
+ANALYZE orders;
+```
+
+Katta hajmdagi yuklash yoki oʻchirishdan keyin autovacuumni kutmasdan `ANALYZE` ni oʻzingiz ishga tushiring.
+
+## EXPLAIN ANALYZE ni oʻqish
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT o.id, o.total, c.name
+FROM orders o JOIN customers c ON c.id = o.customer_id
+WHERE o.created_at >= now() - interval '1 day'
+ORDER BY o.created_at DESC
+LIMIT 50;
+```
+
+```
+Limit  (cost=0.85..215.40 rows=50 width=48) (actual time=0.041..0.612 rows=50 loops=1)
+  Buffers: shared hit=203
+  ->  Nested Loop  (cost=0.85..9811.20 rows=2287 width=48) (actual time=0.040..0.601 rows=50 loops=1)
+        ->  Index Scan Backward using orders_created_idx on orders o
+              (cost=0.42..2410.11 rows=2287 width=24) (actual time=0.025..0.150 rows=50 loops=1)
+              Index Cond: (created_at >= (now() - '1 day'::interval))
+        ->  Index Scan using customers_pkey on customers c
+              (cost=0.43..3.22 rows=1 width=32) (actual time=0.008..0.008 rows=1 loops=50)
+              Index Cond: (id = o.customer_id)
+Planning Time: 0.310 ms
+Execution Time: 0.660 ms
+```
+
+Qanday oʻqish kerak:
+
+- Bu **daraxt**: eng ichki (eng koʻp surilgan) tugunlardan yuqoriga qarab oʻqing. Bola tugunlar ota-tugunga qatorlar yetkazib beradi.
+- `cost=startup..total` — taxmin; `rows` — taxminiy qatorlar; `width` — qatorning oʻrtacha bayt hajmi.
+- `actual time=first..last` — **bir aylanish uchun** ms da, `rows` — bir aylanishdagi haqiqiy qatorlar, `loops` — tugun necha marta ishlagani. Umumiy vaqt ≈ vaqt × loops.
+- `Buffers: shared hit` = xotiradan sahifalar, `read` = diskdan sahifalar.
+- Qidiring: eng koʻp vaqt olgan tugun, **taxmin va haqiqiy qatorlar farqi** (10 marta va undan koʻp), selektiv filtrli katta jadvaldagi `Seq Scan`, ulkan `Rows Removed by Filter` va `Sort Method: external merge  Disk:` (saralash diskka toʻkilgan).
+
+explain.dalibo.com va explain.depesz.com kabi vositalar rejalarni vizuallashtiradi. Productionda `DELETE` yoki `UPDATE` uchun `EXPLAIN ANALYZE` ni orqaga qaytariladigan tranzaksiyadan tashqarida hech qachon ishga tushirmang — u haqiqatan bajaradi.
+
+## Birlashtirish usullari
+
+| Usul | Qanday ishlaydi | Qachon yaxshi |
+|---|---|---|
+| **Nested loop** | har bir tashqi qator uchun mos ichki qatorlarni qidiradi | tashqi tomon kichik, ichki tomon indekslangan |
+| **Hash join** | kichikroq kirishdan hash jadval quradi, uni kattarogʻi bilan tekshiradi | katta saralanmagan kirishlar, tenglik boʻyicha birlashtirishlar |
+| **Merge join** | birlashtirish kaliti boʻyicha saralangan ikki kirish boʻylab birga yuradi | ikkala kirish allaqachon saralangan (indekslar) yoki juda katta |
+
+Nested loop 50 qator uchun mukammal, lekin rejalashtiruvchi 50 deb oʻylab, 500 000 olsa — falokat; shuning uchun qator baholari juda muhim. Hash join va saralashlar `work_mem` dan foydalanadi; sigʻmasa, vaqtinchalik fayllarga toʻkiladi.
+
+## Sekin soʻrovlarning keng tarqalgan sabablari va yechimlari
+
+| Rejadagi belgi | Ehtimoliy sabab | Yechim |
+|---|---|---|
+| Selektiv filtrli Seq Scan | indeks yoʻq yoki ustunda funksiya/tur oʻzgartirish | toʻgʻri (tarkibiy/ifoda) indeks qoʻshish; shartni qayta yozish |
+| Taxminiy qatorlar ≪ haqiqiy | eskirgan statistika, bogʻliq ustunlar | `ANALYZE`, kengaytirilgan statistika, statistics target ni oshirish |
+| Ulkan `loops` li Nested Loop | yomon baho | statistikani tuzatish; baʼzan soʻrovni qayta yozish |
+| `Sort Method: external merge` | `work_mem` juda kichik yoki koʻp qator saralanmoqda | `ORDER BY` ga mos indeks; shu soʻrov uchun `work_mem` ni oshirish |
+| Minglab bir xil kichik soʻrovlar | ORM dan N+1 | birlashtirish yoki toʻplab yuklash |
+| `OFFSET 100000` sekin | qatorlar hosil qilinib, tashlab yuboriladi | keyset sahifalash |
+| `NOT IN (subquery)` sekin yoki NULL bilan notoʻgʻri | anti-join muammolari | `NOT EXISTS` |
+| Keng qatorlarda `SELECT *` | ortiqcha kiritish-chiqarish, index-only scan yoʻq | faqat kerakli ustunlarni tanlash |
+
+Keyset sahifalash:
+
+```sql
+-- page 1
+SELECT id, created_at, total FROM orders ORDER BY created_at DESC, id DESC LIMIT 50;
+-- next page: pass the last row's values
+SELECT id, created_at, total FROM orders
+WHERE (created_at, id) < ('2026-12-09 18:22:10+05', 918273)
+ORDER BY created_at DESC, id DESC LIMIT 50;
+```
+
+## Productionda sekin soʻrovlarni topish
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+
+SELECT round(total_exec_time) AS total_ms, calls, round(mean_exec_time, 2) AS mean_ms, query
+FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 10;
+```
+
+Avval **umumiy** vaqt boʻyicha saralang: 5 million marta chaqirilgan 2 ms li soʻrov bitta 3 soniyalik hisobotdan qimmatroq. Shuningdek `log_min_duration_statement = 500ms` ni belgilang va sekin soʻrovlar rejalarini avtomatik loglash uchun `auto_explain` ni koʻrib chiqing.
+
+<Note>Tayyorlangan ifodalar (JDBC, Prisma va koʻpchilik drayverlar ulardan foydalanadi) besh marta bajarilgandan keyin **generic plan** ga oʻtishi mumkin. Agar soʻrov psql da tez, ilovadan esa sekin boʻlsa, tayyorlangan ifodaning `EXPLAIN` i bilan solishtiring va `plan_cache_mode` ni tekshiring.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- `EXPLAIN (ANALYZE, BUFFERS)` ni ishga tushirish oʻrniga **taxmin qilish**.
+- **Faqat yuqori qatorni oʻqish** va vaqt aslida sarflanayotgan tugunni oʻtkazib yuborish.
+- Har bir reja tez Seq Scan boʻlgan **kichkina dev bazada sinash**.
+- **Katta yuklashlardan keyin `ANALYZE` ni unutish.**
+- Productionda orqaga qaytariladigan tranzaksiyadan tashqarida **yozuvlar uchun `EXPLAIN ANALYZE` ni ishga tushirish**.
+- Eng yuqori umumiy vaqtli soʻrov oʻrniga **eng sekin soʻrovni optimallashtirish**.
+
+## Amaliyot
+
+1. 1 million buyurtma va 100 000 mijozni yuklang, misoldagi birlashtirishni indekslar qoʻshishdan oldin va keyin `EXPLAIN (ANALYZE, BUFFERS)` bilan bajaring.
+2. Statistikani eskirtiring: `status = 'REFUNDED'` bilan 500 000 qator qoʻshing va `ANALYZE` dan oldingi va keyingi baholarni solishtiring.
+3. Har bir birlashtirish usulini majburlang (`SET enable_hashjoin = off` va h.k., faqat oʻrganish uchun) va vaqtlarni solishtiring.
+4. `OFFSET` sahifalashni keyset sahifalash bilan almashtiring va 2000-sahifa uchun rejalarni solishtiring.
+5. `pg_stat_statements` ni yoqing, kichik yuklama testini oʻtkazing va umumiy vaqt boʻyicha eng yuqori soʻrovni toping.
+
+## Xulosa
+
+- Soʻrovlar tahlil → qayta yozish → rejalashtirish → bajarish bosqichlaridan oʻtadi; rejalashtiruvchi taxminiy narx boʻyicha eng arzon rejani tanlaydi.
+- Baholar statistikadan olinadi; eskirgan yoki bogʻliq statistika yomon rejalarga olib keladi.
+- EXPLAIN ANALYZE ni daraxt sifatida oʻqing, taxminiy va haqiqiy qatorlarni solishtiring va buferlarni tekshiring.
+- Nested loop, hash va merge join turli kirish hajmlari va tartiblariga mos keladi.
+- Muhim soʻrovlarni topish uchun `pg_stat_statements` dan foydalaning va standart yechimlarni qoʻllang: indekslar, statistika, qayta yozish va keyset sahifalash.

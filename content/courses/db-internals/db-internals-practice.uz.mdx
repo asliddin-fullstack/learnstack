@@ -1,0 +1,133 @@
+---
+title: "Amaliyot: sekin maʼlumotlar bazasini tezlashtiring"
+summary: "Butun kursni real masalaga qoʻllang: kafelar tarmogʻi bazasini millionlab qatorlar bilan toʻldiring, trafik hosil qiling, pg_stat_statements bilan eng sekin soʻrovlarni toping, ularning rejalarini oʻqing, toʻgʻri indekslar, qayta yozish va statistika bilan tuzating, parallel ishlash xatosini bartaraf eting, boʻlimlarga ajratish, replika va sinalgan zaxira nusxalarni sozlang hamda “oldin va keyin” hisobotini yozing."
+takeaways:
+  - "Unumdorlik ustida ishlash — sikl: real maʼlumot va yuklama bilan oʻlchash, eng yuqori umumiy vaqtli soʻrovlarni topish, ularning rejalarini oʻqish, bitta narsani oʻzgartirish va yana oʻlchash. Oldingi va keyingi raqamlarsiz siz taxmin qilasiz."
+  - "Yutuqlarning koʻpi bir nechta standart yechimdan keladi: soʻrovga mos tarkibiy va qisman indekslar, shartlarni indeksga mos qilib qayta yozish, keyset sahifalash, N+1 soʻrovlarni yoʻqotish, yangi statistika va “oʻqib, keyin yozish” oʻrniga atomar yangilashlar."
+  - "Operatsion salomatlik ham baza ishining bir qismi: autovacuum ulguradi, uzun tranzaksiyalar yoʻq, ulkan faqat qoʻshiladigan jadvallar boʻlimlarga ajratilgan, replikalar kechikishi kuzatiladi va zaxira nusxalar haqiqatan tiklangan."
+quiz:
+  - q: "Optimallashtirishni qayerdan boshlash kerak?"
+    options: ["Oxirgi yozgan soʻrovingizdan", "pg_stat_statements dagi eng yuqori umumiy bajarilish vaqtiga ega soʻrovlardan", "Seq Scan li har bir soʻrovdan", "Har bir ustunga indeks qoʻshishdan"]
+  - q: "Indeks qoʻshgandan keyin soʻrov tezlashmadi. Avval nimani tekshirish kerak?"
+    options: ["Reja haqiqatan indeksdan foydalanadimi va taxminlar haqiqiy qatorlarga qanday nisbatda", "Disk brendini", "ORM versiyasini", "Serverni qayta ishga tushirish"]
+  - q: "Nega “oldin va keyin” hisobotini yozish kerak?"
+    options: ["Buni PostgreSQL talab qiladi", "U taʼsirni raqamlar bilan isbotlaydi va mulohazalarni koʼrib chiquvchilar hamda kelajakdagi siz uchun hujjatlashtiradi", "Loyihani sekinlashtirish uchun", "Monitoring oʻrnini bosish uchun"]
+cards:
+  - q: "Unumdorlikni sozlash sikli nima?"
+    a: "Oʻlchash, eng katta xarajatni topish, rejani oʻqish, bitta narsani oʻzgartirish, yana oʻlchash."
+  - q: "Bazani sozlash hisobotida nima boʻlishi kerak?"
+    a: "Yuklama, oldin va keyin rejalar hamda vaqtlar bilan asosiy soʻrovlar, har bir oʻzgarish va uning sababi hamda qolgan xavflar."
+---
+
+Bu maʼlumotlar bazalarining ichki tuzilishi kursining yakuniy loyihasi. Siz ataylab sekin qilingan bazani olib, uni tezlashtirasiz va ishni jamoa yetakchisiga yoki intervyuda qanday taqdim etsangiz, shunday hujjatlashtirasiz: rejalar, raqamlar va mulohazalar bilan.
+
+<Analogy title="avtomexanik">
+
+Yaxshi mexanik detallarni tasodifan almashtirmaydi. U diagnostika asbobini ulaydi, koʻrsatkichlarga qaraydi, eng jiddiy muammoni tuzatadi va testni yana oʻtkazadi. Keyin sizga varaq beradi: nima notoʻgʻri edi, nimani oʻzgartirdi va oldingi hamda keyingi koʻrsatkichlar. Bu loyiha aynan shu.
+
+</Analogy>
+
+## Tayyorgarlik
+
+`pg_stat_statements` yoqilgan (`shared_preload_libraries = 'pg_stat_statements'`) Dockerdagi PostgreSQL 17 dan foydalaning. Kafelar tarmogʻi sxemasini yarating:
+
+```sql
+CREATE TABLE customers (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  email text NOT NULL, name text NOT NULL, city text, created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE menu_items (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  name text NOT NULL, price numeric(8,2) NOT NULL, tags text[] NOT NULL DEFAULT '{}');
+CREATE TABLE orders (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  customer_id bigint NOT NULL REFERENCES customers, shop_id int NOT NULL,
+  status text NOT NULL, total numeric(10,2) NOT NULL, created_at timestamptz NOT NULL);
+CREATE TABLE order_lines (order_id bigint NOT NULL REFERENCES orders, item_id int NOT NULL REFERENCES menu_items,
+  quantity int NOT NULL, price numeric(8,2) NOT NULL);
+CREATE TABLE stock (shop_id int, item_id int, qty int NOT NULL, PRIMARY KEY (shop_id, item_id));
+```
+
+`generate_series` va `random()` bilan real hajmlarni yuklang: 500 000 mijoz, 200 ta menyu pozitsiyasi, ikki yil davomida **10 million buyurtma**, 25 million buyurtma qatori. Maʼlumotni notekis qiling: bir nechta band kafe, bir nechta faol mijoz, buyurtmalarning 95% i `PICKED_UP` holatida.
+
+## 1-qadam: yuklama hosil qiling
+
+Ilova bajaradigan soʻrovlarni yozing (yoki Spring/Node APIʼingizdan foydalaning) va ularni `pgbench -f` skriptlari yoki k6 bilan ishga tushiring:
+
+- mijozning oxirgi 20 ta buyurtmasi;
+- oshxona ekrani: kafening ochiq buyurtmalari, eng eskisi birinchi;
+- email boʻyicha kirish (katta-kichik harfga bogʻliq emas);
+- nom boʻlagi va teg boʻyicha menyu qidiruvi;
+- oxirgi 30 kun uchun har bir kafening kunlik tushumi;
+- `OFFSET` sahifalashli admin buyurtmalar roʻyxati;
+- buyurtma toʻlanganda zaxirani kamaytirish (ilova kodida “oʻqib, keyin yozish”).
+
+Statistikani tozalang (`SELECT pg_stat_statements_reset();`), yuklamani 5 daqiqa ishga tushiring va p50/p95 kechikish hamda oʻtkazuvchanlikni **boshlangʻich nuqta** sifatida saqlang.
+
+## 2-qadam: muhimini toping
+
+```sql
+SELECT round(total_exec_time) total_ms, calls, round(mean_exec_time,2) mean_ms,
+       round(100 * total_exec_time / sum(total_exec_time) OVER (), 1) AS pct, query
+FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 10;
+```
+
+Birinchi 5 tasini tanlang. Har biri uchun `EXPLAIN (ANALYZE, BUFFERS)` natijasini hisobotingizga saqlang.
+
+## 3-qadam: bittadan oʻzgartirib tuzating
+
+Kutilgan topilmalar va yechimlar (avval ularni oʻzingiz toping):
+
+| Soʻrov | Ehtimoliy muammo | Yechim |
+|---|---|---|
+| oxirgi 20 ta buyurtma | 10 mln qatorda Seq Scan | `(customer_id, created_at DESC)` indeks, ehtimol `INCLUDE (status, total)` |
+| oshxona ekrani | barcha holatlarni skanerlash | qisman indeks `WHERE status IN ('NEW','PAID','PREPARING')` |
+| email boʻyicha kirish | `lower(email)` indeksni yashiradi | `lower(email)` boʻyicha unikal ifoda indeksi |
+| nom boʻlagi boʻyicha qidiruv | `ILIKE '%lat%'` | `pg_trgm` GIN indeksi |
+| teg boʻyicha qidiruv | massiv oʻz ichiga oladi | `tags` boʻyicha GIN |
+| kunlik tushum | ulkan jamlash | `created_at` boʻyicha indeks yoki boʻlimlarga ajratish; vazifa yangilaydigan yigʻma jadvalni koʻrib chiqing |
+| admin sahifalash | `OFFSET 200000` | keyset sahifalash |
+| zaxirani kamaytirish | yuklama ostida yoʻqolgan yangilanishlar | atomar `UPDATE … SET qty = qty - $1 WHERE qty >= $1` |
+
+Har bir oʻzgarishdan keyin: `EXPLAIN ANALYZE` ni qayta bajaring, yuklama testini qayta oʻtkazing va raqamlarni yozing. Agar biror narsa yaxshilanmasa, sababini toping (baholar? rejalashtiruvchi boshqa rejani afzal koʻradimi? shart indeksga mos kelmaydimi?).
+
+## 4-qadam: parallel ishlash va salomatlik
+
+- Zaxira xatosini isbotlang: bitta pozitsiya uchun 50 ta parallel kamaytirishni ishga tushiring va yakuniy miqdor notoʻgʻri ekanini koʻrsating; keyin tuzating va toʻgʻri ekanini isbotlang.
+- `pg_stat_user_tables` da oʻlik tuplelarni tekshiring va kerak boʻlsa `orders` uchun autovacuum ni sozlang.
+- Yuklama testi paytida uzun yoki idle in transaction sessiyalarni toping.
+
+## 5-qadam: kengaytiring va himoya qiling
+
+- `orders` ni (yoki yangi `events` jadvalini) oylik oraliq boʻlimlariga aylantiring; rejada boʻlimlarni chetlab oʻtishni koʻrsating va eng eski oyni oʻchiring.
+- Docker Compose ga oqimli replika qoʻshing, tushum hisobotini unga yoʻnaltiring va yuklama paytida replikatsiya kechikishini oʻlchang.
+- `pg_dump` ni (yoki shijoatingiz boʻlsa, WAL arxivlashni) sozlang, keyin yangi konteynerga **tiklang** va qatorlar sonini tekshiring. RPO va RTO ni yozing.
+
+## 6-qadam: hisobot
+
+`REPORT.md` ni yozing:
+
+1. Muhit: apparat, PostgreSQL versiyasi va sozlamalari, maʼlumot hajmlari, yuklama.
+2. Boshlangʻich raqamlar.
+3. Har bir asosiy soʻrov uchun: oldingi reja, oʻzgarish, keyingi reja, kechikish oldin → keyin.
+4. Parallel ishlash xatosi: takrorlash va tuzatish.
+5. Ekspluatatsiya: boʻlimlarga ajratish, replika, zaxira va tiklash sinovi.
+6. Yakuniy raqamlar, qolgan xavflar va keyin nima qilgan boʻlardingiz.
+
+<Note>Hisobotni qisqa va raqamlarga boy qiling. “Mijoz buyurtmalari endpointining p95 i: tarkibiy indeksdan keyin 840 ms → 6 ms; oʻqilgan buferlar 51 203 → 5” sifatlar bilan toʻla xatboshidan ancha ishonarliroq.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- Hammasi tez boʻladigan **kichkina maʼlumotda sinash**.
+- **Bir vaqtda koʻp narsani oʻzgartirish**, shunda nima yordam berganini bilib boʻlmaydi.
+- Oʻlchamasdan **hamma narsaga indeks qoʻshish** va yozishni sekinlashtirish.
+- **Umumiy vaqtning 0,1% ini oladigan soʻrovni optimallashtirish.**
+- **Tiklash sinovini oʻtkazib yuborish.**
+
+## Amaliyot
+
+1–6-qadamlarni bajaring, sxema, maʼlumot generatori, yuklama skriptlari va `REPORT.md` ni GitHub repozitoriysiga joylang va backend loyihangiz yonida portfoliongizga havola qoʻshing.
+
+## Xulosa
+
+- Real maʼlumot va yuklama bilan oʻlchang; umumiy vaqt boʻyicha optimallashtiring.
+- Rejalarni oʻqing, standart yechimlarni qoʻllang va bir vaqtda bitta narsani oʻzgartiring.
+- Parallel ishlashni atomar amallar bilan tuzating va autovacuum salomatligini saqlang.
+- Ulkan jadvallarni boʻlimlarga ajrating, replikalarni kuzating va zaxira nusxalarni sinang.
+- Ishni oldingi va keyingi raqamlar bilan hujjatlashtiring.

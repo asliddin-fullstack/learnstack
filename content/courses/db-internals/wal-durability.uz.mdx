@@ -1,0 +1,147 @@
+---
+title: "Oldindan yozish jurnali va ishonchlilik"
+summary: "Maʼlumotlar bazasi elektr uzilishidan qanday omon qolishini bilib oling. Nega har bir oʻzgarish avval oldindan yozish jurnaliga yozilishini, COMMIT va fsync paytida nima boʻlishini, nazorat nuqtalari va nosozlikdan keyin tiklash qanday ishlashini, ishonchlilik va tezlik oʻrtasidagi murosalarni (synchronous_commit, guruhli commit) hamda maʼlumotni mantiqiy dumplar, fizik bazaviy nusxalar, WAL arxivlash va vaqt nuqtasiga tiklash bilan qanday himoya qilishni koʻring."
+takeaways:
+  - "Oldindan yozish jurnali shuni anglatadiki, oʻzgarish WAL da tasvirlanadi va WAL oʻzgargan maʼlumot sahifalari yozilishidan oldin diskka tushiriladi. COMMIT uning WAL yozuvi ishonchli saqlanganda qaytadi; maʼlumot sahifalari dangasa yoziladi, nosozlikdan keyin esa baza WAL ni oxirgi nazorat nuqtasidan boshlab qayta bajaradi."
+  - "Nazorat nuqtalari barcha iflos sahifalarni yozadi va tiklash uchun xavfsiz boshlanish nuqtasini belgilaydi. Tez-tez nazorat nuqtalari — tezroq tiklash, lekin koʻproq kiritish-chiqarish; kamdan-kam — aksincha. synchronous_commit = off tezlik evaziga commitlarni yoʻqotishning kichik oynasini beradi, lekin hech qachon buzilishga olib kelmaydi."
+  - "Zaxira nusxa faqat uni tiklab koʻrgan boʻlsangiz hisoblanadi. pg_dump mantiqiy, koʻchiriladigan snapshotlar yaratadi; bazaviy nusxalar va uzluksiz WAL arxivlash xatodan aynan oldingi vaqt nuqtasiga tiklash imkonini beradi. Boshqariladigan bazalar buni siz uchun qiladi, lekin saqlash muddati va tiklashni sinashni siz tanlaysiz."
+quiz:
+  - q: "COMMIT muvaffaqiyatli qaytganda (sukut sozlamalari) diskda nima kafolatlangan?"
+    options: ["Barcha oʻzgargan jadval sahifalari", "Tranzaksiyaning WAL yozuvlari", "Faqat yangilangan indekslar", "Hali hech narsa"]
+  - q: "Kimdir 14:03 da WHERE siz DELETE ni bajardi. Qaysi zaxira usuli bazani 14:02 holatiga tiklay oladi?"
+    options: ["Tungi pg_dump", "Bazaviy nusxa va arxivlangan WAL (vaqt nuqtasiga tiklash)", "Replika", "RAID 1"]
+  - q: "synchronous_commit = off nima xavf tugʻdiradi?"
+    options: ["Maʼlumotlar buzilishini", "Nosozlikdan keyin commit qilingan tranzaksiyalarning oxirgi bir necha yuz millisekundini yoʻqotishni", "Butun bazani yoʻqotishni", "Sekinroq soʻrovlarni"]
+cards:
+  - q: "Oldindan yozish jurnali nima?"
+    a: "Har bir oʻzgarishning faqat qoʻshiladigan jurnali; maʼlumot sahifalaridan oldin diskka tushiriladi va nosozlikdan tiklash, replikatsiya hamda vaqt nuqtasiga tiklash uchun ishlatiladi."
+  - q: "Nazorat nuqtasi nima?"
+    a: "Barcha iflos sahifalar diskka tushiriladigan payt, shunda nosozlikdan tiklashda faqat undan keyin yozilgan WAL ni qayta bajarish kerak boʻladi."
+  - q: "Replika zaxira nusxami?"
+    a: "Yoʻq. Replika xatolarni ham (DROP TABLE, notoʻgʻri oʻchirishlar) millisekundlarda koʻchiradi; tarixga ega zaxira nusxalar baribir kerak."
+---
+
+Har bir commitda har bir oʻzgargan 8 KB li sahifani diskka yozish sekin boʻlardi — sahifalar tarqoq, shuning uchun yozuvlar tasodifiy. Ularni yozmaslik esa nosozlikda commit qilingan maʼlumotni yoʻqotish xavfini tugʻdiradi. **Oldindan yozish jurnali (WAL)** bu muammoni hal qiladi, shuningdek replikatsiya va zaxira nusxalarni ham taʼminlaydi. Uni tushunish koʻp production sozlamalari va hodisalarni tushuntiradi.
+
+<Analogy title="kassa lentasi">
+
+Gavjum kafe har bir sotuvdan keyin buxgalteriya kitobini yangilamaydi. Kassir har bir sotuvni kassa lentasiga chop etadi (ketma-ket, tez). Kitob kechqurun yangilanadi. Agar soat 15:00 da chiroq oʻchsa, hech narsa yoʻqolmaydi: ertasiga kitobni oxirgi marta tartibga keltirilgan joyidan (**nazorat nuqtasi**) ochasiz va undan keyin chop etilgan har bir chekni qayta kiritasiz (**qayta bajarish**). Qoida oddiy: lentada hali yoʻq sotuvni hech qachon kitobga kiritmang.
+
+</Analogy>
+
+## COMMIT paytida nima boʻladi
+
+```
+UPDATE orders SET status = 'PAID' WHERE id = 1;
+ 1. change the page in shared_buffers (now dirty) 
+ 2. append a WAL record describing the change to the WAL buffer
+COMMIT;
+ 3. write and fsync the WAL up to this commit record → pg_wal/ files on disk
+ 4. return "COMMIT" to the client
+later:
+ 5. background writer / checkpointer writes the dirty page to the table file
+```
+
+- WAL ga yozish — **ketma-ket qoʻshish**, tasodifiy sahifa yozuvlaridan ancha tez.
+- `fsync` maʼlumotni OT keshi orqali doimiy saqlash qurilmasiga majburan yozadi. fsync haqida “yolgʻon gapiradigan” disk yoki bulut tomi WAL bilan ham maʼlumotni yoʻqotishi mumkin.
+- **Guruhli commit**: koʻp parallel commitlar bitta fsync ni boʻlishadi, shuning uchun oʻtkazuvchanlik yuqori qoladi.
+- Har bir WAL yozuvining **LSN** (log sequence number) deb ataladigan pozitsiyasi bor; har bir sahifa sarlavhasi unga oxirgi oʻzgarishning LSN ini saqlaydi.
+
+```sql
+SELECT pg_current_wal_lsn();                 -- e.g. 3/A1B2C3D8
+SELECT pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0'));  -- total WAL written
+```
+
+## Nazorat nuqtalari va nosozlikdan tiklash
+
+**Nazorat nuqtasi** barcha iflos sahifalarni diskka tushiradi va oʻz LSN ini qayd etadi. Nosozlikdan keyin PostgreSQL:
+
+1. oxirgi nazorat nuqtasini topadi;
+2. undan keyingi har bir WAL yozuvini qayta bajaradi va oʻzgarishlarni LSN i eskiroq sahifalarga qoʻllaydi (**redo**);
+3. ulanishlar uchun ochiladi. Commit qilinmagan tranzaksiyalar shunchaki koʻrinmas boʻlib qoladi — ularning commit yozuvi WAL ga yetib bormagan.
+
+Bilish kerak boʻlgan sozlamalar:
+
+| Sozlama | Taʼsiri |
+|---|---|
+| `checkpoint_timeout` (5 daq) / `max_wal_size` (1 GB) | nazorat nuqtalari qanchalik tez-tez; kattaroq = kamroq kiritish-chiqarish, uzoqroq tiklash |
+| `checkpoint_completion_target` (0.9) | kiritish-chiqarish keskin oʻsishlaridan qochish uchun nazorat nuqtasi yozuvlarini taqsimlaydi |
+| `full_page_writes` (on) | “yirtilgan” (qisman) sahifa yozuvlaridan omon qolish uchun har bir nazorat nuqtasidan keyin butun sahifani jurnalga yozadi |
+| `wal_level` | `replica` (sukut boʻyicha) yoki mantiqiy replikatsiya/CDC uchun `logical` |
+
+Juda tez-tez nazorat nuqtalari loglarda “checkpoints are occurring too frequently” sifatida koʻrinadi va toʻliq sahifa yozuvlari tufayli WAL hajmining keskin oʻsishiga sabab boʻladi.
+
+## Ishonchlilik va tezlik
+
+```sql
+SET synchronous_commit = off;   -- per transaction or session
+```
+
+- COMMIT WAL diskka tushirilishidan **oldin** qaytadi. Nosozlikdan keyin oxirgi ~3 × `wal_writer_delay` (≈600 ms) commitlar yoʻqolishi mumkin, lekin baza **izchil** qoladi — buzilish yoʻq.
+- Tahliliy hodisalar yoki klik loglari uchun yaxshi; toʻlovlar uchun hech qachon.
+- `fsync = off` boshqacha va xavfli: nosozlik bazani **buzishi** mumkin. Faqat bir martalik test nusxalari uchun.
+- `UNLOGGED` jadvallar WAL ni butunlay chetlab oʻtadi: juda tez, nosozlikdan keyin boʻshatiladi, replikatsiya qilinmaydi — keshlar va oraliq jadvallar uchun mos.
+
+Boshqa bazalar ham xuddi shu murosani qiladi: MySQLdagi `innodb_flush_log_at_trx_commit`, Redisdagi `appendfsync`, Kafkadagi `acks` va replikatsiya sozlamalari.
+
+## Zaxira nusxalar
+
+| Usul | Nima | Afzalliklari | Kamchiliklari |
+|---|---|---|---|
+| **pg_dump / pg_restore** | bitta bazaning SQL/custom formatdagi mantiqiy snapshoti | versiyalar orasida koʻchiriladi, tanlab tiklash | katta bazalar uchun sekin, faqat bitta vaqt nuqtasi |
+| **Bazaviy nusxa** (`pg_basebackup`, pgBackRest, Barman, WAL-G) | maʼlumotlar katalogining fizik nusxasi | katta bazalar uchun tez | bir xil asosiy versiya |
+| **WAL arxivlash** (`archive_command` / `archive_library`) | har bir WAL segmentini omborga (S3…) koʻchiradi | bazaviy nusxa bilan → **vaqt nuqtasiga tiklash** | monitoring talab qiladi |
+| **Tom snapshotlari** | bulut disk snapshotlari | oddiy | crash-consistent boʻlishi kerak; tiklash aniqligi |
+
+```bash
+pg_dump -Fc -d shop -f shop-2026-12-10.dump
+pg_restore -d shop_restored shop-2026-12-10.dump
+```
+
+### Vaqt nuqtasiga tiklash (PITR)
+
+```
+Sun 02:00 base backup ──WAL──WAL──WAL──WAL── Wed 14:03 DELETE without WHERE
+Restore: copy Sunday's base backup, replay archived WAL until
+         recovery_target_time = '2026-12-09 14:02:59+05'
+```
+
+Boshqariladigan servislar (RDS, Cloud SQL, Supabase, Neon) bazaviy nusxalar va WAL arxivlashni siz uchun bajaradi va konsolda PITR ni taklif qiladi. Siz baribir **saqlash muddati**ni belgilaysiz, nusxalarni boshqa region yoki akkauntda saqlaysiz va **tiklashni sinaysiz**.
+
+Zaxira strategiyasini ikki son belgilaydi:
+
+- **RPO** (recovery point objective): qancha maʼlumotni yoʻqotishga qodirsiz (PITR bilan daqiqalar, tungi dumplar bilan bir kun).
+- **RTO** (recovery time objective): tiklash qancha vaqt olishi mumkin (katta bazalar soatlab tiklanadi — oʻlchang).
+
+<Warning>Hech qachon tiklanmagan zaxira nusxa — umid, zaxira nusxa emas. Alohida bazaga muntazam tiklash sinovini rejalashtiring va qatorlar soni hamda bir nechta asosiy soʻrovni tekshiring.</Warning>
+
+## Tiklashdan tashqari WAL
+
+- **Oqimli replikatsiya**: replikalar asosiy serverning WAL ini qabul qilib, qayta bajaradi (keyingi dars).
+- **Mantiqiy dekodlash / CDC**: Debezium kabi vositalar WAL ni Kafka, qidiruv indekslari yoki outbox naqshi uchun qator oʻzgarishlari oqimi sifatida oʻqiydi.
+- Isteʼmolchisi toʻxtagan replikatsiya sloti WAL ni abadiy saqlaydi va **diskni toʻldirishi** mumkin — `pg_replication_slots` ni kuzating.
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Replika yoki RAID ni zaxira nusxa deb hisoblash.**
+- **Tiklashni hech qachon sinamaslik** yoki hodisa paytida tiklash 9 soat olishini bilib qolish.
+- Productionda “unumdorlik uchun” **`fsync = off`**.
+- Baza bilan **bir xil akkaunt/regionda saqlanadigan zaxira nusxalar**.
+- Diskni WAL bilan toʻldiradigan **unutilgan replikatsiya slotlari**.
+- Hech kim kelishmagan 24 soatlik RPO bilan **faqat pg_dump**.
+
+## Amaliyot
+
+1. `pg_current_wal_lsn()` ni yozib oling, 100 000 qator qoʻshing va qancha WAL hosil boʻlganini oʻlchang; `UNLOGGED` jadval bilan takrorlang.
+2. `pgbench` bilan `synchronous_commit = on` va `off` da qoʻshishlarni solishtiring va farqni tushuntiring.
+3. Bazaning `pg_dump -Fc` nusxasini oling va uni yangi bazaga tiklang; qatorlar sonini solishtiring.
+4. Dockerda WAL arxivlashni papkaga sozlang, bazaviy nusxa oling, jadvalni oʻchiring va oʻchirishdan oldingi paytga tiklang.
+5. Loyihalaringizdan biri uchun RPO va RTO ni hamda ularni taʼminlaydigan zaxira sozlamasini yozing.
+
+## Xulosa
+
+- Oʻzgarishlar avval WAL ga tushadi; COMMIT WAL diskka tushishini kutadi, maʼlumot sahifalari keyinroq yoziladi.
+- Nazorat nuqtalari tiklash vaqtini cheklaydi; tiklash WAL ni oxirgi nazorat nuqtasidan qayta bajaradi.
+- `synchronous_commit = off` oxirgi commitlarni xavf ostiga qoʻyadi, izchillikni emas; `fsync = off` buzilish xavfini tugʻdiradi.
+- Vaqt nuqtasiga tiklash uchun bazaviy nusxalarni WAL arxivlash bilan birlashtiring va RPO/RTO ni belgilang.
+- Tiklashni muntazam sinang; replikalar va RAID zaxira nusxa emas.

@@ -1,0 +1,171 @@
+---
+title: "Maʼlumotlar bazalari maʼlumotni qanday saqlaydi"
+summary: "Maʼlumotlar bazasining ichiga qarang. Nega disklar va xotira har bir loyiha qarorini belgilashini, PostgreSQL qatorlarni 8 KB li sahifalar va heap fayllarga qanday joylashtirishini, bufer puli nima qilishini, B-daraxtlar va LSM-daraxtlar maʼlumotni qanday tartiblashini va qachon qatorli yoki ustunli saqlash yutishini bilib oling — indekslar, soʻrov rejalari va unumdorlikni tushunish uchun poydevor."
+takeaways:
+  - "Maʼlumotlar bazalari alohida qatorlarni emas, qatʼiy oʻlchamdagi sahifalarni (PostgreSQLda 8 KB, MySQL InnoDBda 16 KB) oʻqiydi va yozadi. Soʻrov narxi asosan nechta sahifaga tegishi va ular allaqachon bufer pulida (xotirada) turganmi yoki diskdan oʻqilishi kerakligiga bogʻliq."
+  - "B-daraxt kalitlarni sahifalardan iborat sayoz daraxtda tartiblangan holda saqlaydi va ularni joyida yangilaydi — oʻqish va oraliq soʻrovlari uchun ajoyib; deyarli barcha relyatsion indekslar unga asoslangan. LSM-daraxt yozuvlarni xotirada yigʻadi va fonda birlashtiriladigan tartiblangan oʻzgarmas fayllarni tushiradi — koʻp yozish uchun ajoyib (RocksDB, Cassandra)."
+  - "Qatorli saqlash butun qatorni birga saqlaydi va OLTP ga mos (bir nechta qatorni oʻqish yoki yangilash). Ustunli saqlash har bir ustunni birga saqlaydi, yaxshi siqiladi va OLAP ga mos (millionlab qatorlarni, lekin faqat bir nechta ustunni skanerlash), masalan ClickHouse, BigQuery va Parquet."
+quiz:
+  - q: "Maʼlumotlar bazasi diskdan qanday birlikda oʻqiydi?"
+    options: ["Bitta qator", "Bitta ustun qiymati", "Qatʼiy oʻlchamdagi sahifa, masalan 8 KB", "Butun jadval"]
+  - q: "Qaysi tuzilma tasodifiy yozuvlarni ketma-ket qoʻshishlarga aylantiradi va fayllarni fonda birlashtiradi?"
+    options: ["B-daraxt", "Hash indeks", "LSM-daraxt", "Heap fayl"]
+  - q: "Dashboard 40 ta ustundan 2 tasidan foydalanib, 500 million buyurtma boʻyicha tushumni jamlaydi. Qaysi saqlash usuli eng mos?"
+    options: ["Qatorli saqlash", "Ustunli saqlash", "Kalit-qiymat ombori", "CSV fayllar"]
+cards:
+  - q: "Bufer puli (shared_buffers) nima?"
+    a: "Maʼlumotlar bazasining xotiradagi sahifalar keshi; unga tushgan oʻqishlar diskka murojaat qilmaydi, oʻzgargan (iflos) sahifalar esa keyinroq yoziladi."
+  - q: "B-daraxt yoki LSM-daraxt?"
+    a: "B-daraxtlar tartiblangan sahifalarni joyida yangilaydi va oʻqish hamda oraliqlar uchun eng yaxshi; LSM-daraxtlar yozuvlarni xotiraga va tartiblangan fayllarga qoʻshib, keyin zichlaydi va koʻp yozish uchun eng yaxshi."
+  - q: "Qatorli yoki ustunli saqlash?"
+    a: "Qatorli saqlash qator maydonlarini birga saqlaydi (OLTP); ustunli saqlash har bir ustunni birga saqlaydi, yaxshi siqiladi va tahliliy skanerlashlar uchun tez (OLAP)."
+---
+
+Siz SQL yozgansiz, sxemalar loyihalagansiz va indekslar qoʻshgansiz. Middle muhandis esa soʻrov **nega** sekin ekanini, indeks nega yordam beradi yoki bermasligini va nosozlik paytida nima boʻlishini ham biladi. Bularning hammasi bitta savoldan boshlanadi: baytlar diskda aslida qanday joylashgan? Bu kursda asosiy misol — **PostgreSQL**, u MySQL InnoDB va zamonaviy saqlash dvigatellari bilan solishtiriladi.
+
+<Analogy title="qutilar ombori">
+
+Maʼlumotlar bazasi — ombor. Tovarlar (qatorlar) raqamlangan javonlardagi (fayllardagi) bir xil qutilarga (sahifalarga) joylangan. Ishchilar hech qachon bitta tovarni olib kelmaydi — ular butun qutini qadoqlash stoliga (xotiraga) olib keladi. Stol kichkina, shuning uchun mashhur qutilar unda qoladi, kam ishlatiladiganlari esa javonlarga qaytadi. Yaxshi ombor birga kerak boʻladigan tovarlarni bitta qutiga soladi; katalog (indeks) esa hamma yoʻlaklarni aylanmasdan qaysi javon va qaysi qutiga borishni aytadi.
+
+</Analogy>
+
+## Nega saqlash hamma narsani belgilaydi
+
+| Amal | Taxminiy kechikish |
+|---|---|
+| RAMdan oʻqish | ~100 ns |
+| NVMe SSD dan tasodifiy oʻqish | ~20–100 µs |
+| Bulutdagi tarmoq diskidan tasodifiy oʻqish | ~0,5–2 ms |
+| Aylanuvchi HDD dan tasodifiy oʻqish | ~5–10 ms |
+
+Xotira diskdan 100–10 000 marta tez, **ketma-ket** kiritish-chiqarish esa **tasodifiy**sidan ancha tez. Shuning uchun maʼlumotlar bazalari quyidagicha loyihalanadi:
+
+- alohida qatorlar emas, **sahifalar** (bloklar) bilan oʻqish va yozish;
+- “issiq” sahifalarni **xotirada** saqlash;
+- iloji boricha tasodifiy yozuvlarni **ketma-ket** yozuvlarga aylantirish (jurnallar, LSM-daraxtlar);
+- soʻrov millionlab emas, bir hovuch sahifaga tegishi uchun **indekslar**dan foydalanish.
+
+## PostgreSQLda sahifalar va heap fayllar
+
+Har bir jadval maʼlumotlar katalogida bir yoki bir nechta fayl (1 GB li segmentlar) sifatida saqlanadi. Har bir fayl — **8 KB li sahifalar** ketma-ketligi:
+
+```
+┌────────────── 8 KB page ──────────────┐
+│ header (LSN, free-space pointers)     │
+│ item pointers → [1][2][3] …           │  grow down
+│                                       │
+│              free space               │
+│                                       │
+│ … tuple 3 | tuple 2 | tuple 1         │  grow up
+└───────────────────────────────────────┘
+```
+
+- Qatorlar (PostgreSQL ularni **tuple** deb ataydi) joy bor yerga qoʻyiladi: bu aniq tartibsiz **heap** (“uyum”).
+- Qatorning fizik manzili — uning **ctid** i = (sahifa raqami, element raqami), masalan `(42, 3)`. Indekslar ctid ga ishora qiladi.
+- Har bir tupleʼning MVCC uchun ishlatiladigan `xmin`/`xmax` tranzaksiya identifikatorlari boʻlgan sarlavhasi bor (4-dars).
+- ~2 KB dan katta qiymatlar (uzun matn, katta JSONB) siqiladi va/yoki alohida **TOAST** jadvaliga koʻchiriladi.
+
+```sql
+SELECT ctid, id, customer FROM orders LIMIT 3;
+-- (0,1) | 1 | Aziza
+-- (0,2) | 2 | Bekzod
+-- (0,3) | 3 | Dilnoza
+
+SELECT pg_size_pretty(pg_relation_size('orders'));      -- table size on disk
+SELECT relpages, reltuples FROM pg_class WHERE relname = 'orders';
+```
+
+**MySQL InnoDB** boshqacha: jadvalning oʻzi birlamchi kalit boʻyicha tartiblangan B-daraxt (**klasterli indeks**), ikkilamchi indekslar esa fizik manzil oʻrniga birlamchi kalitni saqlaydi. Bu birlamchi kalit boʻyicha oraliq skanerlashlarini juda tez qiladi — va birlamchi kalitdagi tasodifiy UUIDʼlarni qimmat qiladi, chunki qoʻshishlar tasodifiy sahifalarga tushadi.
+
+## Bufer puli
+
+```
+query → buffer pool (shared_buffers, e.g. 25% of RAM) → OS page cache → disk
+```
+
+- Soʻrovga sahifa kerak boʻlsa, PostgreSQL uni **shared_buffers** dan qidiradi. Topilsa — nanosekundlar; topilmasa — OT keshidan yoki diskdan oʻqiladi.
+- Oʻzgargan sahifalar **iflos** boʻladi va keyinroq fon jarayonlari va nazorat nuqtalari tomonidan yoziladi — commit paytida emas. Ishonchlilikni esa oldindan yozish jurnali taʼminlaydi (5-dars).
+- `EXPLAIN (ANALYZE, BUFFERS)` soʻrovning har bir qadami uchun `shared hit` (xotiradan) va `read` (diskdan) ni koʻrsatadi.
+
+**Ishchi toʻplam** — “issiq” soʻrovlaringiz tegadigan sahifalar — xotiraga sigʻishi kerak. Sigʻmasa, kechikish mikrosekundlardan millisekundlarga sakraydi.
+
+## B-daraxtlar
+
+B-daraxt (aniqrogʻi B+daraxt) kalitlarni sayoz, muvozanatli daraxt hosil qiluvchi sahifalarda **tartiblangan** holda saqlaydi:
+
+```
+                [ 100 | 200 ]                 ← root page
+         /            |             \
+  [10|40|70]    [120|150|180]    [220|260|300] ← internal pages
+     ↓  ↓  ↓        …                …
+  leaf pages: sorted keys + pointers (ctids), linked left ↔ right
+```
+
+- Har bir sahifada yuzlab kalit bor, shuning uchun hatto milliard qatorga ham faqat **3–4 daraja** kerak: istalgan kalitni topish uchun 3–4 sahifa oʻqish, yuqori darajalar esa deyarli har doim keshda.
+- Barglar oʻzaro bogʻlangan, shuning uchun **oraliq skanerlash** (`WHERE created_at BETWEEN …`) barglar boʻylab tartib bilan yuradi.
+- Qoʻshishlar kerakli bargga tushadi; toʻlgan sahifa ikkiga **boʻlinadi**. Yangilash va oʻchirish sahifalarni joyida oʻzgartiradi.
+
+B-daraxtlar PostgreSQL, MySQL, SQL Server va Oracleʼning birlamchi va ikkilamchi indekslari asosida yotadi.
+
+## LSM-daraxtlar
+
+**Log-structured merge tree** yozishni optimallashtiradi:
+
+```
+write → WAL (append) + memtable (sorted, in memory)
+memtable full → flush as an immutable sorted file (SSTable) on disk
+background compaction merges SSTables into bigger sorted levels
+read → memtable → newest SSTables → … (Bloom filters skip files that can't contain the key)
+```
+
+- Yozuvlar — **ketma-ket qoʻshishlar**: yozish oʻtkazuvchanligi aʼlo, SSD larda va siqilgan holda yaxshi.
+- Oʻqish bir nechta faylni tekshirishi mumkin, shuning uchun Bloom filtrlari va keshlash yordam bermasa, B-daraxtdan sekinroq. Zichlash fon CPU va kiritish-chiqarishni sarflaydi (**yozish kuchayishi**, write amplification).
+- RocksDB, LevelDB, Cassandra, ScyllaDB, HBase da hamda CockroachDB, TiDB va YugabyteDB ning saqlash qatlami sifatida ishlatiladi.
+
+| | B-daraxt | LSM-daraxt |
+|---|---|---|
+| Yozish | joyida tasodifiy yangilashlar | ketma-ket qoʻshishlar + zichlash |
+| Oʻqish | tez, oldindan aytib boʻladigan | bir nechta faylni tekshirishi mumkin |
+| Joy | sahifalarda biroz boʻsh joy | yaxshi siqiladi, zichlashgacha eski versiyalar |
+| Odatiy qoʻllanilish | OLTP relyatsion bazalar | koʻp yozish, vaqt qatorlari, hodisalar jurnallari |
+
+## Qatorli va ustunli saqlash
+
+```
+Row store (PostgreSQL, MySQL):
+  [1, Aziza, latte, 4.20, 2026-12-01] [2, Bekzod, tea, 2.10, 2026-12-01] …
+
+Column store (ClickHouse, BigQuery, Snowflake, Parquet):
+  id:       [1, 2, 3, …]
+  customer: [Aziza, Bekzod, …]
+  total:    [4.20, 2.10, …]
+```
+
+- **OLTP** (ilovalar): kalit boʻyicha bir nechta butun qatorni oʻqish yoki yangilash → qatorli saqlash.
+- **OLAP** (tahlil): milliardlab qatorni, lekin faqat bir nechta ustunni skanerlash va jamlash → ustunli saqlash. Bir turdagi ustunlar 5–10 marta siqiladi va vektorlashtirilgan CPU koʻrsatmalari bilan qayta ishlanadi.
+- Shuning uchun kompaniyalar dashboardlar uchun maʼlumotni PostgreSQLdan omborga (ClickHouse, BigQuery, Snowflake) koʻchiradi va ogʻir hisobotlarni production bazada ishga tushirmaydi.
+
+<Note>PostgreSQLda qatorlar tekin emas: har bir tupleʼning ~23 baytlik sarlavhasi va tekislash uchun toʻldiruvchi baytlari bor. Ustunlarni katta qatʼiy oʻlchamli turlardan (bigint, timestamptz) kichiklariga (int, boolean) qarab tartiblab, oʻzgaruvchan uzunlikdagilarni oxiriga qoʻysangiz, ulkan jadvallarda sezilarli joy tejaladi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Sahifalar emas, qatorlar bilan oʻylash**: “u atigi 10 qator qaytaradi” — lekin baribir 100 000 sahifani oʻqishi mumkin.
+- **Tahliliy soʻrovlarni production OLTP bazasida ishga tushirish** va ilovani sekinlashtirish.
+- InnoDB yoki koʻp indeksli jadvallarda **birlamchi kalit sifatida tasodifiy UUIDv4** — bigint identity yoki vaqt boʻyicha tartiblangan UUIDv7 dan foydalaning.
+- **Xotirani eʼtiborsiz qoldirish**: RAMdan ancha katta ishchi toʻplam har bir soʻrovni diskka yuboradi.
+- URL bilan obyekt omborida saqlash oʻrniga **ulkan binar maʼlumotlarni (rasmlar, PDF) qatorlarda saqlash**.
+
+## Amaliyot
+
+1. 1 million qatorli `orders` jadvalini yarating (`generate_series`), keyin `pg_relation_size`, `relpages` va bir nechta `ctid` qiymatini koʻring.
+2. Bir xil `SELECT` ni `EXPLAIN (ANALYZE, BUFFERS)` bilan ikki marta bajaring va `read` ni `shared hit` bilan solishtiring.
+3. Bitta qatorni yangilang va uning `ctid` ini oldin va keyin koʻring — nima oʻzgardi va nega? (4-dars tushuntiradi.)
+4. Xuddi shu maʼlumotni DuckDB yoki ClickHouse ga yuklang va `SUM(total) GROUP BY day` soʻrovi vaqtini hamda fayl hajmini solishtiring.
+
+## Xulosa
+
+- Maʼlumotlar bazalari qatʼiy oʻlchamdagi sahifalar bilan ishlaydi; narx ≈ tegilgan sahifalar soni, xotiradan topish esa diskdan oʻqishdan ancha arzon.
+- PostgreSQL jadvallarni ctid boʻyicha manzillanadigan tartibsiz heap sifatida, InnoDB esa birlamchi kalit boʻyicha klasterli B-daraxt sifatida saqlaydi.
+- Bufer puli sahifalarni keshlaydi; iflos sahifalar keyinroq yoziladi, ishonchlilikni WAL taʼminlaydi.
+- B-daraxtlar tez tartiblangan oʻqish va oraliqlarni, LSM-daraxtlar esa fon zichlashli tez ketma-ket yozishni beradi.
+- Qatorli saqlash OLTP ga, ustunli saqlash tahlilga mos.

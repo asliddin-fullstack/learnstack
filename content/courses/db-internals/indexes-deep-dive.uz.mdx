@@ -1,0 +1,161 @@
+---
+title: "Indekslar chuqurroq"
+summary: "“Indeks qoʻsh” dan nariga oʻting. B-tree indeks boʻyicha qidiruv qanday ishlashini, tarkibiy indeksdagi ustunlar tartibi u qaysi soʻrovlarga xizmat qilishini qanday belgilashini, qamrovchi indekslar va index-only scan, qisman indekslar va ifoda indekslari, maxsus maʼlumotlar uchun hash, GIN, GiST va BRIN indekslari hamda indekslarning yozish, joy va rejalashtiruvchi uchun haqiqiy narxini bilib oling."
+takeaways:
+  - "B-tree indeks — baʼzi ustunlarning tartiblangan nusxasi va har bir qatorga koʻrsatkich. (a, b) boʻyicha tarkibiy indeks familiya, keyin ism boʻyicha tartiblangan telefon kitobiga oʻxshaydi: u a boʻyicha yoki a va b boʻyicha filtrlarga xizmat qiladi, lekin faqat b boʻyicha emas — tenglik ustunlarini birinchi, oraliq yoki saralash ustunlarini oxirgi qoʻying."
+  - "Qamrovchi indeks (INCLUDE ustunlari) PostgreSQLga soʻrovga faqat indeks orqali javob berishga imkon beradi — index-only scan, agar koʻrinuvchanlik xaritasi sahifalar all-visible ekanini aytsa. Qisman indekslar (WHERE status = 'NEW') va ifoda indekslari (lower(email)) indekslarni kichik va aniq qiladi."
+  - "Indeks turini maʼlumotga qarab tanlang: tenglik, oraliqlar va saralash uchun B-tree; JSONB, massivlar va toʻliq matnli qidiruv uchun GIN; geometriya va oraliqlar uchun GiST; tabiiy tartiblangan ulkan jadvallar uchun BRIN. Har bir indeks yozishni sekinlashtiradi va joy egallaydi, shuning uchun ishlatilmaydiganlarini oʻchiring."
+quiz:
+  - q: "(customer_id, created_at) boʻyicha indeks bor. Qaysi soʻrov undan samarali foydalana olmaydi?"
+    options: ["WHERE customer_id = 7", "WHERE customer_id = 7 AND created_at > now() - interval '1 day'", "WHERE created_at > now() - interval '1 day'", "WHERE customer_id = 7 ORDER BY created_at DESC LIMIT 10"]
+  - q: "WHERE lower(email) = 'a@b.uz' email boʻyicha indeksni eʼtiborsiz qoldiradi. Nima tuzatadi?"
+    options: ["email boʻyicha hash indeks", "lower(email) boʻyicha ifoda indeksi", "VACUUM", "Kattaroq shared_buffers"]
+  - q: "JSONB ustuni ichida @> operatori bilan qidirish uchun qaysi indeks turi mos?"
+    options: ["B-tree", "GIN", "BRIN", "Hash"]
+cards:
+  - q: "Index-only scan nima?"
+    a: "Jadvalga murojaat qilmasdan, soʻrovga faqat indeks orqali javob beradigan skanerlash; indeks barcha kerakli ustunlarni qamrab olsa va sahifalar all-visible deb belgilangan boʻlsa mumkin."
+  - q: "Qisman indeks nima?"
+    a: "Faqat baʼzi qatorlarni oʻz ichiga oladigan WHERE shartli indeks, masalan faqat 'NEW' holatidagi buyurtmalar, shuning uchun u kichikroq va tezroq."
+  - q: "Nega indekslar yozishni sekinlashtiradi?"
+    a: "Har bir INSERT, shuningdek koʻp UPDATE va DELETE jadvaldagi har bir indeksni ham oʻzgartirishi kerak, bu kiritish-chiqarish, WAL va qulflash ishini qoʻshadi."
+---
+
+“Indeks qoʻsh” koʻp sekin soʻrovlarni tuzatadi — notoʻgʻri indeks esa hech narsani tuzatmaydi, lekin har bir yozuvni sekinlashtiradi. Bu dars indeks aslida nima ekanini tushuntiradi, shunda siz birinchi urinishda toʻgʻri indeksni loyihalaysiz va buni intervyuda tushuntira olasiz.
+
+<Analogy title="telefon kitobi">
+
+Telefon kitobi familiya, keyin ism boʻyicha tartiblangan. “Karimov, Aziz” ni topish tez. Barcha “Karimov” larni topish ham tez — ular yonma-yon. Lekin “Aziz” ismli hammani topish butun kitobni oʻqishni anglatadi, chunki ismlar faqat har bir familiya *ichida* tartiblangan. `(last_name, first_name)` boʻyicha tarkibiy indeks aynan shunday ishlaydi.
+
+</Analogy>
+
+## B-tree indeks boʻyicha qidiruv nima qiladi
+
+```sql
+CREATE INDEX orders_customer_idx ON orders (customer_id);
+
+SELECT * FROM orders WHERE customer_id = 42;
+```
+
+1. Indeks daraxtidan ildizdan bargacha oʻtish: 3–4 sahifa oʻqish (odatda keshdan).
+2. Mos keladigan barg yozuvlarini oʻqish: `(42 → ctid (812,4)), (42 → ctid (9031,1))…`
+3. Qatorni olish (**heap fetch**) va u tranzaksiyangizga koʻrinishini tekshirish uchun ctid boʻyicha har bir jadval sahifasiga kirish.
+
+3-qadam eng qimmat qism: bitta mijozning qatorlari koʻp sahifalarga tarqalgan boʻlishi mumkin, har biri tasodifiy oʻqish. Shuning uchun soʻrov jadvalning katta qismini qaytarganda rejalashtiruvchi baʼzan **ketma-ket skanerlash**ni afzal koʻradi — hammasini tartib bilan oʻqish minglab tasodifiy sakrashlardan arzonroq boʻlishi mumkin.
+
+| Skanerlash | Qachon |
+|---|---|
+| Index Scan | mos qatorlar kam; har biri heapdan olinadi |
+| Bitmap Index Scan + Bitmap Heap Scan | qatorlar soni oʻrtacha; ctid larni yigʻish, sahifa boʻyicha saralash, har bir sahifani bir marta oʻqish |
+| Index Only Scan | indeksda barcha kerakli ustunlar bor; heap oʻtkazib yuboriladi |
+| Seq Scan | jadvalning katta qismi yoki mos indeks yoʻq |
+
+## Tarkibiy indekslar: ustunlar tartibi muhim
+
+```sql
+CREATE INDEX orders_customer_created_idx ON orders (customer_id, created_at);
+```
+
+| Soʻrov | Indeksdan foydalanadimi? |
+|---|---|
+| `WHERE customer_id = 7` | ✅ yetakchi ustun |
+| `WHERE customer_id = 7 AND created_at > '2026-12-01'` | ✅ tenglik, keyin oraliq |
+| `WHERE customer_id = 7 ORDER BY created_at DESC LIMIT 20` | ✅ saralash kerak emas, 20 tadan keyin toʻxtaydi |
+| `WHERE created_at > '2026-12-01'` | ❌ yetakchi ustun emas (eng yaxshi holda sekin toʻliq indeks skanerlash) |
+| `WHERE customer_id IN (7, 8) ORDER BY created_at` | ⚠️ qisman — saralash baribir kerak boʻlishi mumkin |
+
+Amaliy qoidalar:
+
+- **Avval tenglik ustunlari**, keyin **oraliq yoki saralash** ustuni.
+- Ikki tenglik ustunidan selektivrogʻini birinchi qoʻying, faqat boshqa soʻrovlarga ham u yetakchi ustun sifatida kerak boʻlsa — qayta foydalanish selektivlikdan muhimroq.
+- `(a, b)` boʻyicha indeks `(a)` boʻyicha alohida indeksni ortiqcha qiladi.
+
+## Qamrovchi indekslar va index-only scan
+
+```sql
+CREATE INDEX orders_customer_cover_idx
+  ON orders (customer_id, created_at) INCLUDE (status, total);
+
+SELECT created_at, status, total
+FROM orders WHERE customer_id = 7 ORDER BY created_at DESC LIMIT 20;
+-- Index Only Scan using orders_customer_cover_idx
+```
+
+`INCLUDE` ustunlarni saralash kalitining bir qismi qilmasdan barg yozuvlariga qoʻshadi. PostgreSQL baribir qator koʻrinuvchanligini tekshirishi kerak; u heapni faqat VACUUM yuritadigan koʻrinuvchanlik xaritasida **all-visible** deb belgilangan sahifalar uchun oʻtkazib yubora oladi. Yaqinda koʻp yangilangan jadvalda “index only” skanerlashlar hali ham koʻp `Heap Fetches` koʻrsatishi mumkin.
+
+## Qisman indekslar va ifoda indekslari
+
+```sql
+-- only the rows the kitchen screen queries
+CREATE INDEX orders_open_idx ON orders (created_at) WHERE status IN ('NEW', 'PAID');
+
+-- case-insensitive lookups
+CREATE UNIQUE INDEX users_email_lower_idx ON users (lower(email));
+SELECT * FROM users WHERE lower(email) = lower('Aziza@Mail.uz');   -- must match the expression
+
+-- unique only among active rows
+CREATE UNIQUE INDEX one_active_cart ON carts (user_id) WHERE checked_out = false;
+```
+
+Indekslangan ustundagi har qanday funksiya chaqiruvi yoki tur oʻzgartirish (`WHERE date(created_at) = …`, `WHERE id::text = …`) ustunni oddiy indeksdan yashiradi. Shartni qayta yozing (`created_at >= '2026-12-01' AND created_at < '2026-12-02'`) yoki ifodani indekslang.
+
+## Boshqa indeks turlari
+
+| Tur | Nima uchun yaxshi | Misol |
+|---|---|---|
+| **B-tree** (sukut boʻyicha) | `=`, `<`, `>`, `BETWEEN`, `ORDER BY`, `LIKE 'abc%'` | id lar, sanalar, emaillar |
+| **Hash** | faqat `=` | B-treeʼdan kamdan-kam yaxshiroq |
+| **GIN** | koʻp qiymatlar orasida “oʻz ichiga oladi”: JSONB, massivlar, toʻliq matn | `tags @> '{vegan}'`, `to_tsvector(...) @@ query` |
+| **GiST** | geometriya, oraliqlar, eng yaqin qoʻshni, exclusion cheklovlari | PostGIS joylashuvlari, bron qilishlar kesishuvi |
+| **BRIN** | ustun boʻyicha fizik tartiblangan ulkan jadvallar | `created_at` boʻyicha faqat qoʻshiladigan jurnallar — juda kichik indeks |
+| **pg_trgm** (GIN/GiST) | `LIKE '%abc%'`, noaniq qidiruv | mahsulot nomi boʻyicha qidiruv |
+| **HNSW / IVFFlat** (pgvector) | vektor oʻxshashligi | RAG uchun embeddinglar |
+
+```sql
+CREATE INDEX menu_tags_gin ON menu_items USING gin (tags);
+CREATE INDEX events_created_brin ON events USING brin (created_at);
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE INDEX menu_name_trgm ON menu_items USING gin (name gin_trgm_ops);
+```
+
+## Indekslar qachon zarar qiladi
+
+- **Yozish**: har bir qoʻshish har bir indeksni yangilaydi; indekslangan ustunni oʻzgartiradigan yangilash ham yangi indeks yozuvlarini yozadi. Oʻnta indeks qoʻshishlarni bir necha barobar sekinlashtirishi mumkin.
+- **Joy va xotira**: indekslar bufer puli uchun jadval sahifalari bilan raqobatlashadi.
+- **HOT yangilashlarning yoʻqolishi**: PostgreSQL qatorni indekslarga tegmasdan (heap-only tuple) faqat hech bir indekslangan ustun oʻzgarmasa va sahifada boʻsh joy boʻlsa yangilay oladi. Tez-tez yangilanadigan ustunni (masalan, `updated_at`) indekslash bu optimallashtirishni oʻchiradi.
+- **Past selektivlik**: 3 ta qiymatli `status` boʻyicha indeks kamdan-kam yordam beradi (oʻrniga qisman indeksdan foydalaning).
+- **Shishish (bloat)**: tez oʻzgaradigan jadvallardagi indekslar oʻsadi; `REINDEX CONCURRENTLY` ularni qayta quradi.
+
+Ishlatilmaydigan va takrorlanuvchi indekslarni topish:
+
+```sql
+SELECT relname, indexrelname, idx_scan, pg_size_pretty(pg_relation_size(indexrelid))
+FROM pg_stat_user_indexes ORDER BY idx_scan ASC, pg_relation_size(indexrelid) DESC;
+```
+
+<Warning>`CREATE INDEX` qurish davomida jadvalni yozishdan qulflaydi. Production jadvallarda `CREATE INDEX CONCURRENTLY` dan foydalaning (sekinroq, tranzaksiya ichida ishlamaydi va muvaffaqiyatsiz boʻlsa oʻchirish kerak boʻlgan INVALID indeks qoldiradi).</Warning>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- Soʻrovga mos bitta tarkibiy indeks oʻrniga **har bir ustunni alohida indekslash**.
+- Tarkibiy indekslarda **notoʻgʻri ustunlar tartibi** (oraliq ustuni birinchi).
+- `WHERE` da **indekslangan ustunlardagi funksiyalar**, shuning uchun indeksdan foydalanib boʻlmaydi.
+- **Tashqi kalitlarda indeks yoʻqligi**, bu birlashtirishlar va `ON DELETE CASCADE` ni sekinlashtiradi.
+- Band production jadvalda **`CONCURRENTLY` siz indeks qurish**.
+- **Ishlatilmaydigan indekslarni hech qachon oʻchirmaslik.**
+
+## Amaliyot
+
+1. 1 million buyurtmada `WHERE customer_id = 7 ORDER BY created_at DESC LIMIT 20` uchun `EXPLAIN ANALYZE` ni indekssiz, `customer_id` boʻyicha indeks bilan va `(customer_id, created_at)` boʻyicha indeks bilan solishtiring.
+2. `INCLUDE (status, total)` qoʻshing va Index Only Scan oling; `VACUUM` ni ishga tushiring va `Heap Fetches` kamayishini kuzating.
+3. Ochiq buyurtmalar uchun qisman indeks yarating va uning hajmini toʻliq indeks bilan solishtiring.
+4. JSONB `options` ustuniga GIN indeks qoʻshing va `@>` bilan soʻrov yuboring.
+5. `pg_stat_user_indexes` ga soʻrov yuboring va oʻchirgan boʻlardingiz indeksni toping.
+
+## Xulosa
+
+- Indeks — qatorlarga ishora qiluvchi tartiblangan tuzilma; heapga murojaatlar eng qimmat qism.
+- Tarkibiy indeksdagi ustunlar tartibi u qaysi filtrlar va saralashlarga xizmat qilishini belgilaydi: tenglik birinchi, oraliq/saralash oxirgi.
+- Qamrovchi, qisman va ifoda indekslari indekslarni kichikroq qiladi va heapga murojaatdan qochadi.
+- B-tree, GIN, GiST, BRIN yoki vektor indekslarini maʼlumot va operatorga qarab tanlang.
+- Indekslar yozish, joy va HOT yangilashlar hisobiga ishlaydi — ularni oʻylab va parallel (concurrently) yarating, ishlatilmaydiganlarini oʻchiring.

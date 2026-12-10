@@ -1,0 +1,172 @@
+---
+title: "Replikatsiya va sharding"
+summary: "Maʼlumotlar bazasini bitta mashinadan tashqariga kengaytiring. Yetakchi-izdosh replikatsiyasini (oqimli, sinxron va asinxron, replikatsiya kechikishi va read-your-writes), nosozlikda almashtirish va split-brain ni, mantiqiy replikatsiyani, jadvallarni boʻlimlarga ajratishni, shardingni va shard kalitini tanlashni hamda CockroachDB va Spanner kabi taqsimlangan SQL bazalari avtomatik kengayish uchun nima toʻlashini oʻrganing."
+takeaways:
+  - "Replikatsiya maʼlumotni mavjudlik va oʻqishni kengaytirish uchun boshqa serverlarga koʻchiradi. Asinxron replikalar orqada qolishi mumkin, shuning uchun foydalanuvchi oʻz yozuvini koʻrmasligi mumkin; bunday oʻqishlarni asosiy serverga yoʻnaltiring yoki replika yetib olishini kuting. Sinxron replikatsiya yozish kechikishi evaziga almashtirishda commitlarni yoʻqotmaydi."
+  - "Boʻlimlarga ajratish bitta katta jadvalni bir serverdagi kichikroq jadvallarga (oraliq, roʻyxat yoki hash boʻyicha) boʻladi, shunda eski maʼlumotni oʻchirish oson, soʻrovlar esa keraksiz boʻlimlarni chetlab oʻtadi. Sharding maʼlumotni shard kaliti boʻyicha serverlarga tarqatadi; yaxshi kalit yuklamani teng taqsimlaydi va koʻp soʻrovlarni bitta shard ichida saqlaydi."
+  - "Bosqichma-bosqich kengaying: yaxshiroq soʻrovlar va indekslar, kuchliroq mashina, oʻqish replikalari va keshlash, boʻlimlarga ajratish va faqat shundan keyin sharding yoki taqsimlangan SQL. Har bir qadam operatsion murakkablik va yangi nosozlik turlarini qoʻshadi."
+quiz:
+  - q: "Foydalanuvchi profilini yangilaydi, sahifani yangilaydi va eski maʼlumotni koʻradi. Ilova asinxron replikadan oʻqiydi. Bu nima?"
+    options: ["Oʻzaro qulflanish", "Read-your-writes ni buzadigan replikatsiya kechikishi", "Write skew", "Yirtilgan sahifa"]
+  - q: "Koʻp ijarachili SaaS ilova uchun yaxshi shard kaliti qaysi?"
+    options: ["created_at", "Har bir soʻrov uchun tasodifiy qiymat", "tenant_id, agar ijarachilar koʻp va hajmi oʻxshash boʻlsa", "country ustuni"]
+  - q: "Nega hodisalar jadvali uchun PostgreSQLda oylar boʻyicha oraliq boʻlimlari foydali?"
+    options: ["U maʼlumotni shifrlaydi", "Eski oylarni darhol oʻchirish mumkin, soʻrovlar esa faqat kerakli boʻlimlarni skanerlaydi", "U indekslarga ehtiyojni yoʻqotadi", "U yozuvlarni sinxron qiladi"]
+cards:
+  - q: "Replikatsiya kechikishi nima?"
+    a: "Asosiy serverdagi commit va uning replikada paydo boʻlishi orasidagi vaqt; replikadan oʻqishlar shuncha eskirgan boʻlishi mumkin."
+  - q: "Boʻlimlarga ajratish yoki sharding?"
+    a: "Boʻlimlarga ajratish jadvalni bitta serverda qismlarga boʻladi; sharding qismlarni bir nechta serverga tarqatadi."
+  - q: "Split-brain nima?"
+    a: "Ikki tugun ham oʻzini asosiy deb hisoblab, yozuvlarni qabul qiladi va ziddiyatli maʼlumot paydo boʻladi; konsensus va fencing bilan oldi olinadi."
+---
+
+Zamonaviy apparatdagi bitta PostgreSQL serveri koʻp narsani koʻtaradi — koʻpincha soniyasiga oʻn minglab tranzaksiya va terabaytlab maʼlumot. Ertami-kechmi koʻproq kerak boʻladi: mashina ishdan chiqqanda yuqori mavjudlik, koʻproq oʻqish quvvati yoki bitta mashinaga sigʻmaydigan maʼlumot. Har bir yechim murosalarni olib keladi, ularni har bir middle muhandis tushuntira olishi kerak.
+
+<Analogy title="restoranlar tarmogʻi">
+
+Bitta restoranni boshqarish oson. Bosh oshpaz kasal boʻlib qolishiga tayyor turish uchun uning har bir harakatini kuzatadigan (**replika**) va oʻrnini egallay oladigan (**almashtirish**) yordamchi oshpazni tayyorlaysiz. Koʻproq mehmonga xizmat qilish uchun bir xil menyuli, lekin faqat bosh oshxona retseptlari boʻyicha pishiradigan nusxalarni ochasiz (**oʻqish replikalari**) — baʼzan yangi taom boʻyicha bir kun orqada (**kechikish**). Bitta oshxona yetarlicha pishira olmasa, mehmonlarni tumanlar boʻyicha oshxonalarga ajratasiz (**sharding**) — endi ikki tumandagi doʻstlar guruhini birga oʻtqazish qiyin.
+
+</Analogy>
+
+## Yetakchi-izdosh replikatsiyasi
+
+```
+           writes
+ app ───────────────► primary ──WAL stream──► replica 1  (reads)
+   └──── reads ──────────────────────────────► replica 2  (reads)
+```
+
+PostgreSQLning **oqimli replikatsiyasi** WAL ni replikalarga yuboradi, ular uni qayta bajaradi va faqat oʻqish soʻrovlariga xizmat qiladi (hot standby). MySQL xuddi shuni binlog bilan qiladi.
+
+| | Asinxron (sukut boʻyicha) | Sinxron |
+|---|---|---|
+| Commit replikani kutadimi? | yoʻq | ha (`synchronous_standby_names`) |
+| Yozish kechikishi | eng past | + tarmoq boʻylab borib-kelish |
+| Asosiy server ishdan chiqsa | oxirgi commitlar yoʻqolishi mumkin | commit qilingan maʼlumot yoʻqolmaydi |
+| Replika ishlamasa | taʼsir yoʻq | boshqa sinxron replika boʻlmasa, yozuvlar toʻxtaydi |
+
+`synchronous_commit` darajalari qanchalik kutishni tanlash imkonini beradi: `remote_write`, `on` (replikada diskka tushirilgan), `remote_apply` (replikada koʻrinadi).
+
+### Replikatsiya kechikishi va uning oqibatlari
+
+```sql
+-- on the primary
+SELECT client_addr, state, replay_lag FROM pg_stat_replication;
+-- on a replica
+SELECT now() - pg_last_xact_replay_timestamp() AS lag;
+```
+
+Kechikish odatda millisekundlar, lekin katta yozuvlar yoki replikadagi uzun soʻrovlar paytida daqiqalargacha oʻsishi mumkin. Yozishdan keyin oʻqish muammolari va yechimlari:
+
+- **Read-your-writes**: foydalanuvchi biror narsani oʻzgartirgandan keyin qisqa vaqt uning maʼlumotini asosiy serverdan oʻqing yoki commit LSN ini uzatib, replika uni qayta bajarguncha kuting.
+- **Monoton oʻqishlar**: foydalanuvchini bitta replikaga bogʻlang, shunda soʻrovlar orasida maʼlumot “oʻtmishga qaytmaydi”.
+- Yozuvga olib keladigan qaror qabul qilish uchun hech qachon replikadan oʻqimang (“joy boʻshmi?”).
+
+### Almashtirish va split-brain
+
+Asosiy server ishdan chiqqanda replika **koʻtariladi**. Vositalar (etcd bilan Patroni, bulutdagi HA, pg_auto_failover) nosozlikni aniqlaydi va **konsensus** yordamida koʻtaradi, shunda faqat bitta tugun yetakchi boʻla oladi. Xavf — **split-brain**: qaytib kelib, hamon yozuvlarni qabul qiladigan eski asosiy server. Fencing (uni oʻchirish, IP manzili yoki ijarasini bekor qilish) buning oldini oladi. Ilovalar barqaror kirish nuqtasi (DNS, PgBouncer/HAProxy kabi proksi yoki bulut endpointi) orqali qayta ulanadi.
+
+### Mantiqiy replikatsiya
+
+Fizik replikatsiya butun klasterni baytma-bayt koʻchiradi. **Mantiqiy replikatsiya** tanlangan jadvallarning qator oʻzgarishlarini eʼlon qiladi:
+
+```sql
+-- on the source
+CREATE PUBLICATION shop_pub FOR TABLE orders, customers;
+-- on the target
+CREATE SUBSCRIPTION shop_sub CONNECTION 'host=… dbname=shop' PUBLICATION shop_pub;
+```
+
+Undan asosiy versiyani toʻxtovsiz yangilash, jadvallarni boshqa bazaga koʻchirish yoki tahlilga maʼlumot uzatish uchun foydalaning. CDC vositalari (Debezium) xuddi shu mantiqiy dekodlashdan foydalanadi.
+
+## Boʻlimlarga ajratish
+
+Boʻlimlarga ajratish bitta mantiqiy jadvalni **bitta serverdagi** bola jadvallarga boʻladi:
+
+```sql
+CREATE TABLE events (
+  id bigint GENERATED ALWAYS AS IDENTITY,
+  created_at timestamptz NOT NULL,
+  customer_id bigint,
+  payload jsonb,
+  PRIMARY KEY (id, created_at)          -- the partition key must be part of unique keys
+) PARTITION BY RANGE (created_at);
+
+CREATE TABLE events_2026_12 PARTITION OF events
+  FOR VALUES FROM ('2026-12-01') TO ('2027-01-01');
+
+-- drop a whole month instantly instead of a slow DELETE
+DROP TABLE events_2025_12;
+```
+
+- **Boʻlimlarni chetlab oʻtish** (partition pruning): `WHERE created_at >= '2026-12-01'` faqat mos boʻlimlarni skanerlaydi.
+- Har bir boʻlimning indekslari kichikroq, VACUUM esa boʻlimlar boʻyicha ishlaydi.
+- Turlari: **RANGE** (vaqt), **LIST** (region), **HASH** (teng taqsimlash).
+- Kamchiliklari: boʻlim kalitisiz soʻrovlar barcha boʻlimlarni skanerlaydi; unikal cheklovlar kalitni oʻz ichiga olishi kerak; juda koʻp boʻlimlar (minglab) rejalashtirishni sekinlashtiradi. `pg_partman` kabi vositalar kelajakdagi boʻlimlarni avtomatik yaratadi.
+
+## Sharding
+
+Sharding maʼlumotni **bir nechta serverga** tarqatadi, har biri qatorlarning bir qismini saqlaydi:
+
+```
+shard = hash(tenant_id) % N   →   shard 0: tenants a…   shard 1: tenants b…   shard 2: …
+```
+
+**Shard kaliti**ni tanlash — asosiy qaror:
+
+- **Teng taqsimlash**: bitta “issiq” shard yoʻq (mashhur foydalanuvchi, ulkan ijarachi).
+- **Soʻrovlar lokalligi**: koʻp soʻrovlar kalitni oʻz ichiga oladi va bitta shardga tegadi. Shardlararo birlashtirishlar va tranzaksiyalar sekin va murakkab.
+- **Barqarorlik**: qatorning shard kalitini oʻzgartirish uni serverlar orasida koʻchirishni anglatadi.
+
+| Kalit | Afzalliklari | Kamchiliklari |
+|---|---|---|
+| `tenant_id` / `customer_id` | soʻrovlar bitta shardda qoladi | katta ijarachilar “issiq nuqta” ga aylanadi |
+| id ning hashi | teng taqsimlash | oraliq soʻrovlari har bir shardga boradi |
+| vaqt | oson arxivlash | barcha yangi yozuvlar bitta shardga tushadi |
+
+Yondashuvlar:
+
+- **Ilova darajasidagi** sharding: ilova kalit boʻyicha bazani tanlaydi (boshlash oson, qayta muvozanatlash qiyin).
+- **Citus** (PostgreSQL kengaytmasi), **Vitess** (MySQL): koordinator soʻrovlarni shardlarga yoʻnaltiradi va taqsimlangan soʻrovlarni bajara oladi.
+- **Izchil xeshlash** yoki kamroq serverlarga moslangan koʻp kichik virtual shardlar qayta muvozanatlashni osonlashtiradi.
+
+## Taqsimlangan SQL
+
+CockroachDB, YugabyteDB, Google Spanner va TiDB maʼlumotni avtomatik ravishda oraliqlarga boʻladi, har bir oraliqni **Raft/Paxos konsensusi** bilan replikatsiya qiladi va serializatsiyalanadigan taqsimlangan tranzaksiyalarni taklif qiladi. Siz SQL interfeysi bilan gorizontal kengayish va avtomatik almashtirishni olasiz; yuqoriroq yozish kechikishi (konsensus aylanishlari, ayniqsa regionlar orasida), murakkabroq ekspluatatsiya va kamroq yetuk vositalar bilan toʻlaysiz. Taqsimlangan tizimlar kursi konsensusni chuqur tushuntiradi.
+
+## Kengayish zinapoyasi
+
+1. Soʻrovlar va indekslarni tuzatish (koʻpincha 10–100 marta yutuq).
+2. Xotira va ulanishlarni sozlash; **ulanishlar puli**ni qoʻshish (PgBouncer).
+3. Vertikal kengayish: kuchliroq mashina.
+4. Oʻqish koʻp boʻlgan yuklama uchun oʻqish replikalari va keshlash (Redis).
+5. Ulkan jadvallarni boʻlimlarga ajratish; eski maʼlumotni arxivlash.
+6. Domen boʻyicha ajratish (har bir servis uchun alohida baza).
+7. Sharding yoki taqsimlangan SQL ga oʻtish.
+
+<Note>Zinapoyaning har bir pogʻonasi jamoangiz qoʻllab-quvvatlashi kerak boʻlgan nosozlik turlarini qoʻshadi. “Bizga kengayish kerak boʻlishi mumkin” — birinchi kundan sharding qilish uchun sabab emas: Stack Overflow va koʻp yirik kompaniyalar yillar davomida bir nechta katta relyatsion serverda ishlagan.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Yozgandan keyin darhol replikalardan oʻqish** va eskirgan maʼlumotni koʻrsatish.
+- Asinxron replikatsiyada **almashtirish hech narsani yoʻqotmaydi deb oʻylash**.
+- Indekslar, replikalar va boʻlimlarga ajratishni tugatmasdan **juda erta sharding qilish**.
+- **“Issiq nuqta” yaratadigan** yoki koʻp soʻrovlarni shardlararo qiladigan **shard kaliti**.
+- **Boʻlimlarga ajratilgan jadvallarga boʻlim kalitisiz soʻrovlar.**
+- **Ulanishlar puli yoʻq**, shuning uchun yuzlab ilova nusxalari baza ulanishlarini tugatadi.
+
+## Amaliyot
+
+1. Docker Compose bilan asosiy server va oqimli replikani ishga tushiring; asosiy serverga qoʻshing va yuklash paytida `replay_lag` ni oʻlchang.
+2. APIʼda read-your-writes ni amalga oshiring: yozgandan keyin 5 soniya davomida shu foydalanuvchi uchun asosiy serverdan oʻqing.
+3. `events` jadvalini oylik oraliq boʻlimlariga aylantiring, chetlab oʻtishni `EXPLAIN` bilan tekshiring, keyin eski boʻlimni oʻchiring.
+4. Taksi ilovasi va koʻp ijarachili CRM uchun shard kalitlarini loyihalang; shardlararo boʻlib qoladigan soʻrovlarni yozing.
+
+## Xulosa
+
+- Replikatsiya mavjudlik va oʻqishni kengaytirish uchun WAL ni replikalarga koʻchiradi; asinxron tez, lekin orqada qolishi va almashtirishda oxirgi commitlarni yoʻqotishi mumkin.
+- Kechikishni read-your-writes va monoton oʻqishlar bilan hal qiling; split-brain ning oldini konsensus va fencing bilan oling.
+- Boʻlimlarga ajratish chetlab oʻtish va arzon oʻchirish uchun jadvallarni bitta serverda boʻladi; sharding maʼlumotni kalit boʻyicha serverlarga boʻladi.
+- Yaxshi shard kaliti yuklamani taqsimlaydi va soʻrovlarni lokal saqlaydi; taqsimlangan SQL kechikish evaziga shardingni avtomatlashtiradi.
+- Kengayish zinapoyasidan bittadan pogʻona koʻtariling.

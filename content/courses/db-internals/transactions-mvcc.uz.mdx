@@ -1,0 +1,189 @@
+---
+title: "Tranzaksiyalar, MVCC va izolyatsiya"
+summary: "Koʻp tranzaksiyalar bir vaqtda ishlaganda aslida nima boʻlishini tushuning. ACID ni takrorlang, PostgreSQLning koʻp versiyali parallel boshqaruvi har bir tranzaksiyaga qanday snapshot berishini, VACUUM nima uchun kerakligini, har bir izolyatsiya darajasi nimaga yoʻl qoʻyishini (iflos oʻqish, takrorlanmaydigan oʻqish, fantomlar, yoʻqolgan yangilanishlar, write skew) va qulflar, SELECT FOR UPDATE hamda oʻzaro qulflanishlar qanday ishlashini bilib oling."
+takeaways:
+  - "MVCC da UPDATE qatorni ustidan yozmaydi; u yangi versiyani yozadi va eskisini oʻlik deb belgilaydi (xmin/xmax). Har bir tranzaksiya snapshotdan oʻqiydi, shuning uchun oʻquvchilar yozuvchilarni, yozuvchilar esa oʻquvchilarni bloklamaydi. VACUUM keyinroq hech bir snapshot koʻrmaydigan oʻlik versiyalarni oʻchiradi."
+  - "Izolyatsiya darajalari qaysi anomaliyalarni koʻrishingiz mumkinligini belgilaydi. PostgreSQLdagi sukut boʻyicha READ COMMITTED har bir operator uchun yangi snapshot oladi; REPEATABLE READ butun tranzaksiya uchun bitta snapshotni saqlaydi; SERIALIZABLE esa write skew ni ham aniqlaydi va bitta tranzaksiyani bekor qiladi, ilova uni qayta urinishi kerak."
+  - "Yoʻqolgan yangilanishlar va ikki marta bron qilish atomar UPDATE, SELECT ... FOR UPDATE qator qulflari, optimistik versiya ustunlari, unikal cheklovlar yoki SERIALIZABLE bilan oldi olinadi. Tranzaksiyalarni qisqa saqlang, qatorlarni bir xil tartibda qulflang va oʻzaro qulflanish yoki serializatsiya xatosida qayta urining."
+quiz:
+  - q: "PostgreSQLda uzun hisobot SELECT ni bajaryapti, boshqa tranzaksiya esa xuddi shu qatorlarni yangilayapti. Nima boʻladi?"
+    options: ["SELECT yangilanishni kutadi", "Yangilanish SELECT ni kutadi", "Hech kim kutmaydi; SELECT oʻz snapshotidagi versiyalarni koʻradi", "SELECT xato bilan tugaydi"]
+  - q: "Ikki shifokor navbatchilikda boshqa shifokor borligini tekshiradi, keyin ikkalasi ham oʻzini navbatchilikdan olib tashlaydi. Bu qaysi anomaliya?"
+    options: ["Iflos oʻqish", "Write skew", "Fantom oʻqish", "Oʻzaro qulflanish"]
+  - q: "Nega VACUUM muntazam ishlashi kerak?"
+    options: ["Indekslar yaratish uchun", "Oʻlik qator versiyalarini oʻchirish, koʻrinuvchanlik xaritasini yangilash va tranzaksiya ID larining toʻlib ketishini oldini olish uchun", "Maʼlumotlar bazasining zaxira nusxasini olish uchun", "WAL ni siqish uchun"]
+cards:
+  - q: "MVCC nima?"
+    a: "Koʻp versiyali parallel boshqaruv: maʼlumotlar bazasi qatorning bir nechta versiyasini saqlaydi, shunda har bir tranzaksiya yozuvchilarni bloklamasdan izchil snapshotni oʻqiydi."
+  - q: "PostgreSQLda READ COMMITTED yoki REPEATABLE READ?"
+    a: "READ COMMITTED har bir operator uchun yangi snapshot oladi; REPEATABLE READ butun tranzaksiya uchun bitta snapshotdan foydalanadi."
+  - q: "SELECT ... FOR UPDATE nima qiladi?"
+    a: "Tanlangan qatorlarni qulflaydi, shunda boshqa tranzaksiyalar sizning tranzaksiyangiz tugaguncha ularni yangilay, oʻchira yoki qulflay olmaydi."
+---
+
+SQL kursidan `BEGIN`/`COMMIT` va ACID ni bilasiz. Haqiqiy tizimlar bir vaqtda minglab tranzaksiyalarni bajaradi va parallel ishlashdagi xatolarning koʻpi — ikki marta pul yechish, oxirgi tovarni ikki marta sotish, manfiy balanslar — tranzaksiya aslida nimani izolyatsiya qilishini notoʻgʻri tushunishdan kelib chiqadi. Bu dars mexanikani koʻrsatadi.
+
+<Analogy title="versiyalar tarixi bor umumiy hujjat">
+
+Hech kim joriy sahifani toʻgʻridan-toʻgʻri tahrirlamaydigan umumiy hujjatni tasavvur qiling. Har bir tahrir vaqt belgisi bilan yangi versiya yaratadi. Oʻqishni boshlaganingizda sizga **snapshot** beriladi: “hujjatni soat 10:15 holatida koʻrsat”. Boshqalar tahrirlashda davom etadi, lekin oʻqish oʻrtasida sizning koʻrinishingiz oʻzgarmaydi. Eski versiyalar arxivchi (**VACUUM**) hech kim oʻqimayotganlarini oʻchirmaguncha toʻplanib boradi. Qiyin joyi: bir xil snapshotni oʻqiyotgan ikki kishi har biri alohida toʻgʻri, lekin birgalikda notoʻgʻri boʻlgan oʻzgarish kiritishi mumkin.
+
+</Analogy>
+
+## ACID qisqacha
+
+| Harf | Maʼnosi | PostgreSQLdagi mexanizm |
+|---|---|---|
+| **A**tomicity (atomarlik) | hammasi yoki hech narsa | commit jurnalidagi tranzaksiya holati; WAL |
+| **C**onsistency (izchillik) | cheklovlar bajariladi | `CHECK`, `UNIQUE`, tashqi kalitlar, triggerlar |
+| **I**solation (izolyatsiya) | parallel tranzaksiyalar bir-biriga xalaqit bermaydi (maʼlum darajada) | MVCC snapshotlari + qulflar |
+| **D**urability (ishonchlilik) | commit qilingan maʼlumot nosozlikdan omon qoladi | commitda WAL diskka yoziladi (5-dars) |
+
+## PostgreSQLda MVCC qanday ishlaydi
+
+Har bir qator versiyasida yashirin ustunlar bor:
+
+- `xmin` — bu versiyani yaratgan tranzaksiya ID si;
+- `xmax` — uni oʻchirgan yoki almashtirgan tranzaksiya ID si (hali tirik boʻlsa 0).
+
+```sql
+SELECT xmin, xmax, ctid, id, status FROM orders WHERE id = 1;
+--  xmin  | xmax | ctid  | id | status
+--  1001  |   0  | (0,1) |  1 | NEW
+
+UPDATE orders SET status = 'PAID' WHERE id = 1;     -- in transaction 1002
+
+SELECT xmin, xmax, ctid, id, status FROM orders WHERE id = 1;
+--  1002  |   0  | (0,7) |  1 | PAID      ← a new version at a new ctid
+-- the old (0,1) version now has xmax = 1002 and is invisible to new snapshots
+```
+
+**Snapshot** u olingan paytda qaysi tranzaksiyalar commit qilinganini qayd etadi. Qator versiyasi koʻrinadi, agar uning `xmin` i snapshotdan oldin commit qilingan, `xmax` i esa qilinmagan boʻlsa. Natijalar:
+
+- **Oʻquvchilar yozuvchilarni, yozuvchilar esa oʻquvchilarni bloklamaydi.**
+- `UPDATE` aslida yangi versiyani qoʻshish + eskisini oʻlik deb belgilash, shuning uchun koʻp yangilanadigan jadvallar **oʻlik tuple**lar (shishish) hosil qiladi.
+- **Bir xil qatorni** yozuvchilar baribir bir-birini bloklaydi: ikkinchisi birinchisi commit yoki rollback qilishini kutadi.
+
+MySQL InnoDB ham MVCC dan foydalanadi, lekin eski versiyalarni **undo jurnali**da saqlaydi va qatorlarni joyida yangilaydi; gʻoya bir xil.
+
+## VACUUM va autovacuum
+
+VACUUM:
+
+- hech bir ishlayotgan snapshot koʻrmaydigan oʻlik tuplelarni oʻchiradi, shunda joydan qayta foydalanish mumkin;
+- **koʻrinuvchanlik xaritasi**ni (index-only scan ni mumkin qiladi) va boʻsh joy xaritasini yangilaydi;
+- **tranzaksiya ID larining toʻlib ketishi**ni (wraparound) oldini olish uchun eski qatorlarni **muzlatadi** (ID lar 32 bitli; muzlatishsiz ~2 milliard tranzaksiyadan keyin maʼlumotni himoya qilish uchun baza toʻxtashi kerak).
+
+Autovacuum uni avtomatik ishga tushiradi. U orqada qoladi, agar:
+
+- **uzoq davom etadigan tranzaksiya** (yoki `idle in transaction` sessiyasi) eski snapshotni ushlab tursa — undan yangiroq hech narsani tozalab boʻlmaydi;
+- juda band jadvalga agressivroq sozlamalar kerak boʻlsa (jadval darajasida `autovacuum_vacuum_scale_factor`).
+
+```sql
+SELECT relname, n_live_tup, n_dead_tup, last_autovacuum
+FROM pg_stat_user_tables ORDER BY n_dead_tup DESC LIMIT 10;
+
+SELECT pid, state, xact_start, query FROM pg_stat_activity
+WHERE state LIKE 'idle in transaction%' OR now() - xact_start > interval '5 minutes';
+```
+
+`VACUUM FULL` joyni OT ga qaytarish uchun jadvalni qayta yozadi, lekin eksklyuziv qulf oladi — productionda undan qoching; oʻrniga `pg_repack` dan foydalaning.
+
+## Anomaliyalar va izolyatsiya darajalari
+
+| Anomaliya | Nima boʻladi |
+|---|---|
+| **Iflos oʻqish** | boshqa tranzaksiyaning commit qilinmagan oʻzgarishini oʻqish |
+| **Takrorlanmaydigan oʻqish** | bir qatorni ikki marta oʻqib, turli qiymatlar olish |
+| **Fantom oʻqish** | `WHERE` soʻrovini qayta bajarganda yangi qatorlar paydo boʻladi |
+| **Yoʻqolgan yangilanish** | ikki “oʻqi-oʻzgartir-yoz” sikli; biri ikkinchisini ustidan yozadi |
+| **Write skew** | ikki tranzaksiya kesishuvchi maʼlumotni oʻqiydi, har biri boshqa narsa yozadi; birgalikda ular qoidani buzadi |
+
+| Daraja (PostgreSQL) | Iflos | Takrorlanmaydigan | Fantom | Yoʻqolgan yangilanish | Write skew |
+|---|---|---|---|---|---|
+| READ COMMITTED (sukut boʻyicha) | yoʻq | mumkin | mumkin | mumkin | mumkin |
+| REPEATABLE READ | yoʻq | yoʻq | yoʻq* | aniqlanadi → xato | mumkin |
+| SERIALIZABLE | yoʻq | yoʻq | yoʻq | aniqlanadi → xato | aniqlanadi → xato |
+
+\* PostgreSQLdagi REPEATABLE READ — snapshot isolation, SQL standarti talab qilganidan kuchliroq. PostgreSQL READ UNCOMMITTED ni READ COMMITTED kabi bajaradi. MySQL InnoDB sukut boʻyicha boshqa qulflash qoidalari bilan REPEATABLE READ dan foydalanadi — har doim bazangiz hujjatlarini tekshiring.
+
+REPEATABLE READ va SERIALIZABLE darajalarida PostgreSQL anomaliyaga yoʻl qoʻyish oʻrniga tranzaksiyani `could not serialize access` (SQLSTATE `40001`) xatosi bilan bekor qiladi. **Ilovangiz buni ushlab, butun tranzaksiyani qayta urinishi kerak.**
+
+### Yoʻqolgan yangilanish misoli
+
+```sql
+-- both baristas run this at the same moment (READ COMMITTED)
+SELECT stock FROM beans WHERE id = 1;            -- both read 10
+UPDATE beans SET stock = 9 WHERE id = 1;          -- both write 9 → one sale lost
+```
+
+Yechimlar, eng oddiysidan boshlab:
+
+```sql
+-- 1. atomic update: the database does read-modify-write under a row lock
+UPDATE beans SET stock = stock - 1 WHERE id = 1 AND stock > 0 RETURNING stock;
+
+-- 2. pessimistic lock
+BEGIN;
+SELECT stock FROM beans WHERE id = 1 FOR UPDATE;   -- second transaction waits here
+UPDATE beans SET stock = stock - 1 WHERE id = 1;
+COMMIT;
+
+-- 3. optimistic version column (JPA @Version)
+UPDATE beans SET stock = 9, version = version + 1 WHERE id = 1 AND version = 17;
+-- 0 rows updated → someone else changed it → reload and retry
+```
+
+### Write skew misoli
+
+Qoida: smenada kamida bitta barista boʻlishi kerak. Alisa va Bobur bir vaqtda bajaradi:
+
+```sql
+SELECT count(*) FROM shifts WHERE on_duty;      -- both see 2
+UPDATE shifts SET on_duty = false WHERE barista = 'me';
+```
+
+Ikkalasi commit qiladi → smenada hech kim yoʻq. Hech bir qatorni ikkalasi ham yozmagan, shuning uchun qator qulflari va REPEATABLE READ buni ushlamaydi. Yechimlar: **SERIALIZABLE** darajasida ishlash (biri 40001 xatosini olib, qayta urinadi), oʻqilgan qatorlarni `FOR UPDATE` bilan qulflash yoki qoidani cheklovga aylantirish (ikki marta bron qilish uchun — vaqt oraligʻi boʻyicha exclusion cheklovi).
+
+## Qulflar
+
+- **Qator qulflari**: `UPDATE`, `DELETE`, `SELECT … FOR UPDATE` / `FOR NO KEY UPDATE` / `FOR SHARE` tomonidan olinadi.
+- `FOR UPDATE SKIP LOCKED` boshqalar qulflagan qatorlarni oʻtkazib yuboradi — PostgreSQLda bir nechta worker turli vazifalarni oladigan **vazifalar navbati**ni qurishning klassik usuli.
+- `FOR UPDATE NOWAIT` kutish oʻrniga darhol xato beradi.
+- **Jadval qulflari**: koʻp DDL (`ALTER TABLE`) hatto oʻqishni ham bloklaydigan `ACCESS EXCLUSIVE` qulfini oladi. Uzun soʻrov ortida kutayotgan tez `ALTER` ham undan keyin navbatga turgan hamma narsani bloklaydi — migratsiyalar uchun `lock_timeout` ni belgilang.
+- **Advisory qulflar** (`pg_advisory_xact_lock(key)`) — ilova belgilaydigan qulflar, “bu vazifani faqat bitta nusxa bajaradi” uchun qulay.
+
+### Oʻzaro qulflanishlar
+
+```
+T1: UPDATE accounts SET … WHERE id = 1;   T2: UPDATE accounts SET … WHERE id = 2;
+T1: UPDATE accounts SET … WHERE id = 2;   T2: UPDATE accounts SET … WHERE id = 1;   → deadlock
+```
+
+PostgreSQL uni `deadlock_timeout` (1 s) dan keyin aniqlaydi va bitta tranzaksiyani bekor qiladi. Qatorlarga **bir xil tartibda** murojaat qilib (masalan, id larni saralab), tranzaksiyalarni qisqa saqlab va `40P01` xatosida qayta urinib, uning oldini oling.
+
+<Warning>Tashqi APIʼni chaqirayotganda, foydalanuvchi kiritishini kutayotganda yoki sekin ish bajarayotganda tranzaksiyani hech qachon ochiq qoldirmang. Uzun tranzaksiyalar qulflarni ushlab turadi, VACUUM ni bloklaydi va butun bazada shishishga sabab boʻladi.</Warning>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- Qulf yoki versiya tekshiruvisiz **ilova kodida oʻqib, keyin yozish** (`SELECT`, keyin hisoblangan qiymat bilan `UPDATE`).
+- **REPEATABLE READ hamma narsaning oldini oladi deb oʻylash** — write skew baribir yuz beradi.
+- Serializatsiya xatolari va oʻzaro qulflanishlarda **qayta urinmaslik**.
+- VACUUM ni bloklaydigan **uzun yoki idle in transaction sessiyalar**.
+- Band jadvalda **`lock_timeout` siz `ALTER TABLE`**.
+- Productionda “tozalash” uchun **`VACUUM FULL` dan foydalanish**.
+
+## Amaliyot
+
+1. Ikki psql oynasida birida qatorni yangilang va ikkinchisida commitdan oldin va keyin `SELECT` qiling; `xmin`, `xmax` va `ctid` ni koʻring.
+2. Ikki sessiya bilan yoʻqolgan yangilanishni takrorlang, keyin uni atomar `UPDATE` va `FOR UPDATE` bilan tuzating.
+3. REPEATABLE READ da write skew ni takrorlang, keyin SERIALIZABLE da bajaring va `40001` xatosini koʻring.
+4. Vazifalar navbati jadvalini quring va `FOR UPDATE SKIP LOCKED` bilan ikki workerni ishga tushiring.
+5. Sessiyani idle in transaction holatida qoldiring, boshqa sessiyada jadvalni koʻp marta yangilang va uni yopguningizcha `n_dead_tup` oʻsishini kuzating.
+
+## Xulosa
+
+- MVCC qator versiyalarini (`xmin`/`xmax`) saqlaydi, shunda har bir tranzaksiya snapshotni oʻqiydi; oʻquvchilar va yozuvchilar bir-birini bloklamaydi.
+- Yangilashlar oʻlik tuplelar yaratadi; VACUUM ularni tozalaydi va wraparound ning oldini oladi, uzun tranzaksiyalar esa unga xalaqit beradi.
+- Izolyatsiya darajalari qaysi anomaliyalar mumkinligini belgilaydi; yuqori darajalarda PostgreSQL anomaliya oʻrniga xato beradi, shuning uchun ilovalar qayta urinishi kerak.
+- Yoʻqolgan yangilanishlarning oldini atomar yangilashlar, qator qulflari yoki versiya ustunlari bilan; write skew ning oldini SERIALIZABLE, qulflar yoki cheklovlar bilan oling.
+- Bir xil tartibda qulflang, tranzaksiyalarni qisqa saqlang va DDL uchun qulf taymautlarini belgilang.
