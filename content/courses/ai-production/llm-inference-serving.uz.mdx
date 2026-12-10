@@ -1,0 +1,191 @@
+---
+title: "LLM inferensi va serving"
+summary: "Model javob berayotganda GPU da nima sodir boʻlishini tushuning: prefill va decode fazalari, nega generatsiya xotira oʻtkazuvchanligiga bogʻliqligi, KV kesh qanday ishlashi va qanchalik katta boʻlishi, uzluksiz batching va PagedAttention, kvantlash, spekulyativ dekodlash va parallellik, vLLM kabi serving dvigatellari hamda API va oʻz serveringiz oʻrtasida tanlash uchun kechikish, oʻtkazuvchanlik va token narxini qanday oʻlchash."
+takeaways:
+  - "Inferensning ikki fazasi bor. Prefill butun promptni parallel qayta ishlaydi va hisoblashga bogʻliq; u birinchi tokengacha vaqtni belgilaydi. Decode tokenlarni bittadan yaratadi va har qadamda modelning barcha vaznlarini oʻqiydi, shuning uchun xotira oʻtkazuvchanligiga bogʻliq; u har bir chiqish tokeni vaqtini belgilaydi."
+  - "KV kesh oldingi tokenlarning attention kalitlari va qiymatlarini qayta hisoblamaslik uchun saqlaydi. U qatlamlar × KV boshlar × bosh oʻlchami × kontekst uzunligi × batch oʻlchami boʻyicha oʻsadi va koʻpincha vaznlardan koʻproq GPU xotirasini egallaydi. Uzluksiz batching va PagedAttention koʻp soʻrovlarni bitta GPU ga joylaydi — oʻtkazuvchanlik va arzon narx shundan keladi."
+  - "Kvantlash (fp8, int8, int4) vaznlar va KV keshni kichraytiradi, shunda modellar kamroq GPU ga sigʻadi va tezroq dekodlaydi, lekin evallar bilan oʻlchash kerak boʻlgan sifat yoʻqotilishi evaziga. API va oʻz serveringiz oʻrtasida tanlashdan oldin real yuklamada birinchi tokengacha vaqt, tokenlar orasidagi kechikish, oʻtkazuvchanlik va million token narxini kuzating."
+quiz:
+  - q: "Nega tokenlarni bittadan yaratish hisoblashga emas, xotira oʻtkazuvchanligiga bogʻliq?"
+    options: ["GPU lar matritsalarni tez koʻpaytira olmaydi", "Har bir decode qadami ketma-ketlik uchun bittagina token olish uchun modelning barcha vaznlarini GPU xotirasidan oʻqishi kerak", "Tokenizator sekin", "KV kesh diskda saqlanadi"]
+  - q: "Serving dvigateli butun batch tugashini kutmasdan, boshqalari tugashi bilan yangi soʻrovlarni ishlayotgan batchga qoʻshadi. Bu nima deb ataladi?"
+    options: ["Statik batching", "Uzluksiz (in-flight) batching", "Spekulyativ dekodlash", "Tenzor parallelligi"]
+  - q: "Oʻzingiz joylashtirgan 8B model koʻp foydalanuvchilar uzun suhbatlar yuborganda GPU xotirasini tugatadi, vaznlar esa bemalol sigʻadi. Xotirani nima toʻldirmoqda?"
+    options: ["Tokenizator lugʻati", "Kontekst uzunligi va bir vaqtdagi ketma-ketliklar soni bilan oʻsadigan KV kesh", "Python obyektlari", "Modelning oʻqitish maʼlumotlari"]
+cards:
+  - q: "KV kesh nimani saqlaydi?"
+    a: "Oldingi tokenlarning attention kalitlari va qiymatlarini, shunda ular har bir yangi token uchun qayta hisoblanmaydi."
+  - q: "TTFT va tokenlar orasidagi kechikish nima?"
+    a: "Birinchi tokengacha vaqt (asosan navbat va prefill) va decode paytida keyingi tokenlar orasidagi vaqt; ular birgalikda oqimli javob qanchalik tez tuyulishini tasvirlaydi."
+  - q: "Kvantlash nimani nimaga almashtiradi?"
+    a: "Pastroq aniqlikdagi vaznlarni (baʼzan KV kesh va aktivatsiyalarni ham) kamroq xotira va tezroq inferensga, evallar bilan tekshirilishi kerak boʻlgan biroz sifat yoʻqotilishi evaziga."
+---
+
+Koʻp AI funksiyalar hosting API dan boshlanadi va odatda bu toʻgʻri. Lekin ertami-kechmi kimdir soʻraydi: “Nega birinchi token sekin?”, “Chat tarixini qoʻshganimizda hisob nega uch baravar oshdi?” yoki “Ochiq modelni oʻzimiz joylashtirsak-chi?” Bularga javob berish uchun model gapirayotganda GPU aslida nima qilishining aqliy modeli kerak. Bu dars aynan shu modelni beradi — productionda LLM larni ishlatadigan har bir muhandisdan kutiladigan nazariya.
+
+<Analogy title="barista va buyurtma qaydlari">
+
+Barista avval butun buyurtma varaqasini birdan oʻqiydi — tez, bir qarashda (**prefill**). Keyin ichimliklarni bittadan tayyorlaydi va har biri uchun ingredientlarga orqa tokchaga boradi (**decode**: har bir tokenga vaznlar uchun xotiraga borish kerak). Allaqachon nima qilinganini qayd etgan yozuvlar varaqani har safar qayta oʻqishdan qutqaradi (**KV kesh**). Yaxshi barista keyingisini boshlashdan oldin bitta mijozning butun buyurtmasi tugashini kutmaydi — u tokchaga bir borishda bir nechta mijozning ichimliklarini navbatma-navbat tayyorlaydi (**uzluksiz batching**).
+
+</Analogy>
+
+## Inferensning ikki fazasi
+
+```
+prompt: "Summarise this review: …" (1,200 tokens)
+
+prefill  → all 1,200 prompt tokens go through the model in parallel
+           → builds the KV cache, produces the 1st output token        (sets TTFT)
+decode   → token 2, token 3, … one forward pass per token
+           → each pass reads every weight + the KV cache so far        (sets time per token)
+stop     → end-of-sequence token or max_tokens reached
+```
+
+| | Prefill | Decode |
+|---|---|---|
+| Ish | butun prompt birdaniga | har qadamda ketma-ketlik uchun bitta token |
+| Tor joy | GPU hisoblashi (matritsa koʻpaytirish) | GPU xotira oʻtkazuvchanligi |
+| Belgilaydigan metrika | **birinchi tokengacha vaqt (TTFT)** | **tokenlar orasidagi kechikish (ITL)** / chiqish tokeni vaqti |
+| Nima bilan oʻsadi | prompt uzunligi | javob uzunligi |
+
+Bu kundalik kuzatuvlarni tushuntiradi: uzun promptlar birinchi tokenni sekinlashtiradi; uzun javoblar umumiy vaqtni; koʻp API lar esa chiqish tokenlari uchun kirish tokenlaridan qimmatroq narx oladi, chunki decode GPU dan kamroq samarali foydalanadi.
+
+## Nega decode xotiraga bogʻliq
+
+Bitta token olish uchun GPU modelning **barcha** vaznlarini oʻz xotirasidan oʻqishi kerak. 16-bitli aniqlikdagi 8B parametrli model — taxminan 16 GB. Xotira oʻtkazuvchanligi taxminan 3,35 TB/s boʻlgan GPU (H100 SXM) bu vaznlarni soniyasiga taxminan 200 marta oʻqiy oladi — demak, bitta ketma-ketlik qancha hisoblash quvvati boʻsh turmasin, ~200 token/s dan ancha tez dekodlana olmaydi.
+
+Yechim — **batching**: vaznlarni bir marta oʻqish bir vaqtda koʻp ketma-ketlikka xizmat qiladi. 32 ta ketma-ketlikni birga dekodlash har qadamda bittasini dekodlashdan deyarli sekin emas, shuning uchun umumiy oʻtkazuvchanlik hisoblash yoki xotira tugaguncha deyarli chiziqli oʻsadi. Shuning uchun band boʻlgan oʻz GPU ingizda token arzon, boʻsh turganida esa qimmat.
+
+## KV kesh
+
+Attentionʼda har bir yangi token barcha oldingi tokenlarning kalitlari va qiymatlariga qaraydi. Ularni har qadamda qayta hisoblash kvadratik ish boʻlardi, shuning uchun dvigatel ularni saqlaydi: bu **KV kesh**.
+
+```
+KV cache per token = 2 (K and V) × layers × KV heads × head size × bytes per value
+
+Llama 3.1 8B (32 layers, 8 KV heads, head size 128, fp16 = 2 bytes):
+  2 × 32 × 8 × 128 × 2 = 131,072 bytes ≈ 128 KB per token
+  one 8,000-token conversation ≈ 1 GB
+  40 such conversations at once ≈ 40 GB  — more than twice the weights
+```
+
+Bundan nima kelib chiqadi:
+
+- GPU xotirasi = **vaznlar + KV kesh + aktivatsiyalar/qoʻshimcha xarajatlar**. Uzun kontekstlar va koʻp bir vaqtdagi foydalanuvchilar vaznlar bilan emas, KV kesh bilan cheklanadi.
+- **Grouped-query attention (GQA)** va multi-query attention K/V boshlarini soʻrov boshlari oʻrtasida boʻlishadi va keshni kichraytiradi (Llama 3 da 32 oʻrniga 8 ta KV bosh).
+- **PagedAttention** (vLLM da paydo boʻlgan) keshni virtual xotira sahifalari kabi belgilangan oʻlchamdagi bloklarda saqlaydi, shunda xotira band qilingan, lekin ishlatilmaydigan joyga sarflanmaydi va ketma-ketliklar bloklarni boʻlisha oladi.
+- **Prefiks keshlash** umumiy prefiksning (tizim prompti, vosita tavsiflari, uzun hujjat) KV keshini saqlab, soʻrovlar orasida qayta ishlatadi — hosting API lardagi prompt keshlash bilan bir xil gʻoya; shuning uchun barqaror prefikslar kechikishni ham, narxni ham kamaytiradi.
+
+## Batching va rejalashtirish
+
+- **Statik batching**: N ta soʻrovni kutish, ularni birga bajarish, eng uzuni tugaganda natija qaytarish. Qisqa soʻrovlar uzunlarini kutadi; GPU lar yarim boʻsh turadi.
+- **Uzluksiz (in-flight) batching**: rejalashtiruvchi har bir decode qadamida yangi soʻrovlarni qoʻshadi va tugaganlarini olib tashlaydi. Zamonaviy dvigatellarda standart; oʻtkazuvchanlikda ulkan yutuq.
+- **Chunked prefill**: uzun promptlar decode qadamlari bilan aralashtiriladigan qismlarga boʻlinadi, shunda bitta ulkan prompt boshqalarning token oqimini muzlatmaydi.
+- **Siqib chiqarish**: KV kesh toʻlganda rejalashtiruvchi baʼzi ketma-ketliklarni toʻxtatadi yoki chiqarib qoʻyadi — foydalanuvchilar buni kechikish sakrashlari sifatida koʻradi. Xotira zaxirasini qoldiring.
+
+## Modellarni kichikroq va tezroq qilish
+
+### Kvantlash
+
+| Format | Vazn uchun bayt | 8B model vaznlari | Izohlar |
+|---|---|---|---|
+| fp32 | 4 | ~32 GB | oʻqitish aniqligi; servingda deyarli ishlatilmaydi |
+| bf16 / fp16 | 2 | ~16 GB | serving uchun asosiy variant |
+| fp8 | 1 | ~8 GB | yangi GPU larda (Hopper va undan yangi) qoʻllab-quvvatlanadi; odatda kichik sifat yoʻqotilishi |
+| int8 | 1 | ~8 GB | faqat vaznlar yoki vaznlar + aktivatsiyalar |
+| int4 (GPTQ, AWQ, GGUF Q4) | ~0,5 | ~4–5 GB | katta tejash; sifat yoʻqotilishi model va vazifaga bogʻliq |
+
+- **Faqat vaznlarni** kvantlash decode ni tezlashtiradi (oʻqiladigan baytlar kamroq), hisoblash deyarli oʻzgarmaydi.
+- **KV keshni kvantlash** (masalan, fp8) xotiraga sigʻadigan tokenlar sonini ikki baravar oshiradi.
+- Kichik modellar kvantlashni kattalaridan yomonroq koʻtaradi; mulohaza, matematika va ingliz tilidan boshqa matn koʻpincha birinchi boʻlib yomonlashadi. Kvantlangan modelda **evallaringizni ishga tushiring** — hech qachon taxmin qilmang.
+
+### Boshqa usullar
+
+- **FlashAttention**: attentionʼni GPU chipidagi xotira bloklarida hisoblaydi va sekin oʻqish-yozishlardan qochadi; serving dvigatellarida standart.
+- **Spekulyativ dekodlash**: kichik qoralama model (yoki qoʻshimcha bashorat boshlari) bir nechta token taklif qiladi; katta model ularni bitta oʻtishda tekshiradi va rozi boʻlganlarini qoldiradi. Chiqish taqsimoti bir xil, sekin qadamlar kamroq — oldindan aytish oson matnda eng yaxshi ishlaydi.
+- **Tenzor parallelligi**: katta modellarni sigʻdirish va kechikishni kamaytirish uchun har bir qatlamni bitta serverdagi GPU lar oʻrtasida boʻladi (NVLink kabi tez ulanishlar kerak). **Konveyer parallelligi**: qatlamlarni GPU lar yoki serverlar oʻrtasida boʻladi. **Maʼlumotlar parallelligi / replikalar**: koʻproq oʻtkazuvchanlik uchun balanslovchi ortidagi bir xil nusxalar.
+- **CUDA graphs va kompilyatsiya**: kichik batchlar uchun har qadamdagi qoʻshimcha xarajatlarni kamaytiradi.
+
+## Serving dvigatellari
+
+| Dvigatel | Odatiy qoʻllanish |
+|---|---|
+| **vLLM** | umumiy maqsadli open-source server; PagedAttention, uzluksiz batching, OpenAI bilan mos API, koʻp kvantlash formatlari |
+| **SGLang** | prefikslarni kuchli qayta ishlatadigan (RadixAttention) yuqori unumli serving, tuzilgan chiqish |
+| **TensorRT-LLM** (NVIDIA) | kompilyatsiya qilingan dvigatellar bilan NVIDIA GPU larida maksimal unumdorlik; sozlash murakkabroq |
+| **Hugging Face TGI** | Hugging Face ekotizimi bilan integratsiyalangan server |
+| **llama.cpp / Ollama** | GGUF kvantlangan modellar bilan CPU/Apple silicon da mahalliy inferens; ishlab chiqish va edge uchun ajoyib |
+
+vLLM ning minimal joylashtirilishi:
+
+```bash
+pip install vllm
+vllm serve meta-llama/Llama-3.1-8B-Instruct \
+  --max-model-len 8192 \
+  --gpu-memory-utilization 0.90
+
+curl http://localhost:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model": "meta-llama/Llama-3.1-8B-Instruct",
+       "messages": [{"role": "user", "content": "Suggest a name for a winter latte."}],
+       "max_tokens": 50, "stream": true}'
+```
+
+U OpenAI bilan mos API da gapirgani uchun ilova kodingiz (va evallaringiz) asosiy URL ni oʻzgartirish orqali hosting modeli va oʻz modelingiz oʻrtasida almasha oladi.
+
+## Kechikish, oʻtkazuvchanlik va narxni oʻlchash
+
+| Metrika | Maʼnosi |
+|---|---|
+| **TTFT** | birinchi tokengacha vaqt — navbat + prefill |
+| **ITL / TPOT** | oqim paytida chiqish tokenlari orasidagi vaqt |
+| **Uchidan-uchigacha kechikish** | TTFT + chiqish tokenlari soni × ITL |
+| **Oʻtkazuvchanlik** | barcha foydalanuvchilar boʻyicha chiqish token/s (va soʻrov/s) |
+| **Goodput** | kechikish SLO siga hali ham mos keladigan soniyadagi soʻrovlar |
+
+Katta batchlar oʻtkazuvchanlikni oshiradi, lekin ITL ni ham oshiradi; murosa egri chizigʻi doim bor. **Real prompt va javob uzunliklari** hamda parallellik bilan sinang va oʻrtachalarni emas, p50 va p95 ni koʻrsating.
+
+Oʻz serveringizdagi token narxi:
+
+```
+cost per 1M output tokens = GPU $/hour ÷ (output tokens/s × 3,600) × 1,000,000
+
+example: $2.50/hour GPU, 1,500 tokens/s aggregate at your latency target
+  → 2.50 ÷ (1,500 × 3,600) × 1,000,000 ≈ $0.46 per 1M tokens
+  … but only while the GPU is busy. At 20% average utilisation it is ~$2.30.
+```
+
+| Hosting API ni tanlang, agar… | Oʻz serveringizni koʻrib chiqing, agar… |
+|---|---|
+| eng ilgʻor modellar darajasidagi sifat kerak boʻlsa | ochiq model vazifa uchun evallaringizdan oʻtsa |
+| trafik past, sakrashli yoki oldindan aytib boʻlmaydigan boʻlsa | trafik GPU larni band ushlash uchun yetarlicha yuqori va barqaror boʻlsa |
+| jamoada GPU ekspluatatsiyasi tajribasi boʻlmasa | maʼlumot tarmogʻingiz yoki oʻz serverlaringizda qolishi kerak boʻlsa |
+| eng yangi modellar darhol kerak boʻlsa | dooʻqitilgan vaznlar, maxsus dekodlash yoki qatʼiy xarajatlar kerak boʻlsa |
+
+<Note>Oʻz serveringiz GPU toʻlovidan keyin ham bepul emas: avtoskeyling, yangilanishlar, monitoring, xavfsizlik yamoqlari, quvvatni rejalashtirish va navbatchilik ham sizning zimmangizda. Faqat token narxini emas, toʻliq narxni solishtiring.</Note>
+
+<Warning>Ochiq vaznli modellarning litsenziyalari bor — baʼzilari tijoriy foydalanish, foydalanuvchilar soni yoki boshqa modellarni oʻqitishni cheklaydi. Joylashtirishdan oldin litsenziyani tekshiring va qaysi model versiyasi hamda kvantlashni xizmat qilayotganingizni qayd eting.</Warning>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **GPU larni faqat vaznlar uchun tanlash** va uzun kontekstlar hamda koʻp foydalanuvchilar uchun KV keshni unutish.
+- **Bittadan soʻrov bilan** yoki qisqa oʻyinchoq promptlar bilan **sinash**, keyin productionda hayron qolish.
+- p95 TTFT va tokenlar orasidagi kechikish oʻrniga **oʻrtachalarni solishtirish**.
+- Oʻz vazifalaringizda **evallarsiz kvantlangan modelni chiqarish**.
+- Prefiks keshlashni buzadigan **oʻzgaruvchan maʼlumotni promptlar boshiga qoʻyish**.
+- Real trafik sakrashli boʻlsa ham **oʻz serveringiz narxini 100% yuklanishda hisoblash**.
+
+## Amaliyot
+
+1. 8B va 70B modellar uchun (70B: 80 qatlam, 8 KV bosh, bosh oʻlchami 128) token boshiga va 16k tokenli suhbat uchun KV keshni hisoblang. Har bir modelning fp16 vaznlari yonida 80 GB li GPU ga nechta bir vaqtdagi 16k suhbat sigʻadi?
+2. Ollama yoki llama.cpp da kichik modelni ikki kvantlash darajasida ishga tushiring; tezlikni va eval toʻplamingizdagi 20 ta savolga javoblarni solishtiring.
+3. GPU ga kirish boʻlsa (bulut yoki Colab), modelni vLLM bilan ishga tushiring va 1, 8 va 32 parallel soʻrovda yuklama testini oʻtkazing; oʻtkazuvchanlikni p95 tokenlar orasidagi kechikishga nisbatan grafikda chizing.
+4. Oʻz raqamlaringiz boʻyicha 100% va 25% yuklanishda million chiqish tokeni narxini hisoblang va oʻxshash sifatli model uchun hosting API narxi bilan solishtiring.
+
+## Xulosa
+
+- Prefill promptni parallel qayta ishlaydi va TTFT ni belgilaydi; decode har qadamda bitta token yaratadi va xotira oʻtkazuvchanligiga bogʻliq.
+- KV kesh qayta hisoblashdan qutqaradi, lekin kontekst va parallellik bilan oʻsadi; GQA, PagedAttention va prefiks keshlash uni nazoratda ushlaydi.
+- Oʻz serveringiz oʻtkazuvchanligi uzluksiz batchingdan keladi; katta batchlar kechikishni oʻtkazuvchanlikka almashtiradi.
+- Kvantlash, FlashAttention, spekulyativ dekodlash va parallellik modellarni tezlashtiradi yoki sigʻdiradi — sifatni evallar bilan tekshiring.
+- API va oʻz serveringiz oʻrtasida tanlashdan oldin real yuklamada TTFT, tokenlar orasidagi kechikish, oʻtkazuvchanlik va goodput ni oʻlchang hamda toʻliq narxni solishtiring.
