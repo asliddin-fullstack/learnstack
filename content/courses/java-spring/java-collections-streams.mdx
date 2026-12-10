@@ -1,17 +1,226 @@
 ---
 title: "Collections, generics & streams"
-summary: "List, Set, Map and their implementations"
-stub: true
-minutes: 8
-xp: 20
+summary: "Real services spend most of their time moving data around. Learn Java's collection interfaces (List, Set, Map, Deque) and which implementation to pick, how generics keep collections type-safe, lambdas and method references, and the Stream API for filtering, mapping, grouping and summing data."
+minutes: 17
+xp: 45
+takeaways:
+  - "Program to the interface (List, Set, Map) and pick the implementation by need: ArrayList for most lists, HashMap/HashSet for fast lookup, LinkedHashMap to keep insertion order, TreeMap for sorted keys, ArrayDeque for queues and stacks. List.of and Map.of create immutable collections."
+  - "Generics (List<Order>, Map<String, Integer>) let the compiler check element types. Wildcards (? extends T, ? super T) make methods flexible; type information is erased at runtime."
+  - "Streams describe a pipeline — source, intermediate operations (filter, map, sorted) and one terminal operation (toList, collect, sum). They are lazy, single-use and should not change outside state; Collectors.groupingBy and toMap turn lists into reports."
+quiz:
+  - q: "You need fast 'have we seen this order ID?' checks. Which collection?"
+    options: ["ArrayList", "HashSet", "LinkedList", "TreeMap"]
+    answer: 1
+  - q: "What happens when you call List.of(1, 2).add(3)?"
+    options: ["The list becomes [1, 2, 3]", "UnsupportedOperationException", "It returns false", "Compile error"]
+    answer: 1
+  - q: "Which stream operation actually runs the pipeline?"
+    options: ["filter", "map", "a terminal operation such as toList()", "sorted"]
+    answer: 2
 cards:
   - q: "ArrayList vs LinkedList?"
-    a: "ArrayList has fast index access and is usually faster; LinkedList is rarely the better choice."
+    a: "ArrayList (an array underneath) is fast for index access and iteration and is the right default; LinkedList is rarely faster in practice."
+  - q: "What does Collectors.groupingBy do?"
+    a: "Groups stream elements into a Map by a key function, optionally with a downstream collector such as counting() or summingInt()."
+  - q: "What is a method reference?"
+    a: "A short lambda that points at an existing method, such as Order::total or String::toUpperCase."
 ---
-<Draft />
 
-## What you'll learn
+Almost every endpoint you'll write does the same thing: load some data, filter it, transform it and return it. Java's collections and streams are the tools for that, and knowing which one to pick is a classic interview topic.
 
-- List, Set, Map and their implementations
-- generics and type safety
-- lambdas and the Stream API
+<Analogy title="the café's storage">
+
+A **List** is the queue of orders on the counter — order matters and duplicates are fine. A **Set** is the guest list at the door — each name once. A **Map** is the wall of labelled hooks — each key (table number) holds one value (its order). A **stream** is the assembly line that takes items from storage, throws away the ones you don't want, transforms the rest and packs the result.
+
+</Analogy>
+
+## The collection interfaces
+
+| Interface | What it is | Default implementation | Others |
+|---|---|---|---|
+| `List<E>` | ordered, allows duplicates, index access | `ArrayList` | `LinkedList` (rarely better) |
+| `Set<E>` | no duplicates | `HashSet` | `LinkedHashSet` (keeps insertion order), `TreeSet` (sorted) |
+| `Map<K, V>` | key → value | `HashMap` | `LinkedHashMap` (order), `TreeMap` (sorted keys), `ConcurrentHashMap` (threads) |
+| `Deque<E>` | queue / stack | `ArrayDeque` | `PriorityQueue` (by priority) |
+
+```java
+List<String> drinks = new ArrayList<>();
+drinks.add("latte");
+drinks.add("espresso");
+drinks.get(0);                 // "latte"
+
+Set<Long> seenOrderIds = new HashSet<>();
+boolean isNew = seenOrderIds.add(42L);   // false if already present
+
+Map<String, Integer> stock = new HashMap<>();
+stock.put("oat milk", 12);
+stock.getOrDefault("soy milk", 0);       // 0
+stock.merge("oat milk", -1, Integer::sum); // 11
+
+Deque<String> queue = new ArrayDeque<>();
+queue.offer("order-1"); queue.poll();    // FIFO queue
+```
+
+Declare variables with the **interface** type (`List<String> drinks = new ArrayList<>()`), so you can change the implementation later without touching the rest of the code.
+
+### Big-O you should know
+
+| Operation | ArrayList | HashMap / HashSet | TreeMap / TreeSet |
+|---|---|---|---|
+| get by index / key | O(1) | O(1) average | O(log n) |
+| contains | O(n) | O(1) average | O(log n) |
+| add at end / put | O(1) amortised | O(1) average | O(log n) |
+
+`HashMap` relies on `hashCode` and `equals` of the keys — this is why the previous lesson insisted on overriding them together.
+
+### Immutable collections
+
+```java
+List<String> sizes = List.of("S", "M", "L");          // immutable
+Map<String, Integer> prices = Map.of("S", 350, "M", 420);
+List<String> copy = List.copyOf(mutableList);        // immutable snapshot
+
+sizes.add("XL");   // throws UnsupportedOperationException
+```
+
+Return immutable collections from methods so callers can't change your object's internals.
+
+### Iterating safely
+
+```java
+for (Order o : orders) { … }                 // for-each
+orders.forEach(o -> System.out.println(o));   // lambda
+orders.removeIf(o -> o.isCancelled());        // NOT remove() inside a for-each
+```
+
+Removing from a list while looping over it with for-each throws `ConcurrentModificationException`. Use `removeIf` or an `Iterator`.
+
+## Generics
+
+Generics put the element type in angle brackets so the compiler can check it:
+
+```java
+List<Order> orders = new ArrayList<>();
+orders.add(new Order(1, "Aziza"));
+orders.add("hello");            // compile error ✅
+
+public static <T> T firstOrDefault(List<T> list, T fallback) {   // generic method
+    return list.isEmpty() ? fallback : list.get(0);
+}
+
+public record Page<T>(List<T> items, int page, long total) {}     // generic record
+```
+
+**Wildcards** make APIs flexible:
+
+- `List<? extends Drink>` — "a list of some kind of Drink"; you can **read** `Drink`s from it (producer).
+- `List<? super Espresso>` — you can **add** `Espresso`s to it (consumer).
+- Memory aid: **PECS** — Producer Extends, Consumer Super.
+
+Generics exist only at compile time (**type erasure**): at runtime a `List<Order>` is just a `List`, so you can't write `new T()` or check `instanceof List<Order>`.
+
+## Lambdas and method references
+
+A lambda is a short anonymous function. Java uses **functional interfaces** (an interface with one abstract method) as their type:
+
+```java
+Predicate<Order> isPaid = o -> o.getStatus() == OrderStatus.PAID;
+Function<Order, BigDecimal> total = Order::total;          // method reference
+Comparator<Order> byTotal = Comparator.comparing(Order::total).reversed();
+Supplier<LocalDate> today = LocalDate::now;
+Consumer<String> log = System.out::println;
+```
+
+| Interface | Shape | Example |
+|---|---|---|
+| `Predicate<T>` | T → boolean | filter conditions |
+| `Function<T, R>` | T → R | mapping |
+| `Consumer<T>` | T → nothing | side effects |
+| `Supplier<T>` | nothing → T | lazy values |
+| `Comparator<T>` | (T, T) → int | sorting |
+
+Lambdas can use local variables only if they are **effectively final** (never reassigned).
+
+## The Stream API
+
+A stream is a pipeline: **source → intermediate operations → one terminal operation**.
+
+```java
+List<String> readyNames = orders.stream()                    // source
+    .filter(o -> o.getStatus() == OrderStatus.READY)         // intermediate
+    .sorted(Comparator.comparing(Order::createdAt))           // intermediate
+    .map(Order::customer)                                     // intermediate
+    .toList();                                                // terminal → runs everything
+```
+
+Common operations:
+
+```java
+// totals
+BigDecimal revenue = orders.stream()
+    .map(Order::total)
+    .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+int cups = lines.stream().mapToInt(OrderLine::quantity).sum();
+
+// questions
+boolean anyLate = orders.stream().anyMatch(Order::isLate);
+Optional<Order> biggest = orders.stream().max(Comparator.comparing(Order::total));
+
+// flatten: all lines of all orders
+List<OrderLine> allLines = orders.stream()
+    .flatMap(o -> o.getLines().stream())
+    .toList();
+```
+
+### Collectors: from lists to reports
+
+```java
+// drink → number of cups sold
+Map<String, Integer> cupsByDrink = allLines.stream()
+    .collect(Collectors.groupingBy(OrderLine::drink,
+             Collectors.summingInt(OrderLine::quantity)));
+
+// status → orders
+Map<OrderStatus, List<Order>> byStatus = orders.stream()
+    .collect(Collectors.groupingBy(Order::getStatus));
+
+// id → order (fails on duplicate keys unless you pass a merge function)
+Map<Long, Order> byId = orders.stream()
+    .collect(Collectors.toMap(Order::getId, o -> o));
+
+String csv = names.stream().collect(Collectors.joining(", "));
+```
+
+Stream rules:
+
+- **Lazy**: nothing runs until a terminal operation.
+- **Single use**: a stream can't be reused after its terminal operation.
+- **No side effects** in `map` or `filter`: don't add to outside lists; collect instead.
+- `parallelStream()` splits work across threads; it only helps for large CPU-heavy work, and can hurt otherwise.
+
+<Note>A plain `for` loop is still fine. Use streams when they make the intent clearer (filter → map → collect), and loops when you need early exits, complex state or checked exceptions.</Note>
+
+## Common beginner mistakes
+
+- **Removing items inside a for-each loop** — use `removeIf`.
+- **Using `LinkedList` "because inserts are O(1)"** — `ArrayList` is almost always faster.
+- **Mutable objects as `HashMap` keys** — changing a key's fields after insertion loses the entry.
+- **Calling `get(i)` on a `LinkedList` in a loop** — O(n²).
+- **Side effects inside streams** or reusing a consumed stream.
+- **`Collectors.toMap` with duplicate keys** without a merge function — it throws.
+
+## Practice
+
+1. Build a list of 20 `Order`s with random drinks, statuses and totals.
+2. With streams, compute: revenue of paid orders, the top 3 customers by total, and cups sold per drink.
+3. Group orders by status, then print each status with its count, sorted by count.
+4. Write a generic `Page<T>` record and a method that returns page `n` of any list.
+
+## Recap
+
+- Use `List`, `Set`, `Map` and `Deque` interfaces with `ArrayList`, `HashSet`, `HashMap` and `ArrayDeque` as defaults.
+- Know the Big-O of the main operations, and remember HashMap depends on `equals` and `hashCode`.
+- Generics make collections type-safe; PECS guides wildcards; types are erased at runtime.
+- Lambdas and method references implement functional interfaces.
+- Streams are lazy pipelines ending in a terminal operation; `Collectors` builds maps and summaries.

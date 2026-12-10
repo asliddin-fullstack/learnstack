@@ -1,17 +1,219 @@
 ---
 title: "Spring Boot: first service"
-summary: "Spring Initializr and starters"
-stub: true
-minutes: 8
-xp: 20
+summary: "Spring Boot is the most popular way to build Java backends. Generate a project with Spring Initializr, understand starters and auto-configuration, learn inversion of control, dependency injection and beans, configure the app with application.yml, profiles and typed properties, and see how a request flows through the layers."
+minutes: 17
+xp: 45
+takeaways:
+  - "Spring Initializr generates a ready project; starters (spring-boot-starter-web, -data-jpa, -security…) bring matching dependencies, and auto-configuration sets up sensible defaults based on what's on the classpath."
+  - "With inversion of control, Spring creates your objects (beans) and injects their dependencies. Mark classes with @Component/@Service/@Repository/@RestController, use constructor injection, and beans are singletons shared by all requests — so keep them stateless."
+  - "Configuration lives in application.yml and can be overridden per profile (dev, test, prod) and by environment variables. Bind groups of settings to a typed @ConfigurationProperties record instead of scattering @Value."
+quiz:
+  - q: "What does spring-boot-starter-web add?"
+    options: ["Only the JDK", "Spring MVC, an embedded Tomcat server and JSON support", "A database", "A React frontend"]
+    answer: 1
+  - q: "Which injection style is recommended?"
+    options: ["Field injection with @Autowired on private fields", "Constructor injection", "Static fields", "Creating dependencies with new inside the class"]
+    answer: 1
+  - q: "How do you override spring.datasource.url in production without changing code?"
+    options: ["Edit the jar", "Set the SPRING_DATASOURCE_URL environment variable or use a prod profile", "Recompile with a flag", "It can't be done"]
+    answer: 1
 cards:
   - q: "What is a Spring bean?"
-    a: "An object created and managed by the Spring container and injected where needed."
+    a: "An object whose creation, wiring and lifecycle are managed by the Spring container."
+  - q: "What is auto-configuration?"
+    a: "Spring Boot configures beans automatically based on the dependencies on the classpath and your properties, and backs off when you define your own."
+  - q: "What are Spring profiles for?"
+    a: "Switching configuration and beans per environment, e.g. application-dev.yml vs application-prod.yml."
 ---
-<Draft />
 
-## What you'll learn
+You've built APIs with Express, NestJS, FastAPI and Django. **Spring Boot** plays the same role in the Java world, and it's what most Java backend jobs — including EPAM projects — expect you to know. If you used NestJS, many ideas (modules of services, dependency injection, decorators ≈ annotations) will feel familiar: NestJS was inspired by Spring.
 
-- Spring Initializr and starters
-- inversion of control and beans
-- application.yml and profiles
+<Analogy title="a café franchise kit">
+
+Opening a café from scratch means buying every machine and writing every procedure. A franchise kit (Spring Boot) arrives with the espresso machine connected, the menu board up and standard procedures written (auto-configuration). You only add your own recipes (your code), and you can replace any default machine if you need something special. The **manager** (the Spring container) hires the staff (beans) and tells each one who they work with (dependency injection).
+
+</Analogy>
+
+## Create a project
+
+Go to **start.spring.io** (or IntelliJ → New Project → Spring Boot) and choose:
+
+- Project: **Maven** (or Gradle), Language: Java, Java **21+**, latest Spring Boot 3.x.
+- Group `cafe.beanthere`, Artifact `order-service`.
+- Dependencies: **Spring Web**, **Validation**, **Spring Data JPA**, **PostgreSQL Driver**, **Spring Boot Actuator**, **Spring Boot DevTools**.
+
+```
+order-service/
+├─ pom.xml
+├─ mvnw, mvnw.cmd
+└─ src/main/java/cafe/beanthere/orderservice/OrderServiceApplication.java
+   src/main/resources/application.yml
+   src/test/java/…/OrderServiceApplicationTests.java
+```
+
+```java
+@SpringBootApplication
+public class OrderServiceApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(OrderServiceApplication.class, args);
+    }
+}
+```
+
+```bash
+./mvnw spring-boot:run     # starts an embedded Tomcat on http://localhost:8080
+```
+
+`@SpringBootApplication` = `@Configuration` + `@EnableAutoConfiguration` + `@ComponentScan` (find beans in this package and below). Keep the main class in the **root package**.
+
+## Starters and auto-configuration
+
+A **starter** is a dependency bundle: `spring-boot-starter-web` brings Spring MVC, Jackson (JSON) and an embedded Tomcat, with compatible versions. **Auto-configuration** looks at what's on the classpath and creates beans for you: if it sees the Postgres driver and a `spring.datasource.url`, it creates a connection pool; if it sees Spring Web, it starts a web server.
+
+You can always override: define your own bean and the auto-configured one backs off. Run with `--debug` to see the auto-configuration report.
+
+## Inversion of control and dependency injection
+
+Without Spring you create and connect objects yourself:
+
+```java
+var repo = new JpaOrderRepository(dataSource);
+var gateway = new StripeGateway(apiKey);
+var service = new OrderService(repo, gateway);
+```
+
+With Spring, you describe the classes and the **container** creates them and passes dependencies in — **inversion of control**:
+
+```java
+@Service
+public class OrderService {
+    private final OrderRepository repository;
+    private final PaymentGateway gateway;
+
+    public OrderService(OrderRepository repository, PaymentGateway gateway) {   // constructor injection
+        this.repository = repository;
+        this.gateway = gateway;
+    }
+}
+
+@Component
+public class StripeGateway implements PaymentGateway { … }
+```
+
+Spring sees `OrderService` needs a `PaymentGateway`, finds the one bean implementing it and injects it. Stereotype annotations:
+
+| Annotation | For |
+|---|---|
+| `@Component` | any bean |
+| `@Service` | business logic |
+| `@Repository` | data access (also translates DB exceptions) |
+| `@RestController` | HTTP endpoints |
+| `@Configuration` + `@Bean` | creating beans from code, e.g. third-party classes |
+
+```java
+@Configuration
+public class ClockConfig {
+    @Bean
+    Clock clock() { return Clock.systemUTC(); }   // inject Clock anywhere; fake it in tests
+}
+```
+
+Rules:
+
+- Prefer **constructor injection**: dependencies are explicit, can be `final`, and tests can call the constructor. Avoid `@Autowired` on fields.
+- If two beans implement the same interface, choose with `@Primary` or `@Qualifier("stripe")`.
+- Beans are **singletons** by default: one instance shared by all request threads. Never store per-request data in fields.
+- Circular dependencies (A needs B, B needs A) are a design smell, and Spring Boot refuses them by default.
+
+## Layers: how a request flows
+
+```
+HTTP request
+  → @RestController   (parse JSON, validate, map to DTO)
+  → @Service          (business rules, transactions)
+  → @Repository       (database via JPA)
+  ← entity → DTO → JSON response
+```
+
+Controllers stay thin, services hold the logic, repositories hide the database. You'll build each layer in the next lessons.
+
+## Configuration: application.yml
+
+```yaml
+server:
+  port: 8080
+spring:
+  application:
+    name: order-service
+  datasource:
+    url: jdbc:postgresql://localhost:5432/orders
+    username: orders
+    password: ${DB_PASSWORD}          # from an environment variable
+cafe:
+  opening-hour: 8
+  max-cups-per-order: 20
+```
+
+Values can be overridden, from lowest to highest priority: `application.yml` → `application-{profile}.yml` → environment variables (`SPRING_DATASOURCE_URL`, `CAFE_MAX_CUPS_PER_ORDER`) → command-line arguments. That's how the same jar runs locally and in production.
+
+### Typed properties
+
+```java
+@ConfigurationProperties(prefix = "cafe")
+public record CafeProperties(int openingHour, int maxCupsPerOrder) {}
+
+@SpringBootApplication
+@ConfigurationPropertiesScan
+public class OrderServiceApplication { … }
+
+@Service
+public class OrderService {
+    public OrderService(CafeProperties props, …) { … }   // injected like any bean
+}
+```
+
+Typed properties are validated, auto-completed by the IDE and easy to test. Use `@Value("${cafe.opening-hour}")` only for one-off values.
+
+### Profiles
+
+```yaml
+# application-dev.yml
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/orders_dev
+logging:
+  level:
+    cafe.beanthere: DEBUG
+```
+
+```bash
+./mvnw spring-boot:run -Dspring-boot.run.profiles=dev
+SPRING_PROFILES_ACTIVE=prod java -jar order-service.jar
+```
+
+Beans can be profile-specific too: `@Profile("dev")` on a `FakeGateway` that never charges real cards.
+
+<Warning>Never commit real passwords or API keys in `application.yml`. Read them from environment variables or a secrets manager, just like `.env` files in Node projects.</Warning>
+
+## Common beginner mistakes
+
+- **Main class in a sub-package**, so component scan misses your beans.
+- **Field injection** with `@Autowired` everywhere — use constructors.
+- **Mutable state in singleton beans.**
+- **Creating dependencies with `new`** inside a bean, so Spring can't inject or replace them.
+- **Secrets in `application.yml`** committed to git.
+- **Fighting auto-configuration** instead of reading the report and overriding one bean.
+
+## Practice
+
+1. Generate `order-service` on start.spring.io with Web, Validation and Actuator, run it, and open `http://localhost:8080/actuator/health`.
+2. Create `PaymentGateway` with `StripeGateway` (profile `prod`) and `FakeGateway` (profile `dev`), inject it into `OrderService`, and log which one is used.
+3. Add `cafe.opening-hour` and `cafe.max-cups-per-order` as a `@ConfigurationProperties` record and override one value with an environment variable.
+4. Run with `--debug` and find the auto-configuration for the embedded web server in the report.
+
+## Recap
+
+- Spring Initializr + starters create a ready project; auto-configuration provides defaults you can override.
+- The container creates beans and injects dependencies; use constructor injection and keep singletons stateless.
+- Controllers, services and repositories form the standard layers.
+- `application.yml`, profiles, environment variables and typed `@ConfigurationProperties` configure each environment.

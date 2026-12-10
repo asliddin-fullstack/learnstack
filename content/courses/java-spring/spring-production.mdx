@@ -1,17 +1,241 @@
 ---
 title: "Spring in production"
-summary: "Actuator, metrics and health checks"
-stub: true
-minutes: 8
-xp: 20
+summary: "Get a Spring service ready for real traffic: health checks, metrics and tracing with Actuator and Micrometer, structured logging, caching, scheduled jobs, messaging with Kafka (producers, consumers, the outbox pattern), resilience with timeouts and retries, small Docker images, graceful shutdown and JVM settings for containers."
+minutes: 18
+xp: 50
+takeaways:
+  - "Actuator exposes health (liveness and readiness probes), info and metrics; Micrometer sends metrics to Prometheus and traces to OpenTelemetry so you can see request rates, errors, latency and where time is spent."
+  - "Kafka decouples services: a producer publishes events (OrderPaid) and consumers in a consumer group process them at least once — so consumers must be idempotent. The transactional outbox pattern keeps the database update and the published event consistent."
+  - "Build small layered Docker images (Buildpacks or a multi-stage Dockerfile), configure everything through environment variables, enable graceful shutdown, and size the JVM heap as a percentage of the container memory."
+quiz:
+  - q: "Kubernetes should stop sending traffic to a pod while its database is down, without restarting it. Which probe?"
+    options: ["Liveness", "Readiness", "Startup", "Metrics"]
+    answer: 1
+  - q: "Kafka may deliver the same OrderPaid event twice. What must the consumer be?"
+    options: ["Faster", "Idempotent: processing twice has the same effect as once", "Synchronous", "Stateless only"]
+    answer: 1
+  - q: "What problem does the transactional outbox solve?"
+    options: ["Slow queries", "Saving to the DB and publishing an event atomically, so neither happens without the other", "JWT expiry", "Docker image size"]
+    answer: 1
 cards:
   - q: "What does Spring Boot Actuator give you?"
-    a: "Production endpoints for health, metrics and info about the running app."
+    a: "Production endpoints such as /actuator/health, /info, /metrics and /prometheus, plus liveness and readiness probes."
+  - q: "What is a Kafka consumer group?"
+    a: "A set of consumers sharing a topic's partitions, so each event is processed by one member of the group."
+  - q: "Why set -XX:MaxRAMPercentage in containers?"
+    a: "So the JVM sizes its heap from the container's memory limit and leaves room for non-heap memory, avoiding out-of-memory kills."
 ---
-<Draft />
 
-## What you'll learn
+You've already learned DevOps, observability, queues and deployment in general. This lesson shows how those ideas look in a Spring Boot service — the checklist a middle Java developer is expected to know before shipping.
 
-- Actuator, metrics and health checks
-- messaging with Kafka
-- Docker images and deployment
+<Analogy title="opening night of a restaurant">
+
+Before opening, the restaurant installs smoke detectors and thermometers (health checks and metrics), a ticket rail between the front and the kitchen so waiters don't wait for the cooks (a message queue), and a plan for when a supplier doesn't deliver (timeouts, retries, fallbacks). At closing time it finishes the meals already ordered before turning off the lights (graceful shutdown).
+
+</Analogy>
+
+## Actuator: health, info and metrics
+
+```yaml
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, metrics, prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true            # /actuator/health/liveness and /readiness
+      show-details: when-authorized
+  observations:
+    key-values:
+      application: order-service
+```
+
+- **Liveness**: is the process stuck? If it fails, the orchestrator restarts the container.
+- **Readiness**: can it serve traffic right now (DB reachable, warmed up)? If not, the load balancer stops sending requests but doesn't restart it.
+- Don't expose all endpoints publicly — `/actuator/env` and `/heapdump` leak secrets. Serve Actuator on a separate management port or protect it.
+
+## Metrics and tracing with Micrometer
+
+Spring Boot records HTTP, JVM, connection-pool and cache metrics automatically. Add your own:
+
+```java
+@Service
+public class OrderService {
+    private final Counter paidOrders;
+
+    public OrderService(MeterRegistry registry, …) {
+        this.paidOrders = Counter.builder("orders.paid").tag("channel", "web").register(registry);
+    }
+
+    @Observed(name = "orders.pay")        // timer + trace span
+    public OrderResponse pay(long id) {
+        …
+        paidOrders.increment();
+    }
+}
+```
+
+With `micrometer-registry-prometheus`, Prometheus scrapes `/actuator/prometheus` and Grafana draws dashboards (rate, errors, duration — the RED metrics). With `micrometer-tracing-bridge-otel` and an OTLP exporter, each request gets a **trace ID** that follows it across services, visible in Jaeger, Tempo or Grafana.
+
+## Logging
+
+- Log with SLF4J: `private static final Logger log = LoggerFactory.getLogger(OrderService.class);` and `log.info("Order {} paid", id)` (placeholders, not string concatenation).
+- Spring Boot 3.4+ supports **structured JSON logs** with one property: `logging.structured.format.console: ecs` (or `logstash`).
+- Trace and span IDs are added to log lines automatically when tracing is on, so you can jump from a log line to its trace.
+- Never log passwords, tokens, card numbers or full personal data.
+
+## Caching and scheduled jobs
+
+```java
+@EnableCaching
+@EnableScheduling
+@SpringBootApplication
+public class OrderServiceApplication { … }
+
+@Cacheable(cacheNames = "menu", key = "#locale")
+public Menu menu(String locale) { … }               // second call returns from the cache
+
+@CacheEvict(cacheNames = "menu", allEntries = true)
+public void updateMenu(Menu menu) { … }
+
+@Scheduled(cron = "0 0 3 * * *", zone = "Asia/Tashkent")
+public void closeStaleOrders() { … }                 // every night at 03:00
+```
+
+Use Caffeine for an in-process cache, Redis when several instances must share it. With several instances, a `@Scheduled` job runs on **each** one — use ShedLock or a single worker to run it once.
+
+## Messaging with Kafka
+
+```java
+// producer
+@Service
+public class OrderEvents {
+    private final KafkaTemplate<String, OrderPaid> kafka;
+    public OrderEvents(KafkaTemplate<String, OrderPaid> kafka) { this.kafka = kafka; }
+
+    public void paid(Order order) {
+        kafka.send("orders.paid", order.getId().toString(), new OrderPaid(order.getId(), order.total()));
+    }                    // key = order id → all events of one order go to the same partition, in order
+}
+
+// consumer (in the loyalty service)
+@Component
+public class LoyaltyListener {
+    @KafkaListener(topics = "orders.paid", groupId = "loyalty")
+    public void on(OrderPaid event) {
+        if (processed.exists(event.orderId())) return;     // idempotency check
+        points.add(event.customerId(), event.total());
+        processed.mark(event.orderId());
+    }
+}
+```
+
+```yaml
+spring:
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVERS}
+    producer:
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+    consumer:
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: cafe.beanthere.events
+```
+
+Key ideas (the distributed systems course goes deeper):
+
+- Kafka is a **log**: events stay for days, and consumers track their **offset**.
+- A **consumer group** splits a topic's partitions between its members; ordering is guaranteed only **within a partition**.
+- Delivery is usually **at least once** → consumers must be **idempotent**.
+- Failed messages go to a **dead-letter topic** after retries (`DefaultErrorHandler` + `DeadLetterPublishingRecoverer`).
+
+### The transactional outbox
+
+Saving the order and then calling `kafka.send` can fail half-way: the DB commits but the event is lost, or the event is sent but the transaction rolls back. The **outbox** pattern fixes it: in the same DB transaction, insert the event into an `outbox` table; a separate process (a scheduled poller or Debezium change-data-capture) publishes rows to Kafka and marks them sent.
+
+## Resilience
+
+Every call to another service or API needs a **timeout**. Add retries with backoff for temporary failures and a circuit breaker so a dead dependency doesn't take you down — Resilience4j integrates with Spring:
+
+```java
+@CircuitBreaker(name = "payments", fallbackMethod = "payLater")
+@Retry(name = "payments")
+public PaymentResult charge(Order order) { … }
+```
+
+Retry only **idempotent** operations (or send an idempotency key to the payment provider).
+
+## Docker images and deployment
+
+```bash
+./mvnw spring-boot:build-image -Dspring-boot.build-image.imageName=beanthere/order-service:1.4.0
+```
+
+Cloud Native Buildpacks create a small, layered, non-root image without a Dockerfile. Or write a multi-stage Dockerfile:
+
+```dockerfile
+FROM eclipse-temurin:21-jdk AS build
+WORKDIR /app
+COPY . .
+RUN ./mvnw -q package -DskipTests && java -Djarmode=tools -jar target/*.jar extract --layers --launcher --destination extracted
+
+FROM eclipse-temurin:21-jre
+WORKDIR /app
+RUN useradd -r app
+USER app
+COPY --from=build /app/extracted/dependencies/ ./
+COPY --from=build /app/extracted/spring-boot-loader/ ./
+COPY --from=build /app/extracted/snapshot-dependencies/ ./
+COPY --from=build /app/extracted/application/ ./
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75"
+EXPOSE 8080
+ENTRYPOINT ["java", "org.springframework.boot.loader.launch.JarLauncher"]
+```
+
+Layers mean a code change only re-uploads the small application layer, not 80 MB of dependencies.
+
+Production settings:
+
+```yaml
+server:
+  shutdown: graceful                 # finish in-flight requests on SIGTERM
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  datasource:
+    hikari:
+      maximum-pool-size: 10          # DB connections per instance — multiply by instance count!
+```
+
+- Configure everything through **environment variables**; one image for all environments.
+- `-XX:MaxRAMPercentage=75` lets the JVM size the heap from the container limit (Java is container-aware since 10).
+- JVM startup takes seconds; for fast scale-to-zero, look at **CDS/AOT cache** (Java 24+) or **GraalVM native images**.
+
+<Note>Where to run it: any container platform — Render, Fly.io, AWS ECS, Google Cloud Run or Kubernetes. The deploy lessons from the DevOps course apply unchanged; only the image is Java now.</Note>
+
+## Common beginner mistakes
+
+- **Exposing every Actuator endpoint publicly.**
+- **One probe for both liveness and readiness**, so a DB outage restarts every pod.
+- **Calling Kafka directly after the DB save** without an outbox, losing events.
+- **Non-idempotent consumers** that double-count on redelivery.
+- **No timeouts on HTTP clients** — one slow dependency exhausts all threads.
+- **Fat images running as root** and heap size not tuned for the container.
+- **A huge Hikari pool × many instances** exceeding the database's connection limit.
+
+## Practice
+
+1. Enable Actuator health probes and the Prometheus endpoint, add an `orders.paid` counter, and view it at `/actuator/prometheus`.
+2. Run Kafka in Docker (Compose), publish `OrderPaid` from `order-service` and consume it in a tiny `loyalty-service` with an idempotency check.
+3. Implement an outbox table and a scheduled publisher, then kill the app between the DB commit and the publish to see that no event is lost.
+4. Build the image with Buildpacks, run it with `MaxRAMPercentage` and a memory limit, and test graceful shutdown with `docker stop`.
+
+## Recap
+
+- Actuator provides health (liveness/readiness), metrics and info; Micrometer exports metrics and traces.
+- Structured logs with trace IDs; caches and scheduled jobs with care in multi-instance setups.
+- Kafka events are delivered at least once — make consumers idempotent and use an outbox for consistency.
+- Timeouts, retries and circuit breakers keep failures from spreading.
+- Small layered images, environment config, graceful shutdown and container-aware JVM settings make deployments safe.

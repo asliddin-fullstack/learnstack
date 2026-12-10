@@ -1,17 +1,203 @@
 ---
 title: "Testing Spring applications"
-summary: "@SpringBootTest and test slices"
-stub: true
-minutes: 8
-xp: 20
+summary: "Test a Spring service at the right level: plain unit tests for logic, test slices (@WebMvcTest with MockMvc, @DataJpaTest) for one layer, @SpringBootTest for the whole app, Testcontainers for a real PostgreSQL in Docker, security test helpers, and how to keep the suite fast and reliable."
+minutes: 17
+xp: 45
+takeaways:
+  - "Follow the test pyramid: many fast unit tests (plain JUnit + Mockito, no Spring), fewer slice tests for controllers and repositories, and a small number of full @SpringBootTest integration tests."
+  - "@WebMvcTest starts only the web layer — call endpoints with MockMvc and replace services with @MockitoBean. @DataJpaTest starts only JPA — test queries, mappings and constraints against a database."
+  - "Use Testcontainers to run the real database (and Kafka, Redis…) in Docker during tests instead of H2, so tests catch Postgres-specific behaviour; @ServiceConnection wires the container into Spring automatically."
+quiz:
+  - q: "Which test starts only controllers, JSON and validation?"
+    options: ["@SpringBootTest", "@WebMvcTest", "@DataJpaTest", "A plain JUnit test"]
+    answer: 1
+  - q: "Why prefer Testcontainers over an in-memory H2 database?"
+    options: ["H2 is slower", "Tests run against the same database engine as production, catching dialect and constraint differences", "Testcontainers needs no Docker", "H2 can't run SQL"]
+    answer: 1
+  - q: "In a @WebMvcTest, how do you replace OrderService?"
+    options: ["You can't", "Annotate a field with @MockitoBean", "Delete the class", "Use @Autowired"]
+    answer: 1
 cards:
-  - q: "Why use Testcontainers?"
-    a: "Tests run against a real database in Docker instead of an in-memory imitation."
+  - q: "What is a test slice?"
+    a: "A Spring test annotation that starts only part of the application context, e.g. @WebMvcTest (web layer) or @DataJpaTest (JPA layer)."
+  - q: "What does MockMvc do?"
+    a: "Sends fake HTTP requests through Spring MVC without starting a real server, so you can assert status, headers and JSON."
+  - q: "What does @ServiceConnection do with a Testcontainers container?"
+    a: "Spring Boot reads the container's host, port and credentials and configures the matching connection (datasource, Kafka, Redis) automatically."
 ---
-<Draft />
 
-## What you'll learn
+The previous testing lesson covered JUnit, AssertJ and Mockito for plain classes. Spring adds a powerful set of test tools that start just the parts of the application you need. Knowing which level to use is what keeps a Java test suite both trustworthy and fast.
 
-- @SpringBootTest and test slices
-- MockMvc and @DataJpaTest
-- Testcontainers for real databases
+<Analogy title="testing a café">
+
+You taste each sauce on its own (unit tests). You rehearse the counter staff with a fake kitchen that always says "ready" (web slice). You check the storeroom shelves are labelled correctly (repository slice). And a few times you run a full trial evening with real ingredients and real equipment (integration tests with Testcontainers). Doing only full trial evenings would be slow and expensive; doing only sauce tastings would miss the big problems.
+
+</Analogy>
+
+## The pyramid for a Spring service
+
+| Level | Annotation | Starts | Speed |
+|---|---|---|---|
+| Unit | none (`@ExtendWith(MockitoExtension.class)`) | nothing — just your class | milliseconds |
+| Web slice | `@WebMvcTest(OrderController.class)` | MVC, Jackson, validation, security config | ~1 s |
+| Data slice | `@DataJpaTest` | JPA, repositories, a database | seconds |
+| Integration | `@SpringBootTest` | the whole application | seconds |
+
+Spring caches the application context between test classes with the same configuration, so keep configurations consistent to reuse it.
+
+## Web layer: @WebMvcTest + MockMvc
+
+```java
+@WebMvcTest(OrderController.class)
+class OrderControllerTest {
+
+    @Autowired MockMvc mvc;
+    @MockitoBean OrderService service;               // replaces the real bean (Spring Boot 3.4+; older: @MockBean)
+
+    @Test
+    void returnsAnOrder() throws Exception {
+        when(service.get(1L)).thenReturn(new OrderResponse(1L, "Aziza", OrderStatus.NEW, new BigDecimal("8.40"), Instant.now()));
+
+        mvc.perform(get("/api/orders/1").with(jwt()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.customer").value("Aziza"))
+            .andExpect(jsonPath("$.status").value("NEW"));
+    }
+
+    @Test
+    void rejectsZeroQuantity() throws Exception {
+        mvc.perform(post("/api/orders").with(jwt())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"customer": "Aziza", "lines": [{"drink": "latte", "quantity": 0}]}
+                    """))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errors[0].field").value("lines[0].quantity"));
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void missingOrderIs404() throws Exception {
+        when(service.get(99L)).thenThrow(new OrderNotFoundException(99L));
+        mvc.perform(get("/api/orders/99").with(jwt())).andExpect(status().isNotFound());
+    }
+}
+```
+
+This tests URL mapping, JSON, validation, error handling and security rules — without a database. Newer code can use `MockMvcTester` with AssertJ-style assertions; the idea is the same.
+
+### Security in tests
+
+```java
+mvc.perform(get("/api/admin/refunds")).andExpect(status().isUnauthorized());          // no token → 401
+mvc.perform(get("/api/admin/refunds").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_CUSTOMER"))))
+   .andExpect(status().isForbidden());                                                  // wrong role → 403
+
+@Test
+@WithMockUser(roles = "MANAGER")      // for form/session-based security
+void managerCanRefund() { … }
+```
+
+`jwt()` and `@WithMockUser` come from `spring-security-test`.
+
+## Data layer: @DataJpaTest
+
+```java
+@DataJpaTest
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)   // use our Testcontainers DB
+@Import(TestcontainersConfig.class)
+class OrderRepositoryTest {
+
+    @Autowired OrderRepository orders;
+    @Autowired TestEntityManager em;
+
+    @Test
+    void findsReadyOrdersNewestFirst() {
+        var older = em.persist(orderWithStatus(OrderStatus.READY, "2026-01-01T08:00:00Z"));
+        var newer = em.persist(orderWithStatus(OrderStatus.READY, "2026-01-01T09:00:00Z"));
+        em.persist(orderWithStatus(OrderStatus.NEW, "2026-01-01T10:00:00Z"));
+        em.flush(); em.clear();                         // force SQL and drop the cache
+
+        var result = orders.findByStatusOrderByCreatedAtDesc(OrderStatus.READY);
+
+        assertThat(result).extracting(Order::getId).containsExactly(newer.getId(), older.getId());
+    }
+}
+```
+
+Each `@DataJpaTest` runs in a transaction that **rolls back** at the end, so tests don't leak data into each other. `flush()` + `clear()` make sure you're testing real SQL, not Hibernate's cache.
+
+## Testcontainers: a real database in Docker
+
+```java
+@TestConfiguration(proxyBeanMethods = false)
+public class TestcontainersConfig {
+    @Bean
+    @ServiceConnection                                     // Spring configures the datasource from it
+    PostgreSQLContainer<?> postgres() {
+        return new PostgreSQLContainer<>("postgres:17-alpine");
+    }
+}
+```
+
+Dependencies: `spring-boot-testcontainers`, `org.testcontainers:postgresql`, `org.testcontainers:junit-jupiter`. Docker must be running. Flyway migrations run against the container, so your migrations are tested too. The same pattern works for Kafka, Redis, RabbitMQ and LocalStack (AWS).
+
+Why not H2? It accepts SQL that Postgres rejects (and vice versa), lacks Postgres features (JSONB, specific indexes) and gives false confidence.
+
+## Full integration tests: @SpringBootTest
+
+```java
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(TestcontainersConfig.class)
+class OrderFlowIT {
+
+    @Autowired TestRestTemplate http;
+    @MockitoBean PaymentGateway gateway;        // don't charge real cards
+
+    @Test
+    void customerOrdersAndPays() {
+        when(gateway.charge(any(), any())).thenReturn(new Paid("tx_1"));
+
+        var created = http.postForEntity("/api/orders", newOrder("latte", 2), OrderResponse.class);
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+
+        var paid = http.postForEntity("/api/orders/" + created.getBody().id() + "/pay", null, OrderResponse.class);
+        assertThat(paid.getBody().status()).isEqualTo(OrderStatus.PAID);
+    }
+}
+```
+
+Use these for the **critical flows** only (ordering, paying, refunding). External HTTP APIs can be faked with **WireMock** so you test real HTTP calls, timeouts and error responses.
+
+## Keeping the suite healthy
+
+- Name integration tests `*IT` and run them in a separate Maven phase (`failsafe` plugin) if they're slow.
+- Use **fixed clocks** (inject `Clock`) and fixed IDs; avoid `Thread.sleep` — use Awaitility for async assertions.
+- Each test sets up its own data; never depend on test order.
+- Measure coverage with JaCoCo, but judge tests by the bugs they'd catch, not by the percentage.
+
+<Note>`@MockitoBean` replaced the older `@MockBean` in Spring Boot 3.4. You'll see `@MockBean` in many existing projects — it works the same way.</Note>
+
+## Common beginner mistakes
+
+- **`@SpringBootTest` for everything** — slow suites nobody runs.
+- **H2 instead of the real database**, hiding SQL differences.
+- **Testing the repository's generated methods** (`save`, `findById`) instead of your own queries.
+- **Forgetting `flush()`/`clear()`** in JPA tests, so the cache hides mapping bugs.
+- **Real external calls in tests** (payments, emails).
+- **Shared mutable test data** that makes tests order-dependent.
+
+## Practice
+
+1. Write a `@WebMvcTest` for `OrderController` covering 200, 201 + Location, 400 (validation), 404 and 401/403.
+2. Add Testcontainers with `@ServiceConnection` and write a `@DataJpaTest` for your custom queries, including the `JOIN FETCH` one.
+3. Write one `@SpringBootTest` that creates and pays an order end to end, with the payment gateway mocked.
+4. Add JaCoCo and look at which branches of `OrderService` aren't covered.
+
+## Recap
+
+- Unit tests for logic, slices for one layer, `@SpringBootTest` for a few full flows.
+- `@WebMvcTest` + MockMvc test mapping, JSON, validation, errors and security.
+- `@DataJpaTest` tests queries and mappings; flush and clear to hit real SQL.
+- Testcontainers + `@ServiceConnection` give tests a real Postgres (and other services).
+- Keep tests deterministic, independent and focused on behaviour.

@@ -1,17 +1,251 @@
 ---
 title: "Spring Data JPA & Hibernate"
-summary: "entities, repositories and relations"
-stub: true
-minutes: 8
-xp: 20
+summary: "Store data in PostgreSQL the Java way. Learn what JPA and Hibernate are, map entities and relationships, let Spring Data generate repositories and queries, manage transactions with @Transactional, understand the persistence context and dirty checking, fix the N+1 problem with fetch joins and entity graphs, and version the schema with Flyway."
+minutes: 19
+xp: 50
+takeaways:
+  - "JPA is the standard API, Hibernate the implementation, and Spring Data JPA generates repository code. An @Entity maps a class to a table; relationships use @ManyToOne / @OneToMany, ideally lazy, with the foreign key owned by the @ManyToOne side."
+  - "Inside a @Transactional method, loaded entities are managed: Hibernate tracks changes (dirty checking) and writes them on commit, and a runtime exception rolls everything back. Put transactions on service methods, and use readOnly for queries."
+  - "Loading a list and then touching a lazy relation per row causes N+1 queries. Fix it with a JOIN FETCH query, @EntityGraph or a DTO projection, and watch the SQL log. Manage the schema with Flyway migrations, not ddl-auto in production."
+quiz:
+  - q: "You change order.setStatus(PAID) inside a @Transactional method and never call save. What happens?"
+    options: ["Nothing is saved", "Hibernate detects the change and updates the row on commit", "An exception is thrown", "A new row is inserted"]
+    answer: 1
+  - q: "Listing 50 orders runs 51 SQL queries. What is this?"
+    options: ["A deadlock", "The N+1 problem", "A missing index", "Optimistic locking"]
+    answer: 1
+  - q: "How should the production schema be changed?"
+    options: ["spring.jpa.hibernate.ddl-auto=update", "Versioned migrations with Flyway or Liquibase", "Manual edits in psql", "Delete and recreate the database"]
+    answer: 1
 cards:
-  - q: "What is the N+1 problem?"
-    a: "Loading a list then running one extra query per item, instead of one joined query."
+  - q: "JPA vs Hibernate vs Spring Data JPA?"
+    a: "JPA is the specification, Hibernate implements it, and Spring Data JPA builds repositories on top so you write less code."
+  - q: "What is dirty checking?"
+    a: "Hibernate compares managed entities with their loaded state and automatically writes changes when the transaction commits."
+  - q: "How do you fix N+1 in Spring Data JPA?"
+    a: "Fetch the relation in the same query: JOIN FETCH in @Query, @EntityGraph on the repository method, or a DTO projection."
 ---
-<Draft />
 
-## What you'll learn
+You know SQL, Postgres and ORMs like Prisma and the Django ORM. In Java the standard is **JPA** with **Hibernate**, wrapped by **Spring Data JPA**. It's very productive — and full of traps (lazy loading, N+1, transaction boundaries) that interviewers love to ask about.
 
-- entities, repositories and relations
-- transactions with @Transactional
-- the N+1 problem and fetching
+<Analogy title="a café ledger with an assistant">
+
+The database is the café's official ledger. Hibernate is an assistant who copies the pages you need onto a desk (the **persistence context**). While you work (a **transaction**), you scribble changes on those copies; when you're done, the assistant compares them with the originals and updates the ledger with only what changed (**dirty checking**). If something goes wrong mid-way, the assistant throws the scribbles away (**rollback**).
+
+</Analogy>
+
+## Entities
+
+```java
+@Entity
+@Table(name = "orders")
+public class Order {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(nullable = false, length = 100)
+    private String customer;
+
+    @Enumerated(EnumType.STRING)          // store "PAID", not 1
+    @Column(nullable = false)
+    private OrderStatus status = OrderStatus.NEW;
+
+    @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
+    private List<OrderLine> lines = new ArrayList<>();
+
+    @Version                              // optimistic locking
+    private long version;
+
+    private Instant createdAt = Instant.now();
+
+    protected Order() {}                  // JPA needs a no-arg constructor
+
+    public Order(String customer) { this.customer = customer; }
+
+    public void addLine(String drink, int quantity, BigDecimal unitPrice) {
+        lines.add(new OrderLine(this, drink, quantity, unitPrice));   // keep both sides in sync
+    }
+    // getters, business methods (pay, cancel…)
+}
+
+@Entity
+public class OrderLine {
+    @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "order_id")        // the foreign key lives here
+    private Order order;
+
+    private String drink;
+    private int quantity;
+    private BigDecimal unitPrice;
+    // constructor, getters
+}
+```
+
+- Entities are **not** records: JPA needs a no-arg constructor and mutable fields.
+- `@ManyToOne` owns the foreign key; `@OneToMany(mappedBy = …)` is the inverse side.
+- Make `@ManyToOne` **lazy** (it's eager by default); collections are lazy by default.
+- `@Enumerated(EnumType.STRING)` — the default ordinal breaks when you reorder the enum.
+
+## Repositories
+
+```java
+public interface OrderRepository extends JpaRepository<Order, Long> {
+
+    List<Order> findByStatusOrderByCreatedAtDesc(OrderStatus status);   // query from the method name
+
+    Page<Order> findByCustomer(String customer, Pageable pageable);
+
+    boolean existsByCustomerAndStatus(String customer, OrderStatus status);
+
+    @Query("select o from Order o where o.createdAt >= :since and o.status = 'PAID'")
+    List<Order> paidSince(@Param("since") Instant since);                // JPQL: entities, not tables
+
+    @Query(value = "select drink, sum(quantity) as cups from order_line group by drink", nativeQuery = true)
+    List<DrinkSales> salesByDrink();                                     // native SQL + interface projection
+}
+
+public interface DrinkSales { String getDrink(); long getCups(); }
+```
+
+You only write the interface; Spring Data generates the implementation with `save`, `findById`, `findAll(Pageable)`, `deleteById` and your derived queries.
+
+## Transactions
+
+```java
+@Service
+public class OrderService {
+    private final OrderRepository orders;
+    private final PaymentGateway gateway;
+    // constructor…
+
+    @Transactional
+    public OrderResponse pay(long id) {
+        Order order = orders.findById(id).orElseThrow(() -> new OrderNotFoundException(id));
+        order.pay();                       // changes status — no save() needed
+        return OrderResponse.from(order);  // committed when the method returns
+    }
+
+    @Transactional(readOnly = true)
+    public List<OrderResponse> ready() {
+        return orders.findByStatusOrderByCreatedAtDesc(OrderStatus.READY)
+            .stream().map(OrderResponse::from).toList();
+    }
+}
+```
+
+How `@Transactional` works:
+
+- Spring wraps the bean in a **proxy** that begins a transaction before the method and commits after it.
+- A **runtime exception** rolls back; checked exceptions do not by default (`rollbackFor` changes that).
+- Calling a `@Transactional` method **from the same class** (`this.pay()`) bypasses the proxy, so no transaction starts.
+- Put transactions on **service** methods, keep them short, and never call slow external APIs (payment, email) while holding a DB transaction if you can avoid it.
+
+### Entity states
+
+```
+new Order(...)          → transient (not in DB)
+orders.save(order)      → managed (tracked by the persistence context)
+transaction commits     → changes flushed to DB
+after the transaction   → detached (no more tracking, lazy relations can't load)
+```
+
+Accessing a lazy relation on a detached entity throws `LazyInitializationException`. Map to DTOs **inside** the transaction. Spring Boot's `spring.jpa.open-in-view` setting hides this by keeping the session open during the web request — turn it **off** (`false`) so problems show up early.
+
+## The N+1 problem
+
+```java
+List<Order> orders = repository.findAll();          // 1 query
+for (Order o : orders) {
+    o.getLines().size();                            // +1 query per order!
+}
+```
+
+Turn on SQL logging to see it:
+
+```yaml
+spring:
+  jpa:
+    show-sql: true          # or logging.level.org.hibernate.SQL: DEBUG
+    open-in-view: false
+```
+
+Fixes:
+
+```java
+@Query("select distinct o from Order o left join fetch o.lines where o.status = :status")
+List<Order> findWithLines(@Param("status") OrderStatus status);           // one query
+
+@EntityGraph(attributePaths = "lines")
+List<Order> findByCustomer(String customer);                              // same, declaratively
+
+@Query("select new cafe.beanthere.OrderSummary(o.id, o.customer, size(o.lines)) from Order o")
+List<OrderSummary> summaries();                                           // DTO projection: only needed columns
+```
+
+Also set `spring.jpa.properties.hibernate.default_batch_fetch_size: 50` so remaining lazy loads are batched. Don't "fix" N+1 by making relations `EAGER` — that loads them everywhere, even when not needed.
+
+## Concurrency: optimistic locking
+
+The `@Version` field makes Hibernate update with `where id = ? and version = ?`. If another transaction changed the row first, you get `OptimisticLockingFailureException` — map it to **409 Conflict** and let the client retry. Use pessimistic locks (`@Lock(PESSIMISTIC_WRITE)`, `select … for update`) only for short, hot rows such as stock counters.
+
+## Schema migrations with Flyway
+
+```
+src/main/resources/db/migration/
+├─ V1__create_orders.sql
+└─ V2__add_order_note.sql
+```
+
+```sql
+-- V1__create_orders.sql
+create table orders (
+  id bigserial primary key,
+  customer varchar(100) not null,
+  status varchar(20) not null,
+  version bigint not null default 0,
+  created_at timestamptz not null default now()
+);
+create table order_line (
+  id bigserial primary key,
+  order_id bigint not null references orders(id) on delete cascade,
+  drink varchar(50) not null,
+  quantity int not null check (quantity > 0),
+  unit_price numeric(8,2) not null
+);
+create index order_line_order_id_idx on order_line(order_id);
+```
+
+Add `flyway-core` (plus `flyway-database-postgresql`), and Flyway runs new migrations at startup. Set `spring.jpa.hibernate.ddl-auto: validate` so Hibernate only checks that entities match the schema. Never use `update` or `create-drop` in production.
+
+<Note>JPA isn't the only option. Spring's `JdbcClient` runs plain SQL with less magic, and jOOQ gives type-safe SQL. Many teams use JPA for writes and simple reads, and plain SQL for reports.</Note>
+
+## Common beginner mistakes
+
+- **Returning entities from controllers**, triggering lazy-loading errors or N+1 queries.
+- **`EAGER` fetching** to "fix" lazy errors.
+- **Calling a `@Transactional` method from the same class** and expecting a transaction.
+- **Not updating both sides** of a bidirectional relation.
+- **`ddl-auto=update` in production.**
+- **`EnumType.ORDINAL`** and later reordering the enum.
+- **Missing indexes on foreign keys.**
+
+## Practice
+
+1. Map `Order` and `OrderLine` as entities, write Flyway migrations, and connect to a local Postgres (Docker).
+2. Create `OrderRepository` with a derived query, a JPQL query and a native report query.
+3. Implement `OrderService.pay` with `@Transactional` and verify in the SQL log that only an `update` runs.
+4. List 20 orders with their lines, count the queries in the log, then fix N+1 with `JOIN FETCH` or `@EntityGraph`.
+5. Update the same order from two threads and handle the optimistic locking exception as a 409.
+
+## Recap
+
+- JPA (spec) + Hibernate (implementation) + Spring Data (repositories) map Java objects to tables.
+- Model relations with a lazy `@ManyToOne` owning the foreign key.
+- `@Transactional` services get dirty checking and rollback; beware self-invocation and detached entities.
+- Detect N+1 in the SQL log and fix it with fetch joins, entity graphs or projections.
+- Use `@Version` for optimistic locking and Flyway for schema changes.

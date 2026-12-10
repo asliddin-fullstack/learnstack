@@ -1,17 +1,235 @@
 ---
 title: "Classes, interfaces & records"
-summary: "classes, constructors and access modifiers"
-stub: true
-minutes: 8
-xp: 20
+summary: "Java is built around classes. Learn fields, constructors and access modifiers, encapsulation, interfaces and inheritance, abstract classes, enums, records for data, sealed types and pattern matching, and why equals, hashCode and immutability matter so much in real services."
+minutes: 18
+xp: 45
+takeaways:
+  - "A class bundles fields and methods; private fields plus public methods (encapsulation) keep objects valid. Constructors set the initial state, and access modifiers (private, package-private, protected, public) control who can see what."
+  - "Interfaces describe what an object can do and let you swap implementations; prefer them, and composition, over deep inheritance trees. Abstract classes share code; enums model fixed sets of values; sealed interfaces plus records and switch pattern matching model closed sets of types."
+  - "If two objects should be equal by content, override equals and hashCode together — or use a record, which generates them. Immutable objects (final fields, no setters) are simpler and safe to share between threads."
+quiz:
+  - q: "You override equals but not hashCode. What breaks?"
+    options: ["Nothing", "HashMap and HashSet may not find equal objects", "The class won't compile", "toString stops working"]
+    answer: 1
+  - q: "What does a record give you automatically?"
+    options: ["A database table", "A constructor, accessors, equals, hashCode and toString for immutable data", "Setters for every field", "Thread pools"]
+    answer: 1
+  - q: "Why depend on an interface (PaymentGateway) rather than a class (StripeGateway)?"
+    options: ["Interfaces run faster", "You can swap the implementation, for example a fake in tests", "Classes can't have methods", "It's required by the compiler"]
+    answer: 1
 cards:
-  - q: "Why override hashCode with equals?"
-    a: "Hash-based collections need equal objects to have equal hash codes, or lookups fail."
+  - q: "What is encapsulation?"
+    a: "Keeping fields private and exposing behaviour through methods, so an object can never get into an invalid state."
+  - q: "What is a record?"
+    a: "A concise immutable data class: Java generates the constructor, accessors, equals, hashCode and toString."
+  - q: "Interface vs abstract class?"
+    a: "An interface is a contract a class can implement (many per class); an abstract class shares state and code but a class can extend only one."
 ---
-<Draft />
 
-## What you'll learn
+In Python and TypeScript you can write a whole program with plain functions and objects. Java is different: **every** piece of code lives inside a class. Spring, Hibernate and every Java library you'll use are designed around classes and interfaces, so this lesson is the foundation for the rest of the course.
 
-- classes, constructors and access modifiers
-- interfaces, inheritance and records
-- equals, hashCode and immutability
+<Analogy title="a coffee machine">
+
+A coffee machine has buttons (public methods) and hidden insides (private fields: water level, boiler temperature). You can't reach in and set the temperature to 300 °C; you press "espresso" and the machine keeps itself valid. A **class** is the blueprint, an **object** is one machine on the counter, and an **interface** is the standard socket that any brand of machine can plug into.
+
+</Analogy>
+
+## Classes, fields and constructors
+
+```java
+public class Order {
+    private final long id;               // final: set once
+    private final String customer;
+    private OrderStatus status;          // can change
+    private final List<OrderLine> lines = new ArrayList<>();
+
+    public Order(long id, String customer) {
+        if (customer == null || customer.isBlank()) {
+            throw new IllegalArgumentException("customer is required");
+        }
+        this.id = id;
+        this.customer = customer;
+        this.status = OrderStatus.NEW;
+    }
+
+    public void addLine(OrderLine line) {
+        if (status != OrderStatus.NEW) throw new IllegalStateException("Order already sent");
+        lines.add(line);
+    }
+
+    public long getId() { return id; }
+    public OrderStatus getStatus() { return status; }
+    public List<OrderLine> getLines() { return List.copyOf(lines); } // read-only copy
+}
+```
+
+```java
+Order order = new Order(1, "Aziza");   // object created on the heap
+order.addLine(new OrderLine("latte", 2));
+```
+
+- `this` refers to the current object.
+- If you write no constructor, Java adds an empty one. Once you write one, the empty one is gone.
+- The constructor **validates**, so an `Order` can never exist without a customer.
+
+## Access modifiers
+
+| Modifier | Visible to |
+|---|---|
+| `private` | only this class |
+| *(none)* package-private | classes in the same package |
+| `protected` | same package + subclasses |
+| `public` | everyone |
+
+Default to `private` fields and expose only the methods callers need. This is **encapsulation**: `getLines()` returns a copy, so nobody outside can add a line to a sent order.
+
+## Interfaces
+
+An interface lists what something can do, without saying how:
+
+```java
+public interface PaymentGateway {
+    PaymentResult charge(String customerId, BigDecimal amount);
+
+    default boolean supportsRefunds() { return false; }   // default method
+}
+
+public class StripeGateway implements PaymentGateway {
+    @Override
+    public PaymentResult charge(String customerId, BigDecimal amount) {
+        // call Stripe's API…
+        return new Paid("tx_123");
+    }
+}
+
+public class FakeGateway implements PaymentGateway {        // for tests
+    @Override
+    public PaymentResult charge(String customerId, BigDecimal amount) {
+        return new Paid("fake");
+    }
+}
+```
+
+Code that needs payments depends on `PaymentGateway`, not on Stripe. You can swap providers or use `FakeGateway` in tests. This is exactly how Spring wires services together (dependency injection), which you'll use from the Spring Boot lesson on.
+
+A class can implement **many** interfaces. `@Override` asks the compiler to check you really override something.
+
+## Inheritance and abstract classes
+
+```java
+public abstract class Drink {
+    protected final String name;
+    protected Drink(String name) { this.name = name; }
+
+    public abstract int priceInCents();          // subclasses must implement
+
+    public String label() { return name + " – " + priceInCents() / 100.0; }
+}
+
+public class Espresso extends Drink {
+    public Espresso() { super("Espresso"); }    // call the parent constructor
+    @Override public int priceInCents() { return 300; }
+}
+```
+
+A class can `extends` only **one** parent. Deep inheritance trees become fragile — a change in the parent breaks children in surprising ways. Prefer **composition** (an object *has* another object) and interfaces, and keep inheritance shallow.
+
+## Enums
+
+```java
+public enum OrderStatus {
+    NEW, PAID, PREPARING, READY, PICKED_UP, CANCELLED;
+
+    public boolean isFinal() { return this == PICKED_UP || this == CANCELLED; }
+}
+```
+
+Enums are real classes with a fixed set of instances, so they can have fields and methods. Compare them with `==`.
+
+## Records: data classes in one line
+
+```java
+public record OrderLine(String drink, int quantity) {
+    public OrderLine {                                 // compact constructor for validation
+        if (quantity <= 0) throw new IllegalArgumentException("quantity must be positive");
+    }
+}
+
+var line = new OrderLine("latte", 2);
+line.drink();        // "latte" (accessor, no "get" prefix)
+line.equals(new OrderLine("latte", 2));  // true
+```
+
+A record's fields are `private final`; Java generates the constructor, accessors, `equals`, `hashCode` and `toString`. Use records for **DTOs, events, results and value objects** — most of the "data" types in a Spring service.
+
+## equals and hashCode
+
+By default, `equals` means "same object in memory". For value types you override it — and **always override `hashCode` too**, because `HashMap` and `HashSet` first look up the hash bucket and then call `equals`:
+
+```java
+@Override
+public boolean equals(Object o) {
+    if (this == o) return true;
+    if (!(o instanceof Money other)) return false;   // pattern matching instanceof
+    return amount.equals(other.amount) && currency.equals(other.currency);
+}
+
+@Override
+public int hashCode() { return Objects.hash(amount, currency); }
+```
+
+The contract: equal objects **must** have equal hash codes. Records and IDE generators do this for you.
+
+## Immutability
+
+An immutable object never changes after construction: `final` fields, no setters, defensive copies of collections. Benefits:
+
+- it's always valid (checked once in the constructor),
+- it can be shared between threads without locks,
+- it's safe as a `HashMap` key.
+
+`String`, `BigDecimal`, `LocalDate` and records are immutable. Make your own value types immutable by default.
+
+## Sealed types and pattern matching
+
+Java 17–21 added tools for modelling "one of these shapes":
+
+```java
+public sealed interface PaymentResult permits Paid, Declined, Pending {}
+public record Paid(String transactionId) implements PaymentResult {}
+public record Declined(String reason) implements PaymentResult {}
+public record Pending() implements PaymentResult {}
+
+String message = switch (result) {
+    case Paid p -> "Paid: " + p.transactionId();
+    case Declined d -> "Declined: " + d.reason();
+    case Pending p -> "Waiting for the bank…";
+};   // no default needed: the compiler knows all cases
+```
+
+This is like a TypeScript discriminated union: add a new result type and the compiler shows every `switch` you must update.
+
+<Note>Lombok (`@Getter`, `@Builder`, `@Data`) generates boilerplate in many existing projects. You'll meet it at work; for new code, records cover most of what Lombok was used for.</Note>
+
+## Common beginner mistakes
+
+- **Public fields everywhere** — anyone can put the object into an invalid state.
+- **Overriding `equals` without `hashCode`** — objects get "lost" in sets and maps.
+- **Deep inheritance hierarchies** for code reuse — prefer composition and interfaces.
+- **Returning internal mutable lists** — callers can change your object's state.
+- **Comparing enums or objects by `toString()`** instead of `==` (enums) or `equals`.
+
+## Practice
+
+1. Write `Order`, `OrderLine` (record) and `OrderStatus` (enum) above, and add `pay()` and `cancel()` methods that only allow valid status changes.
+2. Define a `PaymentGateway` interface with a real-looking and a fake implementation, and write a `Checkout` class that receives the gateway in its constructor.
+3. Put two equal `Money` objects into a `HashSet` with and without `hashCode` and compare the set sizes.
+4. Model `PaymentResult` as a sealed interface and handle it with a `switch`.
+
+## Recap
+
+- Classes bundle state and behaviour; constructors validate, private fields protect.
+- Interfaces define contracts and let you swap implementations; prefer composition over deep inheritance.
+- Enums model fixed sets; records model immutable data; sealed types plus pattern matching model closed sets of shapes.
+- Override `equals` and `hashCode` together, or use records.
+- Immutable objects are simpler and thread-safe.

@@ -1,17 +1,209 @@
 ---
 title: "REST controllers & validation"
-summary: "@RestController and request mapping"
-stub: true
-minutes: 8
-xp: 20
+summary: "Build the HTTP layer of a Spring service: @RestController and request mapping, path and query parameters, request and response DTOs as records, status codes and ResponseEntity, Bean Validation with @Valid, pagination, consistent errors with @RestControllerAdvice and ProblemDetail, and OpenAPI docs."
+minutes: 17
+xp: 45
+takeaways:
+  - "@RestController methods map HTTP requests (@GetMapping, @PostMapping, @PatchMapping, @DeleteMapping) to Java code; @PathVariable, @RequestParam and @RequestBody bind input, and return values are serialised to JSON by Jackson."
+  - "Use separate request/response DTO records instead of exposing entities, validate input with Bean Validation (@NotBlank, @Min, @Valid) and return the right status codes (201 with Location, 204, 400, 404, 409)."
+  - "Map exceptions to HTTP responses in one @RestControllerAdvice using RFC 9457 ProblemDetail, so every error has the same shape and controllers stay free of try/catch."
+quiz:
+  - q: "Which annotation binds JSON from the request body to a Java object?"
+    options: ["@PathVariable", "@RequestParam", "@RequestBody", "@ResponseBody"]
+    answer: 2
+  - q: "Why not return JPA entities directly from controllers?"
+    options: ["It's slower to compile", "It leaks internal fields, couples the API to the database and can trigger lazy-loading errors", "Jackson can't serialise objects", "Entities can't have getters"]
+    answer: 1
+  - q: "Where should OrderNotFoundException become a 404 response?"
+    options: ["In every controller method with try/catch", "Once, in a @RestControllerAdvice handler", "In the repository", "In application.yml"]
+    answer: 1
 cards:
-  - q: "Why use DTOs instead of entities in controllers?"
-    a: "They decouple the API from the database model and avoid exposing internal fields."
+  - q: "What does @Valid do on a @RequestBody?"
+    a: "Runs Bean Validation on the DTO; if a constraint fails Spring returns 400 with the field errors."
+  - q: "What is ProblemDetail?"
+    a: "Spring's implementation of RFC 9457: a standard JSON error body with type, title, status, detail and custom properties."
+  - q: "What status should creating a resource return?"
+    a: "201 Created, ideally with a Location header pointing to the new resource."
 ---
-<Draft />
 
-## What you'll learn
+In the backend course you designed REST APIs and built them in Express and NestJS. Now you'll build the same thing the Spring way: the controller layer that turns HTTP into method calls and back.
 
-- @RestController and request mapping
-- DTOs and Bean Validation
-- global error handling with @ControllerAdvice
+<Analogy title="the order counter">
+
+The counter (controller) takes the customer's order, checks it's complete (validation), hands a clean ticket to the kitchen (service) and gives back a receipt (response DTO). The counter never cooks, and the kitchen never talks to customers. If something goes wrong, there's one standard way to apologise (the error handler), whatever the problem.
+
+</Analogy>
+
+## A first controller
+
+```java
+@RestController
+@RequestMapping("/api/orders")
+public class OrderController {
+
+    private final OrderService service;
+
+    public OrderController(OrderService service) { this.service = service; }
+
+    @GetMapping("/{id}")
+    public OrderResponse get(@PathVariable long id) {
+        return service.get(id);                         // → 200 + JSON
+    }
+
+    @GetMapping
+    public List<OrderResponse> list(@RequestParam(required = false) OrderStatus status) {
+        return service.list(status);                    // GET /api/orders?status=READY
+    }
+
+    @PostMapping
+    public ResponseEntity<OrderResponse> create(@Valid @RequestBody CreateOrderRequest request) {
+        OrderResponse created = service.create(request);
+        URI location = URI.create("/api/orders/" + created.id());
+        return ResponseEntity.created(location).body(created);    // → 201 + Location
+    }
+
+    @PatchMapping("/{id}/status")
+    public OrderResponse changeStatus(@PathVariable long id, @Valid @RequestBody ChangeStatusRequest request) {
+        return service.changeStatus(id, request.status());
+    }
+
+    @DeleteMapping("/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)                       // → 204
+    public void cancel(@PathVariable long id) {
+        service.cancel(id);
+    }
+}
+```
+
+| Annotation | Binds |
+|---|---|
+| `@PathVariable` | `/orders/{id}` part of the URL |
+| `@RequestParam` | `?status=READY` query parameters |
+| `@RequestBody` | JSON body → object (Jackson) |
+| `@RequestHeader` | a header, e.g. `Idempotency-Key` |
+
+## DTOs: the API's own types
+
+```java
+public record CreateOrderRequest(
+    @NotBlank String customer,
+    @NotEmpty List<@Valid LineRequest> lines,
+    @Size(max = 200) String note
+) {}
+
+public record LineRequest(@NotBlank String drink, @Min(1) @Max(20) int quantity) {}
+
+public record OrderResponse(long id, String customer, OrderStatus status,
+                            BigDecimal total, Instant createdAt) {
+    public static OrderResponse from(Order o) {
+        return new OrderResponse(o.getId(), o.getCustomer(), o.getStatus(), o.total(), o.getCreatedAt());
+    }
+}
+```
+
+Why not return the `Order` entity directly?
+
+- The API would expose every internal field (and accept them on input — **mass assignment**).
+- Renaming a database column would break clients.
+- Lazy-loaded relations can throw errors or trigger extra queries during JSON serialisation.
+
+Map entities to DTOs in the service or with a small static method (MapStruct generates mappers in bigger projects).
+
+## Bean Validation
+
+`@Valid` runs the constraints from Jakarta Bean Validation (`spring-boot-starter-validation`):
+
+| Constraint | Meaning |
+|---|---|
+| `@NotNull`, `@NotBlank`, `@NotEmpty` | must be present / non-blank / non-empty |
+| `@Size(min, max)` | string or collection length |
+| `@Min`, `@Max`, `@Positive` | number ranges |
+| `@Email`, `@Pattern(regexp)` | formats |
+| `@Future`, `@Past` | dates |
+
+If validation fails, Spring throws `MethodArgumentNotValidException` and returns **400**. Validate path and query parameters too by adding `@Validated` on the controller class. Business rules that need the database (for example "drink exists and is in stock") belong in the service, not in annotations.
+
+## Consistent errors with @RestControllerAdvice
+
+```java
+@RestControllerAdvice
+public class ApiErrorHandler {
+
+    @ExceptionHandler(OrderNotFoundException.class)
+    ProblemDetail notFound(OrderNotFoundException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
+    @ExceptionHandler(IllegalStateException.class)
+    ProblemDetail conflict(IllegalStateException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    ProblemDetail invalid(MethodArgumentNotValidException ex) {
+        var problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Validation failed");
+        problem.setProperty("errors", ex.getBindingResult().getFieldErrors().stream()
+            .map(e -> Map.of("field", e.getField(), "message", e.getDefaultMessage()))
+            .toList());
+        return problem;
+    }
+}
+```
+
+Response body (`application/problem+json`, RFC 9457):
+
+```json
+{
+  "type": "about:blank",
+  "title": "Bad Request",
+  "status": 400,
+  "detail": "Validation failed",
+  "instance": "/api/orders",
+  "errors": [{ "field": "lines[0].quantity", "message": "must be greater than or equal to 1" }]
+}
+```
+
+Set `spring.mvc.problemdetails.enabled: true` so Spring's own errors use the same format. Never return stack traces to clients; log them on the server instead.
+
+## Pagination and sorting
+
+With Spring Data (next lesson) a controller can accept a `Pageable` directly:
+
+```java
+@GetMapping
+public Page<OrderResponse> list(@PageableDefault(size = 20, sort = "createdAt") Pageable pageable) {
+    return service.list(pageable);       // GET /api/orders?page=0&size=20&sort=createdAt,desc
+}
+```
+
+Return a page DTO (items, page, size, total) rather than an endless list, and cap the maximum page size.
+
+## API documentation
+
+Add `springdoc-openapi-starter-webmvc-ui` and you get an OpenAPI spec at `/v3/api-docs` and Swagger UI at `/swagger-ui.html`, generated from your controllers and validation annotations. Frontend developers and testers will thank you.
+
+<Note>Calling other services: use Spring's `RestClient` (synchronous, fluent) — `restClient.get().uri("/menu").retrieve().body(Menu.class)` — or declarative HTTP interfaces with `@HttpExchange`. Always set timeouts.</Note>
+
+## Common beginner mistakes
+
+- **Returning entities** instead of DTOs.
+- **Business logic in controllers** — keep them thin.
+- **Forgetting `@Valid`**, so constraints never run.
+- **try/catch in every controller** instead of one `@RestControllerAdvice`.
+- **Always returning 200**, even for created, missing or invalid resources.
+- **Unbounded list endpoints** with no pagination.
+
+## Practice
+
+1. Build `OrderController` with list, get, create (201 + Location), change status and cancel (204) endpoints, backed by an in-memory `OrderService`.
+2. Add request records with validation and check the 400 response for an order with quantity 0.
+3. Add `@RestControllerAdvice` with `ProblemDetail` handlers for not found (404), wrong status transitions (409) and validation (400).
+4. Add springdoc and try every endpoint from Swagger UI.
+
+## Recap
+
+- `@RestController` + mapping annotations turn HTTP requests into method calls; Jackson handles JSON.
+- Request and response DTO records keep the API separate from the database.
+- `@Valid` and Bean Validation reject bad input with 400.
+- One `@RestControllerAdvice` maps exceptions to consistent `ProblemDetail` errors.
+- Paginate lists and document the API with OpenAPI.

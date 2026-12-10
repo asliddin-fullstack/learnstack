@@ -1,17 +1,206 @@
 ---
 title: "Java concurrency"
-summary: "threads, executors and CompletableFuture"
-stub: true
-minutes: 8
-xp: 20
+summary: "A Spring service handles many requests at the same time, so Java developers must understand threads. Learn threads and executors, CompletableFuture for async work, race conditions and how synchronized, locks, atomics and concurrent collections prevent them, the Java memory model in plain words, and virtual threads in Java 21+."
+minutes: 18
+xp: 50
+takeaways:
+  - "Don't create raw threads in services: submit tasks to an ExecutorService (a thread pool) or use virtual threads. CompletableFuture chains async steps (thenApply, thenCombine, exceptionally) without blocking."
+  - "When threads share mutable state you get race conditions. Fix them by not sharing (immutability, local variables), or by synchronising access with synchronized, ReentrantLock, AtomicInteger or ConcurrentHashMap. Visibility needs synchronisation or volatile too, not just atomicity."
+  - "Virtual threads (Java 21) are cheap threads managed by the JVM: you can run one per request and write simple blocking code that still scales. They don't make CPU-heavy work faster, and you should avoid holding locks for long while blocking."
+quiz:
+  - q: "Two threads run count++ 1,000 times each on a shared int. What's the result?"
+    options: ["Always 2,000", "Possibly less than 2,000", "Always 1,000", "A compile error"]
+    answer: 1
+  - q: "Which map is safe for many threads to update at once?"
+    options: ["HashMap", "TreeMap", "ConcurrentHashMap", "LinkedHashMap"]
+    answer: 2
+  - q: "What problem do virtual threads mainly solve?"
+    options: ["Slow CPU-heavy calculations", "Running a huge number of mostly-waiting (I/O) tasks without huge thread pools", "Garbage collection pauses", "Deadlocks"]
+    answer: 1
 cards:
-  - q: "What are virtual threads?"
-    a: "Very cheap JVM-managed threads that let blocking code scale to many concurrent tasks."
+  - q: "What is a race condition?"
+    a: "A bug where the result depends on the timing of threads accessing shared data, e.g. two threads doing count++ at once and losing an update."
+  - q: "Why use an ExecutorService instead of new Thread()?"
+    a: "It reuses a pool of threads, limits how many run at once, and gives you Futures and clean shutdown."
+  - q: "What is a deadlock?"
+    a: "Two or more threads each wait forever for a lock the other holds."
 ---
-<Draft />
 
-## What you'll learn
+JavaScript has one thread and an event loop; Python has the GIL. Java is different: it runs **real parallel threads**, and a Spring server uses many of them to serve requests at the same time. That's powerful and fast — and it means shared data can be corrupted if you're careless. Concurrency questions appear in nearly every Java interview.
 
-- threads, executors and CompletableFuture
-- synchronized, locks and concurrent collections
-- virtual threads
+<Analogy title="baristas sharing one tip jar">
+
+Several baristas (threads) work in parallel. Making separate drinks is fine. But if two of them count the tip jar at the same time and both write down "+1", one tip disappears — a **race condition**. The fix is a rule: only one person touches the jar at a time (a **lock**), or each barista keeps their own tips and they add them up at the end (**don't share**). A **thread pool** is the fixed team of baristas who take the next order from the queue.
+
+</Analogy>
+
+## Threads and executors
+
+```java
+Thread t = new Thread(() -> System.out.println("brewing on " + Thread.currentThread().getName()));
+t.start();     // runs in parallel
+t.join();      // wait for it to finish
+```
+
+Creating threads by hand doesn't scale. Use an **ExecutorService** — a pool that reuses threads:
+
+```java
+try (ExecutorService pool = Executors.newFixedThreadPool(4)) {     // Java 19+: closes and waits
+    Future<Receipt> receipt = pool.submit(() -> printer.print(order));  // returns a Future
+    Future<Boolean> sms = pool.submit(() -> notifier.sms(order));
+    Receipt r = receipt.get();          // blocks until done (or throws)
+}
+```
+
+- `submit` returns a `Future` you can `get()` later.
+- A fixed pool limits how many tasks run at once, protecting the database and CPU.
+- Always shut pools down (try-with-resources does it since Java 19).
+
+## CompletableFuture: composing async work
+
+```java
+CompletableFuture<Menu> menu = CompletableFuture.supplyAsync(menuClient::fetch, pool);
+CompletableFuture<Stock> stock = CompletableFuture.supplyAsync(stockClient::fetch, pool);
+
+CompletableFuture<Page> page = menu
+    .thenCombine(stock, (m, s) -> Page.of(m, s))    // both in parallel, then combine
+    .orTimeout(2, TimeUnit.SECONDS)
+    .exceptionally(ex -> Page.fallback());           // handle failures
+
+Page result = page.join();
+```
+
+| Method | Like in JavaScript |
+|---|---|
+| `supplyAsync` | starting a promise |
+| `thenApply` | `.then(x => y)` |
+| `thenCompose` | `.then(x => anotherPromise)` |
+| `thenCombine` / `allOf` | `Promise.all` |
+| `exceptionally` | `.catch` |
+
+## Race conditions
+
+```java
+class Counter {
+    private int count = 0;
+    void increment() { count++; }     // read → add → write: three steps, not atomic!
+}
+```
+
+If two threads read `count = 5` at the same moment, both write `6`, and one increment is lost. Ways to fix it:
+
+```java
+// 1. synchronized: only one thread at a time inside
+synchronized void increment() { count++; }
+
+// 2. atomic variables: lock-free and fast for single values
+private final AtomicInteger count = new AtomicInteger();
+void increment() { count.incrementAndGet(); }
+
+// 3. explicit lock: tryLock, timeouts, fairness
+private final ReentrantLock lock = new ReentrantLock();
+void increment() {
+    lock.lock();
+    try { count++; } finally { lock.unlock(); }   // always unlock in finally
+}
+```
+
+### Concurrent collections
+
+```java
+Map<String, Integer> cupsByDrink = new ConcurrentHashMap<>();
+cupsByDrink.merge("latte", 1, Integer::sum);     // atomic update
+
+BlockingQueue<Order> kitchen = new LinkedBlockingQueue<>(100);
+kitchen.put(order);          // producer waits if full
+Order next = kitchen.take(); // consumer waits if empty
+```
+
+Never share a plain `HashMap` or `ArrayList` between threads that write to it.
+
+### Visibility and the memory model
+
+Threads may keep values in CPU caches, so one thread might **never see** another thread's write:
+
+```java
+private volatile boolean running = true;   // writes become visible to all threads
+```
+
+`synchronized`, locks, atomics, `volatile` and concurrent collections all guarantee visibility (a "happens-before" relationship). Plain fields don't.
+
+### Deadlock
+
+```
+Thread A: lock(cups) → wants lock(lids)
+Thread B: lock(lids) → wants lock(cups)      → both wait forever
+```
+
+Avoid it by always taking locks **in the same order**, holding them briefly, and using `tryLock` with a timeout.
+
+## The best fix: don't share
+
+Most concurrency bugs disappear if threads don't share mutable state:
+
+- Keep data in **local variables** (each thread has its own stack).
+- Use **immutable** objects (records, `List.of`).
+- In Spring, singleton beans are shared by all request threads — so services must be **stateless**: no fields that change per request.
+
+```java
+@Service
+class OrderService {
+    private Order currentOrder;    // ❌ shared by every request thread!
+}
+```
+
+## Virtual threads (Java 21+)
+
+A classic ("platform") thread maps to an OS thread and reserves around 1 MB of stack, so servers use pools of ~200. While a request waits for the database, its thread sits idle. **Virtual threads** are lightweight threads managed by the JVM; when one blocks on I/O, the JVM parks it and runs another on the same OS thread.
+
+```java
+try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+    for (Order o : orders) {
+        executor.submit(() -> notifier.sendEmail(o));   // 10,000 tasks are fine
+    }
+}
+```
+
+In Spring Boot 3.2+, one property runs every request on a virtual thread:
+
+```yaml
+spring:
+  threads:
+    virtual:
+      enabled: true
+```
+
+What they are good and bad at:
+
+- ✅ Many concurrent **I/O-bound** tasks (HTTP calls, DB queries) with simple blocking code.
+- ❌ **CPU-bound** work — it still needs real cores; use a fixed pool sized to the CPU count.
+- ⚠️ Still limit access to scarce resources (DB connection pool, rate-limited APIs) — a million virtual threads can still overwhelm a database.
+
+<Note>Reactive programming (Spring WebFlux, Project Reactor) is another way to handle huge concurrency. You'll meet it in some companies, but virtual threads let most new services keep the simpler blocking style.</Note>
+
+## Common beginner mistakes
+
+- **Mutable fields in Spring singleton services** shared across requests.
+- **`HashMap` or `ArrayList` written from several threads.**
+- **Thinking `volatile` makes `count++` safe** — it gives visibility, not atomicity.
+- **Forgetting `unlock()` in `finally`** or taking locks in different orders.
+- **Calling `future.get()` immediately** after submitting, which makes the work sequential again.
+- **Unbounded thread pools or queues**, which crash the service under load.
+
+## Practice
+
+1. Run the unsafe `Counter` with two threads × 100,000 increments and print the result several times. Fix it three ways: `synchronized`, `AtomicInteger` and `LongAdder`.
+2. Fetch "menu" and "stock" (simulate each with a 1-second sleep) sequentially, then in parallel with `CompletableFuture`, and compare the times.
+3. Build a producer/consumer kitchen with a `BlockingQueue`: one thread adds orders, three "baristas" take them.
+4. Start 10,000 tasks that each sleep 1 second, first on a fixed pool of 100 threads, then on virtual threads, and compare the total time.
+
+## Recap
+
+- Use executors (thread pools) or virtual threads, not raw threads.
+- `CompletableFuture` composes async steps like JavaScript promises.
+- Shared mutable state causes race conditions; fix with immutability, `synchronized`, locks, atomics or concurrent collections.
+- Visibility needs synchronisation or `volatile`; avoid deadlocks with consistent lock order.
+- Spring services must be stateless; virtual threads make blocking I/O code scale.

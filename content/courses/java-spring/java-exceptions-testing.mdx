@@ -1,17 +1,220 @@
 ---
 title: "Exceptions, Optional & JUnit"
-summary: "checked vs unchecked exceptions"
-stub: true
-minutes: 8
-xp: 20
+summary: "Things go wrong in every service: missing records, bad input, timeouts. Learn Java's exception hierarchy, checked vs unchecked exceptions, try/catch/finally and try-with-resources, custom exceptions, Optional instead of null, and how to test it all with JUnit 5, AssertJ and Mockito."
+minutes: 17
+xp: 45
+takeaways:
+  - "Checked exceptions (IOException) must be caught or declared with throws; unchecked ones (RuntimeException and subclasses such as IllegalArgumentException) need not be. Modern code, including Spring, mostly uses unchecked exceptions for business errors."
+  - "Catch only what you can handle, keep the cause when re-throwing, close resources with try-with-resources, and never swallow exceptions silently. Optional makes 'maybe absent' explicit for return values — not for fields or parameters."
+  - "JUnit 5 runs @Test methods; AssertJ gives readable assertions; Mockito replaces dependencies with mocks so you can test one class in isolation. Follow Arrange–Act–Assert and test behaviour, not implementation details."
+quiz:
+  - q: "Which must be caught or declared with throws?"
+    options: ["NullPointerException", "IllegalStateException", "IOException", "ArithmeticException"]
+    answer: 2
+  - q: "What does try-with-resources guarantee?"
+    options: ["No exceptions are thrown", "Resources are closed automatically, even if an exception happens", "The code runs faster", "The exception is logged"]
+    answer: 1
+  - q: "In a unit test of OrderService, what does Mockito do with OrderRepository?"
+    options: ["Starts a real database", "Creates a fake whose responses you set and whose calls you can verify", "Deletes it", "Generates SQL"]
+    answer: 1
 cards:
   - q: "Checked vs unchecked exception?"
-    a: "Checked exceptions must be declared or caught; unchecked (RuntimeException) need not."
+    a: "Checked (extends Exception) must be caught or declared; unchecked (extends RuntimeException) need not be and usually signals a bug or business rule violation."
+  - q: "When should a method return Optional?"
+    a: "When a result may legitimately be absent, e.g. findById — so callers must handle the empty case instead of getting null."
+  - q: "What does Mockito's verify do?"
+    a: "Checks that a mock's method was called (with given arguments and how many times)."
 ---
-<Draft />
 
-## What you'll learn
+In the Python course you used `try`/`except` and pytest. Java has the same ideas with stricter rules: the compiler forces you to deal with some exceptions, and the testing tools — JUnit, AssertJ, Mockito — appear in every Java job description.
 
-- checked vs unchecked exceptions
-- Optional instead of null
-- unit tests with JUnit 5 and Mockito
+<Analogy title="incident reports in a café">
+
+When the milk runs out, the barista doesn't silently serve black coffee. They raise an incident ("out of oat milk"). The shift manager either handles it (offers soy milk) or passes it up to the owner with the original note attached. **Exceptions** are those incident reports; **catching** is handling them; **re-throwing with a cause** is passing the note up without losing what happened.
+
+</Analogy>
+
+## The exception hierarchy
+
+```
+Throwable
+├─ Error                  ← JVM problems (OutOfMemoryError): don't catch
+└─ Exception              ← checked: must be caught or declared
+   ├─ IOException, SQLException…
+   └─ RuntimeException    ← unchecked
+      ├─ NullPointerException
+      ├─ IllegalArgumentException   (bad argument)
+      ├─ IllegalStateException      (wrong moment, e.g. paying a cancelled order)
+      └─ your business exceptions
+```
+
+- **Checked** exceptions describe things outside your control (file missing, network down). The compiler forces callers to `catch` them or declare `throws`.
+- **Unchecked** exceptions describe bugs or broken rules. Spring and most modern libraries use unchecked exceptions, and so should your business errors.
+
+## Throwing and catching
+
+```java
+public Order pay(long orderId) {
+    Order order = repository.findById(orderId)
+        .orElseThrow(() -> new OrderNotFoundException(orderId));
+    if (order.getStatus() != OrderStatus.NEW) {
+        throw new IllegalStateException("Order " + orderId + " is " + order.getStatus());
+    }
+    order.markPaid();
+    return order;
+}
+```
+
+```java
+try {
+    String menu = Files.readString(Path.of("menu.json"));      // throws IOException (checked)
+    return parse(menu);
+} catch (NoSuchFileException e) {                               // most specific first
+    return Menu.empty();
+} catch (IOException e) {
+    throw new MenuUnavailableException("Cannot read menu", e);  // keep the cause!
+} finally {
+    metrics.increment("menu.reads");                            // always runs
+}
+```
+
+### try-with-resources
+
+Anything that implements `AutoCloseable` (files, DB connections, streams) can be closed automatically:
+
+```java
+try (var reader = Files.newBufferedReader(Path.of("orders.csv"))) {
+    return reader.lines().map(Order::fromCsv).toList();
+}   // reader.close() runs here, even if an exception was thrown
+```
+
+### Custom exceptions
+
+```java
+public class OrderNotFoundException extends RuntimeException {
+    public OrderNotFoundException(long id) {
+        super("Order " + id + " not found");
+    }
+}
+```
+
+Name them after the business problem. Later, Spring will map `OrderNotFoundException` to an HTTP 404 in one place.
+
+### Rules of thumb
+
+- **Don't swallow**: an empty `catch` block hides bugs. At least log it — better, handle or re-throw.
+- **Keep the cause**: `new XException("message", e)` preserves the original stack trace.
+- **Catch specific types**, not `Exception` everywhere.
+- **Don't use exceptions for normal control flow** (like ending a loop).
+- **Fail fast**: validate arguments at the start of a method.
+
+## Optional instead of null
+
+`NullPointerException` is the most common Java bug. `Optional` makes "maybe there is no value" explicit in a return type:
+
+```java
+public Optional<Order> findById(long id) { … }
+
+Order order = repository.findById(id).orElseThrow();                      // or a custom exception
+String name = repository.findById(id).map(Order::customer).orElse("guest");
+repository.findById(id).ifPresent(o -> notifier.ready(o));
+```
+
+Use `Optional` for **return values** that may be empty. Don't use it for fields, method parameters or collections (return an empty list instead). Never call `.get()` without checking — `orElseThrow()` states the intent.
+
+## Unit tests with JUnit 5
+
+```java
+class PricingTest {
+
+    @Test
+    void mediumLatteWithTwoExtraShots() {
+        // Arrange
+        var pricing = new Pricing();
+        // Act
+        int price = pricing.priceInCents("M", 2);
+        // Assert
+        assertThat(price).isEqualTo(540);
+    }
+
+    @Test
+    void unknownSizeIsRejected() {
+        assertThatThrownBy(() -> new Pricing().priceInCents("XXL", 0))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("XXL");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"S, 350", "M, 420", "L, 490"})
+    void basePrices(String size, int expected) {
+        assertThat(new Pricing().priceInCents(size, 0)).isEqualTo(expected);
+    }
+}
+```
+
+- Test classes live in `src/test/java`, mirroring the package of the class under test.
+- `@BeforeEach` runs before every test (fresh setup); `@Nested` groups related tests; `@DisplayName` gives readable names.
+- **AssertJ** (`assertThat(...)`) reads like English and gives clear failure messages. It comes with Spring Boot's test starter.
+
+## Mocking with Mockito
+
+A unit test checks **one class**. Its dependencies (repository, payment gateway, clock) are replaced with **mocks**:
+
+```java
+@ExtendWith(MockitoExtension.class)
+class OrderServiceTest {
+
+    @Mock OrderRepository repository;
+    @Mock PaymentGateway gateway;
+    @InjectMocks OrderService service;          // receives the mocks in its constructor
+
+    @Test
+    void paysANewOrder() {
+        var order = new Order(1, "Aziza");
+        when(repository.findById(1L)).thenReturn(Optional.of(order));
+        when(gateway.charge(any(), any())).thenReturn(new Paid("tx_1"));
+
+        service.pay(1L);
+
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.PAID);
+        verify(repository).save(order);
+    }
+
+    @Test
+    void missingOrderThrows() {
+        when(repository.findById(99L)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.pay(99L)).isInstanceOf(OrderNotFoundException.class);
+        verifyNoInteractions(gateway);
+    }
+}
+```
+
+- `when(...).thenReturn(...)` sets what a mock returns; `verify(...)` checks a call happened.
+- Mock what you **don't own or is slow** (DB, HTTP, time). Don't mock simple value objects.
+- Too many `verify` calls make tests fragile: they break when the implementation changes even though behaviour didn't.
+
+<Note>Run tests with `./mvnw test` or `./gradlew test`, and in IntelliJ with the green arrow next to each test. The Spring testing lesson adds integration tests with a real database.</Note>
+
+## Common beginner mistakes
+
+- **Empty `catch` blocks** that hide failures.
+- **Losing the original exception** when wrapping it.
+- **Catching `Exception` or `Throwable`** everywhere.
+- **Calling `Optional.get()`** without checking, or returning `null` from a method that returns `Optional`.
+- **Tests that depend on each other** or on the current time and random values.
+- **Mocking everything**, including the class under test.
+
+## Practice
+
+1. Create `OrderNotFoundException` and `OrderAlreadyPaidException` and throw them from an `OrderService.pay` method.
+2. Read a CSV of orders with try-with-resources and wrap `IOException` in your own exception with the cause.
+3. Change `findById` to return `Optional<Order>` and update the callers.
+4. Write JUnit tests for `Pricing` (including a parameterised test) and Mockito tests for `OrderService` covering success, missing order and already-paid order.
+
+## Recap
+
+- Checked exceptions must be handled or declared; unchecked ones signal bugs and broken business rules.
+- Catch only what you can handle, keep the cause, and close resources with try-with-resources.
+- `Optional` makes absent return values explicit.
+- JUnit 5 + AssertJ write readable tests; Mockito isolates the class under test.
+- Arrange–Act–Assert, and test behaviour rather than implementation.

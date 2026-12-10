@@ -1,17 +1,196 @@
 ---
 title: "Spring Security & JWT"
-summary: "the security filter chain"
-stub: true
-minutes: 8
-xp: 20
+summary: "Protect a Spring API. Understand the security filter chain, authentication vs authorisation, configure a stateless SecurityFilterChain, store passwords with BCrypt, load users with a UserDetailsService, accept JWTs as an OAuth2 resource server, restrict access by URL and with @PreAuthorize, and handle CORS and CSRF correctly."
+minutes: 18
+xp: 50
+takeaways:
+  - "Every request passes through a chain of security filters before reaching your controller. Authentication answers 'who are you?' and puts an Authentication in the SecurityContext; authorisation answers 'may you do this?' using roles and authorities."
+  - "For a JSON API, configure a SecurityFilterChain bean: stateless sessions, CSRF disabled only when you don't use cookies, URL rules with authorizeHttpRequests and method rules with @PreAuthorize. Hash passwords with BCrypt (PasswordEncoder), never store them plainly."
+  - "The standard way to accept tokens is spring-boot-starter-oauth2-resource-server: Spring validates the JWT's signature, expiry and issuer and maps its claims to authorities. Prefer an identity provider (Keycloak, Auth0, Cognito) over hand-rolled token code."
+quiz:
+  - q: "Which answers 'is this user allowed to cancel orders'?"
+    options: ["Authentication", "Authorisation", "Encryption", "Serialization"]
+    answer: 1
+  - q: "How should passwords be stored?"
+    options: ["Plain text in a private table", "Encrypted with AES", "Hashed with a slow algorithm such as BCrypt", "Base64-encoded"]
+    answer: 2
+  - q: "What does a resource server check on an incoming JWT?"
+    options: ["Only that it's present", "Its signature, expiry and issuer (and audience)", "The user's password", "The client's IP address"]
+    answer: 1
 cards:
-  - q: "Where does Spring Security check requests?"
-    a: "In a chain of servlet filters that runs before your controllers."
+  - q: "What is the SecurityContext?"
+    a: "Per-request storage holding the current Authentication (the user and their authorities)."
+  - q: "What does @PreAuthorize do?"
+    a: "Checks an expression such as hasRole('MANAGER') before a method runs; enable it with @EnableMethodSecurity."
+  - q: "When is it safe to disable CSRF protection?"
+    a: "For stateless APIs that authenticate with a bearer token in a header instead of cookies."
 ---
-<Draft />
 
-## What you'll learn
+Security is where Spring has the biggest learning curve — and where mistakes cost the most. The good news: once you understand the filter chain, the rest is configuration. You already know the concepts (hashing, JWTs, sessions, CORS, OWASP) from the backend security lessons; this lesson maps them onto Spring.
 
-- the security filter chain
-- password encoding and users
-- JWT resource server and method security
+<Analogy title="checkpoints at a stadium">
+
+Before you reach your seat (the controller) you pass several checkpoints in order: bag check (CORS), ticket scan (authentication — who are you?), and section gate (authorisation — may you enter VIP?). Each checkpoint is a **filter**; together they're the **filter chain**. Your ticket, once scanned, is clipped to your jacket for the rest of the visit — that's the **SecurityContext**.
+
+</Analogy>
+
+## The filter chain
+
+```
+request → CorsFilter → CsrfFilter → BearerTokenAuthenticationFilter → … → AuthorizationFilter → DispatcherServlet → controller
+```
+
+Adding `spring-boot-starter-security` immediately locks everything down: every endpoint needs login, and a random password is printed at startup. You then describe your rules in a `SecurityFilterChain` bean.
+
+## A stateless API configuration
+
+```java
+@Configuration
+@EnableMethodSecurity                       // enables @PreAuthorize
+public class SecurityConfig {
+
+    @Bean
+    SecurityFilterChain api(HttpSecurity http) throws Exception {
+        return http
+            .csrf(csrf -> csrf.disable())                                 // token in header, no cookies
+            .cors(Customizer.withDefaults())
+            .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            .authorizeHttpRequests(auth -> auth
+                .requestMatchers("/actuator/health", "/v3/api-docs/**", "/swagger-ui/**").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/menu/**").permitAll()
+                .requestMatchers("/api/admin/**").hasRole("MANAGER")
+                .anyRequest().authenticated())
+            .oauth2ResourceServer(oauth -> oauth.jwt(Customizer.withDefaults()))
+            .build();
+    }
+}
+```
+
+Rules are checked **top to bottom**, so put specific matchers before general ones and finish with `anyRequest()`.
+
+## Passwords and users
+
+If your service stores its own users:
+
+```java
+@Bean
+PasswordEncoder passwordEncoder() {
+    return PasswordEncoderFactories.createDelegatingPasswordEncoder();   // bcrypt by default: "{bcrypt}$2a$10$..."
+}
+
+@Service
+public class DbUserDetailsService implements UserDetailsService {
+    private final UserRepository users;
+    public DbUserDetailsService(UserRepository users) { this.users = users; }
+
+    @Override
+    public UserDetails loadUserByUsername(String email) {
+        var u = users.findByEmail(email).orElseThrow(() -> new UsernameNotFoundException(email));
+        return User.withUsername(u.getEmail())
+            .password(u.getPasswordHash())
+            .roles(u.getRole().name())        // "MANAGER" → authority "ROLE_MANAGER"
+            .build();
+    }
+}
+```
+
+```java
+String hash = passwordEncoder.encode(rawPassword);        // at sign-up
+boolean ok = passwordEncoder.matches(rawPassword, hash);  // at login
+```
+
+BCrypt is deliberately slow and salted, so leaked hashes are hard to crack. The delegating encoder stores the algorithm prefix, so you can upgrade later (for example to Argon2).
+
+## JWT: the resource server
+
+Most production systems let a dedicated **identity provider** (Keycloak, Auth0, Okta, AWS Cognito, or your own auth service) log users in and issue JWTs. Your Spring service only **validates** them:
+
+```yaml
+spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: https://auth.beanthere.cafe/realms/cafe   # Spring fetches the public keys (JWKS)
+          audiences: order-service
+```
+
+On each request Spring reads `Authorization: Bearer <token>`, verifies the **signature, expiry (`exp`), issuer (`iss`) and audience (`aud`)**, and builds an `Authentication`. Map a roles claim to authorities if your provider uses one:
+
+```java
+@Bean
+JwtAuthenticationConverter jwtAuthConverter() {
+    var authorities = new JwtGrantedAuthoritiesConverter();
+    authorities.setAuthoritiesClaimName("roles");
+    authorities.setAuthorityPrefix("ROLE_");
+    var converter = new JwtAuthenticationConverter();
+    converter.setJwtGrantedAuthoritiesConverter(authorities);
+    return converter;
+}
+```
+
+For a small project you can issue tokens yourself with `JwtEncoder` (Nimbus) after checking the password — keep access tokens short-lived (5–15 minutes) and use refresh tokens, exactly as in the backend auth lesson.
+
+## Who is calling? Method security
+
+```java
+@GetMapping("/me/orders")
+public List<OrderResponse> myOrders(@AuthenticationPrincipal Jwt jwt) {
+    return service.ordersOf(jwt.getSubject());            // the user's id from the token
+}
+
+@PreAuthorize("hasRole('MANAGER')")
+public void refund(long orderId) { … }
+
+@PreAuthorize("hasRole('MANAGER') or @orderAccess.isOwner(#orderId, authentication)")
+public OrderResponse get(long orderId) { … }
+```
+
+URL rules protect groups of endpoints; method security protects business operations wherever they are called from. **Object-level checks** ("is this *your* order?") are the most commonly forgotten — that's the OWASP #1 risk, Broken Access Control.
+
+Responses: no or invalid token → **401 Unauthorized**; valid token but not allowed → **403 Forbidden**.
+
+## CORS and CSRF
+
+- **CORS**: if a browser frontend on another origin calls your API, allow exactly that origin:
+
+```java
+@Bean
+CorsConfigurationSource corsConfigurationSource() {
+    var config = new CorsConfiguration();
+    config.setAllowedOrigins(List.of("https://beanthere.cafe"));
+    config.setAllowedMethods(List.of("GET", "POST", "PATCH", "DELETE"));
+    config.setAllowedHeaders(List.of("Authorization", "Content-Type"));
+    var source = new UrlBasedCorsConfigurationSource();
+    source.registerCorsConfiguration("/api/**", config);
+    return source;
+}
+```
+
+- **CSRF**: keep it **enabled** if the browser authenticates with cookies (sessions, cookie-stored tokens). Disable it only for APIs that read a bearer token from the `Authorization` header.
+
+<Warning>Never write your own crypto or JWT parsing, never log tokens or passwords, and never trust a role sent in the request body — only roles from a verified token or your database.</Warning>
+
+## Common beginner mistakes
+
+- **`permitAll()` on `/**`** "temporarily" and forgetting it.
+- **Wrong matcher order** — a general rule above a specific one.
+- **Disabling CSRF while using cookie sessions.**
+- **Checking only "is logged in"** and not "does this order belong to you?".
+- **Long-lived JWTs without expiry or rotation.**
+- **Storing passwords with MD5/SHA-256 without salt** instead of BCrypt.
+
+## Practice
+
+1. Add Spring Security to `order-service` and make `/api/menu` public, `/api/orders/**` authenticated and `/api/admin/**` manager-only.
+2. Run Keycloak in Docker, create a realm, a client and two users (customer, manager), and configure the resource server with its `issuer-uri`.
+3. Return only the caller's own orders from `/api/me/orders` using `@AuthenticationPrincipal`.
+4. Write a test that a customer gets 403 on `/api/admin/refunds` and an anonymous call gets 401 (the testing lesson shows `@WithMockUser` and `jwt()` helpers).
+
+## Recap
+
+- Requests pass through the security filter chain; authentication fills the SecurityContext, authorisation checks permissions.
+- Configure a stateless `SecurityFilterChain` with ordered URL rules, and use `@PreAuthorize` for method-level and object-level checks.
+- Hash passwords with BCrypt via `PasswordEncoder`.
+- Validate JWTs as an OAuth2 resource server (signature, expiry, issuer, audience).
+- Configure CORS precisely; disable CSRF only for header-token APIs.

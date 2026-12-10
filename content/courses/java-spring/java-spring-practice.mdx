@@ -1,17 +1,119 @@
 ---
 title: "Practice: an order service in Spring"
-summary: "REST API with JPA and Postgres"
-stub: true
-minutes: 8
-xp: 20
+summary: "Build a production-style order service for the café from scratch: a REST API with validation and ProblemDetail errors, PostgreSQL with JPA and Flyway, JWT security with roles, unit, slice and Testcontainers tests, Kafka events through an outbox, Actuator metrics, and a Docker image deployed to the cloud."
+minutes: 90
+xp: 150
+takeaways:
+  - "A middle-level Spring service has clear layers (controller → service → repository), DTOs at the edge, transactions in services, and errors mapped in one place."
+  - "Quality is proven by tests at several levels — unit, @WebMvcTest, @DataJpaTest with Testcontainers and a few end-to-end flows — running in CI on every push."
+  - "Production readiness means health probes, metrics, structured logs, safe configuration through environment variables, reliable events and a small container image."
+quiz:
+  - q: "Where should the rule 'a cancelled order can't be paid' live?"
+    options: ["In the controller", "In the domain/service layer", "In application.yml", "In the database driver"]
+    answer: 1
+  - q: "Which tests should run against a real PostgreSQL?"
+    options: ["None", "Repository and integration tests, via Testcontainers", "Only controller tests", "Unit tests of Pricing"]
+    answer: 1
+  - q: "How does the service publish OrderPaid reliably?"
+    options: ["Call Kafka inside the controller", "Write the event to an outbox table in the same transaction and publish it separately", "Email the loyalty team", "Publish before saving the order"]
+    answer: 1
 cards:
-  - q: "What should every endpoint validate?"
-    a: "Its input, and that the current user is allowed to perform the action."
+  - q: "What should the README of a portfolio service explain?"
+    a: "What it does, how to run it locally (one command), the architecture, the API docs link, and the design decisions and trade-offs."
+  - q: "What makes a portfolio backend project look 'middle-level'?"
+    a: "Tests at several levels, migrations, security, observability, CI and a deployed URL — not just CRUD endpoints."
 ---
-<Draft />
 
-## What you'll learn
+This is the capstone of the Java course. You'll build **order-service** — the backend that takes orders for Bean There café — using everything from the previous lessons. Treat it as a real project: commit often, open small pull requests to yourself, and keep a short decision log.
 
-- REST API with JPA and Postgres
-- security, validation and tests
-- Docker and deploy
+<Analogy title="opening your own café">
+
+The previous lessons were practice shifts at each station. Now you open the whole café: counter, kitchen, storeroom, security guard, delivery board and the inspection checklist — all working together on opening day.
+
+</Analogy>
+
+## The product
+
+Customers browse the menu, place orders and pay. Baristas move orders through `PAID → PREPARING → READY → PICKED_UP`. Managers manage the menu and refunds. A separate loyalty service gives points when an order is paid.
+
+## Step 1: project and domain
+
+- Generate the project (Java 21+, Spring Boot 3.x): Web, Validation, Data JPA, PostgreSQL, Flyway, Security, OAuth2 Resource Server, Actuator, Kafka, Testcontainers.
+- Model `MenuItem`, `Order`, `OrderLine` and `OrderStatus`; put state rules inside `Order` (`pay()`, `startPreparing()`, `markReady()`, `cancel()`), and unit-test them first.
+- Store money as `BigDecimal` / `numeric(10,2)`.
+
+## Step 2: persistence
+
+- Flyway migrations for the tables, foreign keys, checks and indexes.
+- Repositories with a paged list, a `JOIN FETCH` query for an order with its lines, and a native "sales by drink" report.
+- `@Version` on `Order`; `open-in-view: false`; `ddl-auto: validate`.
+
+## Step 3: the API
+
+| Method | Path | Who |
+|---|---|---|
+| GET | `/api/menu` | anyone |
+| POST | `/api/orders` | customer |
+| GET | `/api/me/orders` | customer (own orders only) |
+| POST | `/api/orders/{id}/pay` | customer (own order) |
+| PATCH | `/api/orders/{id}/status` | barista |
+| POST | `/api/admin/orders/{id}/refund` | manager |
+| GET | `/api/admin/reports/sales` | manager |
+
+- Request/response records with Bean Validation; 201 + Location on create; pagination on lists.
+- One `@RestControllerAdvice` returning `ProblemDetail` for 400, 404 and 409 (wrong status or optimistic lock).
+- An `Idempotency-Key` header on `pay`, so a retried request never charges twice.
+- Swagger UI via springdoc.
+
+## Step 4: security
+
+- Keycloak in Docker Compose with realm roles `customer`, `barista`, `manager`.
+- Resource server config with issuer and audience; URL rules plus `@PreAuthorize`; object-level ownership checks.
+- CORS for your frontend's origin only.
+
+## Step 5: events and resilience
+
+- On payment, write `OrderPaid` to an `outbox` table in the same transaction; a scheduled publisher sends it to Kafka.
+- A small `loyalty-service` (or a listener in the same app for now) consumes it idempotently, with a dead-letter topic.
+- The payment gateway client has timeouts, retry with backoff and a circuit breaker; use a fake gateway in the `dev` profile.
+
+## Step 6: tests and CI
+
+- Unit tests for the domain and services (Mockito).
+- `@WebMvcTest` for every endpoint, including 401/403 cases.
+- `@DataJpaTest` with Testcontainers for custom queries.
+- One `@SpringBootTest` for "order → pay → event in outbox".
+- GitHub Actions: `./mvnw verify` on every push (Testcontainers works on GitHub runners), plus JaCoCo coverage.
+
+## Step 7: production
+
+- Actuator liveness/readiness, Prometheus metrics, a custom `orders.paid` counter, structured JSON logs.
+- `docker compose up` starts Postgres, Kafka, Keycloak and the service locally — one command for reviewers.
+- Build the image with Buildpacks, push it, and deploy to Render, Fly.io or Cloud Run with a managed Postgres. Configure secrets through environment variables only.
+- Graceful shutdown and `MaxRAMPercentage`.
+
+## Step 8: the README
+
+Explain what the service does, how to run it, an architecture diagram, the API docs link, the test strategy, and 3–5 decisions with their trade-offs (why an outbox, why optimistic locking, why Keycloak). This is what interviewers read first.
+
+<Note>Don't try to finish everything in one go. A working, tested service after steps 1–3 is already worth showing; each later step turns it from "a CRUD demo" into the kind of service a middle developer maintains at work.</Note>
+
+## Common beginner mistakes
+
+- **Starting with security, Kafka and Docker** before the domain and API work.
+- **Business rules in controllers** instead of the domain model and services.
+- **No tests until the end**, then giving up on them.
+- **Committing secrets** or a Keycloak admin password.
+- **A README that only says "Spring Boot app".**
+
+## Practice
+
+Build `order-service` following steps 1–8, push it to GitHub with CI passing, deploy it, and add the live URL and Swagger link to your portfolio.
+
+## Recap
+
+- Build in layers: domain → persistence → API → security → events → tests → production.
+- Keep business rules in the domain, DTOs at the edge and transactions in services.
+- Prove quality with tests at several levels running in CI.
+- Make it observable, safely configured, containerised and deployed.
+- Document the decisions — that's what shows middle-level thinking.

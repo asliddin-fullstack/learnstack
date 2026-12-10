@@ -1,17 +1,219 @@
 ---
 title: "Java basics & the JVM"
-summary: "JDK, JVM and bytecode"
-stub: true
-minutes: 8
-xp: 20
+summary: "Java is a statically typed, compiled language that runs on the Java Virtual Machine. Learn how source code becomes bytecode, how the JVM runs it, Java's types, variables, methods and control flow, and how Maven or Gradle builds a project — all compared with the Python and TypeScript you already know."
+minutes: 16
+xp: 40
+takeaways:
+  - "javac compiles .java source into .class bytecode; the JVM loads the bytecode, interprets it, JIT-compiles hot code to machine code and frees memory with a garbage collector. The JDK is the toolkit (compiler + JVM + libraries); the JVM is what runs programs."
+  - "Every variable has a type known at compile time. Primitives (int, long, double, boolean, char) hold values directly; everything else is a reference to an object on the heap, and references can be null. Use var for local inference and == only for primitives — compare objects with equals."
+  - "Maven (pom.xml) and Gradle (build.gradle.kts) download dependencies and build the project in a standard layout: src/main/java for code, src/main/resources for config, src/test/java for tests."
+quiz:
+  - q: "What does javac produce?"
+    options: ["Machine code for your CPU", "Bytecode in .class files that the JVM runs", "A Python file", "A Docker image"]
+    answer: 1
+  - q: "How should you compare two String objects for equal text?"
+    options: ["a == b", "a.equals(b)", "a === b", "a.compare(b) == true"]
+    answer: 1
+  - q: "Where does application code live in a Maven or Gradle project?"
+    options: ["src/main/java", "lib/", "app/code", "the project root"]
+    answer: 0
 cards:
   - q: "What does the JVM do?"
     a: "Runs compiled Java bytecode on any platform, with JIT compilation and garbage collection."
+  - q: "Primitive vs reference type?"
+    a: "A primitive (int, double, boolean…) holds the value itself; a reference type holds a pointer to an object on the heap and can be null."
+  - q: "What is the JIT compiler?"
+    a: "The part of the JVM that compiles frequently run bytecode into fast native machine code while the program runs."
 ---
-<Draft />
 
-## What you'll learn
+Java is one of the most used backend languages in the world: banks, telecoms, marketplaces and big outsourcing companies such as EPAM run huge amounts of it. You already know Python and TypeScript, so this course focuses on **what's different** and on the Spring ecosystem that most Java jobs use.
 
-- JDK, JVM and bytecode
-- types, variables, methods and control flow
-- Maven/Gradle and project layout
+<Analogy title="a recipe translated for every kitchen">
+
+Imagine writing a recipe once in a precise universal shorthand (bytecode). Every kitchen in the world has a chef who reads that shorthand (the JVM) and cooks it with the local equipment. The more often a dish is ordered, the more the chef memorises it and cooks it faster (JIT). You write once, and it runs anywhere a JVM exists.
+
+</Analogy>
+
+## From source to running program
+
+```
+OrderApp.java  ──javac──▶  OrderApp.class (bytecode)  ──java──▶  JVM
+                                                                  ├─ class loader
+                                                                  ├─ interpreter + JIT compiler
+                                                                  └─ garbage collector
+```
+
+- **JDK** (Java Development Kit): compiler `javac`, the `java` launcher, tools and the standard library. Install a recent **LTS** version (Java 21 or 25) from Eclipse Temurin or via SDKMAN.
+- **JVM**: runs bytecode. The same `.class` files run on Windows, Linux and macOS.
+- **JIT**: hot methods get compiled to native code, which is why long-running Java services are fast after warming up.
+- **Garbage collector (GC)**: frees objects nobody references any more. You never call `free`, but you can still leak memory by keeping references (for example in a static map that only grows).
+
+```java
+// OrderApp.java
+public class OrderApp {
+    public static void main(String[] args) {
+        System.out.println("Bean There is open!");
+    }
+}
+```
+
+```bash
+javac OrderApp.java   # creates OrderApp.class
+java OrderApp         # runs it on the JVM
+java OrderApp.java    # Java 11+: compile and run a single file in one step
+```
+
+Every Java program starts in a `public static void main(String[] args)` method inside a class. Java 25 also allows a shorter `void main()` for small scripts, but real projects still use classes.
+
+## Types and variables
+
+Java checks types **at compile time**, like TypeScript, but the types are real at runtime too.
+
+| Primitive | Size | Example | Notes |
+|---|---|---|---|
+| `int` | 32-bit | `int cups = 3;` | default whole number |
+| `long` | 64-bit | `long id = 9_000_000_000L;` | IDs, timestamps |
+| `double` | 64-bit | `double rating = 4.7;` | never for money |
+| `boolean` | — | `boolean open = true;` | only `true`/`false`, no "truthy" values |
+| `char` | 16-bit | `char size = 'M';` | single quotes |
+
+Everything else is a **reference type**: `String`, arrays, your own classes. A reference variable points to an object on the heap and can be `null`.
+
+```java
+String name = "Latte";                  // reference to a String object
+var price = new java.math.BigDecimal("4.50"); // var: type inferred from the right side
+final int maxCups = 10;                 // final: cannot be reassigned
+int[] sizes = {250, 350, 450};          // array, fixed length
+```
+
+Key differences from Python and JavaScript:
+
+- **No truthiness**: `if (count)` does not compile; write `if (count > 0)`.
+- **Integer division**: `7 / 2` is `3`. Use `7 / 2.0` for `3.5`.
+- **Money**: use `BigDecimal` (or store cents in a `long`), never `double`, because `0.1 + 0.2 != 0.3`.
+- **Wrapper types**: collections can't hold primitives, so Java auto-boxes `int` to `Integer`. An `Integer` can be `null`, and unboxing a `null` throws `NullPointerException`.
+
+### Strings and equality
+
+```java
+String a = "latte";
+String b = new String("latte");
+a == b;           // false: different objects
+a.equals(b);      // true: same text
+a.equalsIgnoreCase("LATTE"); // true
+
+String msg = "Order " + 42 + " is ready";        // concatenation
+String fmt = "%s costs %.2f".formatted("Latte", 4.5);
+String block = """
+    {"drink": "latte", "size": "M"}
+    """;                                         // text block
+```
+
+`==` compares **references** (is it the same object?). For text and any object's content, use `equals`. Strings are **immutable**: every "change" creates a new string. Build long strings in loops with `StringBuilder`.
+
+## Methods and control flow
+
+```java
+public class Pricing {
+    static final int CENTS_PER_SHOT = 60;
+
+    static int priceInCents(String size, int extraShots) {
+        int base = switch (size) {        // switch expression (Java 14+)
+            case "S" -> 350;
+            case "M" -> 420;
+            case "L" -> 490;
+            default -> throw new IllegalArgumentException("Unknown size: " + size);
+        };
+        return base + extraShots * CENTS_PER_SHOT;
+    }
+
+    public static void main(String[] args) {
+        for (int i = 0; i < 3; i++) {
+            System.out.println(priceInCents("M", i));
+        }
+        String[] sizes = {"S", "M", "L"};
+        for (String s : sizes) {          // for-each loop
+            System.out.println(s + ": " + priceInCents(s, 0));
+        }
+        int stock = 5;
+        while (stock > 0) stock--;
+    }
+}
+```
+
+- Every method declares its **return type** and **parameter types**; `void` means it returns nothing.
+- `static` methods belong to the class, not to an object (like a module-level function in Python).
+- **Method overloading**: two methods can share a name if their parameter lists differ.
+- Blocks use braces, statements end with `;`, and indentation is just style.
+
+## Packages and imports
+
+Every file starts with a `package` that matches its folder, and classes from other packages are imported:
+
+```java
+package cafe.beanthere.orders;          // file: src/main/java/cafe/beanthere/orders/OrderService.java
+
+import java.time.LocalDateTime;
+import java.util.List;
+```
+
+The rule is **one public class per file**, and the file name equals the class name.
+
+## Building with Maven or Gradle
+
+Real projects use a build tool that downloads dependencies, compiles, tests and packages:
+
+```
+order-service/
+├─ pom.xml                     ← Maven (or build.gradle.kts for Gradle)
+└─ src/
+   ├─ main/java/cafe/beanthere/...      ← code
+   ├─ main/resources/application.yml    ← config
+   └─ test/java/cafe/beanthere/...      ← tests
+```
+
+```xml
+<!-- pom.xml (part) -->
+<dependencies>
+  <dependency>
+    <groupId>org.junit.jupiter</groupId>
+    <artifactId>junit-jupiter</artifactId>
+    <version>5.11.0</version>
+    <scope>test</scope>
+  </dependency>
+</dependencies>
+```
+
+```bash
+./mvnw test          # compile and run tests (Maven wrapper)
+./mvnw package       # build target/order-service.jar
+./gradlew build      # the same with Gradle
+java -jar target/order-service.jar
+```
+
+Dependencies come from **Maven Central** and are identified by `groupId:artifactId:version`. Use the **wrapper** scripts (`mvnw`, `gradlew`) so everyone builds with the same tool version. Maven is XML and very common in enterprises; Gradle is more flexible and the default for Android.
+
+<Note>Use an IDE: IntelliJ IDEA (Community is free) understands Java deeply — refactoring, navigation, debugging and Maven/Gradle import. VS Code with the Java extension pack also works.</Note>
+
+## Common beginner mistakes
+
+- **Comparing strings with `==`** — use `equals`.
+- **Using `double` for money** — use `BigDecimal` or cents in a `long`.
+- **Forgetting that `Integer` can be `null`** — unboxing it throws `NullPointerException`.
+- **Integer division surprises** — `5 / 2` is `2`.
+- **File name not matching the public class name**, or package not matching the folder.
+
+## Practice
+
+1. Install a JDK 21+ and check `java -version`.
+2. Write `Pricing.java` above, run it with `java Pricing.java`, and add an `"XL"` size.
+3. Create a Maven project with Spring Initializr or `mvn archetype:generate`, move `Pricing` into `src/main/java`, and run `./mvnw package`.
+4. Print `0.1 + 0.2` with `double` and with `BigDecimal`, and explain the difference.
+
+## Recap
+
+- javac compiles source to bytecode; the JVM runs it with a JIT compiler and garbage collector.
+- Java is statically typed: primitives hold values, reference types point to objects and can be null.
+- Compare objects with `equals`, use `BigDecimal` for money, and remember there is no truthiness.
+- Methods declare their types; `static` belongs to the class.
+- Maven or Gradle builds projects in the standard `src/main/java` layout.
