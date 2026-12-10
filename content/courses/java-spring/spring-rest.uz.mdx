@@ -1,0 +1,204 @@
+---
+title: "REST kontrollerlar va validatsiya"
+summary: "Spring servisining HTTP qatlamini quring: @RestController va soʻrovlarni moslash, yoʻl va soʻrov parametrlari, record koʻrinishidagi soʻrov va javob DTOʻlari, status kodlari va ResponseEntity, @Valid bilan Bean Validation, sahifalash, @RestControllerAdvice va ProblemDetail bilan bir xil xatolar hamda OpenAPI hujjatlari."
+takeaways:
+  - "@RestController metodlari HTTP soʻrovlarini (@GetMapping, @PostMapping, @PatchMapping, @DeleteMapping) Java kodiga moslaydi; @PathVariable, @RequestParam va @RequestBody kirishni bogʻlaydi, qaytarilgan qiymatlarni esa Jackson JSONga aylantiradi."
+  - "Entityʼlarni ochish oʻrniga alohida soʻrov/javob DTO recordlaridan foydalaning, kirishni Bean Validation (@NotBlank, @Min, @Valid) bilan tekshiring va toʻgʻri status kodlarini qaytaring (Location bilan 201, 204, 400, 404, 409)."
+  - "Istisnolarni RFC 9457 ProblemDetail yordamida bitta @RestControllerAdvice da HTTP javoblariga aylantiring, shunda har bir xato bir xil shaklda boʻladi, kontrollerlarda esa try/catch boʻlmaydi."
+quiz:
+  - q: "Qaysi annotatsiya soʻrov tanasidagi JSONni Java obyektiga bogʻlaydi?"
+    options: ["@PathVariable", "@RequestParam", "@RequestBody", "@ResponseBody"]
+  - q: "Nega JPA entityʼlarini kontrollerlardan toʻgʻridan-toʻgʻri qaytarmaslik kerak?"
+    options: ["Kompilyatsiya sekinroq boʻladi", "Ichki maydonlarni oshkor qiladi, APIni maʼlumotlar bazasiga bogʻlaydi va dangasa yuklash xatolarini keltirib chiqarishi mumkin", "Jackson obyektlarni serializatsiya qila olmaydi", "Entityʼlarda getter boʻlmaydi"]
+  - q: "OrderNotFoundException qayerda 404 javobiga aylanishi kerak?"
+    options: ["Har bir kontroller metodida try/catch bilan", "Bir marta, @RestControllerAdvice ishlovchisida", "Repozitoriyda", "application.yml da"]
+cards:
+  - q: "@RequestBody dagi @Valid nima qiladi?"
+    a: "DTO uchun Bean Validationʼni ishga tushiradi; cheklov buzilsa, Spring maydon xatolari bilan 400 qaytaradi."
+  - q: "ProblemDetail nima?"
+    a: "Springdagi RFC 9457 implementatsiyasi: type, title, status, detail va maxsus xususiyatlarga ega standart JSON xato tanasi."
+  - q: "Resurs yaratish qaysi statusni qaytarishi kerak?"
+    a: "201 Created, yaxshisi yangi resursga ishora qiluvchi Location sarlavhasi bilan."
+---
+
+Backend kursida REST APIlarni loyihalab, ularni Express va NestJSda qurgansiz. Endi xuddi shu narsani Spring usulida qurasiz: HTTPni metod chaqiruvlariga va aksincha aylantiradigan kontroller qatlami.
+
+<Analogy title="buyurtma peshtaxtasi">
+
+Peshtaxta (kontroller) mehmon buyurtmasini qabul qiladi, uning toʻliqligini tekshiradi (validatsiya), oshxonaga (servis) toza blankani uzatadi va chek (javob DTO) beradi. Peshtaxta hech qachon ovqat pishirmaydi, oshxona esa hech qachon mehmonlar bilan gaplashmaydi. Agar nimadir notoʻgʻri ketsa, muammo qanday boʻlishidan qatʼi nazar, kechirim soʻrashning bitta standart usuli bor (xato ishlovchisi).
+
+</Analogy>
+
+## Birinchi kontroller
+
+```java
+@RestController
+@RequestMapping("/api/orders")
+public class OrderController {
+
+    private final OrderService service;
+
+    public OrderController(OrderService service) { this.service = service; }
+
+    @GetMapping("/{id}")
+    public OrderResponse get(@PathVariable long id) {
+        return service.get(id);                         // → 200 + JSON
+    }
+
+    @GetMapping
+    public List<OrderResponse> list(@RequestParam(required = false) OrderStatus status) {
+        return service.list(status);                    // GET /api/orders?status=READY
+    }
+
+    @PostMapping
+    public ResponseEntity<OrderResponse> create(@Valid @RequestBody CreateOrderRequest request) {
+        OrderResponse created = service.create(request);
+        URI location = URI.create("/api/orders/" + created.id());
+        return ResponseEntity.created(location).body(created);    // → 201 + Location
+    }
+
+    @PatchMapping("/{id}/status")
+    public OrderResponse changeStatus(@PathVariable long id, @Valid @RequestBody ChangeStatusRequest request) {
+        return service.changeStatus(id, request.status());
+    }
+
+    @DeleteMapping("/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)                       // → 204
+    public void cancel(@PathVariable long id) {
+        service.cancel(id);
+    }
+}
+```
+
+| Annotatsiya | Nimani bogʻlaydi |
+|---|---|
+| `@PathVariable` | URLning `/orders/{id}` qismi |
+| `@RequestParam` | `?status=READY` soʻrov parametrlari |
+| `@RequestBody` | JSON tana → obyekt (Jackson) |
+| `@RequestHeader` | sarlavha, masalan `Idempotency-Key` |
+
+## DTOʻlar: APIning oʻz tiplari
+
+```java
+public record CreateOrderRequest(
+    @NotBlank String customer,
+    @NotEmpty List<@Valid LineRequest> lines,
+    @Size(max = 200) String note
+) {}
+
+public record LineRequest(@NotBlank String drink, @Min(1) @Max(20) int quantity) {}
+
+public record OrderResponse(long id, String customer, OrderStatus status,
+                            BigDecimal total, Instant createdAt) {
+    public static OrderResponse from(Order o) {
+        return new OrderResponse(o.getId(), o.getCustomer(), o.getStatus(), o.total(), o.getCreatedAt());
+    }
+}
+```
+
+Nega `Order` entityʼsini toʻgʻridan-toʻgʻri qaytarmaslik kerak?
+
+- API har bir ichki maydonni oshkor qilardi (va ularni kirishda ham qabul qilardi — **ommaviy tayinlash**).
+- Maʼlumotlar bazasidagi ustunni qayta nomlash mijozlarni buzardi.
+- Dangasa yuklanadigan bogʻlanishlar JSONga serializatsiya paytida xato tashlashi yoki qoʻshimcha soʻrovlarni keltirib chiqarishi mumkin.
+
+Entityʼlarni DTOga servisda yoki kichik statik metod bilan aylantiring (katta loyihalarda mapperlarni MapStruct yaratadi).
+
+## Bean Validation
+
+`@Valid` Jakarta Bean Validation cheklovlarini ishga tushiradi (`spring-boot-starter-validation`):
+
+| Cheklov | Maʼnosi |
+|---|---|
+| `@NotNull`, `@NotBlank`, `@NotEmpty` | mavjud / boʻsh boʻlmagan satr / boʻsh boʻlmagan boʻlishi kerak |
+| `@Size(min, max)` | satr yoki kolleksiya uzunligi |
+| `@Min`, `@Max`, `@Positive` | son oraliqlari |
+| `@Email`, `@Pattern(regexp)` | formatlar |
+| `@Future`, `@Past` | sanalar |
+
+Tekshiruv muvaffaqiyatsiz boʻlsa, Spring `MethodArgumentNotValidException` tashlaydi va **400** qaytaradi. Yoʻl va soʻrov parametrlarini ham tekshirish uchun kontroller klassiga `@Validated` qoʻshing. Maʼlumotlar bazasini talab qiladigan biznes qoidalari (masalan, “ichimlik mavjud va zaxirada bor”) annotatsiyalarda emas, servisda boʻlishi kerak.
+
+## @RestControllerAdvice bilan bir xil xatolar
+
+```java
+@RestControllerAdvice
+public class ApiErrorHandler {
+
+    @ExceptionHandler(OrderNotFoundException.class)
+    ProblemDetail notFound(OrderNotFoundException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
+    @ExceptionHandler(IllegalStateException.class)
+    ProblemDetail conflict(IllegalStateException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    ProblemDetail invalid(MethodArgumentNotValidException ex) {
+        var problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Validation failed");
+        problem.setProperty("errors", ex.getBindingResult().getFieldErrors().stream()
+            .map(e -> Map.of("field", e.getField(), "message", e.getDefaultMessage()))
+            .toList());
+        return problem;
+    }
+}
+```
+
+Javob tanasi (`application/problem+json`, RFC 9457):
+
+```json
+{
+  "type": "about:blank",
+  "title": "Bad Request",
+  "status": 400,
+  "detail": "Validation failed",
+  "instance": "/api/orders",
+  "errors": [{ "field": "lines[0].quantity", "message": "must be greater than or equal to 1" }]
+}
+```
+
+Springning oʻz xatolari ham shu formatda boʻlishi uchun `spring.mvc.problemdetails.enabled: true` ni belgilang. Hech qachon mijozlarga stack trace qaytarmang; uni serverda logga yozing.
+
+## Sahifalash va saralash
+
+Spring Data bilan (keyingi dars) kontroller `Pageable` ni toʻgʻridan-toʻgʻri qabul qila oladi:
+
+```java
+@GetMapping
+public Page<OrderResponse> list(@PageableDefault(size = 20, sort = "createdAt") Pageable pageable) {
+    return service.list(pageable);       // GET /api/orders?page=0&size=20&sort=createdAt,desc
+}
+```
+
+Cheksiz roʻyxat emas, sahifa DTOsini (elementlar, sahifa, oʻlcham, jami) qaytaring va sahifaning maksimal oʻlchamini cheklang.
+
+## API hujjatlari
+
+`springdoc-openapi-starter-webmvc-ui` ni qoʻshing va kontrollerlaringiz hamda validatsiya annotatsiyalaridan yaratilgan OpenAPI spetsifikatsiyasini `/v3/api-docs` da, Swagger UIʼni esa `/swagger-ui.html` da olasiz. Frontend dasturchilar va testerlar sizga rahmat aytadi.
+
+<Note>Boshqa servislarni chaqirish: Springning `RestClient` idan (sinxron, oqimli) foydalaning — `restClient.get().uri("/menu").retrieve().body(Menu.class)` — yoki `@HttpExchange` bilan deklarativ HTTP interfeyslaridan. Har doim taymautlarni belgilang.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- DTO oʻrniga **entityʼlarni qaytarish**.
+- **Kontrollerlarda biznes mantiq** — ularni yupqa saqlang.
+- **`@Valid` ni unutish**, shuning uchun cheklovlar hech qachon ishlamaydi.
+- Bitta `@RestControllerAdvice` oʻrniga **har bir kontrollerda try/catch**.
+- Yaratilgan, topilmagan yoki notoʻgʻri resurslar uchun ham **har doim 200 qaytarish**.
+- Sahifalashsiz **cheklanmagan roʻyxat endpointlari**.
+
+## Amaliyot
+
+1. Xotiradagi `OrderService` ga tayanadigan roʻyxat, olish, yaratish (201 + Location), holatni oʻzgartirish va bekor qilish (204) endpointlari bilan `OrderController` quring.
+2. Validatsiyali soʻrov recordlarini qoʻshing va miqdori 0 boʻlgan buyurtma uchun 400 javobini tekshiring.
+3. Topilmadi (404), notoʻgʻri holat oʻtishi (409) va validatsiya (400) uchun `ProblemDetail` ishlovchilari bilan `@RestControllerAdvice` qoʻshing.
+4. springdoc qoʻshing va Swagger UI orqali har bir endpointni sinab koʻring.
+
+## Xulosa
+
+- `@RestController` + moslash annotatsiyalari HTTP soʻrovlarini metod chaqiruvlariga aylantiradi; JSONni Jackson boshqaradi.
+- Soʻrov va javob DTO recordlari APIni maʼlumotlar bazasidan ajratadi.
+- `@Valid` va Bean Validation notoʻgʻri kirishni 400 bilan rad etadi.
+- Bitta `@RestControllerAdvice` istisnolarni bir xil `ProblemDetail` xatolariga aylantiradi.
+- Roʻyxatlarni sahifalang va APIni OpenAPI bilan hujjatlang.

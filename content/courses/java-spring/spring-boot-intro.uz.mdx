@@ -1,0 +1,214 @@
+---
+title: "Spring Boot: birinchi servis"
+summary: "Spring Boot — Java backendlarini qurishning eng mashhur usuli. Spring Initializr bilan loyiha yarating, starterlar va avtokonfiguratsiyani tushuning, boshqaruv inversiyasi, bogʻliqliklarni kiritish va beanʼlarni oʻrganing, ilovani application.yml, profillar va tiplangan xususiyatlar bilan sozlang va soʻrov qatlamlar orqali qanday oʻtishini koʻring."
+takeaways:
+  - "Spring Initializr tayyor loyiha yaratadi; starterlar (spring-boot-starter-web, -data-jpa, -security…) mos bogʻliqliklarni olib keladi, avtokonfiguratsiya esa classpathʼda nima borligiga qarab oqilona sukut sozlamalarini oʻrnatadi."
+  - "Boshqaruv inversiyasida Spring obyektlaringizni (beanʼlarni) yaratadi va ularning bogʻliqliklarini kiritadi. Klasslarni @Component/@Service/@Repository/@RestController bilan belgilang, konstruktor orqali kiritishdan foydalaning va beanʼlar barcha soʻrovlar uchun umumiy singleton ekanini unutmang — ularni holatsiz saqlang."
+  - "Konfiguratsiya application.yml da yashaydi va profillar (dev, test, prod) hamda muhit oʻzgaruvchilari bilan qayta aniqlanadi. Sozlamalar guruhini @Value ni sochib tashlash oʻrniga tiplangan @ConfigurationProperties recordiga bogʻlang."
+quiz:
+  - q: "spring-boot-starter-web nimani qoʻshadi?"
+    options: ["Faqat JDK", "Spring MVC, ichki Tomcat serveri va JSON qoʻllab-quvvatlashi", "Maʼlumotlar bazasi", "React frontendi"]
+  - q: "Qaysi kiritish usuli tavsiya etiladi?"
+    options: ["Private maydonlarda @Autowired bilan maydonga kiritish", "Konstruktor orqali kiritish", "Statik maydonlar", "Klass ichida bogʻliqliklarni new bilan yaratish"]
+  - q: "Kodni oʻzgartirmasdan prodda spring.datasource.url ni qanday qayta aniqlash mumkin?"
+    options: ["jar faylni tahrirlash", "SPRING_DATASOURCE_URL muhit oʻzgaruvchisini berish yoki prod profilidan foydalanish", "Flag bilan qayta kompilyatsiya qilish", "Buni qilib boʻlmaydi"]
+cards:
+  - q: "Spring bean nima?"
+    a: "Yaratilishi, bogʻlanishi va hayot sikli Spring konteyneri tomonidan boshqariladigan obyekt."
+  - q: "Avtokonfiguratsiya nima?"
+    a: "Spring Boot classpathʼdagi bogʻliqliklar va xususiyatlaringizga qarab beanʼlarni avtomatik sozlaydi va oʻzingiznikini aniqlasangiz chekinadi."
+  - q: "Spring profillari nima uchun kerak?"
+    a: "Konfiguratsiya va beanʼlarni muhitga qarab almashtirish uchun, masalan application-dev.yml va application-prod.yml."
+---
+
+Siz Express, NestJS, FastAPI va Djangoda API qurgansiz. **Spring Boot** Java olamida xuddi shu rolni oʻynaydi va koʻpchilik Java backend vakansiyalari — EPAM loyihalari ham — aynan uni bilishingizni kutadi. NestJS bilan ishlagan boʻlsangiz, koʻp gʻoyalar (servislar modullari, bogʻliqliklarni kiritish, dekoratorlar ≈ annotatsiyalar) tanish tuyuladi: NestJS Springdan ilhomlangan.
+
+<Analogy title="kafe franshizasi toʻplami">
+
+Kafeni noldan ochish — har bir mashinani sotib olish va har bir tartibni yozish demak. Franshiza toʻplami (Spring Boot) espresso mashinasi ulangan, menyu taxtasi osilgan va standart tartiblar yozilgan holda keladi (avtokonfiguratsiya). Siz faqat oʻz retseptlaringizni (kodingizni) qoʻshasiz va maxsus narsa kerak boʻlsa, istalgan standart mashinani almashtira olasiz. **Boshqaruvchi** (Spring konteyneri) xodimlarni (beanʼlarni) yollaydi va har biriga kim bilan ishlashini aytadi (bogʻliqliklarni kiritish).
+
+</Analogy>
+
+## Loyiha yaratish
+
+**start.spring.io** ga kiring (yoki IntelliJ → New Project → Spring Boot) va tanlang:
+
+- Project: **Maven** (yoki Gradle), Language: Java, Java **21+**, eng soʻnggi Spring Boot 3.x.
+- Group `cafe.beanthere`, Artifact `order-service`.
+- Dependencies: **Spring Web**, **Validation**, **Spring Data JPA**, **PostgreSQL Driver**, **Spring Boot Actuator**, **Spring Boot DevTools**.
+
+```
+order-service/
+├─ pom.xml
+├─ mvnw, mvnw.cmd
+└─ src/main/java/cafe/beanthere/orderservice/OrderServiceApplication.java
+   src/main/resources/application.yml
+   src/test/java/…/OrderServiceApplicationTests.java
+```
+
+```java
+@SpringBootApplication
+public class OrderServiceApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(OrderServiceApplication.class, args);
+    }
+}
+```
+
+```bash
+./mvnw spring-boot:run     # starts an embedded Tomcat on http://localhost:8080
+```
+
+`@SpringBootApplication` = `@Configuration` + `@EnableAutoConfiguration` + `@ComponentScan` (shu paket va undan pastdagi beanʼlarni qidirish). Asosiy klassni **ildiz paketda** saqlang.
+
+## Starterlar va avtokonfiguratsiya
+
+**Starter** — bogʻliqliklar toʻplami: `spring-boot-starter-web` mos versiyalardagi Spring MVC, Jackson (JSON) va ichki Tomcatni olib keladi. **Avtokonfiguratsiya** classpathʼda nima borligiga qaraydi va siz uchun beanʼlar yaratadi: Postgres drayveri va `spring.datasource.url` ni koʻrsa, ulanishlar pulini yaratadi; Spring Webni koʻrsa, veb-serverni ishga tushiradi.
+
+Hamma narsani qayta aniqlash mumkin: oʻz beanʼingizni aniqlang va avtomatik sozlangani chekinadi. Avtokonfiguratsiya hisobotini koʻrish uchun `--debug` bilan ishga tushiring.
+
+## Boshqaruv inversiyasi va bogʻliqliklarni kiritish
+
+Springsiz obyektlarni oʻzingiz yaratasiz va bogʻlaysiz:
+
+```java
+var repo = new JpaOrderRepository(dataSource);
+var gateway = new StripeGateway(apiKey);
+var service = new OrderService(repo, gateway);
+```
+
+Spring bilan siz klasslarni tasvirlaysiz, **konteyner** esa ularni yaratib, bogʻliqliklarni uzatadi — bu **boshqaruv inversiyasi**:
+
+```java
+@Service
+public class OrderService {
+    private final OrderRepository repository;
+    private final PaymentGateway gateway;
+
+    public OrderService(OrderRepository repository, PaymentGateway gateway) {   // constructor injection
+        this.repository = repository;
+        this.gateway = gateway;
+    }
+}
+
+@Component
+public class StripeGateway implements PaymentGateway { … }
+```
+
+Spring `OrderService` ga `PaymentGateway` kerakligini koʻradi, uni amalga oshiradigan yagona beanʼni topadi va kiritadi. Stereotip annotatsiyalar:
+
+| Annotatsiya | Nima uchun |
+|---|---|
+| `@Component` | istalgan bean |
+| `@Service` | biznes mantiq |
+| `@Repository` | maʼlumotlarga kirish (DB istisnolarini ham tarjima qiladi) |
+| `@RestController` | HTTP endpointlar |
+| `@Configuration` + `@Bean` | beanʼlarni koddan yaratish, masalan uchinchi tomon klasslari |
+
+```java
+@Configuration
+public class ClockConfig {
+    @Bean
+    Clock clock() { return Clock.systemUTC(); }   // inject Clock anywhere; fake it in tests
+}
+```
+
+Qoidalar:
+
+- **Konstruktor orqali kiritishni** afzal koʻring: bogʻliqliklar aniq, `final` boʻla oladi va testlar konstruktorni chaqira oladi. Maydonlardagi `@Autowired` dan qoching.
+- Bitta interfeysni ikki bean amalga oshirsa, `@Primary` yoki `@Qualifier("stripe")` bilan tanlang.
+- Beanʼlar sukut boʻyicha **singleton**: barcha soʻrov oqimlari uchun bitta nusxa. Hech qachon maydonlarda soʻrovga xos maʼlumotni saqlamang.
+- Aylanma bogʻliqliklar (A ga B kerak, B ga A kerak) yomon dizayn belgisi va Spring Boot ularni sukut boʻyicha rad etadi.
+
+## Qatlamlar: soʻrov qanday oʻtadi
+
+```
+HTTP request
+  → @RestController   (parse JSON, validate, map to DTO)
+  → @Service          (business rules, transactions)
+  → @Repository       (database via JPA)
+  ← entity → DTO → JSON response
+```
+
+Kontrollerlar yupqa qoladi, servislar mantiqni saqlaydi, repozitoriylar maʼlumotlar bazasini yashiradi. Har bir qatlamni keyingi darslarda qurasiz.
+
+## Konfiguratsiya: application.yml
+
+```yaml
+server:
+  port: 8080
+spring:
+  application:
+    name: order-service
+  datasource:
+    url: jdbc:postgresql://localhost:5432/orders
+    username: orders
+    password: ${DB_PASSWORD}          # from an environment variable
+cafe:
+  opening-hour: 8
+  max-cups-per-order: 20
+```
+
+Qiymatlar eng past ustuvorlikdan eng yuqorigacha qayta aniqlanadi: `application.yml` → `application-{profile}.yml` → muhit oʻzgaruvchilari (`SPRING_DATASOURCE_URL`, `CAFE_MAX_CUPS_PER_ORDER`) → buyruq qatori argumentlari. Bir xil jar mahalliy va prodda shunday ishlaydi.
+
+### Tiplangan xususiyatlar
+
+```java
+@ConfigurationProperties(prefix = "cafe")
+public record CafeProperties(int openingHour, int maxCupsPerOrder) {}
+
+@SpringBootApplication
+@ConfigurationPropertiesScan
+public class OrderServiceApplication { … }
+
+@Service
+public class OrderService {
+    public OrderService(CafeProperties props, …) { … }   // injected like any bean
+}
+```
+
+Tiplangan xususiyatlar tekshiriladi, IDE tomonidan avtomatik toʻldiriladi va oson sinaladi. `@Value("${cafe.opening-hour}")` ni faqat bir martalik qiymatlar uchun ishlating.
+
+### Profillar
+
+```yaml
+# application-dev.yml
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/orders_dev
+logging:
+  level:
+    cafe.beanthere: DEBUG
+```
+
+```bash
+./mvnw spring-boot:run -Dspring-boot.run.profiles=dev
+SPRING_PROFILES_ACTIVE=prod java -jar order-service.jar
+```
+
+Beanʼlar ham profilga bogʻliq boʻlishi mumkin: haqiqiy kartalardan hech qachon pul yechmaydigan `FakeGateway` ustidagi `@Profile("dev")`.
+
+<Warning>Hech qachon haqiqiy parollar yoki API kalitlarini `application.yml` da commit qilmang. Ularni muhit oʻzgaruvchilari yoki sirlar menejeridan oʻqing — Node loyihalaridagi `.env` fayllari kabi.</Warning>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Asosiy klass ichki paketda**, shuning uchun komponent skaneri beanʼlarni topmaydi.
+- Hamma joyda `@Autowired` bilan **maydonga kiritish** — konstruktorlardan foydalaning.
+- **Singleton beanʼlarda oʻzgaruvchan holat.**
+- Bean ichida **bogʻliqliklarni `new` bilan yaratish**, shunda Spring ularni kirita yoki almashtira olmaydi.
+- gitga commit qilingan **`application.yml` dagi sirlar**.
+- Hisobotni oʻqib, bitta beanʼni qayta aniqlash oʻrniga **avtokonfiguratsiya bilan kurashish**.
+
+## Amaliyot
+
+1. start.spring.io da Web, Validation va Actuator bilan `order-service` yarating, uni ishga tushiring va `http://localhost:8080/actuator/health` ni oching.
+2. `StripeGateway` (`prod` profili) va `FakeGateway` (`dev` profili) bilan `PaymentGateway` yarating, uni `OrderService` ga kiriting va qaysi biri ishlatilayotganini logga yozing.
+3. `cafe.opening-hour` va `cafe.max-cups-per-order` ni `@ConfigurationProperties` recordi sifatida qoʻshing va bitta qiymatni muhit oʻzgaruvchisi bilan qayta aniqlang.
+4. `--debug` bilan ishga tushiring va hisobotda ichki veb-server avtokonfiguratsiyasini toping.
+
+## Xulosa
+
+- Spring Initializr + starterlar tayyor loyiha yaratadi; avtokonfiguratsiya qayta aniqlash mumkin boʻlgan sukut sozlamalarini beradi.
+- Konteyner beanʼlarni yaratadi va bogʻliqliklarni kiritadi; konstruktor orqali kiritishdan foydalaning va singletonlarni holatsiz saqlang.
+- Kontrollerlar, servislar va repozitoriylar standart qatlamlarni tashkil qiladi.
+- `application.yml`, profillar, muhit oʻzgaruvchilari va tiplangan `@ConfigurationProperties` har bir muhitni sozlaydi.

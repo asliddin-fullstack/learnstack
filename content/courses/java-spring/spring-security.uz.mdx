@@ -1,0 +1,191 @@
+---
+title: "Spring Security va JWT"
+summary: "Spring APIni himoya qiling. Xavfsizlik filtrlari zanjirini, autentifikatsiya va avtorizatsiyani tushuning, holatsiz SecurityFilterChain ni sozlang, parollarni BCrypt bilan saqlang, foydalanuvchilarni UserDetailsService bilan yuklang, JWTlarni OAuth2 resource server sifatida qabul qiling, kirishni URL va @PreAuthorize bilan cheklang hamda CORS va CSRFni toʻgʻri sozlang."
+takeaways:
+  - "Har bir soʻrov kontrollerga yetishidan oldin xavfsizlik filtrlari zanjiridan oʻtadi. Autentifikatsiya “siz kimsiz?” degan savolga javob beradi va Authentication ni SecurityContext ga qoʻyadi; avtorizatsiya rollar va vakolatlar yordamida “buni qilishingiz mumkinmi?” degan savolga javob beradi."
+  - "JSON API uchun SecurityFilterChain beanʼini sozlang: holatsiz sessiyalar, cookie ishlatmasangizgina CSRF oʻchirilgan, authorizeHttpRequests bilan URL qoidalari va @PreAuthorize bilan metod qoidalari. Parollarni BCrypt (PasswordEncoder) bilan xeshlang, hech qachon ochiq saqlamang."
+  - "Tokenlarni qabul qilishning standart usuli — spring-boot-starter-oauth2-resource-server: Spring JWT imzosi, muddati va emitentini tekshiradi va uning claimʼlarini vakolatlarga aylantiradi. Oʻzingiz yozgan token kodi oʻrniga identifikatsiya provayderini (Keycloak, Auth0, Cognito) afzal koʻring."
+quiz:
+  - q: "“Bu foydalanuvchi buyurtmalarni bekor qila oladimi” degan savolga nima javob beradi?"
+    options: ["Autentifikatsiya", "Avtorizatsiya", "Shifrlash", "Serializatsiya"]
+  - q: "Parollar qanday saqlanishi kerak?"
+    options: ["Yopiq jadvalda ochiq matn sifatida", "AES bilan shifrlangan holda", "BCrypt kabi sekin algoritm bilan xeshlangan holda", "Base64 da kodlangan holda"]
+  - q: "Resource server kelgan JWTda nimani tekshiradi?"
+    options: ["Faqat uning borligini", "Imzosi, muddati va emitentini (va auditoriyasini)", "Foydalanuvchi parolini", "Mijozning IP manzilini"]
+cards:
+  - q: "SecurityContext nima?"
+    a: "Joriy Authentication (foydalanuvchi va uning vakolatlari) ni saqlaydigan har bir soʻrov uchun xotira."
+  - q: "@PreAuthorize nima qiladi?"
+    a: "Metod ishlashidan oldin hasRole('MANAGER') kabi ifodani tekshiradi; @EnableMethodSecurity bilan yoqiladi."
+  - q: "CSRF himoyasini qachon oʻchirish xavfsiz?"
+    a: "Cookie emas, sarlavhadagi bearer token bilan autentifikatsiya qiladigan holatsiz APIlar uchun."
+---
+
+Xavfsizlik — Springda oʻrganish eng qiyin boʻlgan va xatolar eng qimmatga tushadigan joy. Yaxshi xabar: filtrlar zanjirini tushunganingizdan keyin qolgani — konfiguratsiya. Tushunchalarni (xeshlash, JWT, sessiyalar, CORS, OWASP) backend xavfsizligi darslaridan bilasiz; bu dars ularni Springga koʻchiradi.
+
+<Analogy title="stadiondagi nazorat punktlari">
+
+Oʻrningizga (kontroller) yetishdan oldin bir nechta nazorat punktidan tartib bilan oʻtasiz: sumka tekshiruvi (CORS), chiptani skanerlash (autentifikatsiya — siz kimsiz?) va sektorga kirish (avtorizatsiya — VIPga kirishingiz mumkinmi?). Har bir punkt — **filtr**; birgalikda ular **filtrlar zanjiri**. Skanerlangan chipta tashrif oxirigacha kurtkangizga qadalgan holda qoladi — bu **SecurityContext**.
+
+</Analogy>
+
+## Filtrlar zanjiri
+
+```
+request → CorsFilter → CsrfFilter → BearerTokenAuthenticationFilter → … → AuthorizationFilter → DispatcherServlet → controller
+```
+
+`spring-boot-starter-security` ni qoʻshish darhol hamma narsani yopadi: har bir endpoint kirishni talab qiladi, ishga tushishda esa tasodifiy parol chiqariladi. Keyin oʻz qoidalaringizni `SecurityFilterChain` beanʼida tasvirlaysiz.
+
+## Holatsiz API konfiguratsiyasi
+
+```java
+@Configuration
+@EnableMethodSecurity                       // enables @PreAuthorize
+public class SecurityConfig {
+
+    @Bean
+    SecurityFilterChain api(HttpSecurity http) throws Exception {
+        return http
+            .csrf(csrf -> csrf.disable())                                 // token in header, no cookies
+            .cors(Customizer.withDefaults())
+            .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            .authorizeHttpRequests(auth -> auth
+                .requestMatchers("/actuator/health", "/v3/api-docs/**", "/swagger-ui/**").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/menu/**").permitAll()
+                .requestMatchers("/api/admin/**").hasRole("MANAGER")
+                .anyRequest().authenticated())
+            .oauth2ResourceServer(oauth -> oauth.jwt(Customizer.withDefaults()))
+            .build();
+    }
+}
+```
+
+Qoidalar **yuqoridan pastga** tekshiriladi, shuning uchun aniq qoidalarni umumiylaridan oldin qoʻying va `anyRequest()` bilan tugating.
+
+## Parollar va foydalanuvchilar
+
+Agar servisingiz foydalanuvchilarni oʻzi saqlasa:
+
+```java
+@Bean
+PasswordEncoder passwordEncoder() {
+    return PasswordEncoderFactories.createDelegatingPasswordEncoder();   // bcrypt by default: "{bcrypt}$2a$10$..."
+}
+
+@Service
+public class DbUserDetailsService implements UserDetailsService {
+    private final UserRepository users;
+    public DbUserDetailsService(UserRepository users) { this.users = users; }
+
+    @Override
+    public UserDetails loadUserByUsername(String email) {
+        var u = users.findByEmail(email).orElseThrow(() -> new UsernameNotFoundException(email));
+        return User.withUsername(u.getEmail())
+            .password(u.getPasswordHash())
+            .roles(u.getRole().name())        // "MANAGER" → authority "ROLE_MANAGER"
+            .build();
+    }
+}
+```
+
+```java
+String hash = passwordEncoder.encode(rawPassword);        // at sign-up
+boolean ok = passwordEncoder.matches(rawPassword, hash);  // at login
+```
+
+BCrypt ataylab sekin va tuzlangan, shuning uchun oqib chiqqan xeshlarni buzish qiyin. Delegatsiya qiluvchi enkoder algoritm prefiksini saqlaydi, shuning uchun keyinroq boshqasiga (masalan, Argon2) oʻtish mumkin.
+
+## JWT: resource server
+
+Koʻp production tizimlar foydalanuvchilarni tizimga kiritishni alohida **identifikatsiya provayderiga** (Keycloak, Auth0, Okta, AWS Cognito yoki oʻz auth servisingiz) topshiradi va u JWT beradi. Spring servisingiz ularni faqat **tekshiradi**:
+
+```yaml
+spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: https://auth.beanthere.cafe/realms/cafe   # Spring fetches the public keys (JWKS)
+          audiences: order-service
+```
+
+Har bir soʻrovda Spring `Authorization: Bearer <token>` ni oʻqiydi, **imzo, muddat (`exp`), emitent (`iss`) va auditoriya (`aud`)** ni tekshiradi va `Authentication` quradi. Provayderingiz rollarni alohida claimʼda bersa, uni vakolatlarga moslang:
+
+```java
+@Bean
+JwtAuthenticationConverter jwtAuthConverter() {
+    var authorities = new JwtGrantedAuthoritiesConverter();
+    authorities.setAuthoritiesClaimName("roles");
+    authorities.setAuthorityPrefix("ROLE_");
+    var converter = new JwtAuthenticationConverter();
+    converter.setJwtGrantedAuthoritiesConverter(authorities);
+    return converter;
+}
+```
+
+Kichik loyihada parolni tekshirgandan keyin tokenlarni `JwtEncoder` (Nimbus) bilan oʻzingiz chiqarishingiz mumkin — access tokenlarni qisqa muddatli (5–15 daqiqa) saqlang va refresh tokenlardan foydalaning, xuddi backend autentifikatsiya darsidagidek.
+
+## Kim chaqirmoqda? Metod xavfsizligi
+
+```java
+@GetMapping("/me/orders")
+public List<OrderResponse> myOrders(@AuthenticationPrincipal Jwt jwt) {
+    return service.ordersOf(jwt.getSubject());            // the user's id from the token
+}
+
+@PreAuthorize("hasRole('MANAGER')")
+public void refund(long orderId) { … }
+
+@PreAuthorize("hasRole('MANAGER') or @orderAccess.isOwner(#orderId, authentication)")
+public OrderResponse get(long orderId) { … }
+```
+
+URL qoidalari endpoint guruhlarini himoya qiladi; metod xavfsizligi esa biznes amallarini qayerdan chaqirilishidan qatʼi nazar himoya qiladi. **Obyekt darajasidagi tekshiruvlar** (“bu *sizning* buyurtmangizmi?”) eng koʻp unutiladi — bu OWASPdagi 1-xavf, Broken Access Control.
+
+Javoblar: token yoʻq yoki yaroqsiz → **401 Unauthorized**; token yaroqli, lekin ruxsat yoʻq → **403 Forbidden**.
+
+## CORS va CSRF
+
+- **CORS**: agar boshqa manbadagi brauzer frontendi APIʼingizni chaqirsa, aynan shu manbaga ruxsat bering:
+
+```java
+@Bean
+CorsConfigurationSource corsConfigurationSource() {
+    var config = new CorsConfiguration();
+    config.setAllowedOrigins(List.of("https://beanthere.cafe"));
+    config.setAllowedMethods(List.of("GET", "POST", "PATCH", "DELETE"));
+    config.setAllowedHeaders(List.of("Authorization", "Content-Type"));
+    var source = new UrlBasedCorsConfigurationSource();
+    source.registerCorsConfiguration("/api/**", config);
+    return source;
+}
+```
+
+- **CSRF**: brauzer cookieʼlar orqali autentifikatsiya qilsa (sessiyalar, cookieʼdagi tokenlar), uni **yoqilgan** holda qoldiring. Uni faqat bearer tokenni `Authorization` sarlavhasidan oʻqiydigan APIlar uchun oʻchiring.
+
+<Warning>Hech qachon oʻz kriptografiyangizni yoki JWT tahlilini yozmang, tokenlar va parollarni logga yozmang va soʻrov tanasida yuborilgan rolga ishonmang — faqat tekshirilgan token yoki maʼlumotlar bazangizdagi rollarga ishoning.</Warning>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **`/**` ga `permitAll()`** ni “vaqtincha” qoʻyib, unutib qoʻyish.
+- **Qoidalarning notoʻgʻri tartibi** — umumiy qoida aniq qoidadan yuqorida.
+- **Cookie sessiyalaridan foydalanib, CSRFni oʻchirish.**
+- Faqat “tizimga kirganmi” ni tekshirib, **“bu buyurtma sizgami?” ni tekshirmaslik**.
+- **Muddatsiz yoki almashtirilmaydigan uzoq muddatli JWTlar.**
+- BCrypt oʻrniga **parollarni tuzsiz MD5/SHA-256 bilan saqlash**.
+
+## Amaliyot
+
+1. `order-service` ga Spring Security qoʻshing va `/api/menu` ni ochiq, `/api/orders/**` ni autentifikatsiyalangan, `/api/admin/**` ni esa faqat menejerlar uchun qiling.
+2. Dockerda Keycloakni ishga tushiring, realm, klient va ikki foydalanuvchi (mijoz va menejer) yarating va resource serverni uning `issuer-uri` si bilan sozlang.
+3. `@AuthenticationPrincipal` yordamida `/api/me/orders` dan faqat chaqiruvchining oʻz buyurtmalarini qaytaring.
+4. Mijoz `/api/admin/refunds` da 403, anonim chaqiruv esa 401 olishini tekshiradigan test yozing (testlash darsi `@WithMockUser` va `jwt()` yordamchilarini koʻrsatadi).
+
+## Xulosa
+
+- Soʻrovlar xavfsizlik filtrlari zanjiridan oʻtadi; autentifikatsiya SecurityContext ni toʻldiradi, avtorizatsiya ruxsatlarni tekshiradi.
+- Tartiblangan URL qoidalari bilan holatsiz `SecurityFilterChain` ni sozlang va metod hamda obyekt darajasidagi tekshiruvlar uchun `@PreAuthorize` dan foydalaning.
+- Parollarni `PasswordEncoder` orqali BCrypt bilan xeshlang.
+- JWTlarni OAuth2 resource server sifatida tekshiring (imzo, muddat, emitent, auditoriya).
+- CORSni aniq sozlang; CSRFni faqat sarlavhadagi tokenli APIlar uchun oʻchiring.

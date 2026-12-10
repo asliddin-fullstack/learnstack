@@ -1,0 +1,214 @@
+---
+title: "Java asoslari va JVM"
+summary: "Java — Java virtual mashinasida ishlaydigan, statik tiplangan, kompilyatsiya qilinadigan til. Manba kod qanday qilib baytkodga aylanishini, JVM uni qanday bajarishini, Javadagi tiplar, oʻzgaruvchilar, metodlar va boshqaruv konstruksiyalarini hamda Maven yoki Gradle loyihani qanday yigʻishini oʻrganing — barchasi siz biladigan Python va TypeScript bilan solishtirilgan holda."
+takeaways:
+  - "javac .java manba kodini .class baytkodiga kompilyatsiya qiladi; JVM baytkodni yuklaydi, uni interpretatsiya qiladi, tez-tez ishlaydigan kodni JIT orqali mashina kodiga aylantiradi va xotirani axlat yigʻuvchi bilan boʻshatadi. JDK — vositalar toʻplami (kompilyator + JVM + kutubxonalar); JVM esa dasturlarni ishga tushiradi."
+  - "Har bir oʻzgaruvchining tipi kompilyatsiya paytida maʼlum. Primitivlar (int, long, double, boolean, char) qiymatni bevosita saqlaydi; qolgan hamma narsa uyumdagi obyektga havola boʻlib, havola null boʻlishi mumkin. Mahalliy tip chiqarish uchun var ishlating, == ni faqat primitivlar uchun ishlating — obyektlarni equals bilan solishtiring."
+  - "Maven (pom.xml) va Gradle (build.gradle.kts) bogʻliqliklarni yuklab oladi va loyihani standart tuzilmada yigʻadi: kod uchun src/main/java, sozlamalar uchun src/main/resources, testlar uchun src/test/java."
+quiz:
+  - q: "javac nima hosil qiladi?"
+    options: ["Protsessoringiz uchun mashina kodi", "JVM bajaradigan .class fayllardagi baytkod", "Python fayli", "Docker image"]
+  - q: "Ikki String obyektini matni boʻyicha qanday solishtirish kerak?"
+    options: ["a == b", "a.equals(b)", "a === b", "a.compare(b) == true"]
+  - q: "Maven yoki Gradle loyihasida ilova kodi qayerda turadi?"
+    options: ["src/main/java", "lib/", "app/code", "loyiha ildizida"]
+cards:
+  - q: "JVM nima qiladi?"
+    a: "Kompilyatsiya qilingan Java baytkodini istalgan platformada JIT kompilyatsiya va axlat yigʻish bilan bajaradi."
+  - q: "Primitiv tip yoki havola tipi?"
+    a: "Primitiv (int, double, boolean…) qiymatning oʻzini saqlaydi; havola tipi uyumdagi obyektga koʻrsatkichni saqlaydi va null boʻlishi mumkin."
+  - q: "JIT kompilyator nima?"
+    a: "JVMning dastur ishlayotgan paytda tez-tez bajariladigan baytkodni tezkor mashina kodiga kompilyatsiya qiladigan qismi."
+---
+
+Java dunyodagi eng koʻp ishlatiladigan backend tillaridan biri: banklar, telekom, marketpleyslar va EPAM kabi yirik autsorsing kompaniyalari unda juda koʻp tizimlarni yuritadi. Siz Python va TypeScriptni allaqachon bilasiz, shuning uchun bu kurs **nimasi farq qilishiga** va koʻpchilik Java vakansiyalarida ishlatiladigan Spring ekotizimiga eʼtibor qaratadi.
+
+<Analogy title="har bir oshxona uchun tarjima qilingan retsept">
+
+Tasavvur qiling, retseptni bir marta aniq universal stenografiyada (baytkod) yozasiz. Dunyodagi har bir oshxonada shu stenografiyani oʻqiydigan oshpaz (JVM) bor va u mahalliy jihozlarda pishiradi. Taom qanchalik koʻp buyurtma qilinsa, oshpaz uni shunchalik yaxshi eslab qoladi va tezroq pishiradi (JIT). Siz bir marta yozasiz, u esa JVM bor har joyda ishlaydi.
+
+</Analogy>
+
+## Manba koddan ishlayotgan dasturgacha
+
+```
+OrderApp.java  ──javac──▶  OrderApp.class (bytecode)  ──java──▶  JVM
+                                                                  ├─ class loader
+                                                                  ├─ interpreter + JIT compiler
+                                                                  └─ garbage collector
+```
+
+- **JDK** (Java Development Kit): `javac` kompilyatori, `java` ishga tushirgichi, vositalar va standart kutubxona. Eclipse Temurinʼdan yoki SDKMAN orqali yangi **LTS** versiyasini (Java 21 yoki 25) oʻrnating.
+- **JVM**: baytkodni bajaradi. Bir xil `.class` fayllar Windows, Linux va macOSʼda ishlaydi.
+- **JIT**: tez-tez ishlaydigan metodlar mashina kodiga kompilyatsiya qilinadi, shuning uchun uzoq ishlaydigan Java servislari qizigandan keyin tez boʻladi.
+- **Axlat yigʻuvchi (GC)**: hech kim havola qilmayotgan obyektlarni boʻshatadi. Siz hech qachon `free` chaqirmaysiz, lekin havolalarni ushlab turib (masalan, faqat oʻsib boradigan statik mapda) baribir xotira oqishiga yoʻl qoʻyishingiz mumkin.
+
+```java
+// OrderApp.java
+public class OrderApp {
+    public static void main(String[] args) {
+        System.out.println("Bean There is open!");
+    }
+}
+```
+
+```bash
+javac OrderApp.java   # creates OrderApp.class
+java OrderApp         # runs it on the JVM
+java OrderApp.java    # Java 11+: compile and run a single file in one step
+```
+
+Har bir Java dasturi klass ichidagi `public static void main(String[] args)` metodidan boshlanadi. Java 25 kichik skriptlar uchun qisqa `void main()` ga ham ruxsat beradi, lekin haqiqiy loyihalar baribir klasslardan foydalanadi.
+
+## Tiplar va oʻzgaruvchilar
+
+Java tiplarni TypeScript kabi **kompilyatsiya paytida** tekshiradi, lekin tiplar ish vaqtida ham haqiqiy.
+
+| Primitiv | Hajmi | Misol | Izoh |
+|---|---|---|---|
+| `int` | 32 bit | `int cups = 3;` | odatiy butun son |
+| `long` | 64 bit | `long id = 9_000_000_000L;` | identifikatorlar, vaqt belgilari |
+| `double` | 64 bit | `double rating = 4.7;` | hech qachon pul uchun emas |
+| `boolean` | — | `boolean open = true;` | faqat `true`/`false`, “haqiqatga oʻxshash” qiymatlar yoʻq |
+| `char` | 16 bit | `char size = 'M';` | bittalik qoʻshtirnoq |
+
+Qolgan hamma narsa — **havola tiplari**: `String`, massivlar, oʻzingizning klasslaringiz. Havola oʻzgaruvchisi uyumdagi obyektga ishora qiladi va `null` boʻlishi mumkin.
+
+```java
+String name = "Latte";                  // reference to a String object
+var price = new java.math.BigDecimal("4.50"); // var: type inferred from the right side
+final int maxCups = 10;                 // final: cannot be reassigned
+int[] sizes = {250, 350, 450};          // array, fixed length
+```
+
+Python va JavaScriptdan asosiy farqlar:
+
+- **“Haqiqatlik” yoʻq**: `if (count)` kompilyatsiya qilinmaydi; `if (count > 0)` deb yozing.
+- **Butun sonli boʻlish**: `7 / 2` natijasi `3`. `3.5` uchun `7 / 2.0` ishlating.
+- **Pul**: `BigDecimal` ishlating (yoki sentlarni `long` da saqlang), hech qachon `double` emas, chunki `0.1 + 0.2 != 0.3`.
+- **Oʻram tiplar**: kolleksiyalar primitivlarni saqlay olmaydi, shuning uchun Java `int` ni avtomatik ravishda `Integer` ga oʻraydi. `Integer` `null` boʻlishi mumkin, `null` ni ochish esa `NullPointerException` tashlaydi.
+
+### Satrlar va tenglik
+
+```java
+String a = "latte";
+String b = new String("latte");
+a == b;           // false: different objects
+a.equals(b);      // true: same text
+a.equalsIgnoreCase("LATTE"); // true
+
+String msg = "Order " + 42 + " is ready";        // concatenation
+String fmt = "%s costs %.2f".formatted("Latte", 4.5);
+String block = """
+    {"drink": "latte", "size": "M"}
+    """;                                         // text block
+```
+
+`==` **havolalarni** solishtiradi (bu bir xil obyektmi?). Matn va har qanday obyekt mazmuni uchun `equals` ishlating. Satrlar **oʻzgarmas**: har bir “oʻzgartirish” yangi satr yaratadi. Sikllarda uzun satrlarni `StringBuilder` bilan yigʻing.
+
+## Metodlar va boshqaruv konstruksiyalari
+
+```java
+public class Pricing {
+    static final int CENTS_PER_SHOT = 60;
+
+    static int priceInCents(String size, int extraShots) {
+        int base = switch (size) {        // switch expression (Java 14+)
+            case "S" -> 350;
+            case "M" -> 420;
+            case "L" -> 490;
+            default -> throw new IllegalArgumentException("Unknown size: " + size);
+        };
+        return base + extraShots * CENTS_PER_SHOT;
+    }
+
+    public static void main(String[] args) {
+        for (int i = 0; i < 3; i++) {
+            System.out.println(priceInCents("M", i));
+        }
+        String[] sizes = {"S", "M", "L"};
+        for (String s : sizes) {          // for-each loop
+            System.out.println(s + ": " + priceInCents(s, 0));
+        }
+        int stock = 5;
+        while (stock > 0) stock--;
+    }
+}
+```
+
+- Har bir metod **qaytariladigan qiymat tipini** va **parametr tiplarini** eʼlon qiladi; `void` hech narsa qaytarmasligini bildiradi.
+- `static` metodlar obyektga emas, klassga tegishli (Pythondagi modul darajasidagi funksiya kabi).
+- **Metodlarni qayta yuklash**: parametrlar roʻyxati farq qilsa, ikki metod bir xil nomga ega boʻlishi mumkin.
+- Bloklar jingalak qavslar bilan yoziladi, ifodalar `;` bilan tugaydi, chekinish esa faqat uslub.
+
+## Paketlar va importlar
+
+Har bir fayl papkasiga mos keladigan `package` bilan boshlanadi, boshqa paketlardagi klasslar esa import qilinadi:
+
+```java
+package cafe.beanthere.orders;          // file: src/main/java/cafe/beanthere/orders/OrderService.java
+
+import java.time.LocalDateTime;
+import java.util.List;
+```
+
+Qoida: **har bir faylda bitta public klass**, fayl nomi esa klass nomiga teng.
+
+## Maven yoki Gradle bilan yigʻish
+
+Haqiqiy loyihalar bogʻliqliklarni yuklab oladigan, kompilyatsiya qiladigan, test qiladigan va paketlaydigan yigʻish vositasidan foydalanadi:
+
+```
+order-service/
+├─ pom.xml                     ← Maven (or build.gradle.kts for Gradle)
+└─ src/
+   ├─ main/java/cafe/beanthere/...      ← code
+   ├─ main/resources/application.yml    ← config
+   └─ test/java/cafe/beanthere/...      ← tests
+```
+
+```xml
+<!-- pom.xml (part) -->
+<dependencies>
+  <dependency>
+    <groupId>org.junit.jupiter</groupId>
+    <artifactId>junit-jupiter</artifactId>
+    <version>5.11.0</version>
+    <scope>test</scope>
+  </dependency>
+</dependencies>
+```
+
+```bash
+./mvnw test          # compile and run tests (Maven wrapper)
+./mvnw package       # build target/order-service.jar
+./gradlew build      # the same with Gradle
+java -jar target/order-service.jar
+```
+
+Bogʻliqliklar **Maven Central** dan olinadi va `groupId:artifactId:version` bilan aniqlanadi. Hamma bir xil vosita versiyasi bilan yigʻishi uchun **wrapper** skriptlaridan (`mvnw`, `gradlew`) foydalaning. Maven — XML va korporatsiyalarda juda keng tarqalgan; Gradle esa moslashuvchanroq va Androidda sukut boʻyicha ishlatiladi.
+
+<Note>IDE ishlating: IntelliJ IDEA (Community bepul) Javani chuqur tushunadi — refaktoring, navigatsiya, debugging va Maven/Gradle importi. Java Extension Pack bilan VS Code ham ishlaydi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Satrlarni `==` bilan solishtirish** — `equals` ishlating.
+- **Pul uchun `double` ishlatish** — `BigDecimal` yoki `long` dagi sentlardan foydalaning.
+- **`Integer` `null` boʻlishi mumkinligini unutish** — uni ochish `NullPointerException` tashlaydi.
+- **Butun sonli boʻlish kutilmagan natijalari** — `5 / 2` natijasi `2`.
+- **Fayl nomi public klass nomiga mos kelmasligi** yoki paket papkaga mos kelmasligi.
+
+## Amaliyot
+
+1. JDK 21+ oʻrnating va `java -version` ni tekshiring.
+2. Yuqoridagi `Pricing.java` ni yozing, uni `java Pricing.java` bilan ishga tushiring va `"XL"` oʻlchamini qoʻshing.
+3. Spring Initializr yoki `mvn archetype:generate` bilan Maven loyihasi yarating, `Pricing` ni `src/main/java` ga koʻchiring va `./mvnw package` ni ishga tushiring.
+4. `0.1 + 0.2` ni `double` va `BigDecimal` bilan chiqaring va farqini tushuntiring.
+
+## Xulosa
+
+- javac manba kodni baytkodga kompilyatsiya qiladi; JVM uni JIT kompilyator va axlat yigʻuvchi bilan bajaradi.
+- Java statik tiplangan: primitivlar qiymatni saqlaydi, havola tiplari obyektlarga ishora qiladi va null boʻlishi mumkin.
+- Obyektlarni `equals` bilan solishtiring, pul uchun `BigDecimal` ishlating va “haqiqatlik” yoʻqligini yodda tuting.
+- Metodlar oʻz tiplarini eʼlon qiladi; `static` klassga tegishli.
+- Maven yoki Gradle loyihalarni standart `src/main/java` tuzilmasida yigʻadi.

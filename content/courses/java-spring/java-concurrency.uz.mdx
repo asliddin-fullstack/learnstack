@@ -1,0 +1,201 @@
+---
+title: "Javada parallel ishlash"
+summary: "Spring servisi bir vaqtning oʻzida koʻp soʻrovlarni qayta ishlaydi, shuning uchun Java dasturchilari oqimlarni tushunishi shart. Oqimlar va executorlarni, asinxron ish uchun CompletableFuture ni, poyga holatlarini va ularni synchronized, qulflar, atomiklar va parallel kolleksiyalar qanday oldini olishini, Java xotira modelini oddiy soʻzlar bilan va Java 21+ dagi virtual oqimlarni oʻrganing."
+takeaways:
+  - "Servislarda xom oqimlar yaratmang: vazifalarni ExecutorService (oqimlar puli) ga yuboring yoki virtual oqimlardan foydalaning. CompletableFuture asinxron qadamlarni (thenApply, thenCombine, exceptionally) bloklamasdan zanjir qiladi."
+  - "Oqimlar oʻzgaruvchan holatni boʻlishganda poyga holatlari yuzaga keladi. Ularni boʻlishmaslik (oʻzgarmaslik, mahalliy oʻzgaruvchilar) yoki kirishni synchronized, ReentrantLock, AtomicInteger yoki ConcurrentHashMap bilan sinxronlash orqali tuzating. Koʻrinuvchanlikka ham faqat atomarlik emas, sinxronlash yoki volatile kerak."
+  - "Virtual oqimlar (Java 21) — JVM boshqaradigan arzon oqimlar: har bir soʻrov uchun bittadan ishga tushirib, baribir kengayadigan oddiy bloklovchi kod yozish mumkin. Ular CPU-ogʻir ishni tezlashtirmaydi va kutish paytida qulflarni uzoq ushlab turmaslik kerak."
+quiz:
+  - q: "Ikki oqim umumiy int ustida 1000 martadan count++ bajaradi. Natija qanday?"
+    options: ["Har doim 2000", "2000 dan kam boʻlishi mumkin", "Har doim 1000", "Kompilyatsiya xatosi"]
+  - q: "Qaysi mapni koʻp oqimlar bir vaqtda xavfsiz yangilay oladi?"
+    options: ["HashMap", "TreeMap", "ConcurrentHashMap", "LinkedHashMap"]
+  - q: "Virtual oqimlar asosan qaysi muammoni hal qiladi?"
+    options: ["Sekin CPU-ogʻir hisob-kitoblar", "Ulkan oqim pullarisiz asosan kutadigan (I/O) juda koʻp vazifalarni ishga tushirish", "Axlat yigʻish pauzalari", "Oʻzaro qulflanishlar"]
+cards:
+  - q: "Poyga holati nima?"
+    a: "Natija oqimlar umumiy maʼlumotga qaysi vaqtda murojaat qilishiga bogʻliq boʻlgan xato, masalan ikki oqim bir vaqtda count++ qilib, bitta yangilanishni yoʻqotadi."
+  - q: "Nega new Thread() oʻrniga ExecutorService?"
+    a: "U oqimlar pulini qayta ishlatadi, bir vaqtda nechta vazifa ishlashini cheklaydi, Future va toza yopilishni beradi."
+  - q: "Oʻzaro qulflanish (deadlock) nima?"
+    a: "Ikki yoki undan ortiq oqim har biri boshqasi ushlab turgan qulfni abadiy kutadi."
+---
+
+JavaScriptda bitta oqim va hodisalar sikli bor; Pythonda GIL bor. Java boshqacha: u **haqiqiy parallel oqimlarni** ishga tushiradi, Spring serveri esa soʻrovlarga bir vaqtda xizmat koʻrsatish uchun ularning koʻpidan foydalanadi. Bu kuchli va tez — va ehtiyotsiz boʻlsangiz, umumiy maʼlumot buzilishi mumkinligini anglatadi. Parallel ishlash savollari deyarli har bir Java intervyusida uchraydi.
+
+<Analogy title="bitta choychaqa bankasini boʻlishgan baristalar">
+
+Bir nechta barista (oqimlar) parallel ishlaydi. Turli ichimliklar tayyorlash — muammo emas. Lekin ikkitasi bir vaqtda choychaqa bankasini sanab, ikkalasi ham “+1” deb yozsa, bitta tanga yoʻqoladi — bu **poyga holati**. Yechim — qoida: bankaga bir vaqtda faqat bitta odam tegadi (**qulf**), yoki har bir barista oʻz choychaqasini alohida saqlaydi va oxirida ular qoʻshiladi (**boʻlishmaslik**). **Oqimlar puli** — navbatdan keyingi buyurtmani oladigan baristalarning doimiy jamoasi.
+
+</Analogy>
+
+## Oqimlar va executorlar
+
+```java
+Thread t = new Thread(() -> System.out.println("brewing on " + Thread.currentThread().getName()));
+t.start();     // runs in parallel
+t.join();      // wait for it to finish
+```
+
+Oqimlarni qoʻlda yaratish kengaymaydi. **ExecutorService** dan foydalaning — oqimlarni qayta ishlatadigan pul:
+
+```java
+try (ExecutorService pool = Executors.newFixedThreadPool(4)) {     // Java 19+: closes and waits
+    Future<Receipt> receipt = pool.submit(() -> printer.print(order));  // returns a Future
+    Future<Boolean> sms = pool.submit(() -> notifier.sms(order));
+    Receipt r = receipt.get();          // blocks until done (or throws)
+}
+```
+
+- `submit` keyinroq `get()` qilish mumkin boʻlgan `Future` qaytaradi.
+- Qatʼiy pul bir vaqtda nechta vazifa ishlashini cheklab, maʼlumotlar bazasi va CPUni himoya qiladi.
+- Pullarni har doim yoping (Java 19 dan boshlab try-with-resources buni qiladi).
+
+## CompletableFuture: asinxron ishni birlashtirish
+
+```java
+CompletableFuture<Menu> menu = CompletableFuture.supplyAsync(menuClient::fetch, pool);
+CompletableFuture<Stock> stock = CompletableFuture.supplyAsync(stockClient::fetch, pool);
+
+CompletableFuture<Page> page = menu
+    .thenCombine(stock, (m, s) -> Page.of(m, s))    // both in parallel, then combine
+    .orTimeout(2, TimeUnit.SECONDS)
+    .exceptionally(ex -> Page.fallback());           // handle failures
+
+Page result = page.join();
+```
+
+| Metod | JavaScriptdagi oʻxshashi |
+|---|---|
+| `supplyAsync` | promiseʼni boshlash |
+| `thenApply` | `.then(x => y)` |
+| `thenCompose` | `.then(x => anotherPromise)` |
+| `thenCombine` / `allOf` | `Promise.all` |
+| `exceptionally` | `.catch` |
+
+## Poyga holatlari
+
+```java
+class Counter {
+    private int count = 0;
+    void increment() { count++; }     // read → add → write: three steps, not atomic!
+}
+```
+
+Agar ikki oqim bir vaqtda `count = 5` ni oʻqisa, ikkalasi ham `6` ni yozadi va bitta oshirish yoʻqoladi. Tuzatish usullari:
+
+```java
+// 1. synchronized: only one thread at a time inside
+synchronized void increment() { count++; }
+
+// 2. atomic variables: lock-free and fast for single values
+private final AtomicInteger count = new AtomicInteger();
+void increment() { count.incrementAndGet(); }
+
+// 3. explicit lock: tryLock, timeouts, fairness
+private final ReentrantLock lock = new ReentrantLock();
+void increment() {
+    lock.lock();
+    try { count++; } finally { lock.unlock(); }   // always unlock in finally
+}
+```
+
+### Parallel kolleksiyalar
+
+```java
+Map<String, Integer> cupsByDrink = new ConcurrentHashMap<>();
+cupsByDrink.merge("latte", 1, Integer::sum);     // atomic update
+
+BlockingQueue<Order> kitchen = new LinkedBlockingQueue<>(100);
+kitchen.put(order);          // producer waits if full
+Order next = kitchen.take(); // consumer waits if empty
+```
+
+Unga yozadigan oqimlar oʻrtasida hech qachon oddiy `HashMap` yoki `ArrayList` ni boʻlishmang.
+
+### Koʻrinuvchanlik va xotira modeli
+
+Oqimlar qiymatlarni protsessor keshlarida saqlashi mumkin, shuning uchun bir oqim boshqasining yozganini **hech qachon koʻrmasligi** mumkin:
+
+```java
+private volatile boolean running = true;   // writes become visible to all threads
+```
+
+`synchronized`, qulflar, atomiklar, `volatile` va parallel kolleksiyalar koʻrinuvchanlikni kafolatlaydi (“happens-before” munosabati). Oddiy maydonlar — yoʻq.
+
+### Oʻzaro qulflanish
+
+```
+Thread A: lock(cups) → wants lock(lids)
+Thread B: lock(lids) → wants lock(cups)      → both wait forever
+```
+
+Undan qochish uchun qulflarni har doim **bir xil tartibda** oling, ularni qisqa ushlab turing va taymautli `tryLock` dan foydalaning.
+
+## Eng yaxshi yechim: boʻlishmang
+
+Parallel ishlash xatolarining koʻpi oqimlar oʻzgaruvchan holatni boʻlishmasa yoʻqoladi:
+
+- Maʼlumotni **mahalliy oʻzgaruvchilarda** saqlang (har bir oqimning oʻz steki bor).
+- **Oʻzgarmas** obyektlardan foydalaning (recordʼlar, `List.of`).
+- Springda singleton beanʼlar barcha soʻrov oqimlari uchun umumiy — shuning uchun servislar **holatsiz** boʻlishi kerak: soʻrovdan soʻrovga oʻzgaradigan maydonlar yoʻq.
+
+```java
+@Service
+class OrderService {
+    private Order currentOrder;    // ❌ shared by every request thread!
+}
+```
+
+## Virtual oqimlar (Java 21+)
+
+Klassik (“platforma”) oqim OT oqimiga mos keladi va taxminan 1 MB stek band qiladi, shuning uchun serverlar ~200 talik pullardan foydalanadi. Soʻrov maʼlumotlar bazasini kutayotganda uning oqimi bekor turadi. **Virtual oqimlar** — JVM boshqaradigan yengil oqimlar; biri I/O da bloklansa, JVM uni “toʻxtatib qoʻyadi” va xuddi shu OT oqimida boshqasini ishga tushiradi.
+
+```java
+try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+    for (Order o : orders) {
+        executor.submit(() -> notifier.sendEmail(o));   // 10,000 tasks are fine
+    }
+}
+```
+
+Spring Boot 3.2+ da bitta xususiyat har bir soʻrovni virtual oqimda ishga tushiradi:
+
+```yaml
+spring:
+  threads:
+    virtual:
+      enabled: true
+```
+
+Ular nimada yaxshi va nimada yomon:
+
+- ✅ Oddiy bloklovchi kodli koʻp parallel **I/O-bogʻliq** vazifalar (HTTP chaqiruvlar, DB soʻrovlari).
+- ❌ **CPU-ogʻir** ish — unga hamon haqiqiy yadrolar kerak; CPU soniga teng qatʼiy puldan foydalaning.
+- ⚠️ Taqchil resurslarga (DB ulanish puli, limitli APIlar) kirishni baribir cheklang — million virtual oqim ham maʼlumotlar bazasini haddan tashqari yuklashi mumkin.
+
+<Note>Reaktiv dasturlash (Spring WebFlux, Project Reactor) — ulkan parallellikni boshqarishning yana bir usuli. Baʼzi kompaniyalarda u bilan uchrashasiz, lekin virtual oqimlar koʻp yangi servislarga soddaroq bloklovchi uslubni saqlab qolish imkonini beradi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- Soʻrovlar oʻrtasida umumiy boʻlgan **Spring singleton servislaridagi oʻzgaruvchan maydonlar**.
+- **Bir nechta oqimdan yoziladigan `HashMap` yoki `ArrayList`.**
+- **`volatile` `count++` ni xavfsiz qiladi deb oʻylash** — u atomarlik emas, koʻrinuvchanlik beradi.
+- **`finally` da `unlock()` ni unutish** yoki qulflarni turli tartibda olish.
+- Yuborgandan keyin **darhol `future.get()` ni chaqirish**, bu ishni yana ketma-ket qiladi.
+- Yuklama ostida servisni yiqitadigan **cheklanmagan oqim pullari yoki navbatlar**.
+
+## Amaliyot
+
+1. Xavfsiz boʻlmagan `Counter` ni ikki oqim × 100 000 oshirish bilan ishga tushiring va natijani bir necha marta chiqaring. Uni uch usulda tuzating: `synchronized`, `AtomicInteger` va `LongAdder`.
+2. “Menyu” va “zaxira” ni (har birini 1 soniyalik uyqu bilan taqlid qiling) avval ketma-ket, keyin `CompletableFuture` bilan parallel oling va vaqtlarni solishtiring.
+3. `BlockingQueue` bilan ishlab chiqaruvchi/isteʼmolchi oshxonasini quring: bitta oqim buyurtmalar qoʻshadi, uchta “barista” ularni oladi.
+4. Har biri 1 soniya uxlaydigan 10 000 vazifani avval 100 oqimli qatʼiy pulda, keyin virtual oqimlarda ishga tushiring va umumiy vaqtni solishtiring.
+
+## Xulosa
+
+- Xom oqimlar emas, executorlar (oqimlar pullari) yoki virtual oqimlardan foydalaning.
+- `CompletableFuture` asinxron qadamlarni JavaScript promiseʼlari kabi birlashtiradi.
+- Umumiy oʻzgaruvchan holat poyga holatlarini keltirib chiqaradi; oʻzgarmaslik, `synchronized`, qulflar, atomiklar yoki parallel kolleksiyalar bilan tuzating.
+- Koʻrinuvchanlikka sinxronlash yoki `volatile` kerak; oʻzaro qulflanishdan qulflarni bir xil tartibda olib qoching.
+- Spring servislari holatsiz boʻlishi kerak; virtual oqimlar bloklovchi I/O kodini kengaytiradi.

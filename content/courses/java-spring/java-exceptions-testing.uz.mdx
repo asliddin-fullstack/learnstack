@@ -1,0 +1,215 @@
+---
+title: "Istisnolar, Optional va JUnit"
+summary: "Har bir servisda nimadir notoʻgʻri ketadi: yozuvlar yoʻq, notoʻgʻri kiritish, taymautlar. Javaning istisnolar ierarxiyasini, tekshiriladigan va tekshirilmaydigan istisnolarni, try/catch/finally va try-with-resources ni, oʻz istisnolaringizni, null oʻrniga Optional ni hamda bularning barchasini JUnit 5, AssertJ va Mockito bilan qanday sinashni oʻrganing."
+takeaways:
+  - "Tekshiriladigan istisnolarni (IOException) ushlash yoki throws bilan eʼlon qilish kerak; tekshirilmaydiganlarini (RuntimeException va IllegalArgumentException kabi vorislari) — shart emas. Zamonaviy kod, jumladan Spring, biznes xatolari uchun asosan tekshirilmaydigan istisnolardan foydalanadi."
+  - "Faqat qayta ishlay oladigan narsangizni ushlang, qayta tashlashda sababni saqlang, resurslarni try-with-resources bilan yoping va istisnolarni hech qachon jimgina yutib yubormang. Optional qaytariladigan qiymatlar uchun “boʻlmasligi mumkin” degan holatni aniq koʻrsatadi — maydon yoki parametrlar uchun emas."
+  - "JUnit 5 @Test metodlarini ishga tushiradi; AssertJ oʻqishga qulay tekshiruvlar beradi; Mockito bogʻliqliklarni mocklar bilan almashtiradi, shunda bitta klassni alohida sinash mumkin. Arrange–Act–Assert ga amal qiling va implementatsiya tafsilotlarini emas, xatti-harakatni sinang."
+quiz:
+  - q: "Qaysi birini ushlash yoki throws bilan eʼlon qilish shart?"
+    options: ["NullPointerException", "IllegalStateException", "IOException", "ArithmeticException"]
+  - q: "try-with-resources nimani kafolatlaydi?"
+    options: ["Hech qanday istisno tashlanmasligini", "Istisno yuz bersa ham resurslar avtomatik yopilishini", "Kod tezroq ishlashini", "Istisno logga yozilishini"]
+  - q: "OrderService unit testida Mockito OrderRepository bilan nima qiladi?"
+    options: ["Haqiqiy maʼlumotlar bazasini ishga tushiradi", "Javoblarini siz belgilaydigan va chaqiruvlarini tekshira oladigan soxta obyekt yaratadi", "Uni oʻchiradi", "SQL yaratadi"]
+cards:
+  - q: "Tekshiriladigan yoki tekshirilmaydigan istisno?"
+    a: "Tekshiriladigan (extends Exception) ushlanishi yoki eʼlon qilinishi kerak; tekshirilmaydigan (extends RuntimeException) shart emas va odatda xato yoki biznes qoidasi buzilganini bildiradi."
+  - q: "Metod qachon Optional qaytarishi kerak?"
+    a: "Natija qonuniy ravishda boʻlmasligi mumkin boʻlganda, masalan findById — shunda chaqiruvchilar null olish oʻrniga boʻsh holatni qayta ishlaydi."
+  - q: "Mockitoʻning verify metodi nima qiladi?"
+    a: "Mock metodi chaqirilganini (qaysi argumentlar bilan va necha marta) tekshiradi."
+---
+
+Python kursida `try`/`except` va pytest ishlatgansiz. Javada xuddi shu gʻoyalar, lekin qoidalar qatʼiyroq: kompilyator baʼzi istisnolarni qayta ishlashga majbur qiladi, sinov vositalari — JUnit, AssertJ, Mockito — esa har bir Java vakansiyasida tilga olinadi.
+
+<Analogy title="kafedagi hodisa hisobotlari">
+
+Sut tugaganda barista jimgina qora qahva bermaydi. U hodisa haqida xabar beradi (“suli suti tugadi”). Smena boshligʻi yo muammoni hal qiladi (soya suti taklif qiladi), yo asl yozuvni ilova qilib, uni egasiga yuboradi. **Istisnolar** — shu hisobotlar; **ushlash** — ularni hal qilish; **sabab bilan qayta tashlash** — nima boʻlganini yoʻqotmasdan yozuvni yuqoriga uzatish.
+
+</Analogy>
+
+## Istisnolar ierarxiyasi
+
+```
+Throwable
+├─ Error                  ← JVM problems (OutOfMemoryError): don't catch
+└─ Exception              ← checked: must be caught or declared
+   ├─ IOException, SQLException…
+   └─ RuntimeException    ← unchecked
+      ├─ NullPointerException
+      ├─ IllegalArgumentException   (bad argument)
+      ├─ IllegalStateException      (wrong moment, e.g. paying a cancelled order)
+      └─ your business exceptions
+```
+
+- **Tekshiriladigan** istisnolar sizning nazoratingizdan tashqaridagi narsalarni tasvirlaydi (fayl yoʻq, tarmoq uzildi). Kompilyator chaqiruvchilarni ularni `catch` qilishga yoki `throws` eʼlon qilishga majbur qiladi.
+- **Tekshirilmaydigan** istisnolar xatolar yoki buzilgan qoidalarni tasvirlaydi. Spring va koʻp zamonaviy kutubxonalar tekshirilmaydigan istisnolardan foydalanadi, sizning biznes xatolaringiz ham shunday boʻlishi kerak.
+
+## Tashlash va ushlash
+
+```java
+public Order pay(long orderId) {
+    Order order = repository.findById(orderId)
+        .orElseThrow(() -> new OrderNotFoundException(orderId));
+    if (order.getStatus() != OrderStatus.NEW) {
+        throw new IllegalStateException("Order " + orderId + " is " + order.getStatus());
+    }
+    order.markPaid();
+    return order;
+}
+```
+
+```java
+try {
+    String menu = Files.readString(Path.of("menu.json"));      // throws IOException (checked)
+    return parse(menu);
+} catch (NoSuchFileException e) {                               // most specific first
+    return Menu.empty();
+} catch (IOException e) {
+    throw new MenuUnavailableException("Cannot read menu", e);  // keep the cause!
+} finally {
+    metrics.increment("menu.reads");                            // always runs
+}
+```
+
+### try-with-resources
+
+`AutoCloseable` ni amalga oshiradigan har qanday narsani (fayllar, DB ulanishlari, oqimlar) avtomatik yopish mumkin:
+
+```java
+try (var reader = Files.newBufferedReader(Path.of("orders.csv"))) {
+    return reader.lines().map(Order::fromCsv).toList();
+}   // reader.close() runs here, even if an exception was thrown
+```
+
+### Oʻz istisnolaringiz
+
+```java
+public class OrderNotFoundException extends RuntimeException {
+    public OrderNotFoundException(long id) {
+        super("Order " + id + " not found");
+    }
+}
+```
+
+Ularni biznes muammosi nomi bilan ataing. Keyinroq Spring `OrderNotFoundException` ni bir joyda HTTP 404 ga aylantiradi.
+
+### Amaliy qoidalar
+
+- **Yutib yubormang**: boʻsh `catch` bloki xatolarni yashiradi. Hech boʻlmasa logga yozing — yaxshisi, qayta ishlang yoki qayta tashlang.
+- **Sababni saqlang**: `new XException("message", e)` asl stack traceʼni saqlaydi.
+- Hamma joyda `Exception` emas, **aniq tiplarni ushlang**.
+- **Istisnolarni oddiy oqimni boshqarish uchun ishlatmang** (masalan, siklni tugatish uchun).
+- **Erta yiqiling**: argumentlarni metod boshida tekshiring.
+
+## null oʻrniga Optional
+
+`NullPointerException` — Javadagi eng koʻp uchraydigan xato. `Optional` “qiymat boʻlmasligi mumkin” degan holatni qaytariladigan tipda aniq koʻrsatadi:
+
+```java
+public Optional<Order> findById(long id) { … }
+
+Order order = repository.findById(id).orElseThrow();                      // or a custom exception
+String name = repository.findById(id).map(Order::customer).orElse("guest");
+repository.findById(id).ifPresent(o -> notifier.ready(o));
+```
+
+`Optional` ni boʻsh boʻlishi mumkin boʻlgan **qaytariladigan qiymatlar** uchun ishlating. Uni maydonlar, metod parametrlari yoki kolleksiyalar uchun ishlatmang (boʻsh roʻyxat qaytaring). Hech qachon tekshirmasdan `.get()` ni chaqirmang — `orElseThrow()` niyatni aniq bildiradi.
+
+## JUnit 5 bilan unit testlar
+
+```java
+class PricingTest {
+
+    @Test
+    void mediumLatteWithTwoExtraShots() {
+        // Arrange
+        var pricing = new Pricing();
+        // Act
+        int price = pricing.priceInCents("M", 2);
+        // Assert
+        assertThat(price).isEqualTo(540);
+    }
+
+    @Test
+    void unknownSizeIsRejected() {
+        assertThatThrownBy(() -> new Pricing().priceInCents("XXL", 0))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("XXL");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"S, 350", "M, 420", "L, 490"})
+    void basePrices(String size, int expected) {
+        assertThat(new Pricing().priceInCents(size, 0)).isEqualTo(expected);
+    }
+}
+```
+
+- Test klasslari `src/test/java` da sinalayotgan klass paketini takrorlab turadi.
+- `@BeforeEach` har bir testdan oldin ishlaydi (yangi tayyorgarlik); `@Nested` bogʻliq testlarni guruhlaydi; `@DisplayName` oʻqishga qulay nomlar beradi.
+- **AssertJ** (`assertThat(...)`) inglizcha matndek oʻqiladi va xato haqida aniq xabar beradi. U Spring Bootʼning test starteri bilan keladi.
+
+## Mockito bilan mocklash
+
+Unit test **bitta klassni** tekshiradi. Uning bogʻliqliklari (repozitoriy, toʻlov shlyuzi, soat) **mocklar** bilan almashtiriladi:
+
+```java
+@ExtendWith(MockitoExtension.class)
+class OrderServiceTest {
+
+    @Mock OrderRepository repository;
+    @Mock PaymentGateway gateway;
+    @InjectMocks OrderService service;          // receives the mocks in its constructor
+
+    @Test
+    void paysANewOrder() {
+        var order = new Order(1, "Aziza");
+        when(repository.findById(1L)).thenReturn(Optional.of(order));
+        when(gateway.charge(any(), any())).thenReturn(new Paid("tx_1"));
+
+        service.pay(1L);
+
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.PAID);
+        verify(repository).save(order);
+    }
+
+    @Test
+    void missingOrderThrows() {
+        when(repository.findById(99L)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.pay(99L)).isInstanceOf(OrderNotFoundException.class);
+        verifyNoInteractions(gateway);
+    }
+}
+```
+
+- `when(...).thenReturn(...)` mock nima qaytarishini belgilaydi; `verify(...)` chaqiruv boʻlganini tekshiradi.
+- **Sizga tegishli boʻlmagan yoki sekin** narsalarni mocklang (DB, HTTP, vaqt). Oddiy qiymat obyektlarini mocklamang.
+- Juda koʻp `verify` testlarni moʻrt qiladi: xatti-harakat oʻzgarmagan boʻlsa ham, implementatsiya oʻzgarganda ular buziladi.
+
+<Note>Testlarni `./mvnw test` yoki `./gradlew test` bilan, IntelliJda esa har bir test yonidagi yashil strelka bilan ishga tushiring. Spring testlari darsi haqiqiy maʼlumotlar bazasi bilan integratsion testlarni qoʻshadi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- Nosozliklarni yashiradigan **boʻsh `catch` bloklari**.
+- Oʻrashda **asl istisnoni yoʻqotish**.
+- Hamma joyda **`Exception` yoki `Throwable` ni ushlash**.
+- Tekshirmasdan **`Optional.get()` ni chaqirish** yoki `Optional` qaytaradigan metoddan `null` qaytarish.
+- **Bir-biriga** yoki joriy vaqt va tasodifiy qiymatlarga **bogʻliq testlar**.
+- **Hamma narsani mocklash**, jumladan sinalayotgan klassni ham.
+
+## Amaliyot
+
+1. `OrderNotFoundException` va `OrderAlreadyPaidException` yarating va ularni `OrderService.pay` metodidan tashlang.
+2. try-with-resources bilan buyurtmalar CSV faylini oʻqing va `IOException` ni sababi bilan oʻz istisnoingizga oʻrang.
+3. `findById` ni `Optional<Order>` qaytaradigan qilib oʻzgartiring va chaqiruvchi kodni yangilang.
+4. `Pricing` uchun JUnit testlarini (parametrlangan test bilan) va `OrderService` uchun Mockito testlarini yozing: muvaffaqiyat, mavjud boʻlmagan buyurtma va allaqachon toʻlangan buyurtma.
+
+## Xulosa
+
+- Tekshiriladigan istisnolarni qayta ishlash yoki eʼlon qilish kerak; tekshirilmaydiganlar xatolar va buzilgan biznes qoidalarini bildiradi.
+- Faqat qayta ishlay oladigan narsani ushlang, sababni saqlang va resurslarni try-with-resources bilan yoping.
+- `Optional` boʻlmasligi mumkin boʻlgan qaytariladigan qiymatlarni aniq koʻrsatadi.
+- JUnit 5 + AssertJ oʻqishga qulay testlar yozadi; Mockito sinalayotgan klassni ajratib turadi.
+- Arrange–Act–Assert, va implementatsiyani emas, xatti-harakatni sinang.

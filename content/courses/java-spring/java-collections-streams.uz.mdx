@@ -1,0 +1,221 @@
+---
+title: "Kolleksiyalar, generiklar va streamʼlar"
+summary: "Haqiqiy servislar vaqtining koʻp qismini maʼlumotlarni u yerdan bu yerga koʻchirishga sarflaydi. Javaning kolleksiya interfeyslarini (List, Set, Map, Deque) va qaysi implementatsiyani tanlashni, generiklar kolleksiyalarni qanday tip-xavfsiz qilishini, lambda va metod havolalarini hamda maʼlumotlarni filtrlash, oʻzgartirish, guruhlash va yigʻish uchun Stream APIni oʻrganing."
+takeaways:
+  - "Interfeys darajasida dasturlang (List, Set, Map) va implementatsiyani ehtiyojga qarab tanlang: koʻp roʻyxatlar uchun ArrayList, tez qidirish uchun HashMap/HashSet, qoʻshilish tartibini saqlash uchun LinkedHashMap, saralangan kalitlar uchun TreeMap, navbat va steklar uchun ArrayDeque. List.of va Map.of oʻzgarmas kolleksiyalar yaratadi."
+  - "Generiklar (List<Order>, Map<String, Integer>) kompilyatorga element tiplarini tekshirish imkonini beradi. Wildcardlar (? extends T, ? super T) metodlarni moslashuvchan qiladi; tip maʼlumoti ish vaqtida oʻchiriladi."
+  - "Stream konveyerni tasvirlaydi — manba, oraliq amallar (filter, map, sorted) va bitta yakuniy amal (toList, collect, sum). Ular dangasa, bir martalik va tashqi holatni oʻzgartirmasligi kerak; Collectors.groupingBy va toMap roʻyxatlarni hisobotlarga aylantiradi."
+quiz:
+  - q: "“Bu buyurtma ID sini koʻrganmizmi?” degan tez tekshiruv kerak. Qaysi kolleksiya?"
+    options: ["ArrayList", "HashSet", "LinkedList", "TreeMap"]
+  - q: "List.of(1, 2).add(3) chaqirilganda nima boʻladi?"
+    options: ["Roʻyxat [1, 2, 3] boʻladi", "UnsupportedOperationException", "false qaytadi", "Kompilyatsiya xatosi"]
+  - q: "Qaysi stream amali konveyerni haqiqatan ishga tushiradi?"
+    options: ["filter", "map", "toList() kabi yakuniy amal", "sorted"]
+cards:
+  - q: "ArrayList yoki LinkedList?"
+    a: "ArrayList (ichida massiv) indeks boʻyicha kirish va aylanib chiqish uchun tez va toʻgʻri odatiy tanlov; LinkedList amalda kamdan-kam tezroq boʻladi."
+  - q: "Collectors.groupingBy nima qiladi?"
+    a: "Stream elementlarini kalit funksiyasi boʻyicha Mapga guruhlaydi, xohlasangiz counting() yoki summingInt() kabi ichki kollektor bilan."
+  - q: "Metod havolasi nima?"
+    a: "Mavjud metodga ishora qiladigan qisqa lambda, masalan Order::total yoki String::toUpperCase."
+---
+
+Siz yozadigan deyarli har bir endpoint bir xil ishni qiladi: maʼlumotni yuklaydi, filtrlaydi, oʻzgartiradi va qaytaradi. Javaning kolleksiyalari va streamʼlari shu ish uchun vositalar, qaysi birini tanlashni bilish esa intervyularning klassik mavzusi.
+
+<Analogy title="kafe ombori">
+
+**List** — peshtaxtadagi buyurtmalar navbati: tartib muhim, takrorlar mumkin. **Set** — eshikdagi mehmonlar roʻyxati: har bir ism bir marta. **Map** — yorliqli ilgaklar devori: har bir kalit (stol raqami) bitta qiymatni (uning buyurtmasini) ushlaydi. **Stream** — ombordan narsalarni olib, keraksizlarini tashlab, qolganlarini oʻzgartirib, natijani qadoqlaydigan konveyer.
+
+</Analogy>
+
+## Kolleksiya interfeyslari
+
+| Interfeys | Bu nima | Odatiy implementatsiya | Boshqalar |
+|---|---|---|---|
+| `List<E>` | tartibli, takrorlarga ruxsat beradi, indeks boʻyicha kirish | `ArrayList` | `LinkedList` (kamdan-kam yaxshiroq) |
+| `Set<E>` | takrorlarsiz | `HashSet` | `LinkedHashSet` (qoʻshilish tartibini saqlaydi), `TreeSet` (saralangan) |
+| `Map<K, V>` | kalit → qiymat | `HashMap` | `LinkedHashMap` (tartib), `TreeMap` (saralangan kalitlar), `ConcurrentHashMap` (oqimlar) |
+| `Deque<E>` | navbat / stek | `ArrayDeque` | `PriorityQueue` (ustuvorlik boʻyicha) |
+
+```java
+List<String> drinks = new ArrayList<>();
+drinks.add("latte");
+drinks.add("espresso");
+drinks.get(0);                 // "latte"
+
+Set<Long> seenOrderIds = new HashSet<>();
+boolean isNew = seenOrderIds.add(42L);   // false if already present
+
+Map<String, Integer> stock = new HashMap<>();
+stock.put("oat milk", 12);
+stock.getOrDefault("soy milk", 0);       // 0
+stock.merge("oat milk", -1, Integer::sum); // 11
+
+Deque<String> queue = new ArrayDeque<>();
+queue.offer("order-1"); queue.poll();    // FIFO queue
+```
+
+Oʻzgaruvchilarni **interfeys** tipi bilan eʼlon qiling (`List<String> drinks = new ArrayList<>()`), shunda keyinchalik qolgan kodga tegmasdan implementatsiyani almashtira olasiz.
+
+### Bilish kerak boʻlgan Big-O
+
+| Amal | ArrayList | HashMap / HashSet | TreeMap / TreeSet |
+|---|---|---|---|
+| indeks / kalit boʻyicha olish | O(1) | oʻrtacha O(1) | O(log n) |
+| contains | O(n) | oʻrtacha O(1) | O(log n) |
+| oxiriga qoʻshish / put | amortizatsiyalangan O(1) | oʻrtacha O(1) | O(log n) |
+
+`HashMap` kalitlarning `hashCode` va `equals` iga tayanadi — shuning uchun oldingi dars ularni birga qayta aniqlashni talab qilgan.
+
+### Oʻzgarmas kolleksiyalar
+
+```java
+List<String> sizes = List.of("S", "M", "L");          // immutable
+Map<String, Integer> prices = Map.of("S", 350, "M", 420);
+List<String> copy = List.copyOf(mutableList);        // immutable snapshot
+
+sizes.add("XL");   // throws UnsupportedOperationException
+```
+
+Metodlardan oʻzgarmas kolleksiyalar qaytaring, shunda chaqiruvchilar obyektingiz ichki qismini oʻzgartira olmaydi.
+
+### Xavfsiz aylanib chiqish
+
+```java
+for (Order o : orders) { … }                 // for-each
+orders.forEach(o -> System.out.println(o));   // lambda
+orders.removeIf(o -> o.isCancelled());        // NOT remove() inside a for-each
+```
+
+for-each bilan aylanib chiqayotganda roʻyxatdan element oʻchirish `ConcurrentModificationException` tashlaydi. `removeIf` yoki `Iterator` ishlating.
+
+## Generiklar
+
+Generiklar element tipini burchakli qavslarga qoʻyadi, shunda kompilyator uni tekshira oladi:
+
+```java
+List<Order> orders = new ArrayList<>();
+orders.add(new Order(1, "Aziza"));
+orders.add("hello");            // compile error ✅
+
+public static <T> T firstOrDefault(List<T> list, T fallback) {   // generic method
+    return list.isEmpty() ? fallback : list.get(0);
+}
+
+public record Page<T>(List<T> items, int page, long total) {}     // generic record
+```
+
+**Wildcardlar** APIni moslashuvchan qiladi:
+
+- `List<? extends Drink>` — “qandaydir Drink turidagi roʻyxat”; undan `Drink` larni **oʻqish** mumkin (ishlab chiqaruvchi).
+- `List<? super Espresso>` — unga `Espresso` larni **qoʻshish** mumkin (isteʼmolchi).
+- Eslab qolish uchun: **PECS** — Producer Extends, Consumer Super.
+
+Generiklar faqat kompilyatsiya paytida mavjud (**tip oʻchirilishi**): ish vaqtida `List<Order>` shunchaki `List`, shuning uchun `new T()` yozib yoki `instanceof List<Order>` ni tekshirib boʻlmaydi.
+
+## Lambdalar va metod havolalari
+
+Lambda — qisqa anonim funksiya. Java uning tipi sifatida **funksional interfeyslardan** (bitta abstrakt metodli interfeys) foydalanadi:
+
+```java
+Predicate<Order> isPaid = o -> o.getStatus() == OrderStatus.PAID;
+Function<Order, BigDecimal> total = Order::total;          // method reference
+Comparator<Order> byTotal = Comparator.comparing(Order::total).reversed();
+Supplier<LocalDate> today = LocalDate::now;
+Consumer<String> log = System.out::println;
+```
+
+| Interfeys | Shakli | Misol |
+|---|---|---|
+| `Predicate<T>` | T → boolean | filtr shartlari |
+| `Function<T, R>` | T → R | oʻzgartirish |
+| `Consumer<T>` | T → hech narsa | yon taʼsirlar |
+| `Supplier<T>` | hech narsa → T | dangasa qiymatlar |
+| `Comparator<T>` | (T, T) → int | saralash |
+
+Lambdalar mahalliy oʻzgaruvchilardan faqat ular **effectively final** (hech qachon qayta tayinlanmagan) boʻlsa foydalana oladi.
+
+## Stream API
+
+Stream — konveyer: **manba → oraliq amallar → bitta yakuniy amal**.
+
+```java
+List<String> readyNames = orders.stream()                    // source
+    .filter(o -> o.getStatus() == OrderStatus.READY)         // intermediate
+    .sorted(Comparator.comparing(Order::createdAt))           // intermediate
+    .map(Order::customer)                                     // intermediate
+    .toList();                                                // terminal → runs everything
+```
+
+Keng tarqalgan amallar:
+
+```java
+// totals
+BigDecimal revenue = orders.stream()
+    .map(Order::total)
+    .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+int cups = lines.stream().mapToInt(OrderLine::quantity).sum();
+
+// questions
+boolean anyLate = orders.stream().anyMatch(Order::isLate);
+Optional<Order> biggest = orders.stream().max(Comparator.comparing(Order::total));
+
+// flatten: all lines of all orders
+List<OrderLine> allLines = orders.stream()
+    .flatMap(o -> o.getLines().stream())
+    .toList();
+```
+
+### Kollektorlar: roʻyxatlardan hisobotlarga
+
+```java
+// drink → number of cups sold
+Map<String, Integer> cupsByDrink = allLines.stream()
+    .collect(Collectors.groupingBy(OrderLine::drink,
+             Collectors.summingInt(OrderLine::quantity)));
+
+// status → orders
+Map<OrderStatus, List<Order>> byStatus = orders.stream()
+    .collect(Collectors.groupingBy(Order::getStatus));
+
+// id → order (fails on duplicate keys unless you pass a merge function)
+Map<Long, Order> byId = orders.stream()
+    .collect(Collectors.toMap(Order::getId, o -> o));
+
+String csv = names.stream().collect(Collectors.joining(", "));
+```
+
+Stream qoidalari:
+
+- **Dangasa**: yakuniy amalgacha hech narsa bajarilmaydi.
+- **Bir martalik**: yakuniy amaldan keyin streamni qayta ishlatib boʻlmaydi.
+- `map` yoki `filter` ichida **yon taʼsirlar yoʻq**: tashqi roʻyxatlarga qoʻshmang, natijani yigʻing.
+- `parallelStream()` ishni oqimlarga taqsimlaydi; bu faqat katta CPU-ogʻir ishlarda yordam beradi, boshqa hollarda zarar qilishi mumkin.
+
+<Note>Oddiy `for` sikli hamon yaxshi. Streamʼlarni niyatni aniqroq qilganda ishlating (filter → map → collect), sikllarni esa erta chiqish, murakkab holat yoki tekshiriladigan istisnolar kerak boʻlganda.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **for-each ichida elementlarni oʻchirish** — `removeIf` ishlating.
+- **“Qoʻshish O(1)” deb `LinkedList` ishlatish** — `ArrayList` deyarli har doim tezroq.
+- **Oʻzgaruvchan obyektlarni `HashMap` kaliti qilish** — qoʻshilgandan keyin kalit maydonlarini oʻzgartirish yozuvni yoʻqotadi.
+- **Siklda `LinkedList` ning `get(i)` ini chaqirish** — O(n²).
+- **Streamʼlar ichida yon taʼsirlar** yoki isteʼmol qilingan streamni qayta ishlatish.
+- **Birlashtirish funksiyasisiz takroriy kalitli `Collectors.toMap`** — u istisno tashlaydi.
+
+## Amaliyot
+
+1. Tasodifiy ichimliklar, holatlar va summalar bilan 20 ta `Order` roʻyxatini tuzing.
+2. Streamʼlar bilan hisoblang: toʻlangan buyurtmalar tushumi, summa boʻyicha top-3 mijoz va har bir ichimlik boʻyicha sotilgan finjonlar.
+3. Buyurtmalarni holat boʻyicha guruhlang, keyin har bir holatni soni bilan, son boʻyicha saralab chiqaring.
+4. Generik `Page<T>` recordini va istalgan roʻyxatning `n`-sahifasini qaytaradigan metodni yozing.
+
+## Xulosa
+
+- `List`, `Set`, `Map` va `Deque` interfeyslaridan sukut boʻyicha `ArrayList`, `HashSet`, `HashMap` va `ArrayDeque` bilan foydalaning.
+- Asosiy amallarning Big-O sini biling va HashMap `equals` va `hashCode` ga bogʻliqligini yodda tuting.
+- Generiklar kolleksiyalarni tip-xavfsiz qiladi; PECS wildcardlarni tanlashga yordam beradi; tiplar ish vaqtida oʻchiriladi.
+- Lambdalar va metod havolalari funksional interfeyslarni amalga oshiradi.
+- Streamʼlar yakuniy amal bilan tugaydigan dangasa konveyerlar; `Collectors` maplar va xulosalar quradi.

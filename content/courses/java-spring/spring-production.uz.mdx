@@ -1,0 +1,236 @@
+---
+title: "Spring prodda"
+summary: "Spring servisini haqiqiy trafikka tayyorlang: Actuator va Micrometer bilan salomatlik tekshiruvlari, metrikalar va trassirovka, tuzilmali loglar, keshlash, rejalashtirilgan vazifalar, Kafka orqali xabar almashish (producerlar, consumerlar, outbox naqshi), taymautlar va qayta urinishlar bilan chidamlilik, kichik Docker imageʼlar, toʻgʻri yopilish va konteynerlar uchun JVM sozlamalari."
+takeaways:
+  - "Actuator salomatlik (liveness va readiness probalari), info va metrikalarni ochadi; Micrometer metrikalarni Prometheusga, treyslarni OpenTelemetryga yuboradi, shunda soʻrovlar chastotasi, xatolar, kechikish va vaqt qayerga ketayotganini koʻrasiz."
+  - "Kafka servislarni ajratadi: producer hodisalarni (OrderPaid) eʼlon qiladi, consumer guruhidagi consumerlar ularni kamida bir marta qayta ishlaydi — shuning uchun consumerlar idempotent boʻlishi kerak. Transactional outbox naqshi maʼlumotlar bazasi yangilanishi va eʼlon qilingan hodisani mos holda saqlaydi."
+  - "Kichik qatlamli Docker imageʼlar yigʻing (Buildpacks yoki koʻp bosqichli Dockerfile), hamma narsani muhit oʻzgaruvchilari orqali sozlang, toʻgʻri yopilishni yoqing va JVM heap hajmini konteyner xotirasining foizi sifatida belgilang."
+quiz:
+  - q: "Kubernetes pod maʼlumotlar bazasi ishlamayotganda unga trafik yuborishni toʻxtatishi, lekin uni qayta ishga tushirmasligi kerak. Qaysi proba?"
+    options: ["Liveness", "Readiness", "Startup", "Metrics"]
+  - q: "Kafka bir xil OrderPaid hodisasini ikki marta yetkazishi mumkin. Consumer qanday boʻlishi kerak?"
+    options: ["Tezroq", "Idempotent: ikki marta qayta ishlash bir martadagidek taʼsir beradi", "Sinxron", "Faqat holatsiz"]
+  - q: "Transactional outbox qaysi muammoni hal qiladi?"
+    options: ["Sekin soʻrovlar", "DBga saqlash va hodisani eʼlon qilishni atomar bajarish, shunda biri ikkinchisisiz boʻlmaydi", "JWT muddati tugashi", "Docker image hajmi"]
+cards:
+  - q: "Spring Boot Actuator nima beradi?"
+    a: "/actuator/health, /info, /metrics va /prometheus kabi production endpointlari hamda liveness va readiness probalari."
+  - q: "Kafka consumer guruhi nima?"
+    a: "Topic partitionlarini oʻzaro boʻlishadigan consumerlar toʻplami, shuning uchun har bir hodisani guruhning bitta aʼzosi qayta ishlaydi."
+  - q: "Nega konteynerlarda -XX:MaxRAMPercentage ni belgilash kerak?"
+    a: "JVM heap hajmini konteyner xotira limitidan hisoblashi va heapdan tashqari xotira uchun joy qoldirishi uchun, shunda xotira yetishmasligidan oʻldirilmaydi."
+---
+
+Siz DevOps, kuzatuvchanlik, navbatlar va deployni umumiy tarzda oʻrgandingiz. Bu dars bu gʻoyalar Spring Boot servisida qanday koʻrinishini koʻrsatadi — middle Java dasturchidan chiqarishdan oldin bilishi kutiladigan nazorat roʻyxati.
+
+<Analogy title="restoranning ochilish kechasi">
+
+Ochilishdan oldin restoran tutun datchiklari va termometrlarni (salomatlik tekshiruvlari va metrikalar), ofitsiantlar oshpazlarni kutmasligi uchun zal va oshxona oʻrtasidagi buyurtmalar reykasini (xabarlar navbati) va yetkazib beruvchi kelmay qolsa nima qilish rejasini (taymautlar, qayta urinishlar, zaxira variantlar) oʻrnatadi. Yopilish vaqtida u chiroqlarni oʻchirishdan oldin buyurtma qilingan taomlarni tayyorlab boʻladi (toʻgʻri yopilish).
+
+</Analogy>
+
+## Actuator: salomatlik, maʼlumot va metrikalar
+
+```yaml
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, metrics, prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true            # /actuator/health/liveness and /readiness
+      show-details: when-authorized
+  observations:
+    key-values:
+      application: order-service
+```
+
+- **Liveness**: jarayon qotib qoldimi? Agar proba muvaffaqiyatsiz boʻlsa, orkestrator konteynerni qayta ishga tushiradi.
+- **Readiness**: hozir trafikka xizmat qila oladimi (DB mavjud, qizdirish tugagan)? Agar yoʻq boʻlsa, balanslovchi soʻrov yuborishni toʻxtatadi, lekin uni qayta ishga tushirmaydi.
+- Barcha endpointlarni ochiq qoʻymang — `/actuator/env` va `/heapdump` sirlarni oshkor qiladi. Actuatorʼni alohida boshqaruv portida bering yoki himoyalang.
+
+## Micrometer bilan metrikalar va trassirovka
+
+Spring Boot HTTP, JVM, ulanishlar puli va kesh metrikalarini avtomatik yozadi. Oʻzingiznikini qoʻshing:
+
+```java
+@Service
+public class OrderService {
+    private final Counter paidOrders;
+
+    public OrderService(MeterRegistry registry, …) {
+        this.paidOrders = Counter.builder("orders.paid").tag("channel", "web").register(registry);
+    }
+
+    @Observed(name = "orders.pay")        // timer + trace span
+    public OrderResponse pay(long id) {
+        …
+        paidOrders.increment();
+    }
+}
+```
+
+`micrometer-registry-prometheus` bilan Prometheus `/actuator/prometheus` ni yigʻadi, Grafana esa dashboardlar chizadi (chastota, xatolar, davomiylik — RED metrikalari). `micrometer-tracing-bridge-otel` va OTLP eksportyori bilan har bir soʻrov servislar boʻylab uni kuzatib boradigan **trace ID** oladi va u Jaeger, Tempo yoki Grafanaʼda koʻrinadi.
+
+## Loglash
+
+- SLF4J bilan loglang: `private static final Logger log = LoggerFactory.getLogger(OrderService.class);` va `log.info("Order {} paid", id)` (satrlarni ulash emas, plasholderlar).
+- Spring Boot 3.4+ bitta xususiyat bilan **tuzilmali JSON loglarni** qoʻllab-quvvatlaydi: `logging.structured.format.console: ecs` (yoki `logstash`).
+- Trassirovka yoqilganda trace va span IDlari log qatorlariga avtomatik qoʻshiladi, shuning uchun log qatoridan uning treysiga oʻtish mumkin.
+- Hech qachon parollar, tokenlar, karta raqamlari yoki toʻliq shaxsiy maʼlumotlarni loglamang.
+
+## Keshlash va rejalashtirilgan vazifalar
+
+```java
+@EnableCaching
+@EnableScheduling
+@SpringBootApplication
+public class OrderServiceApplication { … }
+
+@Cacheable(cacheNames = "menu", key = "#locale")
+public Menu menu(String locale) { … }               // second call returns from the cache
+
+@CacheEvict(cacheNames = "menu", allEntries = true)
+public void updateMenu(Menu menu) { … }
+
+@Scheduled(cron = "0 0 3 * * *", zone = "Asia/Tashkent")
+public void closeStaleOrders() { … }                 // every night at 03:00
+```
+
+Jarayon ichidagi kesh uchun Caffeine, bir nechta nusxa keshni boʻlishishi kerak boʻlganda Redis ishlating. Bir nechta nusxa boʻlganda `@Scheduled` vazifa **har birida** ishlaydi — u bir marta bajarilishi uchun ShedLock yoki alohida workerdan foydalaning.
+
+## Kafka bilan xabar almashish
+
+```java
+// producer
+@Service
+public class OrderEvents {
+    private final KafkaTemplate<String, OrderPaid> kafka;
+    public OrderEvents(KafkaTemplate<String, OrderPaid> kafka) { this.kafka = kafka; }
+
+    public void paid(Order order) {
+        kafka.send("orders.paid", order.getId().toString(), new OrderPaid(order.getId(), order.total()));
+    }                    // key = order id → all events of one order go to the same partition, in order
+}
+
+// consumer (in the loyalty service)
+@Component
+public class LoyaltyListener {
+    @KafkaListener(topics = "orders.paid", groupId = "loyalty")
+    public void on(OrderPaid event) {
+        if (processed.exists(event.orderId())) return;     // idempotency check
+        points.add(event.customerId(), event.total());
+        processed.mark(event.orderId());
+    }
+}
+```
+
+```yaml
+spring:
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVERS}
+    producer:
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+    consumer:
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: cafe.beanthere.events
+```
+
+Asosiy gʻoyalar (taqsimlangan tizimlar kursi ularni chuqurroq koʻrib chiqadi):
+
+- Kafka — **log**: hodisalar kunlab saqlanadi, consumerlar esa oʻz **offset** ini kuzatadi.
+- **Consumer guruhi** topic partitionlarini aʼzolari oʻrtasida boʻladi; tartib faqat **partition ichida** kafolatlanadi.
+- Yetkazish odatda **kamida bir marta** → consumerlar **idempotent** boʻlishi kerak.
+- Qayta urinishlardan keyin muvaffaqiyatsiz xabarlar **dead-letter topic** ga ketadi (`DefaultErrorHandler` + `DeadLetterPublishingRecoverer`).
+
+### Transactional outbox
+
+Buyurtmani saqlab, keyin `kafka.send` ni chaqirish yarim yoʻlda ishdan chiqishi mumkin: DB commit boʻladi, lekin hodisa yoʻqoladi, yoki hodisa yuboriladi, lekin tranzaksiya orqaga qaytadi. **Outbox** naqshi buni hal qiladi: oʻsha DB tranzaksiyasida hodisani `outbox` jadvaliga yozing; alohida jarayon (rejalashtirilgan soʻrovchi yoki Debezium change-data-capture) qatorlarni Kafkaʼga eʼlon qiladi va ularni yuborilgan deb belgilaydi.
+
+## Chidamlilik
+
+Boshqa servis yoki APIga har bir chaqiruvga **taymaut** kerak. Vaqtinchalik nosozliklar uchun pauza bilan qayta urinishlarni va oʻlik bogʻliqlik sizni ham yiqitmasligi uchun circuit breakerʼni qoʻshing — Resilience4j Spring bilan integratsiyalashadi:
+
+```java
+@CircuitBreaker(name = "payments", fallbackMethod = "payLater")
+@Retry(name = "payments")
+public PaymentResult charge(Order order) { … }
+```
+
+Faqat **idempotent** amallarni qayta urining (yoki toʻlov provayderiga idempotentlik kalitini yuboring).
+
+## Docker imageʼlar va deploy
+
+```bash
+./mvnw spring-boot:build-image -Dspring-boot.build-image.imageName=beanthere/order-service:1.4.0
+```
+
+Cloud Native Buildpacks Dockerfileʼsiz kichik, qatlamli, root boʻlmagan foydalanuvchi bilan ishlaydigan image yaratadi. Yoki koʻp bosqichli Dockerfile yozing:
+
+```dockerfile
+FROM eclipse-temurin:21-jdk AS build
+WORKDIR /app
+COPY . .
+RUN ./mvnw -q package -DskipTests && java -Djarmode=tools -jar target/*.jar extract --layers --launcher --destination extracted
+
+FROM eclipse-temurin:21-jre
+WORKDIR /app
+RUN useradd -r app
+USER app
+COPY --from=build /app/extracted/dependencies/ ./
+COPY --from=build /app/extracted/spring-boot-loader/ ./
+COPY --from=build /app/extracted/snapshot-dependencies/ ./
+COPY --from=build /app/extracted/application/ ./
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75"
+EXPOSE 8080
+ENTRYPOINT ["java", "org.springframework.boot.loader.launch.JarLauncher"]
+```
+
+Qatlamlar tufayli kod oʻzgarishi 80 MB bogʻliqliklarni emas, faqat kichik ilova qatlamini qayta yuklaydi.
+
+Production sozlamalari:
+
+```yaml
+server:
+  shutdown: graceful                 # finish in-flight requests on SIGTERM
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  datasource:
+    hikari:
+      maximum-pool-size: 10          # DB connections per instance — multiply by instance count!
+```
+
+- Hamma narsani **muhit oʻzgaruvchilari** orqali sozlang; barcha muhitlar uchun bitta image.
+- `-XX:MaxRAMPercentage=75` JVMga heapʼni konteyner limitidan hisoblashga imkon beradi (Java 10-versiyadan beri konteynerlarni hisobga oladi).
+- JVM soniyalarda ishga tushadi; noldan tez kengayish uchun **CDS/AOT kesh** (Java 24+) yoki **GraalVM native image** larni koʻrib chiqing.
+
+<Note>Qayerda ishga tushirish kerak: istalgan konteyner platformasida — Render, Fly.io, AWS ECS, Google Cloud Run yoki Kubernetes. DevOps kursidagi deploy darslari oʻzgarishsiz qoʻllaniladi; faqat endi image Javada.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Barcha Actuator endpointlarini ochiq qoʻyish.**
+- **Liveness va readiness uchun bitta proba**, natijada DB nosozligi barcha podlarni qayta ishga tushiradi.
+- Outboxsiz **DBga saqlagandan keyin darhol Kafkaʼni chaqirish** va hodisalarni yoʻqotish.
+- Qayta yetkazishda ikki marta hisoblaydigan **idempotent boʻlmagan consumerlar**.
+- **HTTP klientlarida taymautlar yoʻqligi** — bitta sekin bogʻliqlik barcha oqimlarni band qiladi.
+- **Root ostida ishlaydigan semiz imageʼlar** va konteynerga moslanmagan heap hajmi.
+- Maʼlumotlar bazasi ulanish limitidan oshib ketadigan **ulkan Hikari puli × koʻp nusxa**.
+
+## Amaliyot
+
+1. Actuator salomatlik probalari va Prometheus endpointini yoqing, `orders.paid` hisoblagichini qoʻshing va uni `/actuator/prometheus` da koʻring.
+2. Kafkaʼni Dockerda (Compose) ishga tushiring, `order-service` dan `OrderPaid` ni eʼlon qiling va uni idempotentlik tekshiruvi bilan kichik `loyalty-service` da qayta ishlang.
+3. Outbox jadvali va rejalashtirilgan eʼlon qiluvchini amalga oshiring, keyin DB commit va eʼlon qilish oraligʻida ilovani oʻldiring va hech qanday hodisa yoʻqolmaganini koʻring.
+4. Imageʼni Buildpacks bilan yigʻing, uni `MaxRAMPercentage` va xotira limiti bilan ishga tushiring va `docker stop` bilan toʻgʻri yopilishni sinang.
+
+## Xulosa
+
+- Actuator salomatlik (liveness/readiness), metrikalar va info beradi; Micrometer metrikalar va treyslarni eksport qiladi.
+- Trace IDli tuzilmali loglar; bir nechta nusxali muhitlarda kesh va rejalashtirilgan vazifalar bilan ehtiyot boʻling.
+- Kafka hodisalari kamida bir marta yetkaziladi — consumerlarni idempotent qiling va moslik uchun outboxdan foydalaning.
+- Taymautlar, qayta urinishlar va circuit breakerʼlar nosozliklarning tarqalishini toʻxtatadi.
+- Kichik qatlamli imageʼlar, muhit orqali konfiguratsiya, toʻgʻri yopilish va konteynerga mos JVM sozlamalari deployni xavfsiz qiladi.

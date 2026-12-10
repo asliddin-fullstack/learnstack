@@ -1,0 +1,246 @@
+---
+title: "Spring Data JPA va Hibernate"
+summary: "Maʼlumotlarni PostgreSQLda Java usulida saqlang. JPA va Hibernate nima ekanini bilib oling, entityʼlar va bogʻlanishlarni moslang, Spring Dataʼga repozitoriylar va soʻrovlarni yaratib berishga imkon bering, tranzaksiyalarni @Transactional bilan boshqaring, persistence context va dirty checkingni tushuning, N+1 muammosini fetch join va entity graph bilan tuzating hamda sxemani Flyway bilan versiyalang."
+takeaways:
+  - "JPA — standart API, Hibernate — implementatsiya, Spring Data JPA esa repozitoriy kodini yaratadi. @Entity klassni jadvalga moslaydi; bogʻlanishlar @ManyToOne / @OneToMany bilan, yaxshisi dangasa, tashqi kalit esa @ManyToOne tomoniga tegishli boʻladi."
+  - "@Transactional metodi ichida yuklangan entityʼlar boshqariladi: Hibernate oʻzgarishlarni kuzatadi (dirty checking) va commitda yozadi, runtime istisnosi esa hammasini orqaga qaytaradi. Tranzaksiyalarni servis metodlariga qoʻying, oʻqish soʻrovlari uchun readOnly dan foydalaning."
+  - "Roʻyxatni yuklab, keyin har bir qator uchun dangasa bogʻlanishga murojaat qilish N+1 soʻrovni keltirib chiqaradi. Uni JOIN FETCH, @EntityGraph yoki DTO proyeksiyasi bilan tuzating va SQL logini kuzating. Sxemani prodda ddl-auto bilan emas, Flyway migratsiyalari bilan boshqaring."
+quiz:
+  - q: "@Transactional metodi ichida order.setStatus(PAID) chaqirasiz va save ni chaqirmaysiz. Nima boʻladi?"
+    options: ["Hech narsa saqlanmaydi", "Hibernate oʻzgarishni aniqlaydi va commitda qatorni yangilaydi", "Istisno tashlanadi", "Yangi qator qoʻshiladi"]
+  - q: "50 ta buyurtmani chiqarish 51 ta SQL soʻrovni bajaradi. Bu nima?"
+    options: ["Oʻzaro qulflanish", "N+1 muammosi", "Yetishmayotgan indeks", "Optimistik qulflash"]
+  - q: "Prodda sxema qanday oʻzgartirilishi kerak?"
+    options: ["spring.jpa.hibernate.ddl-auto=update", "Flyway yoki Liquibase bilan versiyalangan migratsiyalar", "psql da qoʻlda tahrirlash", "Maʼlumotlar bazasini oʻchirib, qayta yaratish"]
+cards:
+  - q: "JPA, Hibernate va Spring Data JPA — farqi nimada?"
+    a: "JPA — spetsifikatsiya, Hibernate uni amalga oshiradi, Spring Data JPA esa kamroq kod yozish uchun ustiga repozitoriylar quradi."
+  - q: "Dirty checking nima?"
+    a: "Hibernate boshqariladigan entityʼlarni yuklangan holati bilan solishtiradi va tranzaksiya commit boʻlganda oʻzgarishlarni avtomatik yozadi."
+  - q: "Spring Data JPAda N+1 ni qanday tuzatiladi?"
+    a: "Bogʻlanishni oʻsha soʻrovda yuklash: @Query dagi JOIN FETCH, repozitoriy metodidagi @EntityGraph yoki DTO proyeksiyasi."
+---
+
+Siz SQL, Postgres va Prisma hamda Django ORM kabi ORMlarni bilasiz. Javada standart — **Spring Data JPA** ga oʻralgan **JPA** va **Hibernate**. Bu juda samarali — va intervyuerlar soʻrashni yaxshi koʻradigan tuzoqlarga toʻla (dangasa yuklash, N+1, tranzaksiya chegaralari).
+
+<Analogy title="kafe daftari va yordamchi">
+
+Maʼlumotlar bazasi — kafening rasmiy daftari. Hibernate — kerakli sahifalarni stolingizga koʻchirib beradigan yordamchi (**persistence context**). Ishlayotganingizda (**tranzaksiya**) shu nusxalarga tuzatishlar kiritasiz; tugatganingizda yordamchi ularni asl nusxalar bilan solishtiradi va daftarga faqat oʻzgargan narsalarni yozadi (**dirty checking**). Yarim yoʻlda nimadir notoʻgʻri ketsa, yordamchi qoralamalarni tashlab yuboradi (**orqaga qaytarish**).
+
+</Analogy>
+
+## Entityʼlar
+
+```java
+@Entity
+@Table(name = "orders")
+public class Order {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(nullable = false, length = 100)
+    private String customer;
+
+    @Enumerated(EnumType.STRING)          // store "PAID", not 1
+    @Column(nullable = false)
+    private OrderStatus status = OrderStatus.NEW;
+
+    @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
+    private List<OrderLine> lines = new ArrayList<>();
+
+    @Version                              // optimistic locking
+    private long version;
+
+    private Instant createdAt = Instant.now();
+
+    protected Order() {}                  // JPA needs a no-arg constructor
+
+    public Order(String customer) { this.customer = customer; }
+
+    public void addLine(String drink, int quantity, BigDecimal unitPrice) {
+        lines.add(new OrderLine(this, drink, quantity, unitPrice));   // keep both sides in sync
+    }
+    // getters, business methods (pay, cancel…)
+}
+
+@Entity
+public class OrderLine {
+    @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "order_id")        // the foreign key lives here
+    private Order order;
+
+    private String drink;
+    private int quantity;
+    private BigDecimal unitPrice;
+    // constructor, getters
+}
+```
+
+- Entityʼlar record **emas**: JPAga argumentsiz konstruktor va oʻzgaruvchan maydonlar kerak.
+- `@ManyToOne` tashqi kalitga egalik qiladi; `@OneToMany(mappedBy = …)` — teskari tomon.
+- `@ManyToOne` ni **dangasa** qiling (sukut boʻyicha u ochkoʻz); kolleksiyalar sukut boʻyicha dangasa.
+- `@Enumerated(EnumType.STRING)` — sukutdagi tartib raqami enum elementlarining tartibi oʻzgarganda buziladi.
+
+## Repozitoriylar
+
+```java
+public interface OrderRepository extends JpaRepository<Order, Long> {
+
+    List<Order> findByStatusOrderByCreatedAtDesc(OrderStatus status);   // query from the method name
+
+    Page<Order> findByCustomer(String customer, Pageable pageable);
+
+    boolean existsByCustomerAndStatus(String customer, OrderStatus status);
+
+    @Query("select o from Order o where o.createdAt >= :since and o.status = 'PAID'")
+    List<Order> paidSince(@Param("since") Instant since);                // JPQL: entities, not tables
+
+    @Query(value = "select drink, sum(quantity) as cups from order_line group by drink", nativeQuery = true)
+    List<DrinkSales> salesByDrink();                                     // native SQL + interface projection
+}
+
+public interface DrinkSales { String getDrink(); long getCups(); }
+```
+
+Siz faqat interfeysni yozasiz; Spring Data `save`, `findById`, `findAll(Pageable)`, `deleteById` va hosila soʻrovlaringiz bilan implementatsiyani yaratadi.
+
+## Tranzaksiyalar
+
+```java
+@Service
+public class OrderService {
+    private final OrderRepository orders;
+    private final PaymentGateway gateway;
+    // constructor…
+
+    @Transactional
+    public OrderResponse pay(long id) {
+        Order order = orders.findById(id).orElseThrow(() -> new OrderNotFoundException(id));
+        order.pay();                       // changes status — no save() needed
+        return OrderResponse.from(order);  // committed when the method returns
+    }
+
+    @Transactional(readOnly = true)
+    public List<OrderResponse> ready() {
+        return orders.findByStatusOrderByCreatedAtDesc(OrderStatus.READY)
+            .stream().map(OrderResponse::from).toList();
+    }
+}
+```
+
+`@Transactional` qanday ishlaydi:
+
+- Spring beanʼni metoddan oldin tranzaksiyani boshlab, keyin commit qiladigan **proksi** ga oʻraydi.
+- **Runtime istisnosi** orqaga qaytaradi; tekshiriladigan istisnolar sukut boʻyicha — yoʻq (`rollbackFor` buni oʻzgartiradi).
+- `@Transactional` metodini **shu klassning oʻzidan** chaqirish (`this.pay()`) proksini chetlab oʻtadi va tranzaksiya boshlanmaydi.
+- Tranzaksiyalarni **servis** metodlariga qoʻying, ularni qisqa saqlang va iloji boricha DB tranzaksiyasini ushlab turgan holda sekin tashqi APIlarni (toʻlov, email) chaqirmang.
+
+### Entity holatlari
+
+```
+new Order(...)          → transient (not in DB)
+orders.save(order)      → managed (tracked by the persistence context)
+transaction commits     → changes flushed to DB
+after the transaction   → detached (no more tracking, lazy relations can't load)
+```
+
+Ajratilgan entityʼning dangasa bogʻlanishiga murojaat `LazyInitializationException` tashlaydi. DTOga tranzaksiya **ichida** aylantiring. Spring Bootʼning `spring.jpa.open-in-view` sozlamasi sessiyani veb-soʻrov davomida ochiq saqlab, buni yashiradi — muammolar erta koʻrinishi uchun uni **oʻchiring** (`false`).
+
+## N+1 muammosi
+
+```java
+List<Order> orders = repository.findAll();          // 1 query
+for (Order o : orders) {
+    o.getLines().size();                            // +1 query per order!
+}
+```
+
+Uni koʻrish uchun SQL logini yoqing:
+
+```yaml
+spring:
+  jpa:
+    show-sql: true          # or logging.level.org.hibernate.SQL: DEBUG
+    open-in-view: false
+```
+
+Yechimlar:
+
+```java
+@Query("select distinct o from Order o left join fetch o.lines where o.status = :status")
+List<Order> findWithLines(@Param("status") OrderStatus status);           // one query
+
+@EntityGraph(attributePaths = "lines")
+List<Order> findByCustomer(String customer);                              // same, declaratively
+
+@Query("select new cafe.beanthere.OrderSummary(o.id, o.customer, size(o.lines)) from Order o")
+List<OrderSummary> summaries();                                           // DTO projection: only needed columns
+```
+
+Qolgan dangasa yuklashlar toʻplam boʻlib bajarilishi uchun `spring.jpa.properties.hibernate.default_batch_fetch_size: 50` ni ham belgilang. N+1 ni bogʻlanishlarni `EAGER` qilib “tuzatmang” — ular kerak boʻlmagan joyda ham hamma joyda yuklanadi.
+
+## Parallellik: optimistik qulflash
+
+`@Version` maydoni Hibernateʼni `where id = ? and version = ?` bilan yangilashga majbur qiladi. Agar boshqa tranzaksiya qatorni avval oʻzgartirgan boʻlsa, `OptimisticLockingFailureException` olasiz — uni **409 Conflict** ga aylantiring va mijozga qayta urinishga imkon bering. Pessimistik qulflarni (`@Lock(PESSIMISTIC_WRITE)`, `select … for update`) faqat zaxira hisoblagichlari kabi qisqa, “issiq” qatorlar uchun ishlating.
+
+## Flyway bilan sxema migratsiyalari
+
+```
+src/main/resources/db/migration/
+├─ V1__create_orders.sql
+└─ V2__add_order_note.sql
+```
+
+```sql
+-- V1__create_orders.sql
+create table orders (
+  id bigserial primary key,
+  customer varchar(100) not null,
+  status varchar(20) not null,
+  version bigint not null default 0,
+  created_at timestamptz not null default now()
+);
+create table order_line (
+  id bigserial primary key,
+  order_id bigint not null references orders(id) on delete cascade,
+  drink varchar(50) not null,
+  quantity int not null check (quantity > 0),
+  unit_price numeric(8,2) not null
+);
+create index order_line_order_id_idx on order_line(order_id);
+```
+
+`flyway-core` ni (va `flyway-database-postgresql` ni) qoʻshing, shunda Flyway ishga tushishda yangi migratsiyalarni bajaradi. Hibernate faqat entityʼlar sxemaga mosligini tekshirishi uchun `spring.jpa.hibernate.ddl-auto: validate` ni belgilang. Prodda hech qachon `update` yoki `create-drop` ishlatmang.
+
+<Note>JPA yagona variant emas. Springning `JdbcClient` i oddiy SQLni kamroq “sehr” bilan bajaradi, jOOQ esa tip-xavfsiz SQL beradi. Koʻp jamoalar yozish va oddiy oʻqish uchun JPA, hisobotlar uchun esa oddiy SQL ishlatadi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Kontrollerlardan entityʼlarni qaytarish**, natijada dangasa yuklash xatolari yoki N+1 soʻrovlar.
+- Dangasa xatolarni “tuzatish” uchun **`EAGER` yuklash**.
+- **`@Transactional` metodini shu klassdan chaqirib**, tranzaksiya kutish.
+- Ikki tomonlama bogʻlanishning **ikkala tomonini yangilamaslik**.
+- **Prodda `ddl-auto=update`.**
+- **`EnumType.ORDINAL`** va keyin enum tartibini oʻzgartirish.
+- **Tashqi kalitlarda indekslar yoʻqligi.**
+
+## Amaliyot
+
+1. `Order` va `OrderLine` ni entity sifatida moslang, Flyway migratsiyalarini yozing va mahalliy Postgresga (Docker) ulaning.
+2. Hosila soʻrov, JPQL soʻrovi va native hisobot soʻrovi bilan `OrderRepository` yarating.
+3. `@Transactional` bilan `OrderService.pay` ni amalga oshiring va SQL logida faqat `update` bajarilishini tekshiring.
+4. Qatorlari bilan 20 ta buyurtmani chiqaring, logdagi soʻrovlarni sanang, keyin N+1 ni `JOIN FETCH` yoki `@EntityGraph` bilan tuzating.
+5. Bir xil buyurtmani ikki oqimdan yangilang va optimistik qulflash istisnosini 409 sifatida qayta ishlang.
+
+## Xulosa
+
+- JPA (spetsifikatsiya) + Hibernate (implementatsiya) + Spring Data (repozitoriylar) Java obyektlarini jadvallarga moslaydi.
+- Bogʻlanishlarni tashqi kalitga egalik qiluvchi dangasa `@ManyToOne` bilan modellashtiring.
+- `@Transactional` servislar dirty checking va orqaga qaytarishni oladi; oʻz-oʻzini chaqirish va ajratilgan entityʼlardan ehtiyot boʻling.
+- N+1 ni SQL logida aniqlang va fetch join, entity graph yoki proyeksiyalar bilan tuzating.
+- Optimistik qulflash uchun `@Version`, sxema oʻzgarishlari uchun Flyway dan foydalaning.

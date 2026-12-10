@@ -1,0 +1,114 @@
+---
+title: "Amaliyot: Springda buyurtmalar servisi"
+summary: "Kafe uchun production darajasidagi buyurtmalar servisini noldan quring: validatsiya va ProblemDetail xatolari bilan REST API, JPA va Flyway bilan PostgreSQL, rollar bilan JWT xavfsizligi, unit, kesim va Testcontainers testlari, outbox orqali Kafka hodisalari, Actuator metrikalari va bulutga deploy qilingan Docker image."
+takeaways:
+  - "Middle darajadagi Spring servisida aniq qatlamlar (kontroller → servis → repozitoriy), chegarada DTOʻlar, servislarda tranzaksiyalar va bir joyda HTTPga aylantiriladigan xatolar boʻladi."
+  - "Sifat bir necha darajadagi testlar bilan isbotlanadi — unit, @WebMvcTest, Testcontainers bilan @DataJpaTest va bir nechta boshidan oxirigacha jarayonlar — ular har bir pushda CIda ishga tushadi."
+  - "Prodga tayyorlik — salomatlik probalari, metrikalar, tuzilmali loglar, muhit oʻzgaruvchilari orqali xavfsiz konfiguratsiya, ishonchli hodisalar va kichik konteyner image."
+quiz:
+  - q: "“Bekor qilingan buyurtmani toʻlab boʻlmaydi” qoidasi qayerda boʻlishi kerak?"
+    options: ["Kontrollerda", "Domen yoki servis qatlamida", "application.yml da", "Maʼlumotlar bazasi drayverida"]
+  - q: "Qaysi testlar haqiqiy PostgreSQL bilan ishlashi kerak?"
+    options: ["Hech qaysi", "Testcontainers orqali repozitoriy va integratsion testlar", "Faqat kontroller testlari", "Pricing unit testlari"]
+  - q: "Servis OrderPaid ni qanday ishonchli eʼlon qiladi?"
+    options: ["Kontroller ichida Kafkaʼni chaqiradi", "Hodisani oʻsha tranzaksiyada outbox jadvaliga yozadi va uni alohida eʼlon qiladi", "Sodiqlik jamoasiga xat yozadi", "Buyurtmani saqlashdan oldin eʼlon qiladi"]
+cards:
+  - q: "Portfolio servisining READMEsi nimani tushuntirishi kerak?"
+    a: "U nima qilishini, uni mahalliy ravishda qanday ishga tushirishni (bitta buyruq bilan), arxitekturani, API hujjatlari havolasini hamda loyiha qarorlari va murosalarni."
+  - q: "Portfoliodagi backend loyihani nima “middle darajali” qiladi?"
+    a: "Faqat CRUD endpointlar emas, balki bir necha darajadagi testlar, migratsiyalar, xavfsizlik, kuzatuvchanlik, CI va deploy qilingan URL."
+---
+
+Bu Java kursining yakuniy loyihasi. Oldingi darslardagi hamma narsadan foydalanib, Bean There kafesi uchun buyurtmalarni qabul qiladigan backend — **order-service** ni qurasiz. Unga haqiqiy loyihadek munosabatda boʻling: tez-tez commit qiling, oʻzingizga kichik pull requestlar oching va qarorlarning qisqa jurnalini yuriting.
+
+<Analogy title="oʻz kafengizni ochish">
+
+Oldingi darslar har bir stansiyadagi mashq smenalari edi. Endi butun kafeni ochasiz: peshtaxta, oshxona, ombor, qoʻriqchi, yetkazib berish taxtasi va tekshiruv roʻyxati — ochilish kuni hammasi birga ishlaydi.
+
+</Analogy>
+
+## Mahsulot
+
+Mijozlar menyuni koʻradi, buyurtma beradi va toʻlaydi. Baristalar buyurtmalarni `PAID → PREPARING → READY → PICKED_UP` holatlari boʻylab oʻtkazadi. Menejerlar menyu va qaytarishlarni boshqaradi. Alohida sodiqlik servisi buyurtma toʻlanganda ballar qoʻshadi.
+
+## 1-qadam: loyiha va domen
+
+- Loyihani yarating (Java 21+, Spring Boot 3.x): Web, Validation, Data JPA, PostgreSQL, Flyway, Security, OAuth2 Resource Server, Actuator, Kafka, Testcontainers.
+- `MenuItem`, `Order`, `OrderLine` va `OrderStatus` ni modellashtiring; holat oʻtishi qoidalarini `Order` ichiga qoʻying (`pay()`, `startPreparing()`, `markReady()`, `cancel()`) va avval ularni unit testlar bilan qamrab oling.
+- Pulni `BigDecimal` / `numeric(10,2)` sifatida saqlang.
+
+## 2-qadam: maʼlumotlarni saqlash
+
+- Jadvallar, tashqi kalitlar, tekshiruvlar va indekslar uchun Flyway migratsiyalari.
+- Sahifalangan roʻyxat, qatorlari bilan buyurtma uchun `JOIN FETCH` soʻrovi va “ichimliklar boʻyicha sotuvlar” native hisoboti bilan repozitoriylar.
+- `Order` da `@Version`; `open-in-view: false`; `ddl-auto: validate`.
+
+## 3-qadam: API
+
+| Metod | Yoʻl | Kim |
+|---|---|---|
+| GET | `/api/menu` | hamma |
+| POST | `/api/orders` | mijoz |
+| GET | `/api/me/orders` | mijoz (faqat oʻz buyurtmalari) |
+| POST | `/api/orders/{id}/pay` | mijoz (oʻz buyurtmasi) |
+| PATCH | `/api/orders/{id}/status` | barista |
+| POST | `/api/admin/orders/{id}/refund` | menejer |
+| GET | `/api/admin/reports/sales` | menejer |
+
+- Bean Validationʼli soʻrov va javob recordlari; yaratishda 201 + Location; roʻyxatlarda sahifalash.
+- 400, 404 va 409 (notoʻgʻri holat yoki optimistik qulflash) uchun `ProblemDetail` qaytaradigan bitta `@RestControllerAdvice`.
+- `pay` da `Idempotency-Key` sarlavhasi, shunda qayta urinish hech qachon ikki marta pul yechmaydi.
+- springdoc orqali Swagger UI.
+
+## 4-qadam: xavfsizlik
+
+- `customer`, `barista`, `manager` realm rollari bilan Docker Composeʼdagi Keycloak.
+- Emitent va auditoriya bilan resource server konfiguratsiyasi; URL qoidalari va `@PreAuthorize`; obyekt darajasida egalik tekshiruvlari.
+- Faqat frontendingiz manbasi uchun CORS.
+
+## 5-qadam: hodisalar va chidamlilik
+
+- Toʻlovda `OrderPaid` ni oʻsha tranzaksiyada `outbox` jadvaliga yozing; rejalashtirilgan eʼlon qiluvchi uni Kafkaʼga yuboradi.
+- Kichik `loyalty-service` (yoki hozircha shu ilovadagi listener) uni dead-letter topic bilan idempotent tarzda qayta ishlaydi.
+- Toʻlov shlyuzi klientida taymautlar, pauza bilan qayta urinishlar va circuit breaker bor; `dev` profilida soxta shlyuzdan foydalaning.
+
+## 6-qadam: testlar va CI
+
+- Domen va servislar uchun unit testlar (Mockito).
+- Har bir endpoint uchun `@WebMvcTest`, jumladan 401/403 holatlari.
+- Oʻz soʻrovlaringiz uchun Testcontainers bilan `@DataJpaTest`.
+- “Buyurtma → toʻlov → outboxdagi hodisa” jarayoni uchun bitta `@SpringBootTest`.
+- GitHub Actions: har bir pushda `./mvnw verify` (Testcontainers GitHub runnerlarida ishlaydi) va JaCoCo qamrovi.
+
+## 7-qadam: production
+
+- Actuator liveness/readiness, Prometheus metrikalari, maxsus `orders.paid` hisoblagichi, tuzilmali JSON loglar.
+- `docker compose up` Postgres, Kafka, Keycloak va servisni mahalliy ishga tushiradi — tekshiruvchilar uchun bitta buyruq.
+- Imageʼni Buildpacks bilan yigʻing, uni yuklang va boshqariladigan Postgres bilan Render, Fly.io yoki Cloud Runʼga deploy qiling. Sirlarni faqat muhit oʻzgaruvchilari orqali bering.
+- Toʻgʻri yopilish va `MaxRAMPercentage`.
+
+## 8-qadam: README
+
+Servis nima qilishini, uni qanday ishga tushirishni tushuntiring, arxitektura sxemasini chizing, API hujjatlariga havola bering, testlash strategiyasini va murosalari bilan 3–5 qarorni tasvirlang (nega outbox, nega optimistik qulflash, nega Keycloak). Intervyuerlar aynan shuni birinchi oʻqiydi.
+
+<Note>Hammasini bir urinishda qilishga harakat qilmang. 1–3-qadamlardan keyin ishlaydigan va sinalgan servisni allaqachon koʻrsatsa boʻladi; har bir keyingi qadam uni “CRUD demo” dan middle dasturchi ishda qoʻllab-quvvatlaydigan servisga aylantiradi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- Domen va API hali ishlamay turib, **xavfsizlik, Kafka va Dockerdan boshlash**.
+- Domen modeli va servislar oʻrniga **kontrollerlardagi biznes qoidalari**.
+- **Oxirigacha testlar yoʻq** — keyin esa ulardan voz kechiladi.
+- **Sirlarni** yoki Keycloak admin parolini **commit qilish**.
+- **Faqat “Spring Boot app” deb yozilgan README.**
+
+## Amaliyot
+
+`order-service` ni 1–8-qadamlar boʻyicha quring, uni oʻtayotgan CI bilan GitHubga yuklang, deploy qiling va jonli URL hamda Swagger havolasini portfoliongizga qoʻshing.
+
+## Xulosa
+
+- Qatlamma-qatlam quring: domen → saqlash → API → xavfsizlik → hodisalar → testlar → production.
+- Biznes qoidalarini domenda, DTOʻlarni chegarada, tranzaksiyalarni servislarda saqlang.
+- Sifatni CIda ishlaydigan bir necha darajadagi testlar bilan isbotlang.
+- Servisni kuzatiladigan, xavfsiz sozlangan, konteynerga joylangan va deploy qilingan qiling.
+- Qarorlarni hujjatlashtiring — middle darajadagi fikrlashni aynan shu koʻrsatadi.

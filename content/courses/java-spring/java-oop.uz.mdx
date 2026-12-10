@@ -1,0 +1,230 @@
+---
+title: "Klasslar, interfeyslar va recordʼlar"
+summary: "Java klasslar atrofida qurilgan. Maydonlar, konstruktorlar va kirish modifikatorlarini, inkapsulyatsiyani, interfeyslar va merosni, abstrakt klasslarni, enumʼlarni, maʼlumotlar uchun recordʼlarni, muhrlangan tiplar va pattern matchingni oʻrganing, shuningdek equals, hashCode va oʻzgarmaslik haqiqiy servislarda nega bunchalik muhimligini bilib oling."
+takeaways:
+  - "Klass maydonlar va metodlarni birlashtiradi; private maydonlar va public metodlar (inkapsulyatsiya) obyektni toʻgʻri holatda saqlaydi. Konstruktorlar boshlangʻich holatni belgilaydi, kirish modifikatorlari (private, package-private, protected, public) esa kim nimani koʻrishini boshqaradi."
+  - "Interfeyslar obyekt nima qila olishini tasvirlaydi va implementatsiyalarni almashtirish imkonini beradi; chuqur meros daraxtlari oʻrniga ularni va kompozitsiyani afzal koʻring. Abstrakt klasslar kodni boʻlishadi; enumʼlar qatʼiy qiymatlar toʻplamini modellashtiradi; muhrlangan interfeyslar, recordʼlar va pattern matchingli switch yopiq tiplar toʻplamini modellashtiradi."
+  - "Ikki obyekt mazmuni boʻyicha teng boʻlishi kerak boʻlsa, equals va hashCode ni birga qayta aniqlang — yoki ularni oʻzi yaratadigan record ishlating. Oʻzgarmas obyektlar (final maydonlar, setterlarsiz) soddaroq va oqimlar oʻrtasida xavfsiz boʻlishiladi."
+quiz:
+  - q: "equals ni qayta aniqladingiz, lekin hashCode ni emas. Nima buziladi?"
+    options: ["Hech narsa", "HashMap va HashSet teng obyektlarni topa olmasligi mumkin", "Klass kompilyatsiya qilinmaydi", "toString ishlamay qoladi"]
+  - q: "Record avtomatik ravishda nima beradi?"
+    options: ["Maʼlumotlar bazasi jadvali", "Oʻzgarmas maʼlumotlar uchun konstruktor, accessorlar, equals, hashCode va toString", "Har bir maydon uchun setterlar", "Oqimlar puli"]
+  - q: "Nega klassga (StripeGateway) emas, interfeysga (PaymentGateway) bogʻlanish kerak?"
+    options: ["Interfeyslar tezroq ishlaydi", "Implementatsiyani almashtirish mumkin, masalan testlarda soxtasiga", "Klasslarda metod boʻlmaydi", "Buni kompilyator talab qiladi"]
+cards:
+  - q: "Inkapsulyatsiya nima?"
+    a: "Maydonlarni private saqlab, xatti-harakatni metodlar orqali ochish, shunda obyekt hech qachon notoʻgʻri holatga tushmaydi."
+  - q: "Record nima?"
+    a: "Ixcham oʻzgarmas maʼlumotlar klassi: Java konstruktor, accessorlar, equals, hashCode va toString ni yaratib beradi."
+  - q: "Interfeys yoki abstrakt klass?"
+    a: "Interfeys — klass amalga oshirishi mumkin boʻlgan shartnoma (bitta klassga bir nechta); abstrakt klass holat va kodni boʻlishadi, lekin faqat bittasidan meros olish mumkin."
+---
+
+Python va TypeScriptda butun dasturni oddiy funksiyalar va obyektlardan yozish mumkin. Java boshqacha: kodning **har bir** boʻlagi klass ichida yashaydi. Spring, Hibernate va siz ishlatadigan har bir Java kutubxonasi klasslar va interfeyslar atrofida loyihalangan, shuning uchun bu dars kursning qolgan qismi uchun poydevor.
+
+<Analogy title="qahva mashinasi">
+
+Qahva mashinasining tugmalari (public metodlar) va yashirin ichki qismi (private maydonlar: suv darajasi, qozon harorati) bor. Ichiga qoʻl tiqib haroratni 300 °C ga qoʻya olmaysiz; “espresso” tugmasini bosasiz va mashina oʻzini toʻgʻri holatda ushlab turadi. **Klass** — chizma, **obyekt** — peshtaxtadagi bitta mashina, **interfeys** esa istalgan brend mashinasi ulanadigan standart rozetka.
+
+</Analogy>
+
+## Klasslar, maydonlar va konstruktorlar
+
+```java
+public class Order {
+    private final long id;               // final: set once
+    private final String customer;
+    private OrderStatus status;          // can change
+    private final List<OrderLine> lines = new ArrayList<>();
+
+    public Order(long id, String customer) {
+        if (customer == null || customer.isBlank()) {
+            throw new IllegalArgumentException("customer is required");
+        }
+        this.id = id;
+        this.customer = customer;
+        this.status = OrderStatus.NEW;
+    }
+
+    public void addLine(OrderLine line) {
+        if (status != OrderStatus.NEW) throw new IllegalStateException("Order already sent");
+        lines.add(line);
+    }
+
+    public long getId() { return id; }
+    public OrderStatus getStatus() { return status; }
+    public List<OrderLine> getLines() { return List.copyOf(lines); } // read-only copy
+}
+```
+
+```java
+Order order = new Order(1, "Aziza");   // object created on the heap
+order.addLine(new OrderLine("latte", 2));
+```
+
+- `this` joriy obyektga ishora qiladi.
+- Konstruktor yozmasangiz, Java boʻsh konstruktor qoʻshadi. Oʻzingiz yozishingiz bilan boʻshi yoʻqoladi.
+- Konstruktor **tekshiradi**, shuning uchun `Order` mijozsiz mavjud boʻla olmaydi.
+
+## Kirish modifikatorlari
+
+| Modifikator | Kimga koʻrinadi |
+|---|---|
+| `private` | faqat shu klassga |
+| *(yoʻq)* package-private | shu paketdagi klasslarga |
+| `protected` | shu paket + vorislar |
+| `public` | hammaga |
+
+Maydonlarni sukut boʻyicha `private` qiling va faqat chaqiruvchilarga kerakli metodlarni oching. Bu **inkapsulyatsiya**: `getLines()` nusxa qaytaradi, shuning uchun tashqaridan hech kim yuborilgan buyurtmaga qator qoʻsha olmaydi.
+
+## Interfeyslar
+
+Interfeys qanday qilishini aytmasdan, nima qila olishini sanab oʻtadi:
+
+```java
+public interface PaymentGateway {
+    PaymentResult charge(String customerId, BigDecimal amount);
+
+    default boolean supportsRefunds() { return false; }   // default method
+}
+
+public class StripeGateway implements PaymentGateway {
+    @Override
+    public PaymentResult charge(String customerId, BigDecimal amount) {
+        // call Stripe's API…
+        return new Paid("tx_123");
+    }
+}
+
+public class FakeGateway implements PaymentGateway {        // for tests
+    @Override
+    public PaymentResult charge(String customerId, BigDecimal amount) {
+        return new Paid("fake");
+    }
+}
+```
+
+Toʻlovlar kerak boʻlgan kod Stripeʼga emas, `PaymentGateway` ga bogʻlanadi. Provayderni almashtirish yoki testlarda `FakeGateway` ishlatish mumkin. Spring servislarni aynan shunday bogʻlaydi (bogʻliqliklarni kiritish), buni Spring Boot darsidan boshlab ishlatasiz.
+
+Klass **koʻp** interfeyslarni amalga oshirishi mumkin. `@Override` kompilyatordan haqiqatan nimanidir qayta aniqlayotganingizni tekshirishni soʻraydi.
+
+## Meros va abstrakt klasslar
+
+```java
+public abstract class Drink {
+    protected final String name;
+    protected Drink(String name) { this.name = name; }
+
+    public abstract int priceInCents();          // subclasses must implement
+
+    public String label() { return name + " – " + priceInCents() / 100.0; }
+}
+
+public class Espresso extends Drink {
+    public Espresso() { super("Espresso"); }    // call the parent constructor
+    @Override public int priceInCents() { return 300; }
+}
+```
+
+Klass faqat **bitta** ota-klassdan `extends` qila oladi. Chuqur meros daraxtlari moʻrt boʻlib qoladi — ota-klassdagi oʻzgarish vorislarni kutilmagan tarzda buzadi. **Kompozitsiya** (obyekt boshqa obyektga *ega*) va interfeyslarni afzal koʻring, merosni esa sayoz saqlang.
+
+## Enumʼlar
+
+```java
+public enum OrderStatus {
+    NEW, PAID, PREPARING, READY, PICKED_UP, CANCELLED;
+
+    public boolean isFinal() { return this == PICKED_UP || this == CANCELLED; }
+}
+```
+
+Enumʼlar qatʼiy nusxalar toʻplamiga ega haqiqiy klasslar, shuning uchun ularda maydon va metodlar boʻlishi mumkin. Ularni `==` bilan solishtiring.
+
+## Recordʼlar: bir qatorda maʼlumotlar klassi
+
+```java
+public record OrderLine(String drink, int quantity) {
+    public OrderLine {                                 // compact constructor for validation
+        if (quantity <= 0) throw new IllegalArgumentException("quantity must be positive");
+    }
+}
+
+var line = new OrderLine("latte", 2);
+line.drink();        // "latte" (accessor, no "get" prefix)
+line.equals(new OrderLine("latte", 2));  // true
+```
+
+Record maydonlari `private final`; Java konstruktor, accessorlar, `equals`, `hashCode` va `toString` ni yaratadi. Recordʼlarni **DTO, hodisalar, natijalar va qiymat obyektlari** uchun ishlating — Spring servisidagi “maʼlumot” tiplarining koʻpchiligi shular.
+
+## equals va hashCode
+
+Sukut boʻyicha `equals` “xotiradagi bir xil obyekt” degani. Qiymat tiplari uchun uni qayta aniqlaysiz — va **har doim `hashCode` ni ham qayta aniqlaysiz**, chunki `HashMap` va `HashSet` avval xesh savatini qidiradi, keyin `equals` ni chaqiradi:
+
+```java
+@Override
+public boolean equals(Object o) {
+    if (this == o) return true;
+    if (!(o instanceof Money other)) return false;   // pattern matching instanceof
+    return amount.equals(other.amount) && currency.equals(other.currency);
+}
+
+@Override
+public int hashCode() { return Objects.hash(amount, currency); }
+```
+
+Shartnoma: teng obyektlarning xesh-kodlari **albatta** teng boʻlishi kerak. Recordʼlar va IDE generatorlari buni siz uchun qiladi.
+
+## Oʻzgarmaslik
+
+Oʻzgarmas obyekt yaratilgandan keyin hech qachon oʻzgarmaydi: `final` maydonlar, setterlar yoʻq, kolleksiyalarning himoya nusxalari. Afzalliklari:
+
+- u har doim toʻgʻri (konstruktorda bir marta tekshiriladi),
+- uni oqimlar oʻrtasida qulflarsiz boʻlishish mumkin,
+- u `HashMap` kaliti sifatida xavfsiz.
+
+`String`, `BigDecimal`, `LocalDate` va recordʼlar oʻzgarmas. Oʻz qiymat tiplaringizni sukut boʻyicha oʻzgarmas qiling.
+
+## Muhrlangan tiplar va pattern matching
+
+Java 17–21 “shu shakllardan biri”ni modellashtirish uchun vositalar qoʻshdi:
+
+```java
+public sealed interface PaymentResult permits Paid, Declined, Pending {}
+public record Paid(String transactionId) implements PaymentResult {}
+public record Declined(String reason) implements PaymentResult {}
+public record Pending() implements PaymentResult {}
+
+String message = switch (result) {
+    case Paid p -> "Paid: " + p.transactionId();
+    case Declined d -> "Declined: " + d.reason();
+    case Pending p -> "Waiting for the bank…";
+};   // no default needed: the compiler knows all cases
+```
+
+Bu TypeScriptdagi discriminated union ga oʻxshaydi: yangi natija tipini qoʻshing, kompilyator esa yangilash kerak boʻlgan har bir `switch` ni koʻrsatadi.
+
+<Note>Lombok (`@Getter`, `@Builder`, `@Data`) koʻp mavjud loyihalarda shablon kodni yaratadi. Ishda u bilan uchrashasiz; yangi kod uchun esa recordʼlar Lombok ishlatilgan narsalarning koʻpini qoplaydi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Hamma joyda public maydonlar** — istalgan kishi obyektni notoʻgʻri holatga keltira oladi.
+- **`equals` ni `hashCode` siz qayta aniqlash** — obyektlar toʻplam va maplarda “yoʻqolib qoladi”.
+- **Kodni qayta ishlatish uchun chuqur meros ierarxiyalari** — kompozitsiya va interfeyslarni afzal koʻring.
+- **Ichki oʻzgaruvchan roʻyxatlarni qaytarish** — chaqiruvchilar obyektingiz holatini oʻzgartira oladi.
+- **Enum yoki obyektlarni `toString()` orqali solishtirish** — `==` (enum) yoki `equals` oʻrniga.
+
+## Amaliyot
+
+1. Yuqoridagi `Order`, `OrderLine` (record) va `OrderStatus` (enum) ni yozing va faqat toʻgʻri holat oʻzgarishlariga ruxsat beradigan `pay()` va `cancel()` metodlarini qoʻshing.
+2. Haqiqiyga oʻxshash va soxta implementatsiyali `PaymentGateway` interfeysini eʼlon qiling va shlyuzni konstruktorida qabul qiladigan `Checkout` klassini yozing.
+3. Ikki teng `Money` obyektini `hashCode` bilan va usiz `HashSet` ga joylang va toʻplam oʻlchamlarini solishtiring.
+4. `PaymentResult` ni muhrlangan interfeys sifatida modellashtiring va uni `switch` bilan qayta ishlang.
+
+## Xulosa
+
+- Klasslar holat va xatti-harakatni birlashtiradi; konstruktorlar tekshiradi, private maydonlar himoya qiladi.
+- Interfeyslar shartnomalarni belgilaydi va implementatsiyalarni almashtirish imkonini beradi; chuqur meros oʻrniga kompozitsiyani afzal koʻring.
+- Enumʼlar qatʼiy toʻplamlarni, recordʼlar oʻzgarmas maʼlumotlarni, muhrlangan tiplar va pattern matching esa yopiq shakllar toʻplamini modellashtiradi.
+- `equals` va `hashCode` ni birga qayta aniqlang yoki recordʼlardan foydalaning.
+- Oʻzgarmas obyektlar soddaroq va oqimlar uchun xavfsiz.

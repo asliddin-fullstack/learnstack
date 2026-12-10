@@ -1,0 +1,198 @@
+---
+title: "Spring ilovalarini sinash"
+summary: "Spring servisini toʻgʻri darajada sinang: mantiq uchun oddiy unit testlar, bitta qatlam uchun test kesimlari (MockMvc bilan @WebMvcTest, @DataJpaTest), butun ilova uchun @SpringBootTest, Dockerdagi haqiqiy PostgreSQL uchun Testcontainers, xavfsizlik testlari yordamchilari hamda testlar toʻplamini tez va ishonchli saqlash usullari."
+takeaways:
+  - "Testlar piramidasiga amal qiling: koʻp tez unit testlar (Springsiz oddiy JUnit + Mockito), kontrollerlar va repozitoriylar uchun kamroq kesim testlari va oz sonli toʻliq @SpringBootTest integratsion testlari."
+  - "@WebMvcTest faqat veb-qatlamni ishga tushiradi — endpointlarni MockMvc bilan chaqiring va servislarni @MockitoBean bilan almashtiring. @DataJpaTest faqat JPAni ishga tushiradi — soʻrovlar, moslashlar va cheklovlarni maʼlumotlar bazasida sinang."
+  - "Testlar paytida H2 oʻrniga haqiqiy maʼlumotlar bazasini (va Kafka, Redis…) Dockerda ishga tushirish uchun Testcontainers dan foydalaning, shunda testlar Postgresga xos xatti-harakatni ushlaydi; @ServiceConnection konteynerni Springga avtomatik ulaydi."
+quiz:
+  - q: "Qaysi test faqat kontrollerlar, JSON va validatsiyani ishga tushiradi?"
+    options: ["@SpringBootTest", "@WebMvcTest", "@DataJpaTest", "Oddiy JUnit testi"]
+  - q: "Nega xotiradagi H2 maʼlumotlar bazasi oʻrniga Testcontainers afzal?"
+    options: ["H2 sekinroq", "Testlar prod bilan bir xil maʼlumotlar bazasi dvigatelida ishlaydi va dialekt hamda cheklov farqlarini ushlaydi", "Testcontainers ga Docker kerak emas", "H2 SQL bajara olmaydi"]
+  - q: "@WebMvcTest da OrderService ni qanday almashtirasiz?"
+    options: ["Iloji yoʻq", "Maydonni @MockitoBean bilan belgilang", "Klassni oʻchiring", "@Autowired dan foydalaning"]
+cards:
+  - q: "Test kesimi nima?"
+    a: "Ilova kontekstining faqat bir qismini ishga tushiradigan Spring test annotatsiyasi, masalan @WebMvcTest (veb-qatlam) yoki @DataJpaTest (JPA qatlami)."
+  - q: "MockMvc nima qiladi?"
+    a: "Haqiqiy serverni ishga tushirmasdan Spring MVC orqali soxta HTTP soʻrovlarini yuboradi, shunda status, sarlavhalar va JSONni tekshirish mumkin."
+  - q: "@ServiceConnection Testcontainers konteyneri bilan nima qiladi?"
+    a: "Spring Boot konteynerning xosti, porti va hisob maʼlumotlarini oʻqiydi va mos ulanishni (datasource, Kafka, Redis) avtomatik sozlaydi."
+---
+
+Oldingi testlash darsi oddiy klasslar uchun JUnit, AssertJ va Mockitoni koʻrib chiqdi. Spring ilovaning faqat kerakli qismlarini ishga tushiradigan kuchli vositalar toʻplamini qoʻshadi. Qaysi darajani tanlashni bilish — Java testlar toʻplamini ham ishonchli, ham tez saqlaydigan narsa.
+
+<Analogy title="kafeni sinash">
+
+Har bir sousni alohida tatib koʻrasiz (unit testlar). Peshtaxta xodimlari bilan doim “tayyor” deb javob beradigan soxta oshxona yordamida mashq qilasiz (veb-kesim). Ombor javonlari toʻgʻri yorliqlanganini tekshirasiz (repozitoriy kesimi). Va bir necha marta haqiqiy masalliqlar va jihozlar bilan toʻliq sinov kechasini oʻtkazasiz (Testcontainers bilan integratsion testlar). Faqat sinov kechalari — sekin va qimmat; faqat sous tatish esa katta muammolarni oʻtkazib yuboradi.
+
+</Analogy>
+
+## Spring servisi uchun piramida
+
+| Daraja | Annotatsiya | Nimani ishga tushiradi | Tezlik |
+|---|---|---|---|
+| Unit | yoʻq (`@ExtendWith(MockitoExtension.class)`) | hech narsa — faqat klassingiz | millisekundlar |
+| Veb-kesim | `@WebMvcTest(OrderController.class)` | MVC, Jackson, validatsiya, xavfsizlik konfiguratsiyasi | ~1 s |
+| Maʼlumotlar kesimi | `@DataJpaTest` | JPA, repozitoriylar, maʼlumotlar bazasi | soniyalar |
+| Integratsion | `@SpringBootTest` | butun ilova | soniyalar |
+
+Spring bir xil konfiguratsiyali test klasslari oʻrtasida ilova kontekstini keshlaydi, shuning uchun kontekst qayta ishlatilishi uchun konfiguratsiyalarni bir xil saqlang.
+
+## Veb-qatlam: @WebMvcTest + MockMvc
+
+```java
+@WebMvcTest(OrderController.class)
+class OrderControllerTest {
+
+    @Autowired MockMvc mvc;
+    @MockitoBean OrderService service;               // replaces the real bean (Spring Boot 3.4+; older: @MockBean)
+
+    @Test
+    void returnsAnOrder() throws Exception {
+        when(service.get(1L)).thenReturn(new OrderResponse(1L, "Aziza", OrderStatus.NEW, new BigDecimal("8.40"), Instant.now()));
+
+        mvc.perform(get("/api/orders/1").with(jwt()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.customer").value("Aziza"))
+            .andExpect(jsonPath("$.status").value("NEW"));
+    }
+
+    @Test
+    void rejectsZeroQuantity() throws Exception {
+        mvc.perform(post("/api/orders").with(jwt())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"customer": "Aziza", "lines": [{"drink": "latte", "quantity": 0}]}
+                    """))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errors[0].field").value("lines[0].quantity"));
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void missingOrderIs404() throws Exception {
+        when(service.get(99L)).thenThrow(new OrderNotFoundException(99L));
+        mvc.perform(get("/api/orders/99").with(jwt())).andExpect(status().isNotFound());
+    }
+}
+```
+
+Bu URL moslash, JSON, validatsiya, xatolarni qayta ishlash va xavfsizlik qoidalarini maʼlumotlar bazasisiz sinaydi. Yangi kodda AssertJ uslubidagi tekshiruvlar bilan `MockMvcTester` ishlatish mumkin; gʻoya bir xil.
+
+### Testlarda xavfsizlik
+
+```java
+mvc.perform(get("/api/admin/refunds")).andExpect(status().isUnauthorized());          // no token → 401
+mvc.perform(get("/api/admin/refunds").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_CUSTOMER"))))
+   .andExpect(status().isForbidden());                                                  // wrong role → 403
+
+@Test
+@WithMockUser(roles = "MANAGER")      // for form/session-based security
+void managerCanRefund() { … }
+```
+
+`jwt()` va `@WithMockUser` `spring-security-test` dan keladi.
+
+## Maʼlumotlar qatlami: @DataJpaTest
+
+```java
+@DataJpaTest
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)   // use our Testcontainers DB
+@Import(TestcontainersConfig.class)
+class OrderRepositoryTest {
+
+    @Autowired OrderRepository orders;
+    @Autowired TestEntityManager em;
+
+    @Test
+    void findsReadyOrdersNewestFirst() {
+        var older = em.persist(orderWithStatus(OrderStatus.READY, "2026-01-01T08:00:00Z"));
+        var newer = em.persist(orderWithStatus(OrderStatus.READY, "2026-01-01T09:00:00Z"));
+        em.persist(orderWithStatus(OrderStatus.NEW, "2026-01-01T10:00:00Z"));
+        em.flush(); em.clear();                         // force SQL and drop the cache
+
+        var result = orders.findByStatusOrderByCreatedAtDesc(OrderStatus.READY);
+
+        assertThat(result).extracting(Order::getId).containsExactly(newer.getId(), older.getId());
+    }
+}
+```
+
+Har bir `@DataJpaTest` oxirida **orqaga qaytariladigan** tranzaksiyada ishlaydi, shuning uchun testlar bir-biriga maʼlumot qoldirmaydi. `flush()` + `clear()` Hibernate keshini emas, haqiqiy SQLni sinayotganingizni kafolatlaydi.
+
+## Testcontainers: Dockerdagi haqiqiy maʼlumotlar bazasi
+
+```java
+@TestConfiguration(proxyBeanMethods = false)
+public class TestcontainersConfig {
+    @Bean
+    @ServiceConnection                                     // Spring configures the datasource from it
+    PostgreSQLContainer<?> postgres() {
+        return new PostgreSQLContainer<>("postgres:17-alpine");
+    }
+}
+```
+
+Bogʻliqliklar: `spring-boot-testcontainers`, `org.testcontainers:postgresql`, `org.testcontainers:junit-jupiter`. Docker ishlab turishi kerak. Flyway migratsiyalari konteynerda bajariladi, shuning uchun migratsiyalaringiz ham sinaladi. Xuddi shu usul Kafka, Redis, RabbitMQ va LocalStack (AWS) uchun ham ishlaydi.
+
+Nega H2 emas? U Postgres rad etadigan SQLni qabul qiladi (va aksincha), Postgres imkoniyatlari (JSONB, maxsus indekslar) yoʻq va yolgʻon ishonch beradi.
+
+## Toʻliq integratsion testlar: @SpringBootTest
+
+```java
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(TestcontainersConfig.class)
+class OrderFlowIT {
+
+    @Autowired TestRestTemplate http;
+    @MockitoBean PaymentGateway gateway;        // don't charge real cards
+
+    @Test
+    void customerOrdersAndPays() {
+        when(gateway.charge(any(), any())).thenReturn(new Paid("tx_1"));
+
+        var created = http.postForEntity("/api/orders", newOrder("latte", 2), OrderResponse.class);
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+
+        var paid = http.postForEntity("/api/orders/" + created.getBody().id() + "/pay", null, OrderResponse.class);
+        assertThat(paid.getBody().status()).isEqualTo(OrderStatus.PAID);
+    }
+}
+```
+
+Ularni faqat **muhim jarayonlar** (buyurtma, toʻlov, qaytarish) uchun ishlating. Tashqi HTTP APIlarni **WireMock** bilan soxtalashtirish mumkin, shunda haqiqiy HTTP chaqiruvlar, taymautlar va xato javoblarini sinaysiz.
+
+## Testlar toʻplamini sogʻlom saqlash
+
+- Integratsion testlarni `*IT` deb nomlang va sekin boʻlsa, ularni alohida Maven fazasida (`failsafe` plagini) ishga tushiring.
+- **Qatʼiy soatlar** (`Clock` ni kiriting) va qatʼiy IDlardan foydalaning; `Thread.sleep` dan qoching — asinxron tekshiruvlar uchun Awaitility ishlating.
+- Har bir test oʻz maʼlumotini oʻzi tayyorlaydi; testlar tartibiga hech qachon tayanmang.
+- Qamrovni JaCoCo bilan oʻlchang, lekin testlarni foiz boʻyicha emas, ular ushlaydigan xatolar boʻyicha baholang.
+
+<Note>Spring Boot 3.4 da `@MockitoBean` eski `@MockBean` oʻrnini egalladi. Koʻp mavjud loyihalarda `@MockBean` ni koʻrasiz — u xuddi shunday ishlaydi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Hamma narsa uchun `@SpringBootTest`** — hech kim ishga tushirmaydigan sekin toʻplamlar.
+- SQL farqlarini yashiradigan, **haqiqiy maʼlumotlar bazasi oʻrniga H2**.
+- Oʻz soʻrovlaringiz oʻrniga **repozitoriyning yaratilgan metodlarini** (`save`, `findById`) **sinash**.
+- JPA testlarida **`flush()`/`clear()` ni unutish**, shuning uchun kesh moslash xatolarini yashiradi.
+- **Testlarda haqiqiy tashqi chaqiruvlar** (toʻlovlar, xatlar).
+- Testlarni tartibga bogʻliq qiladigan **umumiy oʻzgaruvchan test maʼlumotlari**.
+
+## Amaliyot
+
+1. `OrderController` uchun 200, 201 + Location, 400 (validatsiya), 404 va 401/403 ni qamrab oladigan `@WebMvcTest` yozing.
+2. `@ServiceConnection` bilan Testcontainers qoʻshing va oʻz soʻrovlaringiz, jumladan `JOIN FETCH` soʻrovi uchun `@DataJpaTest` yozing.
+3. Toʻlov shlyuzi mocklangan holda buyurtmani boshidan oxirigacha yaratib, toʻlaydigan bitta `@SpringBootTest` yozing.
+4. JaCoCo qoʻshing va `OrderService` ning qaysi shoxlari qamrab olinmaganini koʻring.
+
+## Xulosa
+
+- Mantiq uchun unit testlar, bitta qatlam uchun kesimlar, bir necha toʻliq jarayon uchun `@SpringBootTest`.
+- `@WebMvcTest` + MockMvc moslash, JSON, validatsiya, xatolar va xavfsizlikni sinaydi.
+- `@DataJpaTest` soʻrovlar va moslashlarni sinaydi; haqiqiy SQL bajarilishi uchun flush va clear qiling.
+- Testcontainers + `@ServiceConnection` testlarga haqiqiy Postgres (va boshqa servislar) beradi.
+- Testlarni deterministik, mustaqil va xatti-harakatga yoʻnaltirilgan saqlang.
