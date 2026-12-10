@@ -1,17 +1,188 @@
 ---
 title: "Images as data"
-summary: "pixels, channels and colour spaces"
-stub: true
-minutes: 8
-xp: 20
+summary: "Treat images the way vision models see them: pixels, channels, bit depth and colour spaces, how image files are stored and decoded, resizing and normalisation, building and labelling a dataset with proper splits, data augmentation that matches the real world, and loading images fast enough to keep a GPU busy."
+minutes: 18
+xp: 50
+takeaways:
+  - "To a model an image is a tensor of numbers: height × width × channels, usually 8-bit values 0–255 per channel in RGB. Libraries disagree on channel order (OpenCV loads BGR, PyTorch wants channels first), so most silent bugs in vision code are shape, order or scaling mistakes."
+  - "Before training, images are resized, converted to float, scaled and normalised with the same mean and standard deviation the pretrained model used. The dataset needs consistent labels, splits that keep near-duplicates and the same scene together, and a held-out test set that looks like production."
+  - "Augmentation (flips, crops, colour jitter, blur) teaches invariances the real world needs — but only transformations that keep the label true. Fast loading (decoding in worker processes, pinned memory, resizing once, efficient formats) keeps the GPU busy instead of waiting for the CPU."
+quiz:
+  - q: "A model trained with OpenCV-loaded images performs badly when served with images loaded by Pillow. What is the most likely cause?"
+    options: ["Pillow images are compressed", "OpenCV loads channels as BGR and Pillow as RGB, so red and blue are swapped", "Pillow can't read JPEG", "The GPU is different"]
+    answer: 1
+  - q: "Photos of the same pastry tray, taken seconds apart, appear in both train and test splits. What is the problem?"
+    options: ["Nothing — more data is better", "Leakage: the test set contains near-copies of training images, so the score overestimates real performance", "The images are too similar to augment", "The labels will be wrong"]
+    answer: 1
+  - q: "Which augmentation is wrong for a model that reads digits on price tags?"
+    options: ["Small brightness changes", "Slight blur", "Horizontal flips", "Small rotations"]
+    answer: 2
 cards:
-  - q: "Why augment images?"
-    a: "Random flips, crops and colour changes create varied examples and reduce overfitting."
+  - q: "What shape does PyTorch expect for a batch of images?"
+    a: "N × C × H × W — batch size, channels, height, width — as float tensors, usually normalised."
+  - q: "Why normalise with ImageNet mean and std when fine-tuning?"
+    a: "Pretrained weights were learned on inputs scaled that way; using the same statistics keeps your inputs in the distribution the model expects."
+  - q: "What makes a good augmentation?"
+    a: "A change that can happen in real data and doesn't change the correct label."
 ---
-<Draft />
 
-## What you'll learn
+Bean There wants a camera above each pastry case: it should recognise what's on the trays, count what's left and warn the baristas before croissants run out. This course builds that system step by step — classification, detection, segmentation, modern architectures and generative models. It starts with the least glamorous part, which causes the most bugs: images as data.
 
-- pixels, channels and colour spaces
-- datasets, labels and augmentation
-- loading images efficiently
+<Analogy title="a mosaic of coloured tiles">
+
+Up close, a mosaic is just a grid of small tiles, each one a single colour mixed from a few base paints. Step back and you see a croissant. A computer only ever gets the close-up view: a grid of numbers, each a mix of red, green and blue. Everything a vision model does is learning to "step back" from those numbers to the croissant.
+
+</Analogy>
+
+## Pixels, channels and bit depth
+
+```
+an RGB photo 1920 × 1080:
+  shape (height, width, channels) = (1080, 1920, 3)
+  dtype uint8 → each value 0–255
+  size in memory = 1080 × 1920 × 3 bytes ≈ 6.2 MB   (the JPEG on disk may be 300 KB)
+
+pixel (row 540, col 960) = [212, 168, 97]   → a golden-brown crust
+```
+
+| Term | Meaning |
+|---|---|
+| **channel** | one colour component: R, G, B (+ A for transparency); grayscale has 1 |
+| **bit depth** | bits per channel: 8 (0–255) normally; 10–16 for HDR, medical and raw camera images |
+| **resolution** | width × height in pixels |
+| **aspect ratio** | width ÷ height; resizing without keeping it distorts shapes |
+
+### Colour spaces
+
+- **RGB**: how screens and most models work.
+- **BGR**: OpenCV's default order — the classic bug. Convert with `cv2.cvtColor(img, cv2.COLOR_BGR2RGB)`.
+- **Grayscale**: one channel; fine when colour carries no information.
+- **HSV / HSL**: hue, saturation, value — handy for rule-based colour thresholds ("find brown pixels").
+- **YUV / YCbCr**: brightness separated from colour; used by video codecs and JPEG.
+
+## Files, decoding and orientation
+
+- **JPEG**: lossy, small, great for photos; repeated saving adds artefacts. **PNG**: lossless, larger, good for masks and screenshots. **WebP/AVIF**: modern, smaller. Video frames come from codecs like H.264.
+- Decoding turns the compressed file into the pixel array — often the slowest part of loading.
+- Phone photos store rotation in **EXIF** metadata instead of rotating pixels. Apply it (`ImageOps.exif_transpose` in Pillow) or your "upright" images are sideways to the model.
+- Masks and label images must be stored losslessly (PNG) and resized with **nearest-neighbour** interpolation, or class IDs blend into nonsense values.
+
+## From file to tensor
+
+```python
+from PIL import Image, ImageOps
+import torch
+from torchvision.transforms import v2 as T
+
+img = ImageOps.exif_transpose(Image.open("tray_0412.jpg")).convert("RGB")
+
+transform = T.Compose([
+    T.ToImage(),                                 # PIL → uint8 tensor, C × H × W
+    T.Resize(256),                               # shorter side 256, keeps aspect ratio
+    T.CenterCrop(224),
+    T.ToDtype(torch.float32, scale=True),        # 0–255 → 0.0–1.0
+    T.Normalize(mean=[0.485, 0.456, 0.406],      # ImageNet statistics
+                std=[0.229, 0.224, 0.225]),
+])
+x = transform(img)            # shape (3, 224, 224)
+batch = x.unsqueeze(0)        # shape (1, 3, 224, 224) — N × C × H × W
+```
+
+- **Channels first** (C × H × W) in PyTorch; channels last (H × W × C) in NumPy, OpenCV, Pillow and TensorFlow.
+- Use exactly the preprocessing the pretrained model was trained with — its model card or `weights.transforms()` in torchvision tells you.
+- **The same code** must run in training, evaluation and serving. Mismatched preprocessing is the most common reason a model that scored well offline fails in production.
+
+## Building the dataset
+
+### Labels
+
+| Task | Label |
+|---|---|
+| classification | one class per image (`croissant`) or several (multi-label) |
+| detection | boxes + class per object |
+| segmentation | a class per pixel (mask) |
+| keypoints | (x, y) of specific points |
+
+- Write a **labelling guide** with examples and edge cases ("half-eaten pastry → still `croissant`"; "item more than half hidden → skip").
+- Use a tool (Label Studio, CVAT, Roboflow) and measure agreement between two labellers on a sample; disagreements reveal unclear classes.
+- Watch **class imbalance**: 3,000 croissants and 40 almond tarts means accuracy looks fine while tarts are never found.
+
+### Splits without leakage
+
+- Split by **scene, camera, shop or day**, not by random image — consecutive video frames are near-duplicates.
+- Deduplicate with perceptual hashes or embeddings before splitting.
+- Keep a **test set that looks like production**: the real cameras, lighting, angles and clutter — and don't tune on it.
+
+## Data augmentation
+
+Augmentation creates variations during training so the model learns what doesn't matter.
+
+```python
+train_tf = T.Compose([
+    T.ToImage(),
+    T.RandomResizedCrop(224, scale=(0.6, 1.0)),
+    T.RandomHorizontalFlip(),
+    T.ColorJitter(brightness=0.3, contrast=0.3, saturation=0.2),
+    T.RandomApply([T.GaussianBlur(5)], p=0.2),
+    T.ToDtype(torch.float32, scale=True),
+    T.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
+])
+# evaluation: no randomness — resize + center crop + normalise only
+```
+
+| Augmentation | Teaches invariance to | Unsafe when |
+|---|---|---|
+| horizontal flip | left/right orientation | text, digits, left vs right matters |
+| random crop / scale | position and size | the object may be cropped away |
+| colour jitter | lighting, white balance | colour is the label (ripe vs unripe) |
+| rotation | camera tilt | orientation is the label |
+| blur, noise, JPEG artefacts | cheap cameras, motion | fine detail is the label |
+| Mixup / CutMix | regularisation by blending images | needs soft-label support |
+
+For detection and segmentation, geometric augmentations must transform boxes and masks too — torchvision v2 and Albumentations do this when you pass them together.
+
+## Loading fast enough
+
+A GPU can process thousands of small images per second; decoding JPEGs on one CPU core can't keep up.
+
+```python
+loader = torch.utils.data.DataLoader(
+    dataset, batch_size=64, shuffle=True,
+    num_workers=8,            # decode and augment in parallel processes
+    pin_memory=True,          # faster host → GPU copies
+    persistent_workers=True,
+)
+```
+
+- Pre-resize huge originals once (a 12-megapixel photo isn't needed for a 224 × 224 model).
+- For large datasets use sharded formats (WebDataset tar shards, TFRecord, LMDB) instead of millions of small files, especially on cloud storage.
+- GPU decoding and augmentation (NVIDIA DALI, `torchvision.io.decode_jpeg` on CUDA) helps when the CPU is the bottleneck.
+- Check: if GPU utilisation hovers well below 90% during training, loading is likely the bottleneck.
+
+<Warning>Camera images of shops contain people. Blur or crop faces when they aren't needed, tell customers that cameras are in use as local law requires, restrict access to raw footage and keep it only as long as necessary.</Warning>
+
+<Note>Look at your data. Before training anything, view a few hundred images with their labels and the output of your preprocessing pipeline. Swapped channels, sideways photos, wrong labels and broken masks are found in minutes by eye and in days by debugging metrics.</Note>
+
+## Common beginner mistakes
+
+- **BGR/RGB and channels-first/last mix-ups.**
+- **Different preprocessing in training and serving.**
+- **Ignoring EXIF orientation.**
+- **Random splits of video frames** that leak near-duplicates into the test set.
+- **Augmentations that change the label**, like flipping text.
+- **Resizing masks with bilinear interpolation.**
+
+## Practice
+
+1. Load one photo with Pillow and OpenCV, print shapes and a pixel value, and fix the channel order so both match.
+2. Collect 200 photos of 4 pastry types (or use a public food dataset), write a one-page labelling guide and split by day or location.
+3. Build training and evaluation transforms, then plot a grid of 16 augmented samples and check every label still holds.
+4. Time a DataLoader with `num_workers` 0, 2, 4 and 8 and record images per second.
+
+## Recap
+
+- An image is an H × W × C array of 0–255 values; models usually take normalised N × C × H × W float tensors.
+- Watch colour order, EXIF rotation, aspect ratio and interpolation; use identical preprocessing everywhere.
+- Good datasets have a labelling guide, balanced or reweighted classes and leak-free splits by scene.
+- Augment only with changes that occur in reality and keep the label true.
+- Feed the GPU with parallel workers, pre-resized images and efficient formats.

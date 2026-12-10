@@ -1,17 +1,154 @@
 ---
 title: "Vision transformers & CLIP"
-summary: "patches and ViT"
-stub: true
-minutes: 8
-xp: 20
+summary: "See how transformers took over vision: splitting images into patches and treating them as tokens in ViT, why transformers need lots of data and how pretraining solves it, hierarchical designs like Swin, self-supervised pretraining with contrastive learning, masked autoencoders and DINO, and CLIP, which links images and text for zero-shot classification and image search."
+minutes: 18
+xp: 50
+takeaways:
+  - "A Vision Transformer cuts an image into fixed-size patches (e.g. 16 × 16), turns each into an embedding with a position added, and runs a standard transformer encoder over them, so every patch can attend to every other from the first layer. With weak built-in assumptions it needs large-scale pretraining, after which it scales very well."
+  - "Self-supervised pretraining learns features without labels: contrastive methods pull two views of the same image together, masked autoencoders reconstruct hidden patches, and DINO-style self-distillation produces features that work well for retrieval, segmentation and few-shot tasks."
+  - "CLIP trains an image encoder and a text encoder so matching image–caption pairs have similar embeddings. Comparing an image embedding with embeddings of prompts like 'a photo of a croissant' classifies without task-specific training, and the same embeddings power image search and feed vision-language models."
+quiz:
+  - q: "A 224 × 224 image is split into 16 × 16 patches. How many patch tokens does ViT process (excluding the class token)?"
+    options: ["16", "196", "224", "50,176"]
+    answer: 1
+  - q: "Why do vision transformers typically need more training data than CNNs when trained from scratch?"
+    options: ["They have no parameters", "They lack built-in assumptions like locality and translation equivariance, so they must learn them from data", "They only work on text", "They can't use GPUs"]
+    answer: 1
+  - q: "How does CLIP classify an image zero-shot?"
+    options: ["It fine-tunes on each new class", "It compares the image embedding with text embeddings of class prompts and picks the most similar", "It uses a detector", "It generates a new image"]
+    answer: 1
 cards:
-  - q: "How does a ViT see an image?"
-    a: "It splits the image into patches and treats them as a sequence of tokens."
+  - q: "What is a patch embedding?"
+    a: "A vector made by flattening an image patch and projecting it linearly (equivalent to a strided convolution), so the patch can be treated as a transformer token."
+  - q: "What is contrastive learning?"
+    a: "Training embeddings so related pairs (two views of one image, or an image and its caption) are close and unrelated pairs are far apart."
+  - q: "What is a masked autoencoder (MAE)?"
+    a: "A self-supervised method that hides most image patches and trains the model to reconstruct them, forcing it to learn useful visual features."
 ---
-<Draft />
 
-## What you'll learn
+The attention lesson in the deep-learning course showed transformers on text. In 2020 researchers asked a simple question: what if we treat an image as a sequence of words? The answer — the Vision Transformer — together with CLIP reshaped computer vision. Today they're the backbones behind image search, multimodal LLMs that "see", and many detection and segmentation models.
 
-- patches and ViT
-- self-supervised pretraining
-- CLIP and zero-shot classification
+<Analogy title="a jigsaw puzzle on a table">
+
+A CNN inspects the photo through a small magnifying glass, sliding it around and building up the picture from local details. A vision transformer cuts the photo into jigsaw pieces and lays them all on the table at once; each piece can immediately "look at" every other piece to work out what the whole picture shows. Labels on the back of each piece say where it came from (position embeddings).
+
+</Analogy>
+
+## From image to tokens
+
+```
+image 224 × 224 × 3
+→ split into 16 × 16 patches → 14 × 14 = 196 patches, each 16·16·3 = 768 numbers
+→ linear projection → 196 tokens of dimension D (e.g. 768)
+→ prepend a learnable [CLS] token, add position embeddings → 197 tokens
+→ transformer encoder (L layers of multi-head self-attention + MLP)
+→ [CLS] output → linear head → class scores
+```
+
+```python
+import torch.nn as nn
+
+class PatchEmbed(nn.Module):
+    def __init__(self, patch=16, dim=768):
+        super().__init__()
+        self.proj = nn.Conv2d(3, dim, kernel_size=patch, stride=patch)  # one "conv step" per patch
+
+    def forward(self, x):                      # (N, 3, 224, 224)
+        x = self.proj(x)                       # (N, 768, 14, 14)
+        return x.flatten(2).transpose(1, 2)    # (N, 196, 768) — a sequence of tokens
+```
+
+- Self-attention cost grows with the **square** of the number of tokens: smaller patches or bigger images get expensive fast (a 448 × 448 image has 4× the tokens and ~16× the attention cost).
+- Changing image size at fine-tuning time requires **interpolating position embeddings**.
+
+## Why data matters: inductive bias
+
+CNNs have built-in assumptions — nearby pixels relate (locality), and a pattern means the same thing anywhere (translation equivariance). ViT has almost none, so it must *learn* them. On ImageNet-1k alone, early ViTs lost to ResNets; pretrained on hundreds of millions of images, they won and kept improving with scale. Ways to close the gap:
+
+- **Strong training recipes** (DeiT): heavy augmentation, regularisation and distillation make ViTs competitive on ImageNet-sized data.
+- **Hierarchical transformers** (Swin): attention inside local windows that shift between layers, with patch merging that builds a CNN-like pyramid — efficient for high-resolution images and good backbones for detection and segmentation.
+- **Hybrids**: convolutional stems or stages before transformer blocks.
+- Most importantly: **start from pretrained weights**.
+
+| | CNN | ViT |
+|---|---|---|
+| Built-in assumptions | strong (locality) | weak |
+| Small data from scratch | better | worse |
+| Scaling with data and compute | good | excellent |
+| Global context | grows slowly with depth | from layer 1 |
+| Cost vs resolution | linear | quadratic (plain ViT) |
+
+## Self-supervised pretraining
+
+Labels are expensive; billions of unlabelled images are not. Self-supervised methods create a training signal from the images themselves.
+
+- **Contrastive learning** (SimCLR, MoCo): make two random augmentations of the same image; train the encoder so their embeddings are close and other images' are far.
+- **Masked image modelling** (MAE): hide ~75% of patches; the encoder sees only visible patches and a light decoder reconstructs the rest. Simple, efficient, scales well.
+- **Self-distillation** (DINO, DINOv2): a student network matches a slowly updated teacher's outputs on different views. DINOv2 features are excellent off the shelf — nearest-neighbour retrieval, linear classifiers, depth and segmentation probes — often with no fine-tuning.
+
+For the pastry camera, frozen DINOv2 features + a small linear classifier trained on a few dozen examples per pastry is a strong, cheap baseline.
+
+## CLIP: connecting images and text
+
+CLIP was trained on about 400 million image–caption pairs from the web.
+
+```
+image encoder (ViT)  → image embedding  ┐
+                                         ├─ cosine similarity matrix for a batch of N pairs
+text encoder         → text embedding   ┘
+training: make the N matching pairs (diagonal) most similar — a contrastive loss in both directions
+```
+
+### Zero-shot classification
+
+```python
+import torch, open_clip
+from PIL import Image
+
+model, _, preprocess = open_clip.create_model_and_transforms("ViT-B-32", pretrained="laion2b_s34b_b79k")
+tokenizer = open_clip.get_tokenizer("ViT-B-32")
+
+classes = ["croissant", "pain au chocolat", "cinnamon roll", "blueberry muffin", "empty tray"]
+text = tokenizer([f"a photo of a {c}" for c in classes])
+image = preprocess(Image.open("tray_0412.jpg")).unsqueeze(0)
+
+with torch.no_grad():
+    img_emb = model.encode_image(image)
+    txt_emb = model.encode_text(text)
+    img_emb /= img_emb.norm(dim=-1, keepdim=True)
+    txt_emb /= txt_emb.norm(dim=-1, keepdim=True)
+    probs = (100 * img_emb @ txt_emb.T).softmax(dim=-1)
+
+print(dict(zip(classes, probs[0].tolist())))
+```
+
+- **Prompt wording matters**: "a photo of a …" and averaging several templates improve accuracy.
+- Zero-shot is a great **baseline and labelling assistant**; fine-tuning or a linear probe on CLIP features usually wins for production.
+- CLIP-style embeddings enable **text-to-image search** ("photos of burnt croissants"), **image deduplication**, and are the vision encoders inside many **vision-language models** (LLaVA-style models connect a CLIP/SigLIP encoder to an LLM).
+- **SigLIP** replaces the softmax contrastive loss with a sigmoid loss and is a popular successor; open replicas (OpenCLIP) are trained on public datasets like LAION.
+
+<Warning>Web-trained models absorb the web's biases and gaps. CLIP can associate people with stereotypes and perform poorly on regional foods or products rare online. Evaluate on your own data and audit behaviour on images of people before using such models in decisions.</Warning>
+
+## Common beginner mistakes
+
+- **Training a ViT from scratch on a small dataset.**
+- **Feeding a different image size** without interpolating position embeddings.
+- **Underestimating quadratic attention cost** at high resolution.
+- **Forgetting to normalise embeddings** before cosine similarity.
+- **Shipping zero-shot CLIP without measuring it** against a fine-tuned baseline.
+- **Assuming web-pretrained models know your niche classes.**
+
+## Practice
+
+1. Implement patch embedding and check the token count for 224 × 224 images with patch sizes 32, 16 and 8.
+2. Run zero-shot CLIP on your pastry images with three prompt templates; report accuracy for each and for their average.
+3. Extract frozen DINOv2 or CLIP features and train a logistic regression classifier with 10, 25 and 50 images per class; compare with your fine-tuned CNN from lesson 2.
+4. Build a small text-to-image search over 500 photos with CLIP embeddings and a vector index.
+
+## Recap
+
+- ViT treats image patches as tokens and applies a transformer; attention is global but quadratic in token count.
+- Weak inductive bias means ViTs need pretraining or strong recipes; Swin adds hierarchy and local windows.
+- Self-supervised methods (contrastive, MAE, DINO) learn strong features without labels.
+- CLIP aligns images and text, enabling zero-shot classification, search and multimodal models.
+- Measure zero-shot and frozen-feature baselines against fine-tuning on your own data.

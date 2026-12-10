@@ -1,17 +1,174 @@
 ---
 title: "Object detection"
-summary: "bounding boxes, IoU and NMS"
-stub: true
-minutes: 8
-xp: 20
+summary: "Find and locate every object in an image: bounding box formats, intersection over union, non-maximum suppression, anchors and anchor-free heads, two-stage detectors like Faster R-CNN versus one-stage detectors like YOLO, transformer detectors such as DETR, training YOLO on a custom dataset, and evaluating with precision, recall and mAP."
+minutes: 18
+xp: 50
+takeaways:
+  - "A detector outputs boxes, class labels and confidence scores. Boxes come in several formats (corners vs centre, pixels vs normalised), IoU measures how much two boxes overlap, and non-maximum suppression removes duplicate predictions of the same object."
+  - "Two-stage detectors (Faster R-CNN) propose regions then classify them — accurate but slower. One-stage detectors (YOLO, RetinaNet, SSD) predict boxes in one pass — fast enough for real time. DETR-style transformers predict a set of boxes directly without NMS."
+  - "Evaluate with precision and recall at an IoU threshold and with mAP (mean average precision over classes, often averaged over IoU 0.5–0.95). Then pick the confidence threshold for your use case: missing an empty tray and raising a false alarm have different costs."
+quiz:
+  - q: "Box A and box B each have area 100; their overlap has area 50. What is their IoU?"
+    options: ["0.5", "0.33", "0.25", "1.0"]
+    answer: 1
+  - q: "What does non-maximum suppression do?"
+    options: ["Removes the background", "Keeps the highest-scoring box among overlapping predictions of the same class and discards the duplicates", "Makes boxes larger", "Normalises images"]
+    answer: 1
+  - q: "mAP@0.5 is high but mAP@0.5:0.95 is low. What does that suggest?"
+    options: ["The model misses most objects", "The model finds objects but its boxes are imprecise", "The dataset has too many classes", "The model is perfect"]
+    answer: 1
 cards:
   - q: "What is IoU?"
-    a: "Intersection over union: how much a predicted box overlaps the true box."
+    a: "Intersection over union: the area where two boxes overlap divided by the area they cover together; 1 means identical, 0 means no overlap."
+  - q: "One-stage vs two-stage detectors?"
+    a: "Two-stage detectors first propose candidate regions, then classify and refine them; one-stage detectors predict classes and boxes densely in a single pass, trading some accuracy for speed."
+  - q: "What is mAP?"
+    a: "Mean average precision: the area under each class's precision-recall curve, averaged over classes (and often over IoU thresholds)."
 ---
-<Draft />
 
-## What you'll learn
+Classification answers "is there a croissant in this picture?". The pastry camera needs more: *how many* croissants, *where* on which tray, and whether the muffin slot is empty. That's **object detection** — find every object, draw a box around it and name it.
 
-- bounding boxes, IoU and NMS
-- one-stage vs two-stage detectors
-- YOLO in practice and mAP
+<Analogy title="sticky notes on a photo">
+
+Give someone a photo of the pastry case and a pad of sticky notes. They put a rectangle around each pastry and write its name and how sure they are. If they accidentally stick two notes on the same croissant, they keep the one they're surest about and peel off the other. That's a detector: boxes, labels, confidence scores — and NMS removing duplicates.
+
+</Analogy>
+
+## Boxes and their formats
+
+| Format | Values | Used by |
+|---|---|---|
+| `xyxy` | x_min, y_min, x_max, y_max (pixels) | torchvision, Pascal VOC |
+| `xywh` | x_min, y_min, width, height | COCO |
+| `cxcywh` normalised | centre x, centre y, w, h divided by image size (0–1) | YOLO label files |
+
+Mixing formats silently produces garbage boxes — convert explicitly (`torchvision.ops.box_convert`) and draw a few boxes on images to check.
+
+```
+YOLO label file tray_0412.txt (one object per line: class cx cy w h)
+0 0.312 0.441 0.120 0.095      # croissant
+3 0.655 0.430 0.101 0.088      # muffin
+```
+
+## IoU: how much two boxes overlap
+
+```
+IoU = area(A ∩ B) / area(A ∪ B)
+
+A = 100, B = 100, overlap = 50  →  union = 100 + 100 − 50 = 150  →  IoU = 0.33
+```
+
+IoU is used to decide whether a prediction matches a ground-truth object (commonly IoU ≥ 0.5), to remove duplicates, and in loss functions (GIoU, DIoU, CIoU penalise poorly placed boxes).
+
+## Non-maximum suppression
+
+Detectors make many overlapping guesses per object.
+
+```
+1. sort predictions of a class by confidence
+2. take the best; remove all others with IoU > 0.5 to it
+3. repeat with the remaining boxes
+```
+
+```python
+from torchvision.ops import nms
+keep = nms(boxes, scores, iou_threshold=0.5)   # indices of boxes to keep
+```
+
+Crowded scenes (pastries touching each other) are hard: a too-low threshold deletes real neighbours, a too-high one keeps duplicates.
+
+## How detectors work
+
+### Two-stage: Faster R-CNN
+
+```
+image → backbone (ResNet + FPN) → Region Proposal Network: ~1,000 "maybe an object" boxes
+      → RoI Align crops features for each proposal → head: class + refined box
+```
+
+Accurate, especially for small objects; slower; the base for Mask R-CNN (lesson 4).
+
+### One-stage: YOLO, SSD, RetinaNet
+
+The image is processed once; every location on several feature-map scales predicts class scores and box coordinates directly.
+
+- **Anchors**: older designs predict offsets from preset box shapes at each location. **Anchor-free** heads (FCOS, recent YOLO versions) predict distances to box edges or centres directly — simpler, fewer hyperparameters.
+- **Feature pyramids (FPN)** combine coarse, semantic deep features with fine, high-resolution early ones so small and large objects are both found.
+- **Focal loss** (RetinaNet) down-weights the huge number of easy background locations so training focuses on hard examples.
+
+### Transformer detectors: DETR and successors
+
+DETR treats detection as **set prediction**: a transformer outputs a fixed number of object queries, each matched one-to-one to a ground-truth object with the Hungarian algorithm. No anchors, no NMS. The original trained slowly; successors (Deformable DETR, DINO, RT-DETR) are fast and accurate. **Open-vocabulary** detectors (Grounding DINO, OWL-ViT, YOLO-World) find objects from text prompts without training on those classes.
+
+| Family | Speed | Accuracy | Notes |
+|---|---|---|---|
+| Faster R-CNN | slower | high, good on small objects | flexible research base |
+| YOLO family | real-time | high | easiest to train and deploy |
+| RetinaNet / SSD | fast | medium–high | classic one-stage |
+| DETR family | medium–real-time | high | no NMS; strong on crowded scenes |
+
+## Training YOLO on a custom dataset
+
+```yaml
+# pastries.yaml
+path: datasets/pastries
+train: images/train
+val: images/val
+names: {0: croissant, 1: pain_au_chocolat, 2: cinnamon_roll, 3: muffin, 4: cookie, 5: almond_tart}
+```
+
+```python
+from ultralytics import YOLO
+
+model = YOLO("yolo11n.pt")                 # small pretrained COCO model
+model.train(data="pastries.yaml", epochs=100, imgsz=640, batch=16)
+metrics = model.val()                      # mAP50, mAP50-95 per class
+results = model.predict("tray_live.jpg", conf=0.4)
+```
+
+Practical tips:
+
+- Label **every** instance of each class in each image — unlabelled objects teach the model they are background.
+- A few hundred labelled images per class, varied in lighting and angle, beat thousands of similar ones.
+- Use an input size large enough for the smallest objects you care about.
+- Check the licence of the detector framework and weights: popular YOLO packages use the AGPL-3.0 licence, which has obligations for networked services unless you buy a commercial licence.
+
+## Evaluation: precision, recall and mAP
+
+A prediction is a **true positive** if its class matches and IoU ≥ threshold with an unmatched ground-truth box; otherwise it's a **false positive**; missed objects are **false negatives**.
+
+```
+precision = TP / (TP + FP)      "of what I flagged, how much was right?"
+recall    = TP / (TP + FN)      "of what was there, how much did I find?"
+```
+
+- Sweep the confidence threshold to get a **precision-recall curve**; its area is **average precision (AP)** for one class.
+- **mAP@0.5**: mean AP over classes at IoU 0.5. **mAP@0.5:0.95** (COCO metric): averaged over IoU thresholds 0.5 to 0.95 — rewards precise boxes.
+- Report **per-class AP** — an average can hide a class that's never detected.
+- For counting, also measure count error per tray; for alerts, measure precision and recall of the alert itself.
+
+<Note>mAP evaluates the model across all thresholds, but production needs one threshold. Choose it from the precision-recall curve using business costs: a missed "tray empty" costs a sale, a false alarm costs a barista's walk. Different classes can have different thresholds.</Note>
+
+## Common beginner mistakes
+
+- **Box format mix-ups** (pixels vs normalised, corners vs centre).
+- **Partially labelled images**, teaching the model to ignore real objects.
+- **Looking only at overall mAP** and missing a class with zero recall.
+- **Default confidence and NMS thresholds** in production without tuning.
+- **Too small input resolution** for small objects.
+- **Ignoring licences** of detection frameworks and pretrained weights.
+
+## Practice
+
+1. Write IoU and NMS from scratch in NumPy and compare with `torchvision.ops`.
+2. Label 150 pastry-case photos with boxes in CVAT or Label Studio and export to YOLO format; draw the boxes back on images to verify.
+3. Fine-tune a small YOLO model; report mAP@0.5, mAP@0.5:0.95 and per-class AP, and look at 20 false positives and 20 false negatives.
+4. Pick confidence thresholds per class from the precision-recall curves for a "low stock" alert and justify them.
+
+## Recap
+
+- Detectors output boxes, classes and scores; know your box format.
+- IoU measures overlap; NMS removes duplicate boxes.
+- Two-stage detectors are accurate, one-stage detectors are fast, DETR-style models predict sets without NMS.
+- Train on fully labelled, varied data, starting from pretrained weights.
+- Evaluate with per-class AP and mAP, then pick thresholds from business costs.

@@ -1,17 +1,169 @@
 ---
 title: "Modern CNN architectures"
-summary: "ResNet and residual connections"
-stub: true
-minutes: 8
-xp: 20
+summary: "Go beyond the basic CNN: why very deep networks failed to train until residual connections, how ResNet blocks and batch normalisation work, efficient designs like MobileNet and EfficientNet with depthwise separable convolutions and compound scaling, ConvNeXt's modernised convolutions, and how to choose and fine-tune a backbone for accuracy, speed and size."
+minutes: 18
+xp: 50
+takeaways:
+  - "Plain deep networks get worse as they grow because gradients fade and optimisation fails. ResNet adds skip connections so each block learns a residual F(x) added to its input x; gradients flow through the shortcut, making networks with 50–150+ layers trainable. Batch normalisation stabilises training alongside them."
+  - "Efficient architectures cut compute: depthwise separable convolutions (MobileNet) split spatial filtering and channel mixing; EfficientNet scales depth, width and resolution together; ConvNeXt modernises ResNet with larger kernels, LayerNorm and fewer activations to match vision transformers."
+  - "Choose a backbone by measured accuracy on your data and by latency, memory and size on your target hardware. Start from pretrained weights, replace the head, fine-tune with a lower learning rate, and compare a few candidates rather than trusting leaderboard rankings."
+quiz:
+  - q: "What problem do residual (skip) connections solve?"
+    options: ["They reduce the number of classes", "Very deep plain networks become hard to optimise; shortcuts let gradients and information flow so deeper models train well", "They remove the need for labels", "They make images smaller"]
+    answer: 1
+  - q: "A depthwise separable convolution replaces a standard convolution with…"
+    options: ["Two fully connected layers", "A per-channel spatial convolution followed by a 1 × 1 convolution that mixes channels", "A pooling layer", "An attention layer"]
+    answer: 1
+  - q: "You need a pastry classifier running on an in-store mini PC without a GPU. What is a sensible first choice?"
+    options: ["The largest model on the leaderboard", "A small efficient backbone (e.g. MobileNetV3 or EfficientNet-B0) fine-tuned and benchmarked on the device", "Training a 150-layer ResNet from scratch", "A generative diffusion model"]
+    answer: 1
 cards:
-  - q: "What problem do residual connections solve?"
-    a: "They let gradients flow through very deep networks, so they can be trained."
+  - q: "What does a residual block compute?"
+    a: "y = F(x) + x — the block learns a correction F to its input, and the identity shortcut keeps signal and gradients flowing."
+  - q: "What is a backbone?"
+    a: "The pretrained feature-extracting part of a network, reused under task-specific heads for classification, detection or segmentation."
+  - q: "What is EfficientNet's compound scaling?"
+    a: "Increasing network depth, width and input resolution together by fixed ratios instead of scaling only one of them."
 ---
-<Draft />
 
-## What you'll learn
+The deep-learning course built a small CNN and named the classic architectures. A middle engineer needs more: knowing *why* modern backbones look the way they do lets you pick one sensibly, debug training and explain trade-offs in design reviews and interviews. For the pastry camera, that choice decides whether the model runs on a cheap in-store PC or needs a cloud GPU.
 
-- ResNet and residual connections
-- EfficientNet and ConvNeXt
-- choosing a backbone
+<Analogy title="the express lane in a long kitchen">
+
+Imagine a kitchen line of fifty stations, each adding something to a dish. If every station must rebuild the dish from what it receives, one confused station ruins everything after it. Now add an express lane alongside: each station receives the dish *and* a copy of it as it was, and only adds its improvement on top. A station with nothing useful to add can simply pass the dish through. That express lane is a residual connection.
+
+</Analogy>
+
+## The degradation problem
+
+Before 2015, adding layers past roughly 20 made networks *worse* — even on training data, so it wasn't overfitting. Gradients shrank or exploded as they passed back through many layers, and optimisers couldn't find good weights. Deeper should be at least as good (extra layers could learn the identity), but in practice plain stacks couldn't learn it.
+
+## ResNet and residual connections
+
+```
+       x ─────────────────────────┐
+       │                          │ identity shortcut
+   conv 3×3 → BN → ReLU           │
+   conv 3×3 → BN                  │
+       │                          │
+       └────────── + ◄────────────┘
+                   │
+                 ReLU → y = F(x) + x
+```
+
+```python
+import torch.nn as nn
+
+class BasicBlock(nn.Module):
+    def __init__(self, c):
+        super().__init__()
+        self.f = nn.Sequential(
+            nn.Conv2d(c, c, 3, padding=1, bias=False), nn.BatchNorm2d(c), nn.ReLU(inplace=True),
+            nn.Conv2d(c, c, 3, padding=1, bias=False), nn.BatchNorm2d(c),
+        )
+        self.relu = nn.ReLU(inplace=True)
+
+    def forward(self, x):
+        return self.relu(self.f(x) + x)     # the residual connection
+```
+
+- If a block isn't useful, it can push F(x) towards zero and pass x through — depth no longer hurts.
+- Gradients reach early layers directly through the shortcuts.
+- **Bottleneck blocks** (ResNet-50 and up): 1 × 1 conv to reduce channels → 3 × 3 conv → 1 × 1 conv to expand, so deep networks stay affordable.
+- When the shape changes (stride 2, more channels), the shortcut uses a 1 × 1 convolution to match.
+- Skip connections now appear everywhere: transformers, U-Net, diffusion models.
+
+### Batch normalisation
+
+BatchNorm normalises each channel's activations over the batch, then applies a learned scale and shift. It allows higher learning rates and steadier training. Two practical consequences:
+
+- It behaves differently in **training** (batch statistics) and **evaluation** (running averages) — always call `model.eval()` before inference.
+- Very small batches (1–4, common in detection and segmentation) give noisy statistics; use frozen BN, GroupNorm or LayerNorm instead.
+
+## Efficient architectures
+
+### Depthwise separable convolutions (MobileNet)
+
+```
+standard 3×3 conv, 128 → 128 channels:   3·3·128·128 ≈ 147k weights
+depthwise 3×3 (one filter per channel):  3·3·128     ≈ 1.2k
++ pointwise 1×1 mixing channels:         128·128     ≈ 16k
+                                          total ≈ 17k  → ~8× fewer weights and FLOPs
+```
+
+MobileNetV2 adds **inverted residuals** (expand → depthwise → project, with a shortcut); MobileNetV3 adds squeeze-and-excitation and architecture search. Built for phones and edge devices.
+
+### EfficientNet and compound scaling
+
+Instead of only making a network deeper *or* wider *or* feeding larger images, EfficientNet scales all three together with fixed ratios, from B0 (small) to B7 (large). It also uses **squeeze-and-excitation**: a small branch that learns per-channel weights ("this channel matters for this image"). EfficientNetV2 trains faster with fused convolutions.
+
+### ConvNeXt
+
+After vision transformers arrived (lesson 5), ConvNeXt (2022) showed a pure CNN could match them by borrowing their design choices: larger 7 × 7 depthwise kernels, LayerNorm instead of BatchNorm, GELU activations, fewer normalisation and activation layers, and transformer-like stage ratios and training recipes. It remains a strong, simple backbone.
+
+## Comparing backbones
+
+| Backbone | Params (approx.) | Strengths | Typical use |
+|---|---|---|---|
+| ResNet-18 / 50 | 12M / 25M | simple, robust, everywhere | baselines, detection backbones |
+| MobileNetV3 | 2–5M | very fast on CPU and mobile | edge and real-time |
+| EfficientNet-B0 / B3 | 5M / 12M | strong accuracy per FLOP | balanced accuracy and size |
+| ConvNeXt-T | 28M | high accuracy, modern recipe | server-side accuracy |
+| ViT-B / Swin-T | 86M / 28M | scale well with data, pretrained widely | see lesson 5 |
+
+FLOPs and parameter counts don't predict real speed well: memory access, operator support and batch size matter. **Benchmark on the target device.**
+
+## Choosing and fine-tuning a backbone
+
+```python
+import timm, torch
+
+model = timm.create_model("efficientnet_b0", pretrained=True, num_classes=6)  # new head for 6 pastries
+cfg = timm.data.resolve_data_config({}, model=model)      # the right input size and normalisation
+
+# stage 1: train the head only
+for p in model.parameters():
+    p.requires_grad = False
+for p in model.get_classifier().parameters():
+    p.requires_grad = True
+
+# stage 2: unfreeze everything with a smaller learning rate for the backbone
+optimizer = torch.optim.AdamW([
+    {"params": model.get_classifier().parameters(), "lr": 1e-3},
+    {"params": [p for n, p in model.named_parameters() if "classifier" not in n], "lr": 1e-4},
+], weight_decay=0.05)
+```
+
+Decision checklist:
+
+1. **Constraints first**: latency budget, hardware (CPU, mobile, GPU), memory, model size, licence.
+2. **Shortlist 2–4 backbones** that fit (e.g. MobileNetV3, EfficientNet-B0, ResNet-50, ConvNeXt-T).
+3. **Fine-tune each with the same recipe** and compare on your validation set.
+4. **Measure latency** with realistic batch size on the real hardware, after export (ONNX, TensorRT, OpenVINO, Core ML) and quantization if planned.
+5. Pick the smallest model within your accuracy target.
+
+<Note>`timm` (PyTorch Image Models) offers hundreds of pretrained backbones with a uniform API, plus the matching preprocessing configs; torchvision's model zoo is the standard-library alternative. Check each weight file's licence and training data before commercial use.</Note>
+
+## Common beginner mistakes
+
+- **Training from scratch** with a few thousand images instead of fine-tuning pretrained weights.
+- **Choosing by leaderboard rank** without measuring on your data and hardware.
+- **Forgetting `model.eval()`**, so BatchNorm uses batch statistics at inference.
+- **Same high learning rate for backbone and new head**, wrecking pretrained features.
+- **Wrong input size or normalisation** for the chosen backbone.
+- **Judging speed by FLOPs** instead of measured latency.
+
+## Practice
+
+1. Implement a residual block and a plain block; train 20-layer and 56-layer versions of each on CIFAR-10 for a few epochs and compare training loss.
+2. Count parameters of a standard and a depthwise separable 3 × 3 convolution with PyTorch for 64, 128 and 256 channels.
+3. Fine-tune MobileNetV3, EfficientNet-B0 and ResNet-50 on your pastry dataset with the same recipe; report accuracy, macro-F1 and CPU latency per image.
+4. Export the best one to ONNX, run it with ONNX Runtime and confirm predictions match PyTorch.
+
+## Recap
+
+- Plain deep stacks degrade; residual connections (y = F(x) + x) made very deep networks trainable.
+- BatchNorm stabilises training but differs between train and eval and struggles with tiny batches.
+- MobileNet, EfficientNet and ConvNeXt trade accuracy, compute and simplicity in different ways.
+- Pick backbones by your constraints, fine-tune with differential learning rates and compare a few candidates.
+- Measure real latency on target hardware after export.

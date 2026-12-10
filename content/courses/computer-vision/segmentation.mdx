@@ -1,17 +1,136 @@
 ---
 title: "Segmentation"
-summary: "semantic, instance and panoptic"
-stub: true
-minutes: 8
-xp: 20
+summary: "Label images pixel by pixel: semantic, instance and panoptic segmentation, how encoder-decoder networks like U-Net recover full resolution with skip connections, how Mask R-CNN adds masks to a detector, promptable foundation models like Segment Anything, segmentation losses for imbalanced classes, and metrics such as IoU, Dice and mask AP."
+minutes: 18
+xp: 50
+takeaways:
+  - "Semantic segmentation gives every pixel a class but doesn't separate objects; instance segmentation separates each object with its own mask; panoptic segmentation combines both, covering countable things and amorphous stuff like background."
+  - "U-Net-style encoder-decoders shrink the image to learn context, then upsample back to full resolution, using skip connections to restore fine detail. Mask R-CNN extends a two-stage detector with a small mask head per object. Segment Anything predicts masks from point or box prompts without training on your classes."
+  - "Thin structures and small objects make classes very imbalanced, so use Dice or focal losses alongside cross-entropy, and evaluate with per-class IoU, mean IoU, Dice and mask AP rather than pixel accuracy, which is dominated by the background."
+quiz:
+  - q: "You need to count individual pastries that touch each other on a tray. Which task fits?"
+    options: ["Semantic segmentation", "Instance segmentation", "Image classification", "Image generation"]
+    answer: 1
+  - q: "Why does U-Net use skip connections between encoder and decoder?"
+    options: ["To reduce the number of classes", "To bring back fine spatial detail lost during downsampling, so mask edges are precise", "To make training unsupervised", "To remove the need for labels"]
+    answer: 1
+  - q: "A model labels every pixel as background and scores 97% pixel accuracy. Why is that misleading?"
+    options: ["Pixel accuracy is always 100% for good models", "Background dominates the pixels; per-class IoU for the actual objects would be near zero", "The images are too small", "Accuracy can't be computed for segmentation"]
+    answer: 1
 cards:
   - q: "Semantic vs instance segmentation?"
-    a: "Semantic labels every pixel by class; instance also separates individual objects."
+    a: "Semantic segmentation assigns a class to each pixel; instance segmentation also separates individual objects of the same class with separate masks."
+  - q: "What is the Dice coefficient?"
+    a: "2 × |A ∩ B| / (|A| + |B|) — an overlap score between predicted and true masks from 0 to 1, closely related to IoU and used as a loss for imbalanced masks."
+  - q: "What does Segment Anything (SAM) do?"
+    a: "It produces high-quality object masks from prompts such as points, boxes or a rough mask, for objects it was never specifically trained on."
 ---
-<Draft />
 
-## What you'll learn
+Boxes tell the pastry camera roughly where things are. But some questions need exact shapes: how much of the tray is still covered? Is this cookie broken? Where exactly do two touching cinnamon rolls separate? **Segmentation** answers at the level of individual pixels.
 
-- semantic, instance and panoptic
-- U-Net and Mask R-CNN
-- Segment Anything
+<Analogy title="colouring book and cut-outs">
+
+Give a child a photo of the pastry case and crayons. **Semantic segmentation** is colouring every croissant pixel yellow and every muffin pixel brown — but two touching croissants become one yellow blob. **Instance segmentation** is cutting each pastry out with scissors as its own piece. **Panoptic** is doing both: cutting out every pastry and also colouring the tray, the glass and the wall.
+
+</Analogy>
+
+## Three kinds of segmentation
+
+| Task | Output | Separates objects? | Example question |
+|---|---|---|---|
+| **Semantic** | class per pixel | no | what fraction of the tray is covered? |
+| **Instance** | a mask + class per object | yes | how many croissants, and their shapes? |
+| **Panoptic** | every pixel gets a class, and countable "things" get instance IDs | yes, plus "stuff" | full scene understanding |
+
+Masks are usually stored as PNG images of class IDs (semantic) or per-object binary masks / polygons / run-length encodings (instance, COCO format).
+
+## Encoder-decoders and U-Net
+
+A classifier shrinks the image to a single vector. Segmentation needs output at full resolution, so the network goes down and back up:
+
+```
+input 512×512 ─► enc1 (64ch, 512) ─────────────────────────► dec1 ─► 1×1 conv → classes × 512 × 512
+                  │ down                                       ▲ up
+                 enc2 (128ch, 256) ────────────────────► dec2 ─┘
+                  │ down                                 ▲ up
+                 enc3 (256ch, 128) ──────────────► dec3 ─┘
+                  │ down                           ▲ up
+                 bottleneck (512ch, 64) ───────────┘
+          ──── skip connections copy encoder features to the decoder ────
+```
+
+- The **encoder** (often a pretrained backbone) captures *what* is in the image with a large receptive field.
+- The **decoder** upsamples (transposed convolutions or interpolation + conv).
+- **Skip connections** concatenate high-resolution encoder features into the decoder to recover *where* — sharp edges and thin parts.
+- U-Net was designed for medical images with few labels and is still a strong default. **DeepLabV3+** uses dilated (atrous) convolutions to see wide context without losing resolution. **SegFormer** and **Mask2Former** use transformers.
+
+```python
+import segmentation_models_pytorch as smp
+
+model = smp.Unet(encoder_name="resnet34", encoder_weights="imagenet",
+                 in_channels=3, classes=4)          # background, tray, pastry, crumbs
+logits = model(images)                               # (N, 4, H, W)
+pred = logits.argmax(dim=1)                          # (N, H, W) class per pixel
+```
+
+## Instance segmentation: Mask R-CNN and friends
+
+**Mask R-CNN** = Faster R-CNN + a small fully convolutional head that predicts a 28 × 28 mask inside each detected box, which is then resized to the box. **RoI Align** samples features precisely (without rounding) so masks line up with objects. Real-time alternatives (YOLO segmentation models, YOLACT) predict prototype masks and per-object coefficients in one pass; **Mask2Former** handles semantic, instance and panoptic tasks with one transformer architecture.
+
+## Segment Anything and promptable segmentation
+
+**Segment Anything (SAM)**, trained on over a billion masks, is a promptable model: give it a click, a box or a rough mask and it returns accurate masks — for objects it has never been trained to name. SAM 2 extends this to video, tracking masks across frames.
+
+- SAM produces masks without class labels — pair it with a detector or an open-vocabulary model (e.g. Grounding DINO for text → boxes, then SAM for boxes → masks).
+- It's a huge time-saver for **labelling**: click once per pastry instead of drawing polygons by hand, then fix mistakes.
+- It's heavy for real-time edge use; distil to a small task-specific model or use lightweight variants.
+
+## Losses for segmentation
+
+| Loss | Idea | Good for |
+|---|---|---|
+| pixel-wise cross-entropy | classify each pixel | default |
+| weighted cross-entropy | upweight rare classes | imbalance |
+| **Dice loss** | 1 − Dice overlap per class | small objects, thin structures |
+| focal loss | focus on hard pixels | heavy background imbalance |
+| combinations (CE + Dice) | stability + overlap | common practical choice |
+
+## Metrics
+
+```
+IoU (Jaccard) = |pred ∩ true| / |pred ∪ true|
+Dice (F1)     = 2 |pred ∩ true| / (|pred| + |true|)
+```
+
+- **Mean IoU (mIoU)**: IoU per class, averaged — the standard semantic metric.
+- **Dice**: common in medical imaging; monotonic with IoU.
+- **Mask AP**: like detection AP but matching uses mask IoU — standard for instance segmentation.
+- **Panoptic Quality (PQ)**: segmentation quality × recognition quality for panoptic tasks.
+- **Boundary metrics** (boundary IoU, boundary F-score) when edge precision matters.
+- Avoid **pixel accuracy** alone: background dominates.
+
+<Note>Pixel-level labels are expensive — often minutes per image. Reduce cost with model-assisted labelling (SAM clicks, then correction), by labelling only the classes the product needs, and by checking whether boxes would answer the business question before committing to masks.</Note>
+
+## Common beginner mistakes
+
+- **Using semantic segmentation when objects must be counted.**
+- **Resizing masks with bilinear interpolation**, creating invalid class IDs.
+- **Reporting pixel accuracy** instead of per-class IoU.
+- **Plain cross-entropy with tiny objects**, which the model learns to ignore.
+- **Treating SAM as a classifier** — it doesn't know what the object is.
+- **Paying for pixel masks** when boxes or counts would solve the problem.
+
+## Practice
+
+1. Train a U-Net with a pretrained ResNet-34 encoder on a small public segmentation dataset (e.g. Oxford-IIIT Pets trimaps); report mIoU and Dice.
+2. Compare cross-entropy alone with cross-entropy + Dice on the smallest class.
+3. Use SAM with box prompts from your pastry detector to create instance masks for 50 images; time it against manual polygons.
+4. Fine-tune an instance segmentation model (Mask R-CNN in torchvision or a YOLO segmentation model) and report mask AP per class.
+
+## Recap
+
+- Semantic segmentation labels pixels, instance segmentation separates objects, panoptic does both.
+- Encoder-decoders like U-Net recover full resolution with skip connections; Mask R-CNN adds per-object masks to a detector.
+- Segment Anything creates masks from prompts and speeds up labelling, but doesn't assign classes.
+- Handle imbalance with Dice, focal or weighted losses.
+- Evaluate with per-class IoU, mIoU, Dice, mask AP or PQ — not pixel accuracy.

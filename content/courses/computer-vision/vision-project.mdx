@@ -1,17 +1,121 @@
 ---
 title: "Project: a vision model"
-summary: "detection or segmentation on your own data"
-stub: true
-minutes: 8
-xp: 20
+summary: "Apply the whole course to one realistic system: define a vision problem and its success metric, collect and label your own images with leak-free splits, establish zero-shot and simple baselines, fine-tune a detector or segmentation model, analyse errors and choose thresholds, export and optimise the model, serve it behind an API with monitoring, and document it in a model card."
+minutes: 20
+xp: 60
+takeaways:
+  - "Start from the decision the model supports and a metric tied to it (count error per tray, recall of 'low stock' alerts), then build a dataset that looks like production with leak-free splits and a labelling guide."
+  - "Climb from baselines to fine-tuned models: zero-shot or frozen features first, then a fine-tuned detector or segmenter; analyse errors by class and condition, choose thresholds from business costs, and only then optimise and export for the target hardware."
+  - "Serving means one preprocessing path, an API with input validation, latency and confidence monitoring, drift checks on new images and a retraining loop — documented in a model card with data, metrics, limitations and intended use."
+quiz:
+  - q: "What should come first in a vision project?"
+    options: ["Choosing the largest model", "Defining the decision the model supports and a measurable success metric", "Buying GPUs", "Training for 500 epochs"]
+    answer: 1
+  - q: "Your model's accuracy on the validation set is great, but it fails on images from a new shop. What is the likely issue?"
+    options: ["The model is too small", "Distribution shift: lighting, camera angle or pastry styles in the new shop differ from training data", "The API is slow", "JPEG compression"]
+    answer: 1
 cards:
-  - q: "Which metric fits object detection?"
-    a: "Mean average precision (mAP) at chosen IoU thresholds."
+  - q: "What is a model card?"
+    a: "A short document describing a model's purpose, training data, evaluation results by subgroup and condition, limitations, and intended and out-of-scope uses."
+  - q: "What should you monitor for a deployed vision model?"
+    a: "Latency and errors, prediction and confidence distributions, input statistics (brightness, resolution, camera) for drift, and periodic labelled samples to track real accuracy."
 ---
-<Draft />
 
-## What you'll learn
+This project pulls the course together into one system you can show in a portfolio and talk through in interviews: a pastry-case monitor that counts items per tray and raises "low stock" alerts. You can pick a different domain — shelf products, parking spaces, defects on parts — as long as you collect and label your own images.
 
-- detection or segmentation on your own data
-- evaluate with the right metric
-- serve it behind an API
+<Analogy title="from sketch to shop window">
+
+A pastry chef doesn't start with a wedding cake. They agree with the customer what the cake is for, sketch it, bake a simple test sponge, taste it, adjust, and only then build and decorate the final cake — and they still check it hasn't sagged by the time it reaches the window. A vision project goes the same way: define, baseline, improve, deliver, keep watching.
+
+</Analogy>
+
+## Step 1: define the problem
+
+Write one page:
+
+- **Decision**: baristas restock a tray when fewer than 3 items remain.
+- **Task**: object detection (count per class per tray) — or instance segmentation if items overlap heavily.
+- **Success metric**: recall of low-stock alerts ≥ 95% with precision ≥ 80%; mean absolute count error per tray ≤ 0.5.
+- **Constraints**: one frame every 30 s per camera, CPU-only mini PC, latency < 1 s, no images of customers stored.
+
+## Step 2: data
+
+- Collect 500–1,500 images over several days, times of day and lighting conditions; include empty, full and messy trays.
+- Write a labelling guide (what counts as an item, partly hidden items, crumbs), label with CVAT or Label Studio, and double-label 50 images to measure agreement.
+- Use SAM or a pretrained detector to pre-label, then correct by hand.
+- Split **by day or by camera**, deduplicate near-identical frames, and keep a test set from a day the model never sees.
+- Blur or crop out people.
+
+## Step 3: baselines
+
+| Baseline | Why |
+|---|---|
+| zero-shot open-vocabulary detector (e.g. Grounding DINO / OWL-ViT) | how far you get with no training |
+| frozen DINOv2 or CLIP features + classifier on crops | cheap per-class recognition |
+| pretrained COCO detector fine-tuned for 10 epochs | first real model |
+
+Record every result in one table with the same test set and metric.
+
+## Step 4: train and improve
+
+- Fine-tune a small detector (or segmentation model) with appropriate augmentation; try two backbones or model sizes.
+- **Error analysis**: group false positives and false negatives by class, lighting, occlusion and camera; look at images, not just numbers.
+- Fix the biggest error source first — often data (more examples of a hard case, clearer labels) rather than architecture.
+- Choose **per-class confidence thresholds** from precision-recall curves using the alert costs from step 1.
+
+## Step 5: optimise and export
+
+- Export to ONNX (or OpenVINO / TensorRT / Core ML for specific hardware) and verify outputs match PyTorch on 100 images.
+- Try fp16 or int8 quantization; re-run the test set and keep it only if metrics hold.
+- Measure p50/p95 latency on the target device with realistic input size.
+
+## Step 6: serve behind an API
+
+```python
+from fastapi import FastAPI, UploadFile, HTTPException
+import onnxruntime as ort, numpy as np, io
+from PIL import Image, ImageOps
+
+app = FastAPI()
+session = ort.InferenceSession("pastry_detector.onnx")
+
+@app.post("/v1/trays/count")
+async def count(file: UploadFile):
+    if file.content_type not in ("image/jpeg", "image/png"):
+        raise HTTPException(415, "JPEG or PNG only")
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(await file.read()))).convert("RGB")
+    x = preprocess(img)                                   # the SAME function used in training
+    boxes, scores, classes = postprocess(session.run(None, {"images": x}))
+    return {"counts": summarise(classes, scores), "model_version": "pastry-det-1.3.0"}
+```
+
+- Containerise it, add health checks, and log model version, latency and prediction counts (not images, unless policy allows).
+- **Monitor drift**: input brightness and resolution, confidence distributions, counts per class; alert when they shift (a new camera, new pastry, rearranged case).
+- **Feedback loop**: sample a few images per day for labelling, track real accuracy over time, and retrain when it drops.
+
+## Step 7: model card and README
+
+Include: problem and intended use; data sources, size and splits; metrics overall and by class, camera and lighting; thresholds and why; latency and hardware; known limitations (new pastry types, glare, heavy occlusion); privacy measures; how to run it (`docker compose up`); and what you'd do next.
+
+<Note>A complete, honest small project beats an unfinished ambitious one. A YOLO model on 600 of your own labelled images, with a clean evaluation, an error analysis, a working API and a model card, demonstrates far more skill than a half-trained giant model.</Note>
+
+## Common beginner mistakes
+
+- **Starting with a model** before defining the decision and metric.
+- **Random frame splits** that leak near-duplicates into the test set.
+- **Tuning on the test set.**
+- **Different preprocessing in the API** than in training.
+- **No monitoring**, so drift from a moved camera goes unnoticed for weeks.
+- **Skipping the model card** and limitations.
+
+## Practice
+
+Complete steps 1–7, publish the repository with a short demo video or GIF showing live counts, and add a section to the README describing the biggest error you found and how you fixed it.
+
+## Recap
+
+- Begin with the decision, the metric and the constraints.
+- Build a production-like dataset with a labelling guide and leak-free splits.
+- Move from zero-shot and frozen-feature baselines to fine-tuned models, driven by error analysis.
+- Optimise and export for the target hardware, then serve with identical preprocessing, monitoring and a feedback loop.
+- Document data, metrics, thresholds and limitations in a model card.

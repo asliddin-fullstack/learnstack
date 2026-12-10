@@ -1,17 +1,162 @@
 ---
 title: "Generative models: VAEs, GANs & diffusion"
-summary: "autoencoders and VAEs"
-stub: true
-minutes: 8
-xp: 20
+summary: "Learn how models create images: autoencoders and latent spaces, variational autoencoders and the reparameterisation trick, GANs with a generator and discriminator and why they are hard to train, diffusion models that learn to remove noise step by step, latent diffusion and text conditioning in Stable Diffusion, guidance, sampling steps, image-to-image and inpainting, fine-tuning with LoRA, and how generated images are evaluated."
+minutes: 18
+xp: 50
+takeaways:
+  - "Autoencoders compress images into a latent code and reconstruct them. VAEs make the latent space a smooth probability distribution, so sampling a point and decoding it produces new images; they are stable but tend to be blurry."
+  - "GANs train a generator to fool a discriminator that tells real from fake. They produce sharp images quickly but suffer from unstable training and mode collapse. Diffusion models learn to predict and remove noise over many steps; they train stably, cover the data well and now dominate image generation."
+  - "Stable Diffusion runs diffusion in a VAE's compressed latent space and conditions a U-Net or transformer on text embeddings via cross-attention. Classifier-free guidance trades diversity for prompt adherence, schedulers trade steps for quality, and LoRA fine-tuning adapts the model to a product or style cheaply. Evaluate with FID, CLIP score and human review."
+quiz:
+  - q: "What does the discriminator in a GAN do?"
+    options: ["Generates images from text", "Tries to tell real images from generated ones, providing the training signal for the generator", "Removes noise step by step", "Compresses images into a latent code"]
+    answer: 1
+  - q: "During training, what does a diffusion model learn to predict?"
+    options: ["The class label", "The noise that was added to an image at a given step", "The image caption", "The discriminator's output"]
+    answer: 1
+  - q: "Increasing the classifier-free guidance scale generally…"
+    options: ["Makes images follow the prompt more closely but reduces diversity and can oversaturate", "Makes generation faster", "Removes the need for a text encoder", "Lowers image resolution"]
+    answer: 0
 cards:
-  - q: "How does a diffusion model generate an image?"
-    a: "It starts from noise and removes it step by step, guided by what it learned."
+  - q: "What is mode collapse?"
+    a: "A GAN failure where the generator produces only a few kinds of outputs that fool the discriminator, instead of covering the variety in the data."
+  - q: "Why does Stable Diffusion work in latent space?"
+    a: "Denoising a compressed latent (e.g. 64 × 64 × 4 for a 512 × 512 image) is far cheaper than denoising pixels, and a VAE decoder turns the result back into an image."
+  - q: "What is FID?"
+    a: "Fréchet Inception Distance: compares feature statistics of real and generated images; lower means the generated distribution is closer to real data."
 ---
-<Draft />
 
-## What you'll learn
+So far the course has taught models to *understand* images. Generative models go the other way: they *create* them. Bean There's marketing team wants seasonal product shots and menu illustrations; the vision team wants synthetic images of rare pastries to train the detector. Both need you to understand how generators work, how to steer them and where they fail.
 
-- autoencoders and VAEs
-- GANs
-- diffusion models and Stable Diffusion
+<Analogy title="restoring an old photo">
+
+Imagine a restorer who has practised on thousands of photos that were deliberately covered in more and more dust. They learned, at every level of dirt, how to remove a little of it. Give them a sheet of pure dust and a note saying "a croissant on a marble counter", and they clean it step by step — and a croissant appears that was never photographed. That's a diffusion model.
+
+</Analogy>
+
+## Autoencoders and latent spaces
+
+```
+image (64×64×3 = 12,288 numbers) → encoder → latent z (e.g. 128 numbers) → decoder → reconstruction
+loss: reconstruction error (e.g. MSE between input and output)
+```
+
+The bottleneck forces the network to keep only what matters — a **latent space** where similar images sit near each other. Plain autoencoders are useful for compression, denoising and anomaly detection (a burnt croissant reconstructs badly), but their latent space has holes: decoding a random point gives garbage.
+
+## Variational autoencoders (VAEs)
+
+A VAE's encoder outputs a **distribution** (mean μ and standard deviation σ) instead of a single point, and training keeps those distributions close to a standard normal.
+
+```
+z = μ + σ · ε,   ε ~ N(0, 1)                 # reparameterisation trick: sampling stays differentiable
+loss = reconstruction error + β · KL(q(z|x) ‖ N(0, 1))
+generate: sample z ~ N(0, 1) → decoder → new image
+```
+
+- Smooth latent space: interpolating between two latents morphs one image into another.
+- Stable training and a principled likelihood objective.
+- Downside: outputs tend to be **blurry**. VAEs live on as the compression stage of latent diffusion.
+
+## GANs: generator vs discriminator
+
+```
+noise z → Generator G → fake image ┐
+                                    ├→ Discriminator D → "real or fake?"
+real images ────────────────────────┘
+D learns to separate real from fake; G learns to make D say "real"
+```
+
+- **Strengths**: sharp, realistic images; one forward pass per image (fast). StyleGAN produced famously photorealistic faces and controllable styles.
+- **Weaknesses**: unstable adversarial training, sensitive hyperparameters, **mode collapse** (few kinds of output), no easy text conditioning at scale.
+- Still used for super-resolution, image-to-image translation and fast real-time generation; also as a loss component in other models.
+
+## Diffusion models
+
+**Forward process** (fixed): add a little Gaussian noise over T steps (e.g. 1,000) until the image is pure noise.
+**Reverse process** (learned): a network learns to remove noise one step at a time.
+
+```python
+# training step (simplified DDPM)
+x0 = images                                   # clean images
+t = torch.randint(0, T, (batch,))             # random timestep per image
+noise = torch.randn_like(x0)
+xt = sqrt(alpha_bar[t]) * x0 + sqrt(1 - alpha_bar[t]) * noise    # noisy version at step t
+pred = unet(xt, t)                            # predict the noise
+loss = F.mse_loss(pred, noise)
+```
+
+- Training is a simple regression — stable and scalable.
+- Covers the data distribution well (diverse outputs, little mode collapse).
+- Sampling needs many network evaluations; **schedulers/samplers** (DDIM, DPM-Solver, Euler) cut 1,000 steps to 20–50, and distilled models (consistency models, few-step "turbo" variants) to 1–4.
+- **Flow matching** / rectified flow, used by newer models, learns straighter paths from noise to data for faster, high-quality sampling.
+
+## Latent diffusion and Stable Diffusion
+
+```
+text prompt → text encoder (CLIP / T5) → text embeddings ─┐ cross-attention
+noise latent 64×64×4 → denoiser (U-Net or diffusion transformer) × N steps → clean latent
+clean latent → VAE decoder → 512×512×3 image
+```
+
+- **Latent space**: diffusion runs on a VAE-compressed latent, ~48× fewer values than pixels — this is what made high-resolution generation affordable on consumer GPUs.
+- **Text conditioning**: text embeddings enter the denoiser via cross-attention.
+- **Classifier-free guidance (CFG)**: the model predicts noise with and without the prompt and extrapolates toward the prompted direction. Higher scale (e.g. 7) → closer to the prompt, less variety, risk of oversaturation; lower → more varied, less faithful.
+- **Negative prompts** steer away from unwanted features.
+- **Newer architectures** replace the U-Net with diffusion transformers (DiT), as in Stable Diffusion 3 and FLUX.
+
+```python
+from diffusers import StableDiffusionXLPipeline
+import torch
+
+pipe = StableDiffusionXLPipeline.from_pretrained(
+    "stabilityai/stable-diffusion-xl-base-1.0", torch_dtype=torch.float16).to("cuda")
+image = pipe("a flaky butter croissant on a marble café counter, morning light, product photo",
+             negative_prompt="blurry, deformed, text, watermark",
+             num_inference_steps=30, guidance_scale=6.0,
+             generator=torch.Generator("cuda").manual_seed(42)).images[0]
+image.save("croissant.png")
+```
+
+### Controlling generation
+
+| Technique | What it does |
+|---|---|
+| **image-to-image** | start from a noised version of an existing image; strength controls how much changes |
+| **inpainting** | regenerate only a masked region (replace the background, remove an object) |
+| **ControlNet / adapters** | condition on edges, depth, pose or layout to fix composition |
+| **IP-Adapter / reference images** | borrow style or identity from an example image |
+| **LoRA fine-tuning** | train small low-rank adapters (MBs) on 10–50 images to learn a product, style or concept |
+| **DreamBooth** | fine-tune to bind a new token to a specific subject |
+
+## Evaluating generated images
+
+- **FID** (Fréchet Inception Distance): distance between feature statistics of real and generated sets; lower is better. Needs thousands of samples and is sensitive to preprocessing.
+- **CLIP score**: how well images match their prompts.
+- **Human evaluation**: side-by-side preference, prompt faithfulness, artefacts (hands, text, product details). Still the gold standard.
+- For **synthetic training data**, the real test is downstream: does adding generated images improve the detector's metrics on *real* test images?
+
+<Warning>Generative models raise real legal and ethical issues: copyrighted training data, likenesses of real people, misleading product images and deepfakes. Follow model licences and your company's policy, never depict real people without consent, disclose AI-generated marketing where required, and don't present generated images of products as photos of what customers will receive.</Warning>
+
+## Common beginner mistakes
+
+- **Expecting VAEs to produce sharp images** or GANs to train without tuning.
+- **Maximum guidance scale** "for better prompt following", producing oversaturated artefacts.
+- **Judging a model on a handful of cherry-picked samples** instead of a fixed prompt set and seeds.
+- **Training detectors only on synthetic images** without validating on real ones.
+- **Ignoring licences and consent** for training data, outputs and people.
+- **Fine-tuning the full model** when a LoRA would do.
+
+## Practice
+
+1. Train a small VAE on Fashion-MNIST; sample new images and interpolate between two latents.
+2. Implement the DDPM training step above for 32 × 32 images and sample with 50 DDIM steps after a short training run.
+3. With a pretrained Stable Diffusion model, generate one prompt at guidance scales 2, 5, 8 and 12 with the same seed; describe the changes.
+4. Generate 200 synthetic images of a rare pastry, add them to your detection training set and measure the change in that class's AP on real test images.
+
+## Recap
+
+- Autoencoders learn latent spaces; VAEs make them smooth and samplable, at the cost of blur.
+- GANs pit a generator against a discriminator: sharp and fast, but unstable and prone to mode collapse.
+- Diffusion models learn to remove noise step by step: stable, diverse, now dominant.
+- Stable Diffusion denoises in latent space with text cross-attention; CFG, schedulers, ControlNet and LoRA give control.
+- Evaluate with FID, CLIP score, human review and downstream impact — and respect licences and consent.
