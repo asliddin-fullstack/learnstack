@@ -1,17 +1,153 @@
 ---
 title: "Tokenization"
-summary: "words, subwords and BPE"
-stub: true
-minutes: 8
-xp: 20
+summary: "See text the way language models see it: why words and characters are both poor units, how subword algorithms like BPE, WordPiece and Unigram build a vocabulary, how Hugging Face tokenizers turn text into IDs with special tokens, padding, truncation and attention masks, and why tokenization drives cost, context limits, multilingual fairness and strange model mistakes."
+minutes: 18
+xp: 50
+takeaways:
+  - "Models read token IDs, not text. Word vocabularies explode and break on new words; characters make sequences very long. Subword tokenizers (BPE, WordPiece, Unigram) keep frequent words whole and split rare ones into known pieces, giving a fixed vocabulary of roughly 30k–200k tokens with no unknown words."
+  - "A tokenizer is part of the model: always load the one trained with your checkpoint. It adds special tokens, pads and truncates to batch shapes, returns attention masks, and can map tokens back to character offsets — which you need for tasks like named entity recognition."
+  - "Token counts set cost, latency and how much fits in the context window. They vary a lot by language and content: English prose is about 4 characters per token, while code, numbers and many non-Latin languages such as Uzbek or Russian can need two or three times more tokens for the same meaning."
+quiz:
+  - q: "Why do modern language models use subword tokens instead of whole words?"
+    options: ["Subwords are faster to type", "They keep the vocabulary small while still representing any word, including rare and new ones, by splitting them into known pieces", "Whole words cannot be stored in a GPU", "Subwords remove the need for embeddings"]
+    answer: 1
+  - q: "You fine-tune a BERT checkpoint but tokenize your data with a GPT-2 tokenizer. What happens?"
+    options: ["Nothing, tokenizers are interchangeable", "The token IDs map to the wrong embeddings, so the model sees meaningless input and performs badly", "Training becomes faster", "Only padding changes"]
+    answer: 1
+  - q: "The same customer review in Uzbek uses many more tokens than its English translation. What is a practical consequence?"
+    options: ["The Uzbek review is cheaper to process", "It costs more, takes longer and fills the context window faster with an English-centric tokenizer", "The model cannot read Uzbek at all", "Nothing changes"]
+    answer: 1
 cards:
   - q: "Why subword tokenization?"
     a: "It handles rare and new words by splitting them into known pieces with a small vocabulary."
+  - q: "What does an attention mask do?"
+    a: "It marks which positions are real tokens (1) and which are padding (0), so the model ignores the padding."
+  - q: "How does BPE build its vocabulary?"
+    a: "It starts from characters or bytes and repeatedly merges the most frequent adjacent pair into a new token until the vocabulary reaches the target size."
 ---
-<Draft />
 
-## What you'll learn
+Bean There receives thousands of app reviews, support chats and delivery notes every week, in English, Russian and Uzbek. This course builds the NLP side of the company: a classifier that routes messages, an extractor that pulls out drinks and stores, a summariser for managers, and finally a fine-tuned LLM. Every one of those starts with the same step that quietly decides cost, speed and quality: **tokenization**.
 
-- words, subwords and BPE
-- tokenizers in Hugging Face
-- tokens, cost and languages
+<Analogy title="a box of LEGO bricks">
+
+You could build a model house from one giant moulded piece per house — but then you need a new piece for every house design. Or you could use only the tiniest 1×1 bricks — any shape is possible, but it takes forever. LEGO sets mix common big pieces (a whole window) with small ones for the details. A subword tokenizer does the same with text: frequent words are single bricks, rare words are built from a few smaller ones.
+
+</Analogy>
+
+## Why not words or characters?
+
+| Unit | Vocabulary | Sequence length | Problem |
+|---|---|---|---|
+| **words** | hundreds of thousands, still incomplete | short | new words, typos, names and inflections become "unknown" |
+| **characters** | about 100–300 | very long | the model must learn spelling; attention cost grows with length |
+| **subwords** | 30k–200k | medium | best of both; the standard choice |
+
+Morphologically rich languages make the word approach worse: Uzbek "kitoblarimizdan" (from our books) is one word built from a root and several suffixes. A subword tokenizer can split it into reusable pieces.
+
+## How subword tokenizers are built
+
+### Byte-Pair Encoding (BPE)
+
+```
+start: every word as characters (or bytes) + counts from a large corpus
+  l o w (5)   l o w e r (2)   n e w e s t (6)   w i d e s t (3)
+repeat:
+  find the most frequent adjacent pair  → "e s"  → new token "es"
+  merge it everywhere                   → n e w es t, w i d es t
+  next most frequent pair               → "es t" → "est"
+stop when the vocabulary reaches the target size (e.g. 50,000)
+```
+
+- At encoding time the learned merges are applied in order.
+- **Byte-level BPE** (GPT-2, GPT-4, Llama 3) starts from the 256 bytes instead of characters, so *any* text — emoji, any script, binary junk — can be encoded and nothing is ever unknown.
+
+### WordPiece and Unigram
+
+- **WordPiece** (BERT): like BPE but merges the pair that most increases the likelihood of the training data; word-internal pieces are marked with `##` ("play", "##ing").
+- **Unigram** (T5, many multilingual models, via SentencePiece): starts with a large candidate vocabulary and prunes the pieces that matter least; it can sample different segmentations, which helps robustness.
+- **SentencePiece** is a library that treats the input as a raw stream (spaces become the `▁` symbol), so it works for languages without spaces, like Japanese.
+
+## Tokenizers in Hugging Face
+
+```python
+from transformers import AutoTokenizer
+
+tok = AutoTokenizer.from_pretrained("bert-base-multilingual-cased")
+enc = tok(["The oat latte was cold", "Kofe juda mazali edi"],
+          padding=True, truncation=True, max_length=32, return_tensors="pt")
+
+print(enc["input_ids"].shape)          # (2, longest_length)
+print(tok.convert_ids_to_tokens(enc["input_ids"][1]))
+# ['[CLS]', 'Ko', '##fe', 'juda', 'mazal', '##i', 'edi', '[SEP]', '[PAD]', ...]
+print(enc["attention_mask"][1])        # 1 for real tokens, 0 for padding
+```
+
+What the tokenizer does for you:
+
+- **Normalisation and pre-tokenisation**: Unicode normalisation, lowercasing (for uncased models), splitting on whitespace and punctuation.
+- **Special tokens**: `[CLS]`/`[SEP]` (BERT), `<s>`/`</s>` (RoBERTa, T5), beginning-of-text and chat template markers for LLMs.
+- **Padding and truncation**: batches need equal lengths; long texts are cut at `max_length`. Truncation silently drops information — check how many examples are cut.
+- **Attention mask**: tells the model to ignore padding.
+- **Offsets**: `return_offsets_mapping=True` gives the character span of each token, needed to map predictions back to the original text.
+- **Decoding**: `tok.decode(ids, skip_special_tokens=True)` turns IDs back into text.
+
+For chat models, use `tok.apply_chat_template(messages)` — each model family has its own format for system, user and assistant turns, and getting it wrong noticeably hurts quality.
+
+<Warning>The tokenizer and the model are a pair. The token ID 2,045 means one thing to BERT and something completely different to Llama. Always load the tokenizer from the same checkpoint as the model, and save them together when you fine-tune.</Warning>
+
+## Tokens, cost and languages
+
+```python
+import tiktoken
+enc = tiktoken.get_encoding("o200k_base")
+for text in ["Your oat latte is ready for pickup.",
+             "Ваш овсяный латте готов к выдаче.",
+             "Suli latte'ingiz olib ketishga tayyor."]:
+    print(len(text), "chars →", len(enc.encode(text)), "tokens")
+```
+
+- **Cost and latency** scale with tokens in and out; context windows are measured in tokens.
+- **Language gap**: tokenizers trained mostly on English split other languages into more pieces. The same message can cost 1.5–3× more in Russian or Uzbek, run slower and fit less context. Newer tokenizers with larger, more multilingual vocabularies narrow the gap.
+- **Numbers and code**: digits may be grouped oddly ("2026" as one token, "20261" as two), one reason LLMs struggle with arithmetic and character counting ("how many r's in strawberry?" — the model sees tokens, not letters).
+- **Whitespace and casing**: "Latte", " latte" and "LATTE" are often different tokens.
+
+<Note>Measure, don't guess. Before choosing a model or estimating a budget, tokenize a sample of your real data with the model's tokenizer and look at the token count distribution per language, plus the share of examples that exceed your maximum length.</Note>
+
+## Training your own tokenizer
+
+You rarely need one, but it helps for unusual domains (code, chemistry, a low-resource language) when you pretrain from scratch:
+
+```python
+from tokenizers import Tokenizer, models, trainers, pre_tokenizers
+
+tokenizer = Tokenizer(models.BPE(unk_token="[UNK]"))
+tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel()
+trainer = trainers.BpeTrainer(vocab_size=32_000, special_tokens=["[UNK]", "[PAD]", "<s>", "</s>"])
+tokenizer.train(files=["reviews_uz.txt", "reviews_ru.txt", "reviews_en.txt"], trainer=trainer)
+```
+
+Changing the tokenizer of an existing pretrained model means its embeddings no longer match — you would have to add new tokens and train their embeddings, which is possible (`tok.add_tokens`, then `model.resize_token_embeddings`) but needs enough data.
+
+## Common beginner mistakes
+
+- **Mixing a tokenizer from one checkpoint with a model from another.**
+- **Ignoring truncation**, so long reviews lose their key sentence.
+- **Forgetting the attention mask**, so padding influences results.
+- **Estimating cost by words or characters** instead of tokens.
+- **Assuming all languages cost the same** per message.
+- **Hand-writing chat prompts** instead of using the model's chat template.
+
+## Practice
+
+1. Tokenize the same 20 reviews in English, Russian and Uzbek with three tokenizers (a BERT, a Llama-family and `o200k_base`); chart tokens per character for each.
+2. Implement BPE training on a tiny corpus in pure Python (count pairs, merge, repeat) and print the first 20 merges.
+3. Find the share of your dataset that exceeds 128, 256 and 512 tokens and decide on a `max_length`.
+4. Use `return_offsets_mapping=True` to highlight in the original text which characters belong to each token.
+
+## Recap
+
+- Models consume token IDs; subword tokenizers balance vocabulary size and sequence length.
+- BPE merges frequent pairs, WordPiece maximises likelihood, Unigram prunes a large vocabulary; byte-level BPE never meets an unknown token.
+- Hugging Face tokenizers add special tokens, pad, truncate, build attention masks and offsets — and must match the model.
+- Token counts drive cost, latency and context; they differ widely by language, numbers and code.
+- Measure token statistics on your own data before choosing models and limits.

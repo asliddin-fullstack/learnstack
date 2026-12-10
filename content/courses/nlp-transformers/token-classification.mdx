@@ -1,17 +1,166 @@
 ---
 title: "Named entities & token classification"
-summary: "NER and BIO labels"
-stub: true
-minutes: 8
-xp: 20
+summary: "Label every token instead of the whole text: named entity recognition and other token-level tasks, BIO and BILOU tagging schemes, aligning word-level labels with subword tokens, fine-tuning a token classifier, decoding spans and handling overlaps, entity-level precision, recall and F1 with seqeval, and when rules, span extractors or LLMs with structured output are the better choice."
+minutes: 18
+xp: 50
+takeaways:
+  - "Token classification predicts a label for every token — entities like product, store and time in named entity recognition, part-of-speech tags, or which words to redact. BIO tags (B- begins an entity, I- continues it, O is outside) turn spans into per-token labels and back."
+  - "Subword tokenizers split words into pieces, so word-level labels must be aligned: usually only the first piece of each word gets the label and the others are ignored with -100 in the loss. Offset mappings convert predicted tokens back into character spans in the original text."
+  - "Evaluate at the entity level with seqeval — an entity counts only if its type and full boundaries are right — and report per-type precision, recall and F1. For simple patterns, regular expressions and gazetteers are cheaper; for flexible schemas, LLMs with structured JSON output are a strong baseline."
+quiz:
+  - q: "In BIO tagging, how is 'large oat latte' tagged if it is one PRODUCT entity?"
+    options: ["O O O", "B-PRODUCT I-PRODUCT I-PRODUCT", "I-PRODUCT I-PRODUCT I-PRODUCT", "B-PRODUCT B-PRODUCT B-PRODUCT"]
+    answer: 1
+  - q: "The word 'Chilonzor' is split into three subword tokens. With the common alignment strategy, which tokens receive the word's label in the loss?"
+    options: ["All three tokens", "Only the first token; the others get -100 and are ignored", "Only the last token", "None of them"]
+    answer: 1
+  - q: "The model predicts 'oat' as PRODUCT when the gold entity is 'oat latte'. How does entity-level evaluation count this?"
+    options: ["As a correct prediction", "As a wrong prediction — the boundaries don't match, so it is a false positive and the gold entity is a false negative", "As half correct", "It is ignored"]
+    answer: 1
 cards:
-  - q: "What does NER do?"
-    a: "Finds and labels names in text, such as people, places and organisations."
+  - q: "What is named entity recognition (NER)?"
+    a: "Finding spans of text that refer to entities — people, places, organisations, products, dates — and labelling their types."
+  - q: "What do B, I and O mean in BIO tagging?"
+    a: "B- marks the first token of an entity, I- marks following tokens inside it, and O marks tokens outside any entity."
+  - q: "Why use seqeval instead of token accuracy for NER?"
+    a: "Most tokens are O, so token accuracy looks high even for a poor model; seqeval scores whole entities with exact type and boundaries."
 ---
-<Draft />
 
-## What you'll learn
+Routing tells Bean There *what kind* of message arrived. To act on it, systems need the details: *which* drink, *which* store, *what* time, *which* order number. "My large oat latte at the Chilonzor branch was cold at 8:15" contains a product, a size, a store and a time. Pulling these out is **token classification** — most famously, **named entity recognition (NER)**.
 
-- NER and BIO labels
-- aligning labels with subword tokens
-- span metrics
+<Analogy title="highlighter pens">
+
+Give someone a stack of messages and three highlighters: yellow for products, green for stores, pink for times. They don't summarise the message; they colour exact words. Where a product name spans three words, the highlight starts on the first word and continues to the end. A token classifier does exactly that, one token at a time.
+
+</Analogy>
+
+## Token-level tasks
+
+| Task | Labels per token | Example |
+|---|---|---|
+| **NER** | entity type or O | products, stores, people, dates |
+| **PII detection** | sensitive type or O | names, phones, card numbers to redact |
+| **part-of-speech tagging** | grammar class | noun, verb, adjective |
+| **slot filling** | slots for an intent | `size=large`, `drink=oat latte` |
+| **extractive QA** | start/end of answer span | "when did the order arrive?" |
+
+## Tagging schemes
+
+```
+My  large  oat        latte      at  the  Chilonzor  branch  at  8:15
+O   B-SIZE B-PRODUCT  I-PRODUCT  O   O    B-STORE    O       O   B-TIME
+```
+
+- **BIO** (IOB2): B- begins, I- continues, O outside. Lets two adjacent entities of the same type be separated.
+- **BILOU / BIOES**: adds L- (last) and U- (unit, a one-token entity); sometimes slightly better boundaries.
+- **Nested entities** ("Bean There Chilonzor" as a STORE containing an ORG) cannot be expressed in flat BIO; use span-based models or several label layers.
+
+## Aligning labels with subwords
+
+Annotations are per word (or per character span), but the model sees subword tokens.
+
+```python
+from transformers import AutoTokenizer
+tok = AutoTokenizer.from_pretrained("xlm-roberta-base")
+
+words  = ["My", "large", "oat", "latte", "at", "Chilonzor", "branch"]
+labels = ["O", "B-SIZE", "B-PRODUCT", "I-PRODUCT", "O", "B-STORE", "O"]
+label2id = {"O": 0, "B-SIZE": 1, "B-PRODUCT": 2, "I-PRODUCT": 3, "B-STORE": 4}
+
+enc = tok(words, is_split_into_words=True, truncation=True)
+aligned, prev = [], None
+for w in enc.word_ids():
+    if w is None:
+        aligned.append(-100)                  # special tokens: ignored in the loss
+    elif w != prev:
+        aligned.append(label2id[labels[w]])   # first sub-token of a word: real label
+    else:
+        aligned.append(-100)                  # later sub-tokens: ignored
+    prev = w
+```
+
+- `-100` is the index PyTorch's cross-entropy ignores.
+- Alternative: give later sub-tokens the I- version of the label; either works if used consistently in training and decoding.
+- If you annotate character spans (common in tools like Label Studio), use `return_offsets_mapping=True` to assign labels to tokens whose offsets fall inside each span.
+
+## Fine-tuning a token classifier
+
+```python
+from transformers import (AutoModelForTokenClassification, TrainingArguments,
+                          Trainer, DataCollatorForTokenClassification)
+
+model = AutoModelForTokenClassification.from_pretrained(
+    "xlm-roberta-base", num_labels=len(label2id),
+    id2label={i: l for l, i in label2id.items()}, label2id=label2id)
+
+args = TrainingArguments(output_dir="ner-xlmr", learning_rate=3e-5, num_train_epochs=4,
+                         per_device_train_batch_size=16, eval_strategy="epoch",
+                         save_strategy="epoch", load_best_model_at_end=True,
+                         metric_for_best_model="f1")
+trainer = Trainer(model=model, args=args, train_dataset=train_ds, eval_dataset=val_ds,
+                  data_collator=DataCollatorForTokenClassification(tok),
+                  compute_metrics=compute_seqeval_metrics)
+trainer.train()
+```
+
+Using it — the pipeline merges sub-tokens and B/I tags into spans:
+
+```python
+from transformers import pipeline
+ner = pipeline("token-classification", model="ner-xlmr/best", aggregation_strategy="simple")
+ner("My large oat latte at the Chilonzor branch was cold at 8:15")
+# [{'entity_group': 'SIZE', 'word': 'large', 'start': 3, 'end': 8, 'score': 0.98}, ...]
+```
+
+- Decoding can produce invalid sequences (an I- with no B- before it). Simple fix: treat a stray I- as B-. Better: a **CRF layer** or constrained decoding that only allows valid transitions.
+- After extraction, **normalise** values: "large", "L" and "katta" → `size=large`; "Chilonzor branch" → store ID 14. This linking step is often where most of the business value — and most of the work — is.
+
+## Entity-level evaluation
+
+```python
+import evaluate
+seqeval = evaluate.load("seqeval")
+seqeval.compute(predictions=[["O", "B-PRODUCT", "O"]],
+                references=[["O", "B-PRODUCT", "I-PRODUCT"]])
+# PRODUCT: precision 0.0, recall 0.0 — boundaries differ, so no match
+```
+
+- An entity is correct only if **type and boundaries** both match exactly.
+- Report **per-type** precision, recall and F1, plus micro-averaged overall F1.
+- Look at boundary errors separately ("oat" vs "oat latte") — they may matter less for your use case than type errors; some teams also report a relaxed partial-match score.
+
+## Rules, models or LLMs?
+
+| Approach | Best for | Weak at |
+|---|---|---|
+| regex + gazetteers (lists of store names, menu items) | order numbers, phone formats, fixed menus | spelling variants, context |
+| fine-tuned token classifier | high volume, low latency, stable schema | new entity types need relabelling |
+| LLM with structured output (JSON schema) | changing schemas, few examples, complex context | cost, latency, exact offsets |
+
+Many production systems combine them: rules for order IDs, a model for products and stores, and an LLM fallback for messages the model is unsure about.
+
+<Warning>NER is often used for PII redaction before data is stored or sent to third-party APIs. A missed phone number is a privacy incident, so measure recall for each PII type separately, add rule-based checks for structured identifiers, and never rely on a single model for compliance.</Warning>
+
+## Common beginner mistakes
+
+- **Labelling every sub-token** inconsistently between training and decoding.
+- **Token accuracy instead of entity-level F1.**
+- **Ignoring invalid tag sequences** in decoding.
+- **Forgetting normalisation and linking**, leaving "Chilonzor branch" as free text.
+- **Annotation guides without boundary rules** (is "the" part of the store name?).
+- **Using an LLM for high-volume extraction** that a small model or regex handles cheaply.
+
+## Practice
+
+1. Write the label-alignment function above and test it on 10 sentences with long, multi-piece words; print words, tokens and labels side by side.
+2. Fine-tune a token classifier on a public NER dataset (e.g. WikiANN in Russian or Uzbek) and report per-type seqeval scores.
+3. Annotate 200 Bean There-style messages with SIZE, PRODUCT, STORE and TIME; train and compare with a regex + gazetteer baseline and an LLM JSON-extraction prompt.
+4. Add a normalisation step that maps extracted products and stores to menu and store IDs, and measure end-to-end accuracy of the IDs.
+
+## Recap
+
+- Token classification labels every token; NER finds and types entity spans.
+- BIO/BILOU turn spans into per-token labels; nested entities need span-based approaches.
+- Align word labels to subword tokens (first piece labelled, others -100) and use offsets to map back to text.
+- Evaluate at the entity level with seqeval: exact type and boundaries, per type.
+- Combine rules, fine-tuned models and LLMs, and finish with normalisation and linking.

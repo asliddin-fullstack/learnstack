@@ -1,17 +1,175 @@
 ---
 title: "Fine-tuning for text classification"
-summary: "encoder models like BERT"
-stub: true
-minutes: 8
-xp: 20
+summary: "Build a production text classifier: how encoder models like BERT and its descendants produce sentence representations, preparing labelled data and leak-free splits, fine-tuning with the Hugging Face Trainer, choosing hyperparameters, handling class imbalance and multi-label problems, evaluating with macro-F1 and confusion matrices, calibrating thresholds, and comparing against classic and LLM baselines."
+minutes: 18
+xp: 50
+takeaways:
+  - "Encoder models (BERT, RoBERTa, DeBERTa, multilingual XLM-R) read the whole text in both directions and produce contextual embeddings. For classification a small head on top of the [CLS] or pooled representation is trained together with the encoder, usually for 2–4 epochs at a learning rate around 2e-5."
+  - "Good classifiers come from good data: a clear label guide, consistent annotations, splits that keep near-duplicates and the same customer together, and a test set that looks like production. Imbalance is handled with class weights, resampling or threshold tuning, and multi-label tasks use sigmoid outputs with per-label thresholds."
+  - "Evaluate with per-class precision, recall and F1, macro-F1 and a confusion matrix — not accuracy alone — and always compare with a TF-IDF + logistic regression baseline and a zero-shot LLM prompt. A fine-tuned small encoder is often cheaper, faster and more accurate than prompting a large model for a fixed set of labels."
+quiz:
+  - q: "Only 3% of support messages are 'food safety' complaints. A model never predicts that class and gets 97% accuracy. Which metric reveals the problem?"
+    options: ["Overall accuracy", "Recall and F1 for the food-safety class, or macro-F1", "Training loss", "Number of epochs"]
+    answer: 1
+  - q: "A message can be about both 'delivery' and 'refund'. How should the output layer be set up?"
+    options: ["Softmax over classes, pick the top one", "One sigmoid per label with binary cross-entropy, and a threshold per label", "Regression to a single number", "Two separate tokenizers"]
+    answer: 1
+  - q: "Why use a smaller learning rate (e.g. 2e-5) when fine-tuning BERT than when training a new model from scratch?"
+    options: ["Small learning rates are always better", "Large updates would destroy the useful pretrained knowledge in the encoder (catastrophic forgetting)", "BERT cannot use Adam", "To make training longer"]
+    answer: 1
 cards:
-  - q: "Encoder vs decoder model?"
-    a: "Encoders read the whole text to understand it; decoders generate text token by token."
+  - q: "What is the [CLS] token used for in BERT classification?"
+    a: "Its final hidden state serves as a summary of the whole sequence, fed to a classification head."
+  - q: "Macro-F1 vs weighted F1?"
+    a: "Macro-F1 averages F1 equally over classes, so rare classes count as much as common ones; weighted F1 weights by class frequency and can hide poor rare-class performance."
+  - q: "What is a strong classic baseline for text classification?"
+    a: "TF-IDF features with logistic regression or a linear SVM — fast, cheap and surprisingly hard to beat on simple tasks."
 ---
-<Draft />
 
-## What you'll learn
+Bean There's support inbox gets about 4,000 messages a day. Today agents read every one to decide where it goes: payments, delivery, app bugs, food safety, praise. A classifier that routes messages automatically — and flags food-safety issues within minutes — is the classic first NLP system. This lesson builds it the way middle engineers do: baseline first, then a fine-tuned encoder, with honest evaluation.
 
-- encoder models like BERT
-- fine-tuning with the Trainer
-- evaluation and class imbalance
+<Analogy title="a new employee who already reads well">
+
+You don't teach a new support agent to read; they arrive fluent. You show them a few hundred example tickets and where each went, and within days they route mail well. A pretrained encoder is that fluent reader. Fine-tuning is the short on-the-job training — gentle enough that they don't forget how to read.
+
+</Analogy>
+
+## Encoder models
+
+```
+"The app charged me twice" → tokens → [CLS] the app charged me twice [SEP]
+→ 12 transformer layers, bidirectional self-attention
+→ one contextual vector per token (768 dims)
+→ [CLS] vector (or mean of token vectors) → linear head → 6 class scores
+```
+
+| Model | Notes |
+|---|---|
+| BERT | the original; masked-language-model pretraining |
+| RoBERTa | more data, longer training, no next-sentence task — usually better |
+| DeBERTa-v3 | disentangled attention; strong on benchmarks |
+| DistilBERT, MiniLM | smaller and 2–3× faster with a small accuracy loss |
+| XLM-R, mDeBERTa | multilingual (100+ languages) — right for English/Russian/Uzbek mixes |
+| ModernBERT | 2024 refresh with longer context (8k) and faster attention |
+
+Encoders are bidirectional — every token sees the whole message — which suits understanding tasks. Decoder LLMs can classify too (next lesson's comparison), but a 100M-parameter encoder serves thousands of messages per second on one GPU.
+
+## Preparing the data
+
+- **Label guide**: one paragraph per class with examples and edge cases ("double charge → payments, even if the customer mentions delivery").
+- **Annotation**: two people label a sample of 200; measure agreement (Cohen's kappa) and fix confusing classes before labelling thousands.
+- **Size**: a few hundred examples per class is often enough to fine-tune; rare important classes need deliberate collection.
+- **Splits**: deduplicate near-identical messages (templates, copy-paste), keep messages from the same customer or thread in one split, and hold out the most recent weeks as the test set to mimic future data.
+- **Privacy**: remove or mask names, phone numbers and card digits before data leaves production systems.
+
+## Baselines first
+
+```python
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.metrics import classification_report
+
+baseline = make_pipeline(TfidfVectorizer(ngram_range=(1, 2), min_df=2),
+                         LogisticRegression(max_iter=1000, class_weight="balanced"))
+baseline.fit(train_texts, train_labels)
+print(classification_report(test_labels, baseline.predict(test_texts)))
+```
+
+Also try a **zero-shot LLM prompt** with the label descriptions. Now you know what a fine-tuned model must beat, and by how much it is worth its cost.
+
+## Fine-tuning with the Trainer
+
+```python
+from datasets import load_dataset
+from transformers import (AutoTokenizer, AutoModelForSequenceClassification,
+                          TrainingArguments, Trainer, DataCollatorWithPadding)
+import numpy as np, evaluate
+
+ckpt = "xlm-roberta-base"
+labels = ["payments", "delivery", "app_bug", "food_safety", "praise", "other"]
+tok = AutoTokenizer.from_pretrained(ckpt)
+model = AutoModelForSequenceClassification.from_pretrained(
+    ckpt, num_labels=len(labels),
+    id2label=dict(enumerate(labels)), label2id={l: i for i, l in enumerate(labels)})
+
+ds = load_dataset("csv", data_files={"train": "train.csv", "validation": "val.csv"})
+ds = ds.map(lambda b: tok(b["text"], truncation=True, max_length=256), batched=True)
+
+f1 = evaluate.load("f1")
+def metrics(p):
+    preds = np.argmax(p.predictions, axis=-1)
+    return {"macro_f1": f1.compute(predictions=preds, references=p.label_ids, average="macro")["f1"]}
+
+args = TrainingArguments(
+    output_dir="router-xlmr", learning_rate=2e-5, num_train_epochs=3,
+    per_device_train_batch_size=32, warmup_ratio=0.1, weight_decay=0.01,
+    eval_strategy="epoch", save_strategy="epoch", load_best_model_at_end=True,
+    metric_for_best_model="macro_f1", bf16=True)
+
+trainer = Trainer(model=model, args=args, train_dataset=ds["train"],
+                  eval_dataset=ds["validation"], data_collator=DataCollatorWithPadding(tok),
+                  compute_metrics=metrics)
+trainer.train()
+trainer.save_model("router-xlmr/best"); tok.save_pretrained("router-xlmr/best")
+```
+
+Hyperparameters that matter most:
+
+| Setting | Typical range | Notes |
+|---|---|---|
+| learning rate | 1e-5 – 5e-5 | too high → forgetting and unstable loss |
+| epochs | 2–5 | watch validation; small data overfits quickly |
+| batch size | 16–64 | use gradient accumulation if memory is short |
+| warmup | 6–10% of steps | stabilises early training |
+| max length | from your token statistics | longer costs quadratic attention |
+
+Run 3 seeds for the final configuration: fine-tuning on small data is noisy, and a 1-point gain from one run can be luck.
+
+## Imbalance and multi-label
+
+- **Class weights** in the loss (pass weights to `CrossEntropyLoss` via a custom `compute_loss`), oversampling rare classes, or collecting more of them.
+- **Threshold tuning**: instead of argmax, require a lower score to flag "food_safety" if missing one is expensive.
+- **Multi-label**: `problem_type="multi_label_classification"` gives one sigmoid per label with binary cross-entropy; choose a threshold per label on validation data.
+- **Hierarchies**: for many classes, predict a coarse group first, then the fine label.
+
+## Evaluation that tells the truth
+
+```python
+from sklearn.metrics import classification_report, confusion_matrix
+preds = trainer.predict(test_ds).predictions.argmax(-1)
+print(classification_report(test_labels, preds, target_names=labels, digits=3))
+print(confusion_matrix(test_labels, preds))
+```
+
+- Report **per-class precision, recall, F1** and **macro-F1**; accuracy hides rare classes.
+- Read the **confusion matrix**: "delivery" vs "refund" confusion may be a labelling problem, not a model problem.
+- **Read errors**: 50 misclassified messages teach more than another hyperparameter sweep.
+- **Calibration**: check that a 0.9 score is right about 90% of the time (reliability diagram); use temperature scaling if not — important when scores drive automatic actions.
+- **Slices**: evaluate by language, channel and message length.
+
+<Note>Plan for "none of the above". Real inboxes contain spam, messages in unexpected languages and brand-new issues. Add an "other" class, route low-confidence predictions to humans, and monitor the share of low-confidence messages — a sudden rise signals a new topic or a broken upstream system.</Note>
+
+## Common beginner mistakes
+
+- **Reporting accuracy on imbalanced data.**
+- **Random splits** that put copies of the same template message in train and test.
+- **Learning rate too high**, wiping out pretrained knowledge.
+- **Single-seed comparisons** treated as conclusive.
+- **Skipping the TF-IDF and zero-shot baselines.**
+- **Softmax for multi-label problems.**
+
+## Practice
+
+1. Build the TF-IDF + logistic regression baseline on a public dataset (or 2,000 labelled support messages) and record macro-F1.
+2. Fine-tune DistilBERT and XLM-R base with the Trainer; compare macro-F1, training time and inference speed.
+3. Add class weights and threshold tuning for the rarest class; report its precision and recall before and after.
+4. Read 50 test errors, group them into causes (label noise, ambiguity, missing context, model mistake) and fix the biggest data problem.
+
+## Recap
+
+- Encoders read text bidirectionally; a small head on top classifies the whole sequence.
+- Fine-tune gently: low learning rate, few epochs, warmup, best-checkpoint selection, multiple seeds.
+- Data quality — label guides, agreement, leak-free time-based splits — matters more than model choice.
+- Handle imbalance with weights, sampling and thresholds; use sigmoid outputs for multi-label tasks.
+- Evaluate with per-class metrics, macro-F1, confusion matrices, calibration and error reading, against classic and LLM baselines.

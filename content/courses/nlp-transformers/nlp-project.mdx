@@ -1,17 +1,127 @@
 ---
 title: "Project: an NLP model"
-summary: "fine-tune a model for your own task"
-stub: true
-minutes: 8
-xp: 20
+summary: "Apply the whole course to one end-to-end system: define a language task and its success metric, collect and label multilingual data with leak-free splits, compare TF-IDF, zero-shot LLM and fine-tuned baselines, fine-tune an encoder or a small LLM with LoRA, analyse errors by class and language, serve the model behind an API with monitoring, and publish it with a model card."
+minutes: 20
+xp: 60
+takeaways:
+  - "Start from the decision the model supports and a metric tied to it — for example macro-F1 on routing and recall on food-safety messages — then build a labelled dataset with a label guide, agreement checks and time-based splits that match production, in every language you serve."
+  - "Climb a ladder of baselines: TF-IDF + logistic regression, a zero-shot or few-shot LLM prompt, a fine-tuned encoder and, if needed, a LoRA-tuned small LLM. Choose using quality, cost per 1,000 messages and latency together, backed by error analysis per class and language."
+  - "Shipping means one shared preprocessing path, an API with input validation and confidence-based fallback to humans, monitoring of confidence and label distributions for drift, a feedback loop for relabelling, and a model card that states data, metrics, limitations and intended use."
+quiz:
+  - q: "Your fine-tuned classifier beats the LLM prompt by 2 macro-F1 points and costs 50× less per message. What else should you check before choosing it?"
+    options: ["Nothing — it wins", "Per-class and per-language results, latency, and how it handles low-confidence or unseen topics", "Only the training loss", "Whether the LLM is newer"]
+    answer: 1
+  - q: "After launch, the share of low-confidence predictions doubles within a week. What is the most likely explanation?"
+    options: ["The GPU is slower", "Data drift: a new topic, product or message format the model hasn't seen", "The tokenizer changed by itself", "Too many epochs"]
+    answer: 1
 cards:
-  - q: "What belongs in a model card?"
-    a: "What the model does, its data, metrics, limitations and intended use."
+  - q: "What belongs in an NLP model card?"
+    a: "Intended use and out-of-scope uses, training data and languages, evaluation results per class and slice, known limitations and biases, and how the model is monitored and updated."
+  - q: "Why compare cost per 1,000 messages across options?"
+    a: "Because quality alone doesn't decide; at production volume a slightly better but far more expensive model may not be worth it."
 ---
-<Draft />
 
-## What you'll learn
+This project combines the course into one system you can demo and explain in interviews: **Bean There's support router** — it classifies each incoming message, extracts the product, store and order number, and drafts a short summary for the agent. You may pick another domain (job postings, legal clauses, product reviews), as long as you build your own labelled data.
 
-- fine-tune a model for your own task
-- compare with an LLM prompt baseline
-- publish it with a model card
+<Analogy title="opening a new café branch">
+
+You don't open a café by buying the most expensive espresso machine. You decide what the neighbourhood needs, test a small menu, see what sells, train staff on the popular drinks, and keep a notebook of complaints to improve next month. An NLP project works the same way: define, baseline, improve, ship, listen.
+
+</Analogy>
+
+## Step 1: define the problem
+
+Write one page:
+
+- **Decision**: route each message to the right team; escalate food-safety issues within 5 minutes.
+- **Tasks**: classification (6 classes), entity extraction (PRODUCT, STORE, ORDER_ID), optional summary.
+- **Metrics**: macro-F1 ≥ 0.85; food-safety recall ≥ 0.95; entity F1 ≥ 0.85; order-ID exact match ≥ 0.98.
+- **Constraints**: English, Russian and Uzbek; p95 latency under 300 ms; cost under $0.50 per 1,000 messages; no customer data sent to third parties without masking.
+
+## Step 2: data
+
+- Collect 3,000–5,000 messages (or use a public dataset plus your own additions), spread over several months and all three languages.
+- Write a label guide; double-label 200 messages and compute Cohen's kappa; refine confusing classes.
+- Mask names, phones and card numbers before labelling.
+- Split by **time** (latest weeks as test) and keep threads from one customer in one split; check per-language counts in every split.
+
+## Step 3: baselines
+
+| System | Macro-F1 | Food-safety recall | Cost / 1k msgs | p95 latency |
+|---|---|---|---|---|
+| TF-IDF + logistic regression | | | | |
+| zero-shot LLM prompt | | | | |
+| few-shot LLM prompt (5 examples per class) | | | | |
+| fine-tuned XLM-R base | | | | |
+| QLoRA small LLM (optional) | | | | |
+
+Fill every cell on the same test set. For entities, compare regex + store gazetteer, a fine-tuned token classifier and LLM JSON extraction.
+
+## Step 4: fine-tune and improve
+
+- Fine-tune the encoder with 3 seeds; use class weights or threshold tuning for food safety.
+- **Error analysis**: group mistakes by class, language, message length and channel; read at least 50.
+- Fix the biggest source first — often label noise, a missing class or too few Uzbek examples, not the architecture.
+- Calibrate scores (temperature scaling) and pick thresholds: below the threshold, the message goes to a human queue.
+
+## Step 5: serve it
+
+```python
+from fastapi import FastAPI
+from pydantic import BaseModel, Field
+from transformers import pipeline
+
+app = FastAPI()
+router = pipeline("text-classification", model="models/router-xlmr", top_k=None)
+ner = pipeline("token-classification", model="models/ner-xlmr", aggregation_strategy="simple")
+THRESHOLDS = {"food_safety": 0.30}     # lower bar: missing one is expensive
+DEFAULT_THRESHOLD = 0.60
+
+class Message(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+
+@app.post("/v1/messages/route")
+def route(msg: Message):
+    scores = {s["label"]: s["score"] for s in router(msg.text, truncation=True)[0]}
+    if scores.get("food_safety", 0) >= THRESHOLDS["food_safety"]:
+        label = "food_safety"
+    else:
+        label = max(scores, key=scores.get)
+    needs_human = scores[label] < THRESHOLDS.get(label, DEFAULT_THRESHOLD)
+    entities = [{"type": e["entity_group"], "text": e["word"], "start": e["start"], "end": e["end"]}
+                for e in ner(msg.text)]
+    return {"label": label, "score": round(scores[label], 3), "needs_human": needs_human,
+            "entities": entities, "model_version": "router-1.2.0"}
+```
+
+- Containerise; add health checks; batch requests on GPU or export to ONNX for CPU.
+- **Log** model version, label, score, latency and language — with masked text only if policy allows.
+- **Monitor drift**: label distribution, share of `needs_human`, per-language volume, average message length. Alert when they move.
+- **Feedback loop**: agents correct wrong routes in their tool; corrections become new labelled data; retrain monthly or when metrics drop.
+
+## Step 6: model card and README
+
+Include: intended use and out-of-scope uses; data sources, size, languages and splits; metrics overall, per class and per language; thresholds and why; cost and latency; known limitations (sarcasm, mixed-language messages, new products); privacy measures; how to run it (`docker compose up`); and what you would do next.
+
+<Note>Show your reasoning, not just your score. A README that explains why a fine-tuned encoder beat the LLM prompt on cost but lost on Uzbek food-safety recall — and what you did about it — demonstrates more engineering judgement than a leaderboard number.</Note>
+
+## Common beginner mistakes
+
+- **Starting with the biggest model** before any baseline.
+- **Random splits** that leak template messages and threads.
+- **Ignoring one language** because it is a small share of traffic.
+- **No human fallback** for low-confidence predictions.
+- **No monitoring**, so a new menu item silently breaks routing.
+- **Skipping the model card.**
+
+## Practice
+
+Complete steps 1–6, publish the repository with a short demo (a GIF of messages being routed and entities highlighted), and add a section on the hardest error you found and how you fixed it.
+
+## Recap
+
+- Begin with the decision, metric and constraints.
+- Build multilingual, privacy-safe, time-split labelled data with a label guide.
+- Compare baselines on quality, cost and latency, then fine-tune and analyse errors.
+- Serve with thresholds, human fallback, logging, drift monitoring and a feedback loop.
+- Document everything in a model card and README.

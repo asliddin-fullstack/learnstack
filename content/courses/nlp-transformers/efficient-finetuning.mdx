@@ -1,17 +1,172 @@
 ---
 title: "Efficient fine-tuning: LoRA & quantization"
-summary: "parameter-efficient fine-tuning"
-stub: true
-minutes: 8
-xp: 20
+summary: "Adapt large models on modest hardware: why full fine-tuning is expensive, how parameter-efficient methods like LoRA add small trainable low-rank matrices, choosing rank, alpha and target modules, QLoRA with 4-bit quantized base weights, preparing chat-formatted datasets, training with TRL's SFTTrainer, merging and serving adapters, and evaluating fine-tuned LLMs for task quality, regressions and safety."
+minutes: 18
+xp: 50
+takeaways:
+  - "Full fine-tuning updates every weight and needs memory for weights, gradients and optimiser states — around 16 bytes per parameter, so an 8B model needs well over 100 GB. Parameter-efficient fine-tuning freezes the base model and trains a tiny number of new parameters, cutting memory and storage dramatically with similar quality on most tasks."
+  - "LoRA learns a low-rank update ΔW = B·A for chosen weight matrices; rank r (8–64), alpha and target modules control capacity. QLoRA loads the frozen base in 4-bit NF4 and trains LoRA adapters in bf16, so an 8B model fits on one 24 GB GPU. Adapters are megabytes, can be swapped per customer or task, and can be merged into the base for serving."
+  - "Most fine-tuning success comes from data: a few hundred to a few thousand clean, consistent examples in the model's chat template. Evaluate on a held-out set against the prompted base model, check for regressions in general ability and safety, and only fine-tune when prompting and retrieval are not enough."
+quiz:
+  - q: "Why does full fine-tuning of an 8B model with Adam need so much more memory than running it?"
+    options: ["The tokenizer grows", "Besides the weights, it stores gradients and two optimiser states per parameter, plus activations", "The context window doubles", "Fine-tuning always uses fp64"]
+    answer: 1
+  - q: "In LoRA, what is trained?"
+    options: ["All base model weights", "Two small low-rank matrices per targeted layer, while the base weights stay frozen", "Only the tokenizer", "Only the embedding layer"]
+    answer: 1
+  - q: "What does the 'Q' in QLoRA refer to?"
+    options: ["Querying a database", "The frozen base model is quantized to 4 bits to save memory, while adapters train in higher precision", "Quick training with fewer epochs", "Using only query projections"]
+    answer: 1
 cards:
-  - q: "Why does LoRA save memory?"
-    a: "It trains small low-rank matrices instead of updating all of the model weights."
+  - q: "What is LoRA?"
+    a: "Low-Rank Adaptation: freezing pretrained weights and learning a low-rank update B·A for selected matrices, so only a small fraction of parameters is trained."
+  - q: "What do LoRA rank and alpha control?"
+    a: "Rank r sets the adapter's capacity (size of A and B); alpha scales the update (effective scale alpha/r)."
+  - q: "When should you fine-tune instead of prompting or RAG?"
+    a: "When you need a consistent format, style or behaviour, a narrow skill, or lower cost and latency — not to add frequently changing facts, which retrieval handles better."
 ---
-<Draft />
 
-## What you'll learn
+Bean There wants an assistant that answers support chats in the company's voice, follows refund policy exactly and replies in the customer's language. Prompting a big API model works but is slow and costly at 4,000 chats a day. Fine-tuning a small open model could be faster and cheaper — if it can be done without a cluster. Parameter-efficient fine-tuning makes that possible on a single GPU.
 
-- parameter-efficient fine-tuning
-- LoRA and QLoRA
-- evaluating a fine-tuned LLM
+<Analogy title="sticky notes in a textbook">
+
+Rewriting a whole textbook to update it for your course is expensive. Instead, you leave the book untouched and add sticky notes on the pages that matter: "for our class, use this method". The notes are tiny, you can keep different sets for different classes, and you can remove them any time. LoRA adapters are sticky notes on a frozen model.
+
+</Analogy>
+
+## Why full fine-tuning is expensive
+
+```
+memory per parameter with mixed-precision Adam (approx.):
+  weights (bf16)            2 bytes
+  gradients (bf16)          2 bytes
+  fp32 master weights       4 bytes
+  Adam moments (2 × fp32)   8 bytes
+  ≈ 16 bytes / parameter + activations
+8B model → ~128 GB before activations → several 80 GB GPUs
+```
+
+And every fine-tuned copy is another full 16 GB checkpoint to store and serve.
+
+## Parameter-efficient fine-tuning (PEFT)
+
+| Method | Idea | Trainable params |
+|---|---|---|
+| **LoRA** | low-rank update added to weight matrices | ~0.1–1% |
+| prefix / prompt tuning | learn virtual tokens prepended to inputs | tiny; weaker on hard tasks |
+| adapters (bottleneck layers) | small MLPs inserted between layers | ~1–5%; adds latency |
+| IA³ | learned scaling vectors | tiny |
+| **DoRA**, rsLoRA, LoRA+ | LoRA variants: decompose magnitude/direction, better scaling or learning rates | ~LoRA |
+
+LoRA (and its variants) is the default because it adds no inference latency once merged and matches full fine-tuning on most tasks.
+
+## How LoRA works
+
+```
+original layer:  h = W x                  W: d × k, frozen (e.g. 4096 × 4096 = 16.8M)
+LoRA:            h = W x + (α / r) · B A x
+                 A: r × k  (random init)   B: d × r  (zero init → starts as no change)
+r = 16  →  16·4096 + 4096·16 = 131k trainable params for this matrix (0.8%)
+```
+
+- The hypothesis behind it: the change needed for a task has low "intrinsic rank".
+- **Rank r**: 8–16 for style and format, 32–64 for harder new skills.
+- **Alpha**: commonly set to r or 2r; effective scale α/r.
+- **Target modules**: attention projections (`q_proj`, `k_proj`, `v_proj`, `o_proj`) and, for better quality, MLP projections (`gate_proj`, `up_proj`, `down_proj`) — "all linear layers" is a strong default.
+- **Learning rate**: higher than full fine-tuning, typically 1e-4 – 2e-4.
+
+## QLoRA: 4-bit base, trainable adapters
+
+- The frozen base weights are stored in **4-bit NormalFloat (NF4)**, a format suited to normally distributed weights, with double quantization of the scaling constants.
+- Computation dequantizes on the fly to bf16; gradients flow through the frozen weights only to the LoRA matrices.
+- **Paged optimisers** move optimiser states to CPU memory during spikes.
+- Result: 8B models fine-tune on one 24 GB GPU, 70B on one 80 GB GPU, with quality close to 16-bit LoRA.
+
+## A fine-tuning run with TRL
+
+```python
+import torch
+from datasets import load_dataset
+from transformers import AutoTokenizer, AutoModelForCausalLM, BitsAndBytesConfig
+from peft import LoraConfig
+from trl import SFTTrainer, SFTConfig
+
+base = "Qwen/Qwen2.5-7B-Instruct"
+bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
+                         bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_use_double_quant=True)
+model = AutoModelForCausalLM.from_pretrained(base, quantization_config=bnb, device_map="auto")
+tok = AutoTokenizer.from_pretrained(base)
+
+# each row: {"messages": [{"role": "system", ...}, {"role": "user", ...}, {"role": "assistant", ...}]}
+ds = load_dataset("json", data_files={"train": "support_train.jsonl", "test": "support_val.jsonl"})
+
+peft_cfg = LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05,
+                      target_modules="all-linear", task_type="CAUSAL_LM")
+cfg = SFTConfig(output_dir="support-qlora", num_train_epochs=2, learning_rate=2e-4,
+                per_device_train_batch_size=4, gradient_accumulation_steps=4,
+                lr_scheduler_type="cosine", warmup_ratio=0.05, bf16=True,
+                gradient_checkpointing=True, max_length=2048,
+                assistant_only_loss=True, eval_strategy="steps", eval_steps=100)
+trainer = SFTTrainer(model=model, args=cfg, train_dataset=ds["train"], eval_dataset=ds["test"],
+                     processing_class=tok, peft_config=peft_cfg)
+trainer.train()
+trainer.save_model("support-qlora/adapter")      # a few tens of MB
+```
+
+Memory savers you will use: **gradient checkpointing** (recompute activations instead of storing them), gradient accumulation, shorter `max_length`, packing short examples together, and FlashAttention.
+
+## Data: where quality comes from
+
+- **Format**: the exact chat template of the base model; system prompt as it will be used in production.
+- **Size**: 500–5,000 strong examples usually beat 50,000 noisy ones.
+- **Consistency**: same tone, same policy, same output structure. Contradictory examples teach the model to be random.
+- **Coverage**: the real distribution of requests, plus edge cases — angry customers, policy exceptions, other languages, requests the assistant must refuse or escalate.
+- **Sources**: logs of good human answers (anonymised), examples drafted by a stronger model and reviewed by experts.
+- **Hold-out**: a test set the model never sees, sampled from recent real traffic.
+
+## Merging and serving
+
+```python
+from peft import PeftModel
+base_model = AutoModelForCausalLM.from_pretrained(base, torch_dtype=torch.bfloat16)
+merged = PeftModel.from_pretrained(base_model, "support-qlora/adapter").merge_and_unload()
+merged.save_pretrained("support-merged")      # a normal model — quantize again for serving if needed
+```
+
+- **Merged**: no extra latency; one model per task.
+- **Unmerged, multi-adapter serving**: vLLM and similar engines can serve one base model with many LoRA adapters (per customer, language or task) loaded on demand.
+- After merging, you can quantize for inference (AWQ, GPTQ, GGUF for llama.cpp) — re-evaluate after every conversion.
+
+## Evaluating a fine-tuned LLM
+
+1. **Task metrics** on the held-out set: exact policy compliance, format validity (does the JSON parse?), classification or extraction F1 where applicable.
+2. **Side-by-side comparison** against the prompted base model and the current production system, judged by humans or a calibrated LLM judge.
+3. **Regression checks**: general ability benchmarks (a small MMLU or IFEval subset) and multilingual quality — narrow fine-tuning can make a model forget.
+4. **Safety**: refusal behaviour, prompt-injection resistance, and no leakage of personal data from training examples.
+5. **Cost and latency** compared with the API alternative.
+
+<Warning>Fine-tuning can weaken a model's safety training, even with harmless data, and models can memorise and repeat training examples. Remove personal data before training, include examples of correct refusals, and re-run safety evaluations on every fine-tuned version before it talks to customers.</Warning>
+
+## Common beginner mistakes
+
+- **Fine-tuning to add facts** that change often — use retrieval instead.
+- **Ignoring the chat template** or training on the user's tokens too.
+- **Too many epochs on small data**, producing a parrot that repeats training answers.
+- **Learning rate copied from full fine-tuning** (too low for LoRA) or far too high.
+- **Evaluating only on training-like prompts** and missing regressions.
+- **Forgetting to re-evaluate after merging and quantizing.**
+
+## Practice
+
+1. Calculate memory for full fine-tuning, LoRA (16-bit base) and QLoRA for a 1B, 8B and 70B model.
+2. Count trainable parameters for LoRA with r = 8, 16 and 64 on attention-only vs all linear layers of a small model, using `model.print_trainable_parameters()`.
+3. QLoRA fine-tune a 1–8B instruct model on 1,000 support conversations; compare against the prompted base model on 100 held-out chats with a rubric.
+4. Merge the adapter, quantize to 4-bit for serving, and verify quality and latency again.
+
+## Recap
+
+- Full fine-tuning costs about 16 bytes per parameter plus activations; PEFT trains a tiny fraction instead.
+- LoRA learns low-rank updates B·A; rank, alpha, target modules and learning rate are the key knobs.
+- QLoRA keeps the base in 4-bit NF4 so big models fine-tune on one GPU.
+- Data quality, consistency and the right chat template decide results.
+- Merge or serve adapters, re-quantize carefully, and evaluate task quality, regressions, safety and cost.

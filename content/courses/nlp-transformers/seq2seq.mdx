@@ -1,17 +1,156 @@
 ---
 title: "Sequence-to-sequence: translation & summarisation"
-summary: "encoder-decoder models like T5"
-stub: true
-minutes: 8
-xp: 20
+summary: "Generate one text from another: encoder-decoder models like T5, BART and NLLB, how cross-attention connects input and output, fine-tuning for summarisation and translation, decoding strategies — greedy, beam search, sampling with temperature, top-k and top-p — length and repetition controls, and evaluating generated text with BLEU, chrF, ROUGE, BERTScore, LLM judges and human review, including hallucination checks."
+minutes: 18
+xp: 50
+takeaways:
+  - "Encoder-decoder models read the input with a bidirectional encoder and generate the output token by token with a decoder that attends to the encoder through cross-attention. T5 frames every task as text-to-text, BART is trained to repair corrupted text, and NLLB or MarianMT specialise in translation."
+  - "Decoding turns probabilities into text. Greedy and beam search pick likely tokens and suit translation and summarisation; sampling with temperature, top-k and top-p adds variety for creative text. Length penalties, repetition penalties and stop conditions keep outputs well-formed."
+  - "Overlap metrics (BLEU and chrF for translation, ROUGE for summaries) are cheap but only loosely track quality; BERTScore and LLM-as-judge capture meaning better. Faithfulness — no invented facts — must be checked explicitly, and a sample of human review remains the final word."
+quiz:
+  - q: "In an encoder-decoder model, how does the decoder use the input text?"
+    options: ["It doesn't — it only sees its own previous tokens", "Through cross-attention to the encoder's hidden states at every decoding step", "By copying the input tokens directly", "Through the tokenizer"]
+    answer: 1
+  - q: "For translating menu descriptions, which decoding approach is most appropriate?"
+    options: ["High-temperature sampling", "Beam search (or greedy) for the most likely, faithful output", "Random token selection", "Top-k with k = 1,000"]
+    answer: 1
+  - q: "A summary scores high ROUGE but states a refund amount that was never in the review. What does this show?"
+    options: ["ROUGE guarantees correctness", "Overlap metrics don't detect hallucinations; faithfulness must be checked separately", "The summary is perfect", "The reference was wrong"]
+    answer: 1
 cards:
-  - q: "Why is beam search used?"
-    a: "It keeps several likely partial outputs and picks the best full sequence."
+  - q: "What is cross-attention?"
+    a: "Attention where queries come from the decoder and keys/values come from the encoder output, letting each generated token look at the relevant parts of the input."
+  - q: "What does top-p (nucleus) sampling do?"
+    a: "Samples only from the smallest set of tokens whose cumulative probability exceeds p (e.g. 0.9), cutting off the unlikely tail."
+  - q: "BLEU vs ROUGE?"
+    a: "BLEU measures n-gram precision against reference translations; ROUGE measures n-gram (or longest-common-subsequence) recall against reference summaries."
 ---
-<Draft />
 
-## What you'll learn
+Bean There's managers don't have time to read 300 reviews per store each week; they want a short summary of what customers liked and complained about. The menu team writes descriptions in English that must appear in Russian and Uzbek. Both are **sequence-to-sequence** problems: text in, different text out.
 
-- encoder-decoder models like T5
-- decoding: greedy, beam and sampling
-- BLEU, ROUGE and human evaluation
+<Analogy title="an interpreter with notes">
+
+A conference interpreter listens to the whole sentence first and jots notes (the encoder). Then they speak the translation word by word, glancing back at their notes for each phrase (cross-attention) and remembering what they have already said (the decoder's own attention). Whether they choose the safest phrasing or a livelier one is the decoding strategy.
+
+</Analogy>
+
+## Encoder-decoder architecture
+
+```
+input:  "summarize: The oat latte was great but delivery took 50 minutes..."
+encoder (bidirectional self-attention) → hidden states H for every input token
+decoder step t: self-attention over generated tokens y1..y(t-1) (causal mask)
+              + cross-attention: queries from decoder, keys/values from H
+              → probability distribution over the vocabulary → choose y(t)
+repeat until the end-of-sequence token
+```
+
+| Model | Pretraining | Typical use |
+|---|---|---|
+| **T5 / Flan-T5** | span corruption; everything text-to-text ("translate English to German: ...") | summarisation, QA, instruction-following |
+| **BART / mBART** | denoising corrupted text | summarisation, multilingual generation |
+| **MarianMT** | translation pairs | fast translation for one language pair |
+| **NLLB-200**, **MADLAD** | massively multilingual translation | 200+ languages, including Uzbek |
+| **decoder-only LLMs** | next-token prediction | can do all of these with prompting |
+
+Decoder-only LLMs now handle most generation tasks, but a fine-tuned 250M–1B encoder-decoder is often cheaper, faster and more controllable for one fixed task like store-review summaries.
+
+## Fine-tuning for summarisation
+
+```python
+from transformers import (AutoTokenizer, AutoModelForSeq2SeqLM, DataCollatorForSeq2Seq,
+                          Seq2SeqTrainingArguments, Seq2SeqTrainer)
+
+ckpt = "google/flan-t5-base"
+tok = AutoTokenizer.from_pretrained(ckpt)
+model = AutoModelForSeq2SeqLM.from_pretrained(ckpt)
+
+def preprocess(batch):
+    inputs = tok(["summarize: " + t for t in batch["reviews"]], max_length=1024, truncation=True)
+    inputs["labels"] = tok(text_target=batch["summary"], max_length=128, truncation=True)["input_ids"]
+    return inputs
+
+args = Seq2SeqTrainingArguments(output_dir="review-summarizer", learning_rate=3e-4,
+                                num_train_epochs=5, per_device_train_batch_size=8,
+                                predict_with_generate=True, generation_max_length=128,
+                                eval_strategy="epoch", bf16=True)
+trainer = Seq2SeqTrainer(model=model, args=args, train_dataset=train_ds.map(preprocess, batched=True),
+                         eval_dataset=val_ds.map(preprocess, batched=True),
+                         data_collator=DataCollatorForSeq2Seq(tok, model=model),
+                         compute_metrics=rouge_metrics)
+trainer.train()
+```
+
+- Training uses **teacher forcing**: the decoder gets the true previous tokens and learns to predict the next one; padding in labels is set to -100.
+- Summarisation data: pairs of source texts and good summaries — written by staff, or drafted by a strong LLM and edited by humans.
+- Long inputs: hundreds of reviews exceed context limits. Summarise in chunks then summarise the summaries (map-reduce), or use long-context models.
+
+## Decoding strategies
+
+```python
+inputs = tok("summarize: " + reviews, return_tensors="pt", truncation=True, max_length=1024)
+
+greedy = model.generate(**inputs, max_new_tokens=120)
+beam   = model.generate(**inputs, max_new_tokens=120, num_beams=4, length_penalty=1.0,
+                        no_repeat_ngram_size=3, early_stopping=True)
+sample = model.generate(**inputs, max_new_tokens=120, do_sample=True,
+                        temperature=0.8, top_p=0.9, top_k=50)
+```
+
+| Strategy | How it works | Good for |
+|---|---|---|
+| **greedy** | always the most likely next token | fast, deterministic, can be repetitive |
+| **beam search** | keep the k best partial sequences | translation, summarisation |
+| **temperature** | divide logits by T: under 1 sharper, over 1 flatter | controlling randomness |
+| **top-k** | sample only from the k most likely tokens | removing nonsense tails |
+| **top-p (nucleus)** | sample from the smallest set with cumulative probability p | adaptive, popular default |
+
+- **Length**: `max_new_tokens`, `min_new_tokens`, `length_penalty` (beam search prefers short outputs without it).
+- **Repetition**: `no_repeat_ngram_size`, `repetition_penalty`.
+- **Determinism**: fix seeds or use greedy/beam when outputs must be reproducible (tests, legal text).
+
+## Evaluating generated text
+
+| Metric | What it measures | Caveats |
+|---|---|---|
+| **BLEU** | n-gram precision vs reference translations | weak on single sentences; punishes valid paraphrases |
+| **chrF** | character n-gram F-score | better for morphologically rich languages like Uzbek and Russian |
+| **ROUGE-1/2/L** | n-gram and longest-common-subsequence recall vs reference summaries | rewards copying; blind to factual errors |
+| **BERTScore** | similarity of contextual embeddings | captures paraphrase; still not faithfulness |
+| **COMET** | learned translation-quality model | strong correlation with human judgement |
+| **LLM-as-judge** | a strong model rates against a rubric | needs calibration against human labels; bias toward its own style |
+
+**Faithfulness** (also called factual consistency) needs its own check: does every claim in the summary appear in the source? Approaches include NLI models ("does the source entail this sentence?"), question-answering checks, LLM judges with a strict rubric, and human review of a random sample each week.
+
+```python
+import evaluate
+rouge = evaluate.load("rouge"); chrf = evaluate.load("chrf")
+rouge.compute(predictions=preds, references=refs)
+chrf.compute(predictions=translations, references=[[r] for r in ref_translations])
+```
+
+<Warning>Generated summaries and translations can state things that were never said — a refund amount, an allergen claim, a wrong store. For customer-facing or safety-relevant text (allergens on menus!), keep a human in the loop, constrain outputs to source facts, and log what was generated from which input.</Warning>
+
+## Common beginner mistakes
+
+- **Trusting ROUGE or BLEU alone** as a measure of quality.
+- **Using sampling for translation**, getting different menu text every run.
+- **Forgetting the task prefix** for T5-style models.
+- **Truncating long inputs silently**, so summaries ignore later reviews.
+- **No length penalty with beam search**, producing overly short outputs.
+- **Never checking faithfulness.**
+
+## Practice
+
+1. Translate 50 menu descriptions into Uzbek and Russian with NLLB-200 using greedy, beam (4) and sampling; score with chrF and read the differences.
+2. Fine-tune Flan-T5-base on review→summary pairs (start with a public dataset like XSum or your own 500 pairs) and compare ROUGE with the zero-shot model.
+3. Build a map-reduce summariser for 300 reviews and compare it with one long-context LLM call on quality and cost.
+4. Write an LLM-judge rubric for faithfulness, label 50 summaries yourself, and measure how often the judge agrees with you.
+
+## Recap
+
+- Encoder-decoders encode the input bidirectionally and decode with cross-attention to it.
+- Fine-tune with teacher forcing on input-output pairs; handle long inputs with chunking or long-context models.
+- Beam/greedy for faithful tasks, sampling with temperature and top-p for variety; control length and repetition.
+- BLEU, chrF, ROUGE, BERTScore and COMET are useful signals, not truth.
+- Check faithfulness explicitly and keep humans in the loop for consequential text.

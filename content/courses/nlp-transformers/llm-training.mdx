@@ -1,17 +1,157 @@
 ---
 title: "How LLMs are trained"
-summary: "pretraining on next-token prediction"
-stub: true
-minutes: 8
-xp: 20
+summary: "Follow a large language model from raw text to assistant: building and filtering pretraining data, next-token prediction and scaling laws, the compute and parallelism behind pretraining, instruction tuning with supervised fine-tuning and chat templates, preference alignment with RLHF, reward models, PPO and DPO, reasoning models trained with reinforcement learning on verifiable rewards, and how models are evaluated and red-teamed before release."
+minutes: 18
+xp: 50
+takeaways:
+  - "Pretraining teaches a decoder-only transformer to predict the next token over trillions of tokens of filtered, deduplicated text and code. Scaling laws show loss falls predictably with more parameters, data and compute, and compute-optimal training uses roughly 20 tokens per parameter — though modern models are trained far longer so they are cheaper to serve."
+  - "A pretrained base model continues text; it is not an assistant. Supervised fine-tuning on curated instruction–response conversations in a chat template teaches it to follow instructions, and preference tuning (RLHF with a reward model and PPO, or the simpler DPO) shapes it to be helpful, honest and harmless."
+  - "Reasoning models add reinforcement learning on tasks with checkable answers (maths, code tests), rewarding correct final results so the model learns to produce longer chains of thought. Every stage is evaluated with benchmarks, human preference tests and red-teaming, and contamination and reward hacking are constant risks."
+quiz:
+  - q: "What is the training objective during LLM pretraining?"
+    options: ["Classify documents by topic", "Predict the next token given all previous tokens", "Translate between languages", "Maximise a human preference score"]
+    answer: 1
+  - q: "Why does a base model often answer a question with more questions or unrelated text?"
+    options: ["It is broken", "It was only trained to continue text, so it continues the pattern instead of following the instruction; instruction tuning fixes this", "Its tokenizer is wrong", "It needs a larger context window"]
+    answer: 1
+  - q: "What does DPO remove compared with classic RLHF?"
+    options: ["The preference data", "The separate reward model and the reinforcement-learning loop — it optimises the policy directly on preferred vs rejected pairs", "The base model", "Supervised fine-tuning"]
+    answer: 1
 cards:
-  - q: "What is instruction tuning?"
-    a: "Further training a pretrained model on instruction-response examples so it follows requests."
+  - q: "What is instruction tuning (SFT)?"
+    a: "Fine-tuning a pretrained model on instruction–response examples so it learns to follow requests in a conversational format."
+  - q: "What is a reward model in RLHF?"
+    a: "A model trained on human preference comparisons to score responses; its scores are used as the reward when optimising the LLM with reinforcement learning."
+  - q: "What is data contamination?"
+    a: "When benchmark test questions appear in training data, inflating scores without real capability."
 ---
-<Draft />
 
-## What you'll learn
+The deep learning course sketched the three stages of LLM training in one section. A middle engineer needs more: when you choose between a base and an instruct model, fine-tune one, debug strange behaviour or read a model card, you are reasoning about exactly how it was made. This lesson goes through each stage in detail.
 
-- pretraining on next-token prediction
-- instruction tuning (SFT)
-- RLHF and DPO alignment
+<Analogy title="from library reader to barista trainer">
+
+Imagine someone who spent years reading every book in a vast library — they know a lot, but if you ask a question they might just continue your sentence. Then they work through a binder of model conversations: "when a customer asks this, answer like this". Finally a coach watches them serve and says "this answer was better than that one", again and again. Reader → apprentice → polished professional: pretraining, instruction tuning, preference tuning.
+
+</Analogy>
+
+## Stage 1: pretraining
+
+### Data
+
+- Sources: filtered web crawls (Common Crawl), books, Wikipedia, scientific papers, code (GitHub), maths, multilingual text, and increasingly synthetic data.
+- Pipeline: language identification → quality filtering (heuristics and classifier scores) → deduplication (exact and near-duplicate with MinHash) → removing personal data and toxic content → mixing domains in chosen proportions.
+- Scale: frontier models train on 10–30+ trillion tokens. Data quality and mixture are now a main competitive advantage — and a major reason for legal debates about copyright and consent.
+
+### Objective
+
+```
+text:  "The oat latte was cold"
+input:  [The] [oat] [latte] [was]
+target: [oat] [latte] [was] [cold]
+loss = average cross-entropy of predicting each next token (causal mask: no peeking ahead)
+```
+
+Predicting the next token well across all of the internet forces the model to learn grammar, facts, reasoning patterns and coding conventions.
+
+### Scaling laws
+
+- Loss falls as a smooth power law in parameters N, data D and compute C (roughly C ≈ 6·N·D floating-point operations).
+- **Chinchilla** (2022): for a fixed compute budget, the optimal ratio is about 20 tokens per parameter. A 70B model → about 1.4T tokens.
+- In practice models are **over-trained** (Llama 3 8B saw 15T tokens, ~1,900 per parameter) because a smaller model trained longer is cheaper to *serve* — inference cost dominates over the model's life.
+
+### Compute and engineering
+
+- Thousands of GPUs for weeks to months; data, tensor, pipeline and sequence parallelism plus sharded optimisers (ZeRO/FSDP) — covered in the ML research course.
+- Mixed precision (bf16, increasingly fp8), learning-rate warmup and cosine or WSD schedules, gradient clipping, checkpointing.
+- Loss spikes and hardware failures are routine; teams restart from checkpoints and skip bad data batches.
+- **Context extension**: pretrain at 4k–8k tokens, then continue training on long documents with adjusted positional encodings (RoPE scaling) to reach 128k+.
+
+The result is a **base model**: a powerful text continuer.
+
+## Stage 2: supervised fine-tuning (instruction tuning)
+
+```
+<|system|> You are Bean There's helpful assistant.
+<|user|> Can I get my latte with oat milk?
+<|assistant|> Of course! Oat milk is available for all drinks for an extra 3,000 sum...
+```
+
+- Data: tens of thousands to millions of high-quality instruction–response conversations, written by people, generated by stronger models and filtered, or converted from existing datasets. Quality and diversity beat quantity (the LIMA paper got strong results from 1,000 careful examples).
+- The **chat template** wraps turns in special tokens; the loss is usually computed only on assistant tokens.
+- Covers tasks like Q&A, writing, coding, tool calls (JSON function calling) and refusing harmful requests.
+- Result: an **instruct** or **chat** model.
+
+## Stage 3: preference tuning (alignment)
+
+People find it easier to say which of two answers is better than to write the perfect answer.
+
+### RLHF with PPO
+
+```
+1. collect prompts; the SFT model generates 2+ responses each
+2. humans pick the better response → preference pairs (chosen, rejected)
+3. train a reward model: score(chosen) > score(rejected)
+4. optimise the LLM with PPO to maximise reward
+   − β · KL(policy ‖ SFT model)        # don't drift too far and exploit the reward model
+```
+
+- Powerful, but complex: four models in memory (policy, reference, reward, value), unstable training.
+- **Reward hacking**: the policy finds outputs the reward model loves but humans don't — over-long answers, flattery, confident-sounding nonsense. The KL penalty and fresh human checks limit this.
+
+### DPO and friends
+
+**Direct Preference Optimization** shows the same objective can be optimised directly on preference pairs with a classification-style loss — no reward model, no RL loop:
+
+```
+loss = −log σ( β · [ log π(chosen)/π_ref(chosen) − log π(rejected)/π_ref(rejected) ] )
+```
+
+DPO and variants (IPO, KTO, ORPO, SimPO) are now standard for open models because they are simple and stable. **RLAIF** and **Constitutional AI** replace some human labels with AI feedback guided by written principles.
+
+## Stage 4: reasoning with reinforcement learning
+
+Reasoning models (OpenAI o-series, DeepSeek-R1 and successors) add large-scale RL on problems with **verifiable rewards**:
+
+- Maths with known answers, code checked by unit tests, puzzles, formal proofs.
+- The model writes a long chain of thought, then an answer; only the answer's correctness is rewarded (algorithms such as PPO or GRPO).
+- Over training, the model learns to plan, check its work and backtrack; quality improves with more "thinking" tokens at inference time (**test-time compute**).
+- Distillation: reasoning traces from a large model train smaller models cheaply.
+
+## Evaluation and safety before release
+
+| Kind | Examples |
+|---|---|
+| knowledge and reasoning benchmarks | MMLU-Pro, GPQA, MATH, AIME |
+| coding | HumanEval, SWE-bench |
+| instruction following and chat quality | IFEval, human-preference arenas |
+| long context | needle-in-a-haystack, RULER |
+| safety | red-teaming, jailbreak suites, bias and toxicity tests, dangerous-capability evaluations |
+
+- **Contamination**: benchmark questions leak into web data; good labs check for overlap and use held-out or newly written tests.
+- Benchmarks saturate quickly; for your use case, your own evaluation set matters more than leaderboard positions.
+
+<Note>When you pick a model, the training stage tells you what to expect. A **base** model is best for continued pretraining or heavy fine-tuning; an **instruct** model for most applications and light fine-tuning; a **reasoning** model for multi-step maths, code and planning — at higher latency and token cost.</Note>
+
+## Common beginner mistakes
+
+- **Prompting a base model like a chat assistant.**
+- **Using the wrong chat template** when fine-tuning or serving.
+- **Believing benchmark scores transfer** directly to your task.
+- **Thinking alignment is a filter added afterwards** — it is training that changes behaviour throughout.
+- **Ignoring reward hacking** when building any automated reward or LLM judge.
+- **Assuming more parameters always win** over a smaller, better-trained model.
+
+## Practice
+
+1. Compute the compute-optimal token count and approximate training FLOPs for 1B, 8B and 70B models using C ≈ 6·N·D and the 20-tokens-per-parameter rule.
+2. Prompt a base model and its instruct version (e.g. a small Qwen or Llama pair) with the same five requests; describe the differences.
+3. Print the chat template of two model families with `tokenizer.apply_chat_template` and compare their special tokens.
+4. Build 30 preference pairs for Bean There support answers and write down what makes the chosen answer better — this is your first preference dataset.
+
+## Recap
+
+- Pretraining: next-token prediction on trillions of filtered tokens; scaling laws guide size vs data; models are over-trained to be cheap to serve.
+- SFT turns a base model into an instruction follower using chat-templated conversations.
+- Preference tuning (RLHF with reward models and PPO, or DPO-style methods) shapes helpfulness and safety; watch for reward hacking.
+- Reasoning models add RL on verifiable rewards and spend more tokens thinking.
+- Evaluate with benchmarks, human preferences and red-teaming — and above all on your own tasks.
