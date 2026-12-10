@@ -1,17 +1,176 @@
 ---
 title: "How databases store data"
-summary: "pages, heap files and row vs column storage"
-stub: true
-minutes: 8
-xp: 20
+summary: "Look under the hood of a database. Learn why disks and memory shape every design decision, how PostgreSQL lays rows out in 8 KB pages and heap files, what the buffer pool does, how B-trees and LSM trees organize data, and when row or column storage wins — the foundation for understanding indexes, query plans and performance."
+minutes: 17
+xp: 40
+takeaways:
+  - "Databases read and write fixed-size pages (8 KB in PostgreSQL, 16 KB in MySQL InnoDB), not single rows. A query's cost is mostly how many pages it touches and whether they are already in the buffer pool (memory) or must come from disk."
+  - "A B-tree keeps keys sorted in a shallow tree of pages and updates them in place — great for reads and range scans; it powers almost all relational indexes. An LSM tree buffers writes in memory and flushes sorted immutable files that are merged in the background — great for heavy writes (RocksDB, Cassandra)."
+  - "Row storage keeps a whole row together and suits OLTP (fetch or update a few rows). Column storage keeps each column together, compresses well and suits OLAP (scan millions of rows but only a few columns), as in ClickHouse, BigQuery and Parquet."
+quiz:
+  - q: "What is the unit a database reads from disk?"
+    options: ["One row", "One column value", "A fixed-size page, such as 8 KB", "The whole table"]
+    answer: 2
+  - q: "Which structure turns random writes into sequential appends and merges files in the background?"
+    options: ["B-tree", "Hash index", "LSM tree", "Heap file"]
+    answer: 2
+  - q: "A dashboard sums revenue over 500 million orders using 2 of 40 columns. Which storage fits best?"
+    options: ["Row storage", "Column storage", "A key-value store", "CSV files"]
+    answer: 1
 cards:
+  - q: "What is the buffer pool (shared_buffers)?"
+    a: "The database's in-memory cache of pages; reads that hit it avoid disk I/O, and changed (dirty) pages are written back later."
   - q: "B-tree vs LSM tree?"
-    a: "B-trees are good for reads and updates in place; LSM trees turn writes into fast sequential appends."
+    a: "B-trees update sorted pages in place and are best for reads and ranges; LSM trees append writes to memory and sorted files, compacting later, and are best for heavy writes."
+  - q: "Row vs column storage?"
+    a: "Row storage keeps a row's fields together (OLTP); column storage keeps each column together, compresses well and is fast for analytic scans (OLAP)."
 ---
-<Draft />
 
-## What you'll learn
+You've written SQL, designed schemas and added indexes. A middle engineer also knows **why** a query is slow, why an index helps or doesn't, and what happens during a crash. All of that starts with one question: how are bytes actually laid out on disk? This course uses **PostgreSQL** as its main example and compares it with MySQL InnoDB and modern storage engines.
 
-- pages, heap files and row vs column storage
-- B-trees and LSM trees
-- why disk layout matters
+<Analogy title="a warehouse of boxes">
+
+A database is a warehouse. Items (rows) are packed into identical boxes (pages) on numbered shelves (files). Workers never fetch a single item — they carry a whole box to the packing table (memory). The packing table is small, so popular boxes stay on it and rarely used ones go back to the shelves. A good warehouse puts items you need together in the same box; a catalogue (index) tells you which shelf and box to go to without walking every aisle.
+
+</Analogy>
+
+## Why storage shapes everything
+
+| Operation | Rough latency |
+|---|---|
+| Read from RAM | ~100 ns |
+| Random read from NVMe SSD | ~20–100 µs |
+| Random read from a cloud network disk | ~0.5–2 ms |
+| Random read from a spinning HDD | ~5–10 ms |
+
+Memory is 100–10,000× faster than disk, and **sequential** I/O is much faster than **random** I/O. So databases are designed to:
+
+- read and write in **pages** (blocks) instead of single rows;
+- keep hot pages **in memory**;
+- turn random writes into **sequential** ones where possible (logs, LSM trees);
+- use **indexes** so a query touches a handful of pages instead of millions.
+
+## Pages and heap files in PostgreSQL
+
+Each table is stored as one or more files (1 GB segments) under the data directory. Every file is a sequence of **8 KB pages**:
+
+```
+┌────────────── 8 KB page ──────────────┐
+│ header (LSN, free-space pointers)     │
+│ item pointers → [1][2][3] …           │  grow down
+│                                       │
+│              free space               │
+│                                       │
+│ … tuple 3 | tuple 2 | tuple 1         │  grow up
+└───────────────────────────────────────┘
+```
+
+- Rows (PostgreSQL calls them **tuples**) are placed wherever there is space: a **heap** with no particular order.
+- A row's physical address is its **ctid** = (page number, item number), for example `(42, 3)`. Indexes point to ctids.
+- Each tuple has a header with `xmin`/`xmax` transaction IDs used for MVCC (lesson 4).
+- Values larger than ~2 KB (long text, big JSONB) are compressed and/or moved to a separate **TOAST** table.
+
+```sql
+SELECT ctid, id, customer FROM orders LIMIT 3;
+-- (0,1) | 1 | Aziza
+-- (0,2) | 2 | Bekzod
+-- (0,3) | 3 | Dilnoza
+
+SELECT pg_size_pretty(pg_relation_size('orders'));      -- table size on disk
+SELECT relpages, reltuples FROM pg_class WHERE relname = 'orders';
+```
+
+**MySQL InnoDB** is different: the table itself is a B-tree ordered by the primary key (a **clustered index**), and secondary indexes store the primary key instead of a physical address. That makes primary-key range scans very fast — and makes random UUID primary keys expensive, because inserts land on random pages.
+
+## The buffer pool
+
+```
+query → buffer pool (shared_buffers, e.g. 25% of RAM) → OS page cache → disk
+```
+
+- When a query needs a page, PostgreSQL looks in **shared_buffers**. A hit costs nanoseconds; a miss reads from the OS cache or disk.
+- Changed pages become **dirty** and are written back later by background writers and checkpoints — not at commit. Durability comes from the write-ahead log instead (lesson 5).
+- `EXPLAIN (ANALYZE, BUFFERS)` shows `shared hit` (from memory) versus `read` (from disk) for each step of a query.
+
+The **working set** — the pages your hot queries touch — should fit in memory. When it doesn't, latency jumps from microseconds to milliseconds.
+
+## B-trees
+
+A B-tree (strictly a B+tree) keeps keys **sorted** in pages arranged as a shallow, balanced tree:
+
+```
+                [ 100 | 200 ]                 ← root page
+         /            |             \
+  [10|40|70]    [120|150|180]    [220|260|300] ← internal pages
+     ↓  ↓  ↓        …                …
+  leaf pages: sorted keys + pointers (ctids), linked left ↔ right
+```
+
+- Each page holds hundreds of keys, so even a billion rows need only **3–4 levels**: 3–4 page reads to find any key, and the upper levels are almost always cached.
+- Leaves are linked, so a **range scan** (`WHERE created_at BETWEEN …`) walks along the leaves in order.
+- Inserts go into the right leaf; a full page **splits** in two. Updates and deletes modify pages in place.
+
+B-trees power the primary and secondary indexes of PostgreSQL, MySQL, SQL Server and Oracle.
+
+## LSM trees
+
+A **log-structured merge tree** optimizes writes:
+
+```
+write → WAL (append) + memtable (sorted, in memory)
+memtable full → flush as an immutable sorted file (SSTable) on disk
+background compaction merges SSTables into bigger sorted levels
+read → memtable → newest SSTables → … (Bloom filters skip files that can't contain the key)
+```
+
+- Writes are **sequential appends** — excellent write throughput, good on SSDs and in compressed form.
+- Reads may check several files, so they're slower than a B-tree unless Bloom filters and caching help. Compaction uses background CPU and I/O (**write amplification**).
+- Used by RocksDB, LevelDB, Cassandra, ScyllaDB, HBase, and as the storage layer of CockroachDB, TiDB and YugabyteDB.
+
+| | B-tree | LSM tree |
+|---|---|---|
+| Writes | random in-place updates | sequential appends + compaction |
+| Reads | fast, predictable | may check several files |
+| Space | some free space in pages | compresses well, old versions until compaction |
+| Typical use | OLTP relational databases | write-heavy, time series, event logs |
+
+## Row vs column storage
+
+```
+Row store (PostgreSQL, MySQL):
+  [1, Aziza, latte, 4.20, 2026-12-01] [2, Bekzod, tea, 2.10, 2026-12-01] …
+
+Column store (ClickHouse, BigQuery, Snowflake, Parquet):
+  id:       [1, 2, 3, …]
+  customer: [Aziza, Bekzod, …]
+  total:    [4.20, 2.10, …]
+```
+
+- **OLTP** (apps): read or update a few whole rows by key → row storage.
+- **OLAP** (analytics): scan billions of rows but only a few columns, aggregate → column storage. Columns of one type compress 5–10× and can be processed with vectorized CPU instructions.
+- That's why companies copy data from PostgreSQL into a warehouse (ClickHouse, BigQuery, Snowflake) for dashboards instead of running heavy reports on the production database.
+
+<Note>Rows are not free in PostgreSQL: each tuple has a ~23-byte header plus alignment padding. Ordering columns from largest fixed-size types (bigint, timestamptz) to smaller ones (int, boolean) and variable-length ones last can save noticeable space on huge tables.</Note>
+
+## Common beginner mistakes
+
+- **Thinking in rows instead of pages**: “it only returns 10 rows” can still read 100,000 pages.
+- **Running analytics on the production OLTP database** and slowing down the app.
+- **Random UUIDv4 primary keys** on InnoDB or heavily indexed tables — use bigint identities or time-ordered UUIDv7.
+- **Ignoring memory**: a working set much larger than RAM makes every query hit disk.
+- **Storing huge blobs (images, PDFs) in rows** instead of object storage with a URL in the database.
+
+## Practice
+
+1. Create an `orders` table with 1 million rows (`generate_series`), then check `pg_relation_size`, `relpages` and some `ctid` values.
+2. Run the same `SELECT` twice with `EXPLAIN (ANALYZE, BUFFERS)` and compare `read` with `shared hit`.
+3. Update one row and look at its `ctid` before and after — what changed and why? (Lesson 4 explains.)
+4. Load the same data into DuckDB or ClickHouse and compare a `SUM(total) GROUP BY day` query time and file size.
+
+## Recap
+
+- Databases work in fixed-size pages; cost ≈ pages touched, and memory hits are far cheaper than disk reads.
+- PostgreSQL stores tables as unordered heaps addressed by ctid; InnoDB stores them as a clustered B-tree on the primary key.
+- The buffer pool caches pages; dirty pages are written later, durability comes from the WAL.
+- B-trees give fast sorted reads and ranges; LSM trees give fast sequential writes with background compaction.
+- Row storage suits OLTP; column storage suits analytics.

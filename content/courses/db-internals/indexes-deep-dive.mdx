@@ -1,17 +1,166 @@
 ---
 title: "Indexes in depth"
-summary: "B-tree, hash, GIN and composite indexes"
-stub: true
-minutes: 8
-xp: 20
+summary: "Go beyond “add an index”. Learn how B-tree index lookups work, how column order in composite indexes decides which queries they serve, covering indexes and index-only scans, partial and expression indexes, hash, GIN, GiST and BRIN indexes for special data, and the real costs of indexes on writes, space and the planner."
+minutes: 18
+xp: 40
+takeaways:
+  - "A B-tree index is a sorted copy of some columns plus a pointer to each row. A composite index on (a, b) works like a phone book sorted by last name then first name: it serves filters on a, or on a and b, but not on b alone — put equality columns first and range or sort columns last."
+  - "A covering index (INCLUDE columns) lets PostgreSQL answer a query from the index alone — an index-only scan — if the visibility map says the pages are all-visible. Partial indexes (WHERE status = 'NEW') and expression indexes (lower(email)) keep indexes small and targeted."
+  - "Pick the index type for the data: B-tree for equality, ranges and sorting; GIN for JSONB, arrays and full-text search; GiST for geometry and ranges; BRIN for huge naturally ordered tables. Every index slows writes and takes space, so remove unused ones."
+quiz:
+  - q: "An index on (customer_id, created_at) exists. Which query cannot use it efficiently?"
+    options: ["WHERE customer_id = 7", "WHERE customer_id = 7 AND created_at > now() - interval '1 day'", "WHERE created_at > now() - interval '1 day'", "WHERE customer_id = 7 ORDER BY created_at DESC LIMIT 10"]
+    answer: 2
+  - q: "WHERE lower(email) = 'a@b.uz' ignores the index on email. What fixes it?"
+    options: ["A hash index on email", "An expression index on lower(email)", "VACUUM", "A bigger shared_buffers"]
+    answer: 1
+  - q: "Which index type fits searching inside a JSONB column with the @> operator?"
+    options: ["B-tree", "GIN", "BRIN", "Hash"]
+    answer: 1
 cards:
-  - q: "Why does column order matter in a composite index?"
-    a: "The index is sorted by the first column first, so it only helps queries that filter on its leading columns."
+  - q: "What is an index-only scan?"
+    a: "A scan that answers the query from the index alone, without visiting the table, possible when the index covers all needed columns and pages are marked all-visible."
+  - q: "What is a partial index?"
+    a: "An index with a WHERE clause that only includes some rows, for example only orders with status 'NEW', making it smaller and faster."
+  - q: "Why do indexes slow down writes?"
+    a: "Every INSERT, and many UPDATEs and DELETEs, must also modify each index on the table, adding I/O, WAL and lock work."
 ---
-<Draft />
 
-## What you'll learn
+“Add an index” fixes many slow queries — and the wrong index fixes nothing while slowing every write. This lesson explains what an index really is, so you can design the right one on the first try and explain it in an interview.
 
-- B-tree, hash, GIN and composite indexes
-- covering indexes and index-only scans
-- when indexes hurt
+<Analogy title="a phone book">
+
+A phone book is sorted by last name, then first name. Finding “Karimov, Aziz” is fast. Finding all “Karimovs” is fast too — they're together. But finding everyone named “Aziz” means reading the whole book, because first names are only sorted *inside* each last name. That's exactly how a composite index on `(last_name, first_name)` behaves.
+
+</Analogy>
+
+## What a B-tree index lookup does
+
+```sql
+CREATE INDEX orders_customer_idx ON orders (customer_id);
+
+SELECT * FROM orders WHERE customer_id = 42;
+```
+
+1. Walk the index tree from root to leaf: 3–4 page reads (usually cached).
+2. Read the matching leaf entries: `(42 → ctid (812,4)), (42 → ctid (9031,1))…`
+3. Visit each table page by ctid to fetch the row (**heap fetch**) and check it's visible to your transaction.
+
+Step 3 is the expensive part: rows of one customer may be spread across many pages, each a random read. That's why the planner sometimes prefers a **sequential scan** when a query returns a large share of the table — reading everything in order can be cheaper than thousands of random jumps.
+
+| Scan | When |
+|---|---|
+| Index Scan | few matching rows; fetch each from the heap |
+| Bitmap Index Scan + Bitmap Heap Scan | medium number of rows; collect ctids, sort by page, read each page once |
+| Index Only Scan | index has every needed column; skip the heap |
+| Seq Scan | large share of the table, or no usable index |
+
+## Composite indexes: column order matters
+
+```sql
+CREATE INDEX orders_customer_created_idx ON orders (customer_id, created_at);
+```
+
+| Query | Uses the index? |
+|---|---|
+| `WHERE customer_id = 7` | ✅ leading column |
+| `WHERE customer_id = 7 AND created_at > '2026-12-01'` | ✅ equality then range |
+| `WHERE customer_id = 7 ORDER BY created_at DESC LIMIT 20` | ✅ no sort needed, stops after 20 |
+| `WHERE created_at > '2026-12-01'` | ❌ not the leading column (at best a slow full index scan) |
+| `WHERE customer_id IN (7, 8) ORDER BY created_at` | ⚠️ partly — the sort may still be needed |
+
+Rules of thumb:
+
+- **Equality columns first**, then the **range or sort** column.
+- Put the more selective of two equality columns first only if other queries also need it as the leading column — reuse matters more than selectivity.
+- An index on `(a, b)` makes a separate index on `(a)` redundant.
+
+## Covering indexes and index-only scans
+
+```sql
+CREATE INDEX orders_customer_cover_idx
+  ON orders (customer_id, created_at) INCLUDE (status, total);
+
+SELECT created_at, status, total
+FROM orders WHERE customer_id = 7 ORDER BY created_at DESC LIMIT 20;
+-- Index Only Scan using orders_customer_cover_idx
+```
+
+`INCLUDE` adds columns to the leaf entries without making them part of the sort key. PostgreSQL still has to check row visibility; it can skip the heap only for pages marked **all-visible** in the visibility map, which VACUUM maintains. On a table with lots of recent updates, “index only” scans may still show many `Heap Fetches`.
+
+## Partial and expression indexes
+
+```sql
+-- only the rows the kitchen screen queries
+CREATE INDEX orders_open_idx ON orders (created_at) WHERE status IN ('NEW', 'PAID');
+
+-- case-insensitive lookups
+CREATE UNIQUE INDEX users_email_lower_idx ON users (lower(email));
+SELECT * FROM users WHERE lower(email) = lower('Aziza@Mail.uz');   -- must match the expression
+
+-- unique only among active rows
+CREATE UNIQUE INDEX one_active_cart ON carts (user_id) WHERE checked_out = false;
+```
+
+Any function call or type cast on an indexed column (`WHERE date(created_at) = …`, `WHERE id::text = …`) hides the column from a normal index. Rewrite the condition (`created_at >= '2026-12-01' AND created_at < '2026-12-02'`) or index the expression.
+
+## Other index types
+
+| Type | Good for | Example |
+|---|---|---|
+| **B-tree** (default) | `=`, `<`, `>`, `BETWEEN`, `ORDER BY`, `LIKE 'abc%'` | ids, dates, emails |
+| **Hash** | only `=` | rarely better than B-tree |
+| **GIN** | “contains” on many values: JSONB, arrays, full-text | `tags @> '{vegan}'`, `to_tsvector(...) @@ query` |
+| **GiST** | geometry, ranges, nearest-neighbour, exclusion constraints | PostGIS locations, booking overlaps |
+| **BRIN** | huge tables physically ordered by a column | append-only logs by `created_at` — tiny index |
+| **pg_trgm** (GIN/GiST) | `LIKE '%abc%'`, fuzzy search | product name search |
+| **HNSW / IVFFlat** (pgvector) | vector similarity | embeddings for RAG |
+
+```sql
+CREATE INDEX menu_tags_gin ON menu_items USING gin (tags);
+CREATE INDEX events_created_brin ON events USING brin (created_at);
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE INDEX menu_name_trgm ON menu_items USING gin (name gin_trgm_ops);
+```
+
+## When indexes hurt
+
+- **Writes**: each insert updates every index; an update that changes an indexed column also writes new index entries. Ten indexes can make inserts several times slower.
+- **Space and memory**: indexes compete with table pages for the buffer pool.
+- **HOT updates lost**: PostgreSQL can update a row without touching indexes (heap-only tuple) only if no indexed column changes and the page has free space. Indexing a frequently updated column (like `updated_at`) disables that optimization.
+- **Low selectivity**: an index on `status` with 3 values rarely helps (use a partial index instead).
+- **Bloat**: indexes on churned tables grow; `REINDEX CONCURRENTLY` rebuilds them.
+
+Find unused and duplicate indexes:
+
+```sql
+SELECT relname, indexrelname, idx_scan, pg_size_pretty(pg_relation_size(indexrelid))
+FROM pg_stat_user_indexes ORDER BY idx_scan ASC, pg_relation_size(indexrelid) DESC;
+```
+
+<Warning>`CREATE INDEX` locks the table against writes for the whole build. On production tables use `CREATE INDEX CONCURRENTLY` (slower, can't run inside a transaction, and leaves an INVALID index to drop if it fails).</Warning>
+
+## Common beginner mistakes
+
+- **Indexing every column separately** instead of one composite index that matches the query.
+- **Wrong column order** in composite indexes (range column first).
+- **Functions on indexed columns** in `WHERE`, so the index can't be used.
+- **No index on foreign keys**, making joins and `ON DELETE CASCADE` slow.
+- **Building indexes without `CONCURRENTLY`** on a busy production table.
+- **Never removing unused indexes.**
+
+## Practice
+
+1. With 1 million orders, compare `EXPLAIN ANALYZE` for `WHERE customer_id = 7 ORDER BY created_at DESC LIMIT 20` with no index, an index on `customer_id`, and one on `(customer_id, created_at)`.
+2. Add `INCLUDE (status, total)` and get an Index Only Scan; run `VACUUM` and watch `Heap Fetches` drop.
+3. Create a partial index for open orders and compare its size with a full index.
+4. Add a GIN index on a JSONB `options` column and query it with `@>`.
+5. Query `pg_stat_user_indexes` and find an index you would drop.
+
+## Recap
+
+- An index is a sorted structure pointing to rows; heap fetches are the expensive part.
+- Composite index column order decides which filters and sorts it serves: equality first, range/sort last.
+- Covering, partial and expression indexes make indexes smaller and avoid heap visits.
+- Choose B-tree, GIN, GiST, BRIN or vector indexes by data and operator.
+- Indexes cost writes, space and HOT updates — create them deliberately and concurrently, and drop unused ones.

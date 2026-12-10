@@ -1,17 +1,182 @@
 ---
 title: "Query planning & EXPLAIN"
-summary: "parsing, planning and executing"
-stub: true
-minutes: 8
-xp: 20
+summary: "Find out what the database does with your SQL. Follow a query through parsing, rewriting, planning and execution, learn how the cost-based planner uses table statistics, read EXPLAIN ANALYZE output step by step, understand nested loop, hash and merge joins, and fix the most common causes of slow queries."
+minutes: 18
+xp: 40
+takeaways:
+  - "PostgreSQL parses SQL, rewrites it, then the cost-based planner estimates the cost of many possible plans (scan types, join orders and join methods) using table statistics and picks the cheapest. The executor then runs the plan as a tree of nodes that pass rows upward."
+  - "EXPLAIN shows the chosen plan with estimated costs and rows; EXPLAIN (ANALYZE, BUFFERS) actually runs the query and adds real times, real row counts and pages read. The biggest clue to a bad plan is a large gap between estimated and actual rows."
+  - "Most slow queries come from a missing or unusable index, bad row estimates (stale statistics, correlated columns), N+1 query patterns, sorting or hashing that spills to disk, or deep OFFSET pagination — each has a standard fix."
+quiz:
+  - q: "In EXPLAIN ANALYZE a node shows rows=10 (estimated) but actual rows=480000. What does this usually mean?"
+    options: ["The query is fast", "Statistics are stale or the planner can't estimate the condition well, so the plan may be wrong", "The index is too big", "The disk is broken"]
+    answer: 1
+  - q: "Which join method builds an in-memory table from the smaller input and probes it with the larger one?"
+    options: ["Nested loop", "Hash join", "Merge join", "Cross join"]
+    answer: 1
+  - q: "What does running ANALYZE on a table do?"
+    options: ["Executes every query on it", "Collects fresh statistics about the data for the planner", "Rebuilds indexes", "Deletes dead rows"]
+    answer: 1
 cards:
-  - q: "What does EXPLAIN ANALYZE show?"
-    a: "The plan the database chose, with real row counts and timings for each step."
+  - q: "EXPLAIN vs EXPLAIN ANALYZE?"
+    a: "EXPLAIN shows the planned tree with estimates without running the query; EXPLAIN ANALYZE runs it and adds actual times and row counts."
+  - q: "When is a nested loop join good?"
+    a: "When the outer side has few rows and the inner side can be looked up quickly by an index."
+  - q: "Why is OFFSET 100000 slow?"
+    a: "The database must produce and throw away all 100,000 skipped rows; keyset pagination (WHERE id < last_id) avoids that."
 ---
-<Draft />
 
-## What you'll learn
+An index only helps if the planner decides to use it. When a query is slow, guessing wastes hours; reading the plan usually tells you the cause in minutes. This is one of the most valuable practical skills a backend engineer can have.
 
-- parsing, planning and executing
-- reading EXPLAIN ANALYZE
-- statistics, joins and common fixes
+<Analogy title="a route planner">
+
+A navigation app doesn't drive every road. It estimates the time of many routes from what it knows — distances, speed limits, recent traffic (**statistics**) — and picks the cheapest. If its traffic data is old, it confidently sends you into a jam. The **query planner** works the same way, and `EXPLAIN ANALYZE` is the trip log that shows where the estimate and reality differed.
+
+</Analogy>
+
+## The life of a query
+
+```
+SQL text
+ → parser       (syntax → parse tree)
+ → analyzer     (resolve tables, columns, types)
+ → rewriter     (expand views, apply rules / row-level security)
+ → planner      (generate candidate plans, estimate cost, pick the cheapest)
+ → executor     (run the plan tree, return rows)
+```
+
+The planner considers:
+
+- **access paths** for each table: Seq Scan, Index Scan, Bitmap Scan, Index Only Scan;
+- **join order**: which table first (for many tables it uses heuristics, not every order);
+- **join methods**: nested loop, hash join, merge join;
+- **sort and aggregate strategies**: sort vs hash aggregate, using an index to avoid sorting.
+
+Cost is an abstract unit based on settings like `seq_page_cost` (1.0) and `random_page_cost` (4.0 by default — set it to ~1.1 on SSDs) plus CPU costs per row.
+
+## Statistics
+
+The planner doesn't know your data; it reads samples collected by **ANALYZE** (autovacuum runs it automatically):
+
+```sql
+SELECT attname, n_distinct, most_common_vals, most_common_freqs, correlation
+FROM pg_stats WHERE tablename = 'orders' AND attname = 'status';
+```
+
+- `n_distinct`, most common values and their frequencies, a histogram of the rest.
+- `correlation`: how well the physical order matches the column order (affects index scan cost).
+- Statistics are **per column**. The planner assumes columns are independent, so `WHERE city = 'Tashkent' AND country = 'UZ'` gets underestimated. Fix with extended statistics:
+
+```sql
+CREATE STATISTICS orders_city_country (dependencies) ON city, country FROM orders;
+ANALYZE orders;
+```
+
+After a big data load or delete, run `ANALYZE` yourself instead of waiting for autovacuum.
+
+## Reading EXPLAIN ANALYZE
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT o.id, o.total, c.name
+FROM orders o JOIN customers c ON c.id = o.customer_id
+WHERE o.created_at >= now() - interval '1 day'
+ORDER BY o.created_at DESC
+LIMIT 50;
+```
+
+```
+Limit  (cost=0.85..215.40 rows=50 width=48) (actual time=0.041..0.612 rows=50 loops=1)
+  Buffers: shared hit=203
+  ->  Nested Loop  (cost=0.85..9811.20 rows=2287 width=48) (actual time=0.040..0.601 rows=50 loops=1)
+        ->  Index Scan Backward using orders_created_idx on orders o
+              (cost=0.42..2410.11 rows=2287 width=24) (actual time=0.025..0.150 rows=50 loops=1)
+              Index Cond: (created_at >= (now() - '1 day'::interval))
+        ->  Index Scan using customers_pkey on customers c
+              (cost=0.43..3.22 rows=1 width=32) (actual time=0.008..0.008 rows=1 loops=50)
+              Index Cond: (id = o.customer_id)
+Planning Time: 0.310 ms
+Execution Time: 0.660 ms
+```
+
+How to read it:
+
+- It's a **tree**: read from the innermost (most indented) nodes up. Children produce rows for their parent.
+- `cost=startup..total` — estimated; `rows` — estimated rows; `width` — average row bytes.
+- `actual time=first..last` in ms **per loop**, `rows` actual per loop, `loops` how many times the node ran. Total time ≈ time × loops.
+- `Buffers: shared hit` = pages from memory, `read` = pages from disk.
+- Look for: the node with the largest time, **estimate vs actual row mismatches** (10× or more), `Seq Scan` on big tables with a selective filter, `Rows Removed by Filter` being huge, and `Sort Method: external merge  Disk:` (sort spilled to disk).
+
+Tools like explain.dalibo.com and explain.depesz.com visualize plans. Never run `EXPLAIN ANALYZE` on a `DELETE` or `UPDATE` in production unless inside a transaction you roll back — it really executes.
+
+## Join methods
+
+| Method | How it works | Good when |
+|---|---|---|
+| **Nested loop** | for each outer row, look up matching inner rows | outer side small, inner side indexed |
+| **Hash join** | build a hash table from the smaller input, probe it with the larger | big unsorted inputs, equality joins |
+| **Merge join** | walk two inputs sorted on the join key in step | both inputs already sorted (indexes) or very large |
+
+A nested loop is perfect for 50 rows and a disaster if the planner thought 50 but got 500,000 — that's why row estimates matter so much. Hash joins and sorts use `work_mem`; if they don't fit, they spill to temporary files.
+
+## Common slow-query causes and fixes
+
+| Symptom in the plan | Likely cause | Fix |
+|---|---|---|
+| Seq Scan with a selective filter | no index, or function/cast on the column | add the right (composite/expression) index; rewrite the condition |
+| Estimated rows ≪ actual rows | stale stats, correlated columns | `ANALYZE`, extended statistics, raise statistics target |
+| Nested Loop with huge `loops` | bad estimate | fix stats; sometimes rewrite the query |
+| `Sort Method: external merge` | `work_mem` too small, or sorting many rows | index that matches `ORDER BY`; raise `work_mem` for that query |
+| Thousands of identical tiny queries | N+1 from an ORM | join or batch-fetch |
+| `OFFSET 100000` slow | rows produced and discarded | keyset pagination |
+| `NOT IN (subquery)` slow or wrong with NULLs | anti-join issues | `NOT EXISTS` |
+| `SELECT *` on wide rows | extra I/O, no index-only scan | select only needed columns |
+
+Keyset pagination:
+
+```sql
+-- page 1
+SELECT id, created_at, total FROM orders ORDER BY created_at DESC, id DESC LIMIT 50;
+-- next page: pass the last row's values
+SELECT id, created_at, total FROM orders
+WHERE (created_at, id) < ('2026-12-09 18:22:10+05', 918273)
+ORDER BY created_at DESC, id DESC LIMIT 50;
+```
+
+## Finding slow queries in production
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+
+SELECT round(total_exec_time) AS total_ms, calls, round(mean_exec_time, 2) AS mean_ms, query
+FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 10;
+```
+
+Sort by **total** time first: a 2 ms query called 5 million times costs more than one 3-second report. Also set `log_min_duration_statement = 500ms` and consider `auto_explain` to log plans of slow queries automatically.
+
+<Note>Prepared statements (used by JDBC, Prisma and most drivers) may switch to a **generic plan** after five executions. If a query is fast in psql but slow from the app, compare with `EXPLAIN` of the prepared statement and check `plan_cache_mode`.</Note>
+
+## Common beginner mistakes
+
+- **Guessing** instead of running `EXPLAIN (ANALYZE, BUFFERS)`.
+- **Reading only the top line** and missing the node where time is actually spent.
+- **Testing on a tiny dev database**, where every plan is a fast Seq Scan.
+- **Forgetting `ANALYZE` after bulk loads.**
+- **Running `EXPLAIN ANALYZE` on writes** in production outside a rolled-back transaction.
+- **Optimizing the slowest query** instead of the one with the highest total time.
+
+## Practice
+
+1. Load 1 million orders and 100,000 customers, run the example join with `EXPLAIN (ANALYZE, BUFFERS)` before and after adding indexes.
+2. Make statistics stale: insert 500,000 rows with `status = 'REFUNDED'` and compare estimates before and after `ANALYZE`.
+3. Force each join method (`SET enable_hashjoin = off` etc., only for learning) and compare times.
+4. Replace `OFFSET` pagination with keyset pagination and compare plans for page 2,000.
+5. Enable `pg_stat_statements`, run a small load test and find the top query by total time.
+
+## Recap
+
+- Queries go through parse → rewrite → plan → execute; the planner picks the cheapest plan by estimated cost.
+- Estimates come from statistics; stale or correlated stats cause bad plans.
+- Read EXPLAIN ANALYZE as a tree, compare estimated and actual rows, and check buffers.
+- Nested loop, hash and merge joins each suit different input sizes and orders.
+- Use `pg_stat_statements` to find the queries that matter, and apply standard fixes: indexes, stats, rewrites and keyset pagination.

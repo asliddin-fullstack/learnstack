@@ -1,17 +1,138 @@
 ---
 title: "Practice: tune a slow database"
-summary: "load a large dataset"
-stub: true
-minutes: 8
-xp: 20
+summary: "Put the whole course to work on a realistic problem: load a café chain's database with millions of rows, generate traffic, find the slowest queries with pg_stat_statements, read their plans, fix them with the right indexes, rewrites and statistics, remove a concurrency bug, set up partitioning, a replica and tested backups, and write a before-and-after report."
+minutes: 20
+xp: 60
+takeaways:
+  - "Performance work is a loop: measure with real data and load, find the queries with the highest total time, read their plans, change one thing, and measure again. Without numbers before and after, you're guessing."
+  - "Most wins come from a few standard fixes: composite and partial indexes that match the query, rewrites that make conditions index-friendly, keyset pagination, removing N+1 queries, fresh statistics and atomic updates instead of read-then-write."
+  - "Operational health is part of database work: autovacuum keeping up, no long transactions, partitioning for huge append-only tables, replicas with monitored lag, and backups that have actually been restored."
+quiz:
+  - q: "Where should you start optimizing?"
+    options: ["The query you wrote most recently", "The queries with the highest total execution time in pg_stat_statements", "Every query with a Seq Scan", "Adding indexes to every column"]
+    answer: 1
+  - q: "After adding an index, the query is no faster. What should you check first?"
+    options: ["Whether the plan actually uses the index and how estimates compare to actual rows", "Disk brand", "The ORM version", "Restart the server"]
+    answer: 0
+  - q: "Why write a before-and-after report?"
+    options: ["It's required by PostgreSQL", "It proves the impact with numbers and documents the reasoning for reviewers and future you", "To slow the project down", "To replace monitoring"]
+    answer: 1
 cards:
-  - q: "How do you find which queries to optimise?"
-    a: "Measure: use slow query logs or pg_stat_statements to find the most expensive ones."
+  - q: "What is the performance tuning loop?"
+    a: "Measure, find the biggest cost, read the plan, change one thing, measure again."
+  - q: "What belongs in a database tuning report?"
+    a: "The workload, the top queries with plans and times before and after, each change and why, and remaining risks."
 ---
-<Draft />
 
-## What you'll learn
+This is the final project of the database internals course. You'll take a deliberately slow database, make it fast, and document the work the way you'd present it to a team lead or in an interview: with plans, numbers and reasoning.
 
-- load a large dataset
-- find slow queries and read their plans
-- fix them with indexes and rewrites
+<Analogy title="a car mechanic">
+
+A good mechanic doesn't replace random parts. They connect the diagnostic tool, look at the readings, fix the worst problem, and run the test again. Then they hand you a sheet: what was wrong, what they changed, and the readings before and after. That's this project.
+
+</Analogy>
+
+## The setup
+
+Use PostgreSQL 17 in Docker with `pg_stat_statements` enabled (`shared_preload_libraries = 'pg_stat_statements'`). Create the café chain schema:
+
+```sql
+CREATE TABLE customers (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  email text NOT NULL, name text NOT NULL, city text, created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE menu_items (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  name text NOT NULL, price numeric(8,2) NOT NULL, tags text[] NOT NULL DEFAULT '{}');
+CREATE TABLE orders (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  customer_id bigint NOT NULL REFERENCES customers, shop_id int NOT NULL,
+  status text NOT NULL, total numeric(10,2) NOT NULL, created_at timestamptz NOT NULL);
+CREATE TABLE order_lines (order_id bigint NOT NULL REFERENCES orders, item_id int NOT NULL REFERENCES menu_items,
+  quantity int NOT NULL, price numeric(8,2) NOT NULL);
+CREATE TABLE stock (shop_id int, item_id int, qty int NOT NULL, PRIMARY KEY (shop_id, item_id));
+```
+
+Load realistic volumes with `generate_series` and `random()`: 500,000 customers, 200 menu items, **10 million orders** over two years, 25 million order lines. Skew the data: a few busy shops, a few heavy customers, 95% of orders `PICKED_UP`.
+
+## Step 1: generate a workload
+
+Write the queries the app runs (or use your Spring/Node API) and drive them with `pgbench -f` scripts or k6:
+
+- customer's last 20 orders;
+- kitchen screen: open orders for a shop, oldest first;
+- login by email (case-insensitive);
+- menu search by name fragment and by tag;
+- daily revenue per shop for the last 30 days;
+- admin order list with `OFFSET` pagination;
+- decrement stock when an order is paid (read-then-write in app code).
+
+Reset statistics (`SELECT pg_stat_statements_reset();`), run the load for 5 minutes and save p50/p95 latency and throughput as your **baseline**.
+
+## Step 2: find what matters
+
+```sql
+SELECT round(total_exec_time) total_ms, calls, round(mean_exec_time,2) mean_ms,
+       round(100 * total_exec_time / sum(total_exec_time) OVER (), 1) AS pct, query
+FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 10;
+```
+
+Pick the top 5. For each, save `EXPLAIN (ANALYZE, BUFFERS)` output in your report.
+
+## Step 3: fix, one change at a time
+
+Expected findings and fixes (discover them yourself first):
+
+| Query | Likely problem | Fix |
+|---|---|---|
+| last 20 orders | Seq Scan on 10M rows | `(customer_id, created_at DESC)` index, maybe `INCLUDE (status, total)` |
+| kitchen screen | scanning all statuses | partial index `WHERE status IN ('NEW','PAID','PREPARING')` |
+| login by email | `lower(email)` hides the index | unique expression index on `lower(email)` |
+| name fragment search | `ILIKE '%lat%'` | `pg_trgm` GIN index |
+| tag search | array contains | GIN on `tags` |
+| daily revenue | huge aggregation | index or partition by `created_at`; consider a summary table refreshed by a job |
+| admin pagination | `OFFSET 200000` | keyset pagination |
+| stock decrement | lost updates under load | atomic `UPDATE … SET qty = qty - $1 WHERE qty >= $1` |
+
+After each change: re-run `EXPLAIN ANALYZE`, re-run the load test and record the numbers. If something doesn't improve, find out why (estimates? the planner prefers another plan? the condition doesn't match the index?).
+
+## Step 4: concurrency and health
+
+- Prove the stock bug: run 50 concurrent decrements on one item and show the final quantity is wrong; then fix and prove it's right.
+- Check `pg_stat_user_tables` for dead tuples and tune autovacuum for `orders` if needed.
+- Find any long or idle-in-transaction sessions during the load test.
+
+## Step 5: scale and protect
+
+- Convert `orders` (or a new `events` table) to monthly range partitions; show partition pruning in a plan and drop the oldest month.
+- Add a streaming replica in Docker Compose, route the revenue report to it and measure replication lag during the load.
+- Set up `pg_dump` (or WAL archiving if you're ambitious), then **restore** into a fresh container and verify row counts. Write down your RPO and RTO.
+
+## Step 6: the report
+
+Write `REPORT.md`:
+
+1. Setup: hardware, PostgreSQL version and settings, data volumes, workload.
+2. Baseline numbers.
+3. For each top query: plan before, the change, plan after, latency before → after.
+4. Concurrency bug: reproduction and fix.
+5. Operations: partitioning, replica, backup and restore test.
+6. Final numbers, remaining risks and what you'd do next.
+
+<Note>Keep the report short and full of numbers. “p95 of the customer orders endpoint: 840 ms → 6 ms after a composite index; buffers read 51,203 → 5” is far more convincing than a paragraph of adjectives.</Note>
+
+## Common beginner mistakes
+
+- **Testing with tiny data**, where everything is fast.
+- **Changing many things at once**, so you can't tell what helped.
+- **Adding indexes for everything** and slowing writes without measuring.
+- **Optimizing a query that is 0.1% of total time.**
+- **Skipping the restore test.**
+
+## Practice
+
+Complete steps 1–6, put the schema, data generator, load scripts and `REPORT.md` in a GitHub repository, and link it from your portfolio next to your backend project.
+
+## Recap
+
+- Measure with realistic data and load; optimize by total time.
+- Read plans, apply standard fixes and change one thing at a time.
+- Fix concurrency with atomic operations, and keep autovacuum healthy.
+- Partition huge tables, monitor replicas and test backups.
+- Document the work with before-and-after numbers.

@@ -1,17 +1,152 @@
 ---
 title: "Write-ahead log & durability"
-summary: "the write-ahead log"
-stub: true
-minutes: 8
-xp: 20
+summary: "Learn how a database survives a power cut. See why every change is first written to the write-ahead log, what happens at COMMIT and fsync, how checkpoints and crash recovery work, the durability vs speed trade-offs (synchronous_commit, group commit), and how to protect data with logical dumps, physical base backups, WAL archiving and point-in-time recovery."
+minutes: 17
+xp: 40
+takeaways:
+  - "Write-ahead logging means a change is described in the WAL, and the WAL is flushed to disk, before the changed data pages are written. COMMIT returns once its WAL record is durable; data pages are written lazily, and after a crash the database replays the WAL from the last checkpoint."
+  - "Checkpoints write all dirty pages and mark a safe starting point for recovery. Frequent checkpoints mean faster recovery but more I/O; rare ones the reverse. synchronous_commit = off trades a small window of possible lost commits for speed, never corruption."
+  - "A backup only counts if you've restored it. pg_dump makes logical, portable snapshots; base backups plus continuous WAL archiving allow point-in-time recovery to just before a mistake. Managed databases do this for you, but you still choose retention and test restores."
+quiz:
+  - q: "When COMMIT returns successfully (default settings), what is guaranteed to be on disk?"
+    options: ["All changed table pages", "The transaction's WAL records", "Updated indexes only", "Nothing yet"]
+    answer: 1
+  - q: "Someone ran DELETE without WHERE at 14:03. Which backup approach can restore the database to 14:02?"
+    options: ["A nightly pg_dump", "A base backup plus archived WAL (point-in-time recovery)", "A replica", "RAID 1"]
+    answer: 1
+  - q: "What does synchronous_commit = off risk?"
+    options: ["Data corruption", "Losing the last few hundred milliseconds of committed transactions after a crash", "Losing the whole database", "Slower queries"]
+    answer: 1
 cards:
-  - q: "Why write to the log before the data?"
-    a: "After a crash the database can replay the log to recover every committed change."
+  - q: "What is the write-ahead log?"
+    a: "An append-only log of every change, flushed to disk before data pages, used for crash recovery, replication and point-in-time recovery."
+  - q: "What is a checkpoint?"
+    a: "A moment when all dirty pages are flushed to disk, so crash recovery only needs to replay WAL written after it."
+  - q: "Is a replica a backup?"
+    a: "No. A replica copies mistakes (DROP TABLE, bad deletes) within milliseconds; you still need backups with history."
 ---
-<Draft />
 
-## What you'll learn
+Writing every changed 8 KB page to disk at each commit would be slow — pages are scattered, so writes are random. Not writing them risks losing committed data in a crash. The **write-ahead log (WAL)** solves this dilemma, and it also powers replication and backups. Understanding it explains many production settings and incidents.
 
-- the write-ahead log
-- checkpoints and crash recovery
-- backups and point-in-time recovery
+<Analogy title="a cashier's receipt roll">
+
+A busy café doesn't update the accounting book after every sale. The cashier prints each sale on a receipt roll (sequential, fast). The book is updated in the evening. If the power goes out at 15:00, nothing is lost: tomorrow you open the book at the last time it was brought up to date (the **checkpoint**) and re-enter every receipt printed since then (**replay**). The rule is simple: never update the book with a sale that isn't on the roll first.
+
+</Analogy>
+
+## What happens on COMMIT
+
+```
+UPDATE orders SET status = 'PAID' WHERE id = 1;
+ 1. change the page in shared_buffers (now dirty) 
+ 2. append a WAL record describing the change to the WAL buffer
+COMMIT;
+ 3. write and fsync the WAL up to this commit record → pg_wal/ files on disk
+ 4. return "COMMIT" to the client
+later:
+ 5. background writer / checkpointer writes the dirty page to the table file
+```
+
+- WAL writes are **sequential appends** — much faster than random page writes.
+- `fsync` forces data through the OS cache to stable storage. A disk or cloud volume that lies about fsync can lose data even with WAL.
+- **Group commit**: many concurrent commits share one fsync, so throughput stays high.
+- Each WAL record has a position called the **LSN** (log sequence number); every page header stores the LSN of the last change to it.
+
+```sql
+SELECT pg_current_wal_lsn();                 -- e.g. 3/A1B2C3D8
+SELECT pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0'));  -- total WAL written
+```
+
+## Checkpoints and crash recovery
+
+A **checkpoint** flushes all dirty pages and records its LSN. After a crash, PostgreSQL:
+
+1. finds the last checkpoint;
+2. replays every WAL record after it, applying changes to pages whose LSN is older (**redo**);
+3. opens for connections. Uncommitted transactions simply stay invisible — their commit record never made it to the WAL.
+
+Settings to know:
+
+| Setting | Effect |
+|---|---|
+| `checkpoint_timeout` (5 min) / `max_wal_size` (1 GB) | how often checkpoints happen; larger = less I/O, longer recovery |
+| `checkpoint_completion_target` (0.9) | spreads checkpoint writes to avoid I/O spikes |
+| `full_page_writes` (on) | logs the whole page after each checkpoint to survive torn (partial) page writes |
+| `wal_level` | `replica` (default) or `logical` for logical replication/CDC |
+
+Too-frequent checkpoints show up in logs as “checkpoints are occurring too frequently” and cause WAL volume spikes due to full-page writes.
+
+## Durability vs speed
+
+```sql
+SET synchronous_commit = off;   -- per transaction or session
+```
+
+- COMMIT returns **before** the WAL is flushed. After a crash, the last ~3 × `wal_writer_delay` (≈600 ms) of commits can be lost, but the database stays **consistent** — no corruption.
+- Good for analytics events or click logs; never for payments.
+- `fsync = off` is different and dangerous: a crash can **corrupt** the database. Only use for throwaway test instances.
+- `UNLOGGED` tables skip WAL entirely: very fast, emptied after a crash, not replicated — fine for caches and staging tables.
+
+Other databases make the same trade-off: MySQL's `innodb_flush_log_at_trx_commit`, Redis's `appendfsync`, Kafka's `acks` and replication settings.
+
+## Backups
+
+| Method | What | Pros | Cons |
+|---|---|---|---|
+| **pg_dump / pg_restore** | logical SQL/custom-format snapshot of one database | portable across versions, selective restore | slow for big DBs, only a point in time |
+| **Base backup** (`pg_basebackup`, pgBackRest, Barman, WAL-G) | physical copy of the data directory | fast for big DBs | same major version |
+| **WAL archiving** (`archive_command` / `archive_library`) | copies every WAL segment to storage (S3…) | with a base backup → **point-in-time recovery** | needs monitoring |
+| **Volume snapshots** | cloud disk snapshots | simple | must be crash-consistent; restore granularity |
+
+```bash
+pg_dump -Fc -d shop -f shop-2026-12-10.dump
+pg_restore -d shop_restored shop-2026-12-10.dump
+```
+
+### Point-in-time recovery (PITR)
+
+```
+Sun 02:00 base backup ──WAL──WAL──WAL──WAL── Wed 14:03 DELETE without WHERE
+Restore: copy Sunday's base backup, replay archived WAL until
+         recovery_target_time = '2026-12-09 14:02:59+05'
+```
+
+Managed services (RDS, Cloud SQL, Supabase, Neon) run base backups and WAL archiving for you and offer PITR in the console. You still decide **retention**, keep backups in another region or account, and **test restores**.
+
+Two numbers define a backup strategy:
+
+- **RPO** (recovery point objective): how much data you can afford to lose (minutes with PITR, a day with nightly dumps).
+- **RTO** (recovery time objective): how long the restore may take (big databases take hours to restore — measure it).
+
+<Warning>A backup you've never restored is a hope, not a backup. Schedule a regular restore test into a scratch database and verify row counts and a few key queries.</Warning>
+
+## WAL beyond recovery
+
+- **Streaming replication**: replicas receive and replay the primary's WAL (next lesson).
+- **Logical decoding / CDC**: tools like Debezium read the WAL as a stream of row changes for Kafka, search indexes or the outbox pattern.
+- A replication slot whose consumer has stopped keeps WAL forever and can **fill the disk** — monitor `pg_replication_slots`.
+
+## Common beginner mistakes
+
+- **Treating a replica or RAID as a backup.**
+- **Never testing restores**, or discovering the restore takes 9 hours during an incident.
+- **`fsync = off`** in production for “performance”.
+- **Backups stored in the same account/region** as the database.
+- **Forgotten replication slots** filling the disk with WAL.
+- **pg_dump only**, with an RPO of 24 hours nobody agreed to.
+
+## Practice
+
+1. Note `pg_current_wal_lsn()`, insert 100,000 rows, and measure how much WAL was generated; repeat with an `UNLOGGED` table.
+2. Benchmark inserts with `pgbench` at `synchronous_commit = on` and `off`, and explain the difference.
+3. Make a `pg_dump -Fc` of a database and restore it into a new one; compare row counts.
+4. In Docker, set up WAL archiving to a folder, take a base backup, delete a table, and restore to the moment before the delete.
+5. Write down RPO and RTO for one of your projects and the backup setup that meets them.
+
+## Recap
+
+- Changes go to the WAL first; COMMIT waits for the WAL flush, data pages are written later.
+- Checkpoints bound recovery time; recovery replays WAL from the last checkpoint.
+- `synchronous_commit = off` risks losing recent commits, never consistency; `fsync = off` risks corruption.
+- Combine base backups with WAL archiving for point-in-time recovery, and define RPO/RTO.
+- Test restores regularly; replicas and RAID are not backups.

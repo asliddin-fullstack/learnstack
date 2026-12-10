@@ -1,17 +1,194 @@
 ---
 title: "Transactions, MVCC & isolation"
-summary: "ACID in practice"
-stub: true
-minutes: 8
-xp: 20
+summary: "Understand what really happens when many transactions run at once. Revisit ACID, learn how PostgreSQL's multi-version concurrency control gives each transaction a snapshot, why VACUUM exists, what each isolation level allows (dirty reads, non-repeatable reads, phantoms, lost updates, write skew), and how locks, SELECT FOR UPDATE and deadlocks work."
+minutes: 19
+xp: 40
+takeaways:
+  - "With MVCC an UPDATE doesn't overwrite a row; it writes a new version and marks the old one dead (xmin/xmax). Each transaction reads from a snapshot, so readers never block writers and writers never block readers. VACUUM later removes dead versions that no snapshot can see."
+  - "Isolation levels decide which anomalies you can see. PostgreSQL's default READ COMMITTED takes a new snapshot per statement; REPEATABLE READ keeps one snapshot for the whole transaction; SERIALIZABLE also detects write skew and aborts one transaction, which the app must retry."
+  - "Lost updates and double-booking are prevented with atomic UPDATE statements, SELECT ... FOR UPDATE row locks, optimistic version columns, unique constraints or SERIALIZABLE. Keep transactions short, lock rows in a consistent order and retry on deadlock or serialization errors."
+quiz:
+  - q: "In PostgreSQL, a long report runs a SELECT while another transaction updates the same rows. What happens?"
+    options: ["The SELECT waits for the update", "The update waits for the SELECT", "Neither waits; the SELECT sees its snapshot's versions", "The SELECT fails"]
+    answer: 2
+  - q: "Two doctors each check that another doctor is on call, then both take themselves off call. Which anomaly is this?"
+    options: ["Dirty read", "Write skew", "Phantom read", "Deadlock"]
+    answer: 1
+  - q: "Why must VACUUM run regularly?"
+    options: ["To create indexes", "To remove dead row versions, update the visibility map and prevent transaction ID wraparound", "To back up the database", "To compress the WAL"]
+    answer: 1
 cards:
   - q: "What is MVCC?"
-    a: "Keeping several versions of a row so readers see a consistent snapshot without blocking writers."
+    a: "Multi-version concurrency control: the database keeps several versions of a row so each transaction reads a consistent snapshot without blocking writers."
+  - q: "READ COMMITTED vs REPEATABLE READ in PostgreSQL?"
+    a: "READ COMMITTED takes a fresh snapshot for each statement; REPEATABLE READ uses one snapshot for the whole transaction."
+  - q: "What does SELECT ... FOR UPDATE do?"
+    a: "Locks the selected rows so other transactions can't update, delete or lock them until your transaction ends."
 ---
-<Draft />
 
-## What you'll learn
+You know `BEGIN`/`COMMIT` and ACID from the SQL course. Real systems run thousands of transactions at once, and most concurrency bugs — double charges, overselling the last item, negative balances — come from misunderstanding what a transaction actually isolates. This lesson shows the mechanics.
 
-- ACID in practice
-- MVCC and snapshots
-- isolation levels and anomalies
+<Analogy title="a shared document with version history">
+
+Imagine a shared document where nobody edits the current page directly. Each edit creates a new version with a timestamp. When you start reading, you're handed a **snapshot**: “show me the document as of 10:15”. Others keep editing, but your view doesn't change mid-read. Old versions pile up until an archivist (**VACUUM**) removes the ones nobody is reading anymore. The tricky part: two people reading the same snapshot may each make a change that is fine alone but wrong together.
+
+</Analogy>
+
+## ACID, briefly
+
+| Letter | Meaning | Mechanism in PostgreSQL |
+|---|---|---|
+| **A**tomicity | all or nothing | transaction status in the commit log; WAL |
+| **C**onsistency | constraints hold | `CHECK`, `UNIQUE`, foreign keys, triggers |
+| **I**solation | concurrent transactions don't interfere (to a degree) | MVCC snapshots + locks |
+| **D**urability | committed data survives a crash | WAL flushed to disk at commit (lesson 5) |
+
+## How MVCC works in PostgreSQL
+
+Every row version carries hidden columns:
+
+- `xmin` — the transaction ID that created this version;
+- `xmax` — the transaction ID that deleted or replaced it (0 if still live).
+
+```sql
+SELECT xmin, xmax, ctid, id, status FROM orders WHERE id = 1;
+--  xmin  | xmax | ctid  | id | status
+--  1001  |   0  | (0,1) |  1 | NEW
+
+UPDATE orders SET status = 'PAID' WHERE id = 1;     -- in transaction 1002
+
+SELECT xmin, xmax, ctid, id, status FROM orders WHERE id = 1;
+--  1002  |   0  | (0,7) |  1 | PAID      ← a new version at a new ctid
+-- the old (0,1) version now has xmax = 1002 and is invisible to new snapshots
+```
+
+A **snapshot** records which transactions were committed when it was taken. A row version is visible if its `xmin` committed before the snapshot and its `xmax` didn't. Consequences:
+
+- **Readers don't block writers and writers don't block readers.**
+- An `UPDATE` is really insert-new-version + mark-old-dead, so heavily updated tables produce **dead tuples** (bloat).
+- Writers on the **same row** still block each other: the second updater waits for the first to commit or roll back.
+
+MySQL InnoDB also uses MVCC, but keeps old versions in an **undo log** and updates rows in place; the idea is the same.
+
+## VACUUM and autovacuum
+
+VACUUM:
+
+- removes dead tuples no running snapshot can see, so the space can be reused;
+- updates the **visibility map** (enables index-only scans) and free space map;
+- **freezes** old rows to prevent **transaction ID wraparound** (IDs are 32-bit; without freezing, after ~2 billion transactions the database must stop to protect data).
+
+Autovacuum runs it automatically. It falls behind when:
+
+- a **long-running transaction** (or an idle session `idle in transaction`) holds an old snapshot, so nothing newer than it can be cleaned;
+- a very busy table needs more aggressive settings (`autovacuum_vacuum_scale_factor` per table).
+
+```sql
+SELECT relname, n_live_tup, n_dead_tup, last_autovacuum
+FROM pg_stat_user_tables ORDER BY n_dead_tup DESC LIMIT 10;
+
+SELECT pid, state, xact_start, query FROM pg_stat_activity
+WHERE state LIKE 'idle in transaction%' OR now() - xact_start > interval '5 minutes';
+```
+
+`VACUUM FULL` rewrites the table to give space back to the OS but takes an exclusive lock — avoid on production; use `pg_repack` instead.
+
+## Anomalies and isolation levels
+
+| Anomaly | What happens |
+|---|---|
+| **Dirty read** | read another transaction's uncommitted change |
+| **Non-repeatable read** | read the same row twice, get different values |
+| **Phantom read** | rerun a `WHERE` query, new rows appear |
+| **Lost update** | two read-modify-write cycles; one overwrites the other |
+| **Write skew** | two transactions read overlapping data, each writes something different; together they break a rule |
+
+| Level (PostgreSQL) | Dirty | Non-repeatable | Phantom | Lost update | Write skew |
+|---|---|---|---|---|---|
+| READ COMMITTED (default) | no | possible | possible | possible | possible |
+| REPEATABLE READ | no | no | no* | detected → error | possible |
+| SERIALIZABLE | no | no | no | detected → error | detected → error |
+
+\* PostgreSQL's REPEATABLE READ is snapshot isolation, stronger than the SQL standard requires. PostgreSQL treats READ UNCOMMITTED as READ COMMITTED. MySQL InnoDB defaults to REPEATABLE READ with different locking rules — always check your database's docs.
+
+At REPEATABLE READ and SERIALIZABLE, PostgreSQL aborts a transaction with `could not serialize access` (SQLSTATE `40001`) instead of producing an anomaly. **Your application must catch this and retry the whole transaction.**
+
+### Lost update example
+
+```sql
+-- both baristas run this at the same moment (READ COMMITTED)
+SELECT stock FROM beans WHERE id = 1;            -- both read 10
+UPDATE beans SET stock = 9 WHERE id = 1;          -- both write 9 → one sale lost
+```
+
+Fixes, from simplest:
+
+```sql
+-- 1. atomic update: the database does read-modify-write under a row lock
+UPDATE beans SET stock = stock - 1 WHERE id = 1 AND stock > 0 RETURNING stock;
+
+-- 2. pessimistic lock
+BEGIN;
+SELECT stock FROM beans WHERE id = 1 FOR UPDATE;   -- second transaction waits here
+UPDATE beans SET stock = stock - 1 WHERE id = 1;
+COMMIT;
+
+-- 3. optimistic version column (JPA @Version)
+UPDATE beans SET stock = 9, version = version + 1 WHERE id = 1 AND version = 17;
+-- 0 rows updated → someone else changed it → reload and retry
+```
+
+### Write skew example
+
+Rule: at least one barista must be on shift. Alice and Bobur both run, at the same time:
+
+```sql
+SELECT count(*) FROM shifts WHERE on_duty;      -- both see 2
+UPDATE shifts SET on_duty = false WHERE barista = 'me';
+```
+
+Both commit → nobody is on duty. Neither row was written by both, so row locks and REPEATABLE READ don't catch it. Fixes: run at **SERIALIZABLE** (one gets error 40001 and retries), lock the rows you read with `FOR UPDATE`, or turn the rule into a constraint (for double-bookings, an exclusion constraint on a time range).
+
+## Locks
+
+- **Row locks**: taken by `UPDATE`, `DELETE`, `SELECT … FOR UPDATE` / `FOR NO KEY UPDATE` / `FOR SHARE`.
+- `FOR UPDATE SKIP LOCKED` skips rows locked by others — the classic way to build a **job queue** in PostgreSQL where several workers take different jobs.
+- `FOR UPDATE NOWAIT` fails immediately instead of waiting.
+- **Table locks**: most DDL (`ALTER TABLE`) takes an `ACCESS EXCLUSIVE` lock that blocks even reads. Even a fast `ALTER` waiting behind a long query blocks everything queued after it — set `lock_timeout` for migrations.
+- **Advisory locks** (`pg_advisory_xact_lock(key)`) are app-defined locks, handy for “only one instance runs this job”.
+
+### Deadlocks
+
+```
+T1: UPDATE accounts SET … WHERE id = 1;   T2: UPDATE accounts SET … WHERE id = 2;
+T1: UPDATE accounts SET … WHERE id = 2;   T2: UPDATE accounts SET … WHERE id = 1;   → deadlock
+```
+
+PostgreSQL detects it after `deadlock_timeout` (1 s) and aborts one transaction. Prevent it by touching rows in a **consistent order** (for example, sort ids), keeping transactions short, and retrying on error `40P01`.
+
+<Warning>Never hold a transaction open while calling an external API, waiting for user input or doing slow work. Long transactions hold locks, block VACUUM and cause bloat for the whole database.</Warning>
+
+## Common beginner mistakes
+
+- **Read-then-write in application code** (`SELECT` then `UPDATE` with a computed value) without a lock or version check.
+- **Assuming REPEATABLE READ prevents everything** — write skew still happens.
+- **Not retrying** serialization failures and deadlocks.
+- **Long or idle-in-transaction sessions** that block VACUUM.
+- **Running `ALTER TABLE` without `lock_timeout`** on a busy table.
+- **Using `VACUUM FULL`** in production to “clean up”.
+
+## Practice
+
+1. In two psql windows, update a row in one and `SELECT` it in the other before and after commit; inspect `xmin`, `xmax` and `ctid`.
+2. Reproduce a lost update with two sessions, then fix it with an atomic `UPDATE` and with `FOR UPDATE`.
+3. Reproduce write skew at REPEATABLE READ, then run it at SERIALIZABLE and see the `40001` error.
+4. Build a job queue table and run two workers using `FOR UPDATE SKIP LOCKED`.
+5. Leave a session idle in transaction, update a table many times in another session and watch `n_dead_tup` grow until you close it.
+
+## Recap
+
+- MVCC keeps row versions (`xmin`/`xmax`) so each transaction reads a snapshot; readers and writers don't block each other.
+- Updates create dead tuples; VACUUM cleans them and prevents wraparound, and long transactions stop it.
+- Isolation levels decide which anomalies are possible; PostgreSQL errors out instead of allowing anomalies at higher levels, so apps must retry.
+- Prevent lost updates with atomic updates, row locks or version columns; prevent write skew with SERIALIZABLE, locks or constraints.
+- Lock in a consistent order, keep transactions short and set lock timeouts for DDL.

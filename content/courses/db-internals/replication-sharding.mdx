@@ -1,17 +1,177 @@
 ---
 title: "Replication & sharding"
-summary: "leader-follower replication and lag"
-stub: true
-minutes: 8
-xp: 20
+summary: "Scale a database beyond one machine. Learn leader-follower replication (streaming, synchronous vs asynchronous, replication lag and read-your-writes), failover and split-brain, logical replication, table partitioning, sharding and how to choose a shard key, and what distributed SQL databases like CockroachDB and Spanner trade for automatic scaling."
+minutes: 18
+xp: 40
+takeaways:
+  - "Replication copies data to other servers for availability and read scaling. Asynchronous replicas can lag behind, so a user may not see their own write; route those reads to the primary or wait for the replica to catch up. Synchronous replication avoids losing commits on failover at the cost of write latency."
+  - "Partitioning splits one big table into smaller ones on the same server (by range, list or hash), making old data easy to drop and queries prune partitions. Sharding spreads data across servers by a shard key; a good key spreads load evenly and keeps most queries inside one shard."
+  - "Scale in steps: better queries and indexes, a bigger machine, read replicas and caching, partitioning, and only then sharding or distributed SQL. Each step adds operational complexity and new failure modes."
+quiz:
+  - q: "A user updates their profile, refreshes, and sees the old data. The app reads from an async replica. What is this?"
+    options: ["A deadlock", "Replication lag breaking read-your-writes", "Write skew", "A torn page"]
+    answer: 1
+  - q: "What makes a good shard key for a multi-tenant SaaS app?"
+    options: ["created_at", "A random value per request", "tenant_id, if tenants are many and similar in size", "The country column"]
+    answer: 2
+  - q: "Why is PostgreSQL range partitioning by month useful for an events table?"
+    options: ["It encrypts the data", "Old months can be dropped instantly and queries scan only relevant partitions", "It removes the need for indexes", "It makes writes synchronous"]
+    answer: 1
 cards:
   - q: "What is replication lag?"
-    a: "The delay before a write on the leader appears on its replicas."
+    a: "The delay between a commit on the primary and its appearance on a replica; reads from the replica may be stale by that much."
+  - q: "Partitioning vs sharding?"
+    a: "Partitioning splits a table into pieces on one server; sharding spreads pieces across multiple servers."
+  - q: "What is split-brain?"
+    a: "Two nodes both believe they are the primary and accept writes, causing conflicting data; prevented with consensus and fencing."
 ---
-<Draft />
 
-## What you'll learn
+One PostgreSQL server on modern hardware handles a lot — often tens of thousands of transactions per second and terabytes of data. Eventually you need more: high availability when the machine dies, more read capacity, or more data than one machine can hold. Each solution brings trade-offs that every middle engineer should be able to explain.
 
-- leader-follower replication and lag
-- partitioning and sharding keys
-- distributed SQL and its trade-offs
+<Analogy title="a restaurant chain">
+
+One restaurant is easy to manage. To survive the head chef getting sick, you train a sous-chef who watches everything she does (**replica**) and can take over (**failover**). To serve more guests you open copies that serve the same menu but take orders only from the main kitchen's recipes (**read replicas**) — sometimes a day behind on a new dish (**lag**). When one kitchen can't cook enough, you split guests between kitchens by district (**sharding**) — and now a party with friends from two districts is hard to seat.
+
+</Analogy>
+
+## Leader-follower replication
+
+```
+           writes
+ app ───────────────► primary ──WAL stream──► replica 1  (reads)
+   └──── reads ──────────────────────────────► replica 2  (reads)
+```
+
+PostgreSQL **streaming replication** ships WAL to replicas, which replay it and serve read-only queries (hot standby). MySQL does the same with the binlog.
+
+| | Asynchronous (default) | Synchronous |
+|---|---|---|
+| Commit waits for replica? | no | yes (`synchronous_standby_names`) |
+| Write latency | lowest | + a network round trip |
+| On primary failure | the last commits may be lost | no committed data lost |
+| If the replica is down | no effect | writes stall unless another sync replica exists |
+
+`synchronous_commit` levels let you choose how far to wait: `remote_write`, `on` (flushed on the replica), `remote_apply` (visible on the replica).
+
+### Replication lag and its consequences
+
+```sql
+-- on the primary
+SELECT client_addr, state, replay_lag FROM pg_stat_replication;
+-- on a replica
+SELECT now() - pg_last_xact_replay_timestamp() AS lag;
+```
+
+Lag is usually milliseconds, but can grow to minutes during big writes or long queries on the replica. Read-after-write problems and fixes:
+
+- **Read-your-writes**: after a user changes something, read their data from the primary for a short time, or pass the commit LSN and wait until the replica has replayed it.
+- **Monotonic reads**: pin a user to one replica so data doesn't “go back in time” between requests.
+- Never read from a replica to make a decision that leads to a write (“is the seat free?”).
+
+### Failover and split-brain
+
+When the primary dies, a replica is **promoted**. Tools (Patroni with etcd, cloud-managed HA, pg_auto_failover) detect failure and promote using **consensus**, so only one node can be the leader. The danger is **split-brain**: an old primary that comes back and still accepts writes. Fencing (shutting it off, revoking its IP or lease) prevents that. Apps reconnect through a stable endpoint (DNS, a proxy like PgBouncer/HAProxy, or a cloud endpoint).
+
+### Logical replication
+
+Physical replication copies the whole cluster byte-for-byte. **Logical replication** publishes row changes for chosen tables:
+
+```sql
+-- on the source
+CREATE PUBLICATION shop_pub FOR TABLE orders, customers;
+-- on the target
+CREATE SUBSCRIPTION shop_sub CONNECTION 'host=… dbname=shop' PUBLICATION shop_pub;
+```
+
+Use it for zero-downtime major version upgrades, moving tables to another database, or feeding analytics. CDC tools (Debezium) use the same logical decoding.
+
+## Partitioning
+
+Partitioning splits one logical table into child tables on the **same server**:
+
+```sql
+CREATE TABLE events (
+  id bigint GENERATED ALWAYS AS IDENTITY,
+  created_at timestamptz NOT NULL,
+  customer_id bigint,
+  payload jsonb,
+  PRIMARY KEY (id, created_at)          -- the partition key must be part of unique keys
+) PARTITION BY RANGE (created_at);
+
+CREATE TABLE events_2026_12 PARTITION OF events
+  FOR VALUES FROM ('2026-12-01') TO ('2027-01-01');
+
+-- drop a whole month instantly instead of a slow DELETE
+DROP TABLE events_2025_12;
+```
+
+- **Partition pruning**: `WHERE created_at >= '2026-12-01'` only scans matching partitions.
+- Each partition has smaller indexes, and VACUUM works per partition.
+- Kinds: **RANGE** (time), **LIST** (region), **HASH** (spread evenly).
+- Downsides: queries without the partition key scan all partitions; unique constraints must include the key; too many partitions (thousands) slow planning. Tools like `pg_partman` create future partitions automatically.
+
+## Sharding
+
+Sharding spreads data across **multiple servers**, each holding a subset of rows:
+
+```
+shard = hash(tenant_id) % N   →   shard 0: tenants a…   shard 1: tenants b…   shard 2: …
+```
+
+Choosing the **shard key** is the key decision:
+
+- **Even distribution**: no single hot shard (a celebrity user, a huge tenant).
+- **Query locality**: most queries include the key and touch one shard. Cross-shard joins and transactions are slow and complex.
+- **Stable**: changing a row's shard key means moving it between servers.
+
+| Key | Pros | Cons |
+|---|---|---|
+| `tenant_id` / `customer_id` | queries stay in one shard | large tenants become hot spots |
+| hash of id | even spread | range queries hit every shard |
+| time | easy archiving | all new writes hit one shard |
+
+Approaches:
+
+- **Application-level** sharding: the app picks the database by key (simple to start, hard to rebalance).
+- **Citus** (PostgreSQL extension), **Vitess** (MySQL): a coordinator routes queries to shards and can run distributed queries.
+- **Consistent hashing** or many small virtual shards mapped to fewer servers make rebalancing easier.
+
+## Distributed SQL
+
+CockroachDB, YugabyteDB, Google Spanner and TiDB split data into ranges automatically, replicate each range with **Raft/Paxos consensus**, and offer serializable distributed transactions. You get horizontal scaling and automatic failover with a SQL interface; you pay with higher write latency (consensus round trips, especially across regions), more complex operations and less mature tooling. The distributed systems course explains consensus in depth.
+
+## The scaling ladder
+
+1. Fix queries and indexes (often a 10–100× win).
+2. Tune memory and connections; add a **connection pooler** (PgBouncer).
+3. Vertical scaling: a bigger machine.
+4. Read replicas and caching (Redis) for read-heavy load.
+5. Partition huge tables; archive old data.
+6. Split by domain (separate databases per service).
+7. Shard or move to distributed SQL.
+
+<Note>Every step up the ladder adds failure modes your team must operate. “We might need to scale” is not a reason to shard on day one — Stack Overflow and many large companies ran for years on a few big relational servers.</Note>
+
+## Common beginner mistakes
+
+- **Reading from replicas right after writing** and showing stale data.
+- **Assuming failover loses nothing** with asynchronous replication.
+- **Sharding too early**, before exhausting indexes, replicas and partitioning.
+- **A shard key that creates hot spots** or forces most queries across shards.
+- **Partitioned tables queried without the partition key.**
+- **No connection pooling**, so hundreds of app instances exhaust database connections.
+
+## Practice
+
+1. With Docker Compose, run a primary and a streaming replica; insert on the primary and measure `replay_lag` while loading data.
+2. Implement read-your-writes in an API: after a write, read from the primary for 5 seconds for that user.
+3. Convert an `events` table into monthly range partitions, check pruning with `EXPLAIN`, then drop an old partition.
+4. Design shard keys for a ride-hailing app and a multi-tenant CRM; write down the queries that would become cross-shard.
+
+## Recap
+
+- Replication copies WAL to replicas for availability and read scaling; async is fast but can lag and lose recent commits on failover.
+- Handle lag with read-your-writes and monotonic reads; prevent split-brain with consensus and fencing.
+- Partitioning splits tables on one server for pruning and cheap deletes; sharding splits data across servers by a key.
+- A good shard key spreads load and keeps queries local; distributed SQL automates sharding at a latency cost.
+- Climb the scaling ladder one step at a time.
