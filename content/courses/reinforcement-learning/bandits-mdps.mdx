@@ -1,17 +1,174 @@
 ---
 title: "Bandits & Markov decision processes"
-summary: "multi-armed bandits and epsilon-greedy"
-stub: true
-minutes: 8
-xp: 20
+summary: "Formalise decision-making: multi-armed bandits as RL without states, action-value estimates and incremental averages, ε-greedy, UCB and Thompson sampling, contextual bandits for personalisation, then Markov decision processes with states, transitions, rewards and policies, state and action value functions, the Bellman equations, and solving small MDPs exactly with value iteration and policy iteration."
+minutes: 18
+xp: 50
+takeaways:
+  - "A multi-armed bandit is RL with one state: each action has an unknown reward distribution and the agent must find the best one while losing as little as possible (regret). ε-greedy explores at random, UCB explores actions it is unsure about, and Thompson sampling samples from its beliefs — the last two usually waste far less."
+  - "A Markov decision process adds states that actions change: it is defined by states, actions, transition probabilities, rewards and a discount γ. The Markov property means the next state depends only on the current state and action. A policy's value functions V(s) and Q(s, a) give the expected return from each state or state–action pair."
+  - "The Bellman equation writes a value as the immediate reward plus the discounted value of the next state. When the model of the environment is known, dynamic programming — value iteration or policy iteration — finds the optimal policy exactly; when it isn't, the RL methods of the following lessons estimate the same quantities from experience."
+quiz:
+  - q: "Why does UCB usually beat ε-greedy on bandits?"
+    options: ["It never explores", "It explores the actions it is most uncertain about instead of picking random ones, so it wastes less on clearly bad options", "It uses a neural network", "It needs no rewards"]
+    answer: 1
+  - q: "What does the Markov property assume?"
+    options: ["Rewards are always positive", "The next state and reward depend only on the current state and action, not on the full history", "There is only one state", "Actions are continuous"]
+    answer: 1
+  - q: "What is Q(s, a)?"
+    options: ["The probability of action a in state s", "The expected return of taking action a in state s and following the policy afterwards", "The immediate reward only", "The number of times a was taken"]
+    answer: 1
 cards:
-  - q: "What is a policy?"
-    a: "The rule an agent uses to choose an action in each state."
+  - q: "What is regret in a bandit problem?"
+    a: "The total reward lost compared with always choosing the best action — what exploration costs you."
+  - q: "What is a contextual bandit?"
+    a: "A bandit where the agent sees features (context) before choosing, so the best action can differ per user or situation; actions don't change future states."
+  - q: "What does the Bellman optimality equation say?"
+    a: "The optimal value of a state is the best action's expected immediate reward plus γ times the optimal value of the next state."
 ---
-<Draft />
 
-## What you'll learn
+The previous lesson introduced the RL loop in words. To build algorithms we need precise definitions. This lesson starts with the simplest RL problem — **bandits**, where actions don't change the world — then adds states to get **Markov decision processes (MDPs)**, the mathematical framework behind almost all RL.
 
-- multi-armed bandits and epsilon-greedy
-- states, transitions and policies
-- value functions and the Bellman equation
+<Analogy title="a row of slot machines, then a board game">
+
+A bandit is a row of slot machines (one-armed bandits) with unknown payout rates: you pull arms and try to find the best machine without wasting too many coins. An MDP is a board game: each move changes where you are, which changes which moves are available and what they're worth. Bandits are about *which* option; MDPs are about *sequences* of options.
+
+</Analogy>
+
+## Multi-armed bandits
+
+Bean There's app can show one of four coupons when a customer opens it: "free size upgrade", "10% off", "free cookie", "double points". The reward is 1 if the customer orders within an hour, else 0. Each coupon has an unknown conversion rate.
+
+### Estimating action values
+
+```
+Q(a) = average reward observed for action a
+incremental update after a new reward r:
+  N(a) ← N(a) + 1
+  Q(a) ← Q(a) + (r − Q(a)) / N(a)        # new estimate = old + step × error
+```
+
+The pattern *estimate ← estimate + step size × (target − estimate)* appears in every RL algorithm.
+
+### Exploration strategies
+
+```python
+import numpy as np
+rng = np.random.default_rng(0)
+true_rates = [0.10, 0.12, 0.09, 0.15]          # unknown to the agent
+
+def run(choose, steps=10_000):
+    Q, N, total = np.zeros(4), np.zeros(4), 0
+    for t in range(1, steps + 1):
+        a = choose(Q, N, t)
+        r = rng.random() < true_rates[a]
+        N[a] += 1; Q[a] += (r - Q[a]) / N[a]; total += r
+    return total
+
+eps_greedy = lambda Q, N, t: rng.integers(4) if rng.random() < 0.1 else int(np.argmax(Q))
+ucb = lambda Q, N, t: int(np.argmax(Q + np.sqrt(2 * np.log(t) / np.maximum(N, 1e-9))))
+```
+
+| Strategy | Idea | Trade-off |
+|---|---|---|
+| **ε-greedy** | random action with probability ε, else best | simple; keeps wasting ε forever on bad arms |
+| **decaying ε** | ε shrinks over time | needs a schedule |
+| **optimistic initial values** | start Q high so every arm gets tried | only helps early on |
+| **UCB** | pick the arm with the highest value + uncertainty bonus | principled; strong in stationary problems |
+| **Thompson sampling** | keep a Beta distribution per arm, sample, pick the best sample | excellent in practice; natural for 0/1 rewards |
+
+**Regret** = reward of always playing the best arm − reward you got. Good algorithms have regret that grows only logarithmically with time.
+
+### Contextual bandits and A/B tests
+
+- A **contextual bandit** observes features first (new vs regular customer, time of day, city) and learns which coupon works best *for that context* — e.g. with a linear model per arm (LinUCB) or Thompson sampling on a model.
+- Compared with a classic **A/B test** (fixed 50/50 split, then pick a winner), a bandit shifts traffic toward winners during the test, losing less reward — at the cost of messier statistics. Use A/B tests when you need clean causal estimates; bandits when you need to earn while learning.
+- **Non-stationarity**: tastes change with seasons. Use a constant step size or sliding windows so old data fades.
+
+## Markov decision processes
+
+An MDP is the tuple (S, A, P, R, γ):
+
+| Symbol | Meaning |
+|---|---|
+| S | set of states |
+| A | set of actions |
+| P(s′ given s, a) | transition probability to the next state |
+| R(s, a) | expected immediate reward |
+| γ | discount factor |
+
+**Markov property**: the future depends on the present state and action only. If it doesn't — say, demand depends on yesterday too — put yesterday's demand *into* the state.
+
+A small bakery MDP:
+
+```
+states:  stock level on the tray at each hour: 0, 1–10, 11–20, 21+
+actions: bake 0, bake 12
+transitions: sales are random (depend on hour); baking adds 12 next hour
+reward: +2 per croissant sold, −1 per croissant baked, −0.5 per croissant left at closing
+```
+
+## Value functions and Bellman equations
+
+For a policy π:
+
+```
+V_π(s)    = expected return starting in s and following π
+Q_π(s, a) = expected return taking a in s, then following π
+
+Bellman expectation equation:
+V_π(s) = Σ_a π(a given s) · [ R(s, a) + γ · Σ_s′ P(s′ given s, a) · V_π(s′) ]
+
+Bellman optimality equation:
+V*(s)    = max_a [ R(s, a) + γ · Σ_s′ P(s′ given s, a) · V*(s′) ]
+Q*(s, a) = R(s, a) + γ · Σ_s′ P(s′ given s, a) · max_a′ Q*(s′, a′)
+```
+
+The value of where you are = what you get now + the discounted value of where you end up. Once you know Q*, the optimal policy is simply **greedy**: in each state, take the action with the highest Q*.
+
+## Solving known MDPs: dynamic programming
+
+When P and R are known (a small, fully specified model), we can compute optimal policies exactly.
+
+```python
+import numpy as np
+
+def value_iteration(P, R, gamma=0.95, tol=1e-6):
+    # P[s, a, s2] transition probabilities, R[s, a] expected rewards
+    V = np.zeros(P.shape[0])
+    while True:
+        Q = R + gamma * P @ V              # shape (S, A)
+        V_new = Q.max(axis=1)
+        if np.max(np.abs(V_new - V)) < tol:
+            return V_new, Q.argmax(axis=1)  # optimal values and greedy policy
+        V = V_new
+```
+
+- **Value iteration**: repeatedly apply the Bellman optimality update until values stop changing.
+- **Policy iteration**: alternate *policy evaluation* (compute V for the current policy) and *policy improvement* (act greedily on V); converges in few iterations.
+- Both need the full model and loop over all states — impossible for chess, images or continuous control. That's why model-free RL (next lessons) estimates values from **samples** instead.
+
+<Note>Many real "RL" wins are bandits. Personalised offers, headline testing and recommendation slots often don't need multi-step planning, and bandits are far easier to deploy, monitor and explain. Ask whether today's action really changes tomorrow's state before reaching for a full MDP.</Note>
+
+## Common beginner mistakes
+
+- **Pure greedy choice** in bandits, locking onto an early lucky arm.
+- **Using a full MDP** when actions don't affect future states.
+- **States that break the Markov property** because important history is missing.
+- **Ignoring non-stationarity** in real user behaviour.
+- **Comparing bandits with A/B tests on different goals** (earning vs measuring).
+- **Confusing V and Q.**
+
+## Practice
+
+1. Simulate the four-coupon bandit for 10,000 steps with ε-greedy (ε = 0.01, 0.1), UCB and Thompson sampling; plot cumulative regret over 50 runs.
+2. Make the true rates drift slowly over time and compare sample-average and constant-step-size updates.
+3. Encode the bakery MDP as arrays P and R and solve it with value iteration; describe the optimal policy in words.
+4. Implement policy iteration on the same MDP and check it finds the same policy in fewer iterations.
+
+## Recap
+
+- Bandits: one state, unknown rewards; balance exploration with ε-greedy, UCB or Thompson sampling to minimise regret.
+- Contextual bandits personalise decisions; they trade clean measurement for earning while learning.
+- MDPs add states, transitions, rewards and discounting under the Markov property.
+- V and Q measure expected returns; the Bellman equations relate a value to the next state's value.
+- With a known model, value or policy iteration finds the optimal policy; otherwise we learn from samples.

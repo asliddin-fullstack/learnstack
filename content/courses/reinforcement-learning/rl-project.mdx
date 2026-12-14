@@ -1,17 +1,167 @@
 ---
 title: "Project: train an agent"
-summary: "pick a Gymnasium environment"
-stub: true
-minutes: 8
-xp: 20
+summary: "Apply the whole course to one experiment you can defend: choose a Gymnasium environment or build a small custom one, record random and hand-coded baselines, train DQN and PPO with Stable-Baselines3, track runs and evaluate fairly across seeds, analyse behaviour and failure modes, run an ablation, and publish the results with videos, plots and a clear write-up."
+minutes: 20
+xp: 60
+takeaways:
+  - "A credible RL project starts with a well-defined environment and baselines: a random policy, a simple hand-coded heuristic and, for custom environments, a check that the environment follows the Gymnasium API and that rewards mean what you think."
+  - "Train at least two algorithms suited to the action space (DQN and PPO for discrete actions, PPO or SAC for continuous), with logged learning curves, a separate evaluation environment, deterministic evaluation over many episodes and results over at least 3–5 seeds at equal step budgets."
+  - "Explain behaviour, not just numbers: watch recorded episodes, look for reward hacking and failure modes, run one ablation that tests a hypothesis, and publish code, configs, plots and videos so anyone can reproduce the results."
+quiz:
+  - q: "Your PPO agent scores 220 on one seed and 90 and 110 on two others. How should you report it?"
+    options: ["220 — the best run", "The mean and spread across all seeds, e.g. 140 ± 57, with the individual runs shown", "Only the median of the last episode", "Don't report it"]
+    answer: 1
+  - q: "Why compare algorithms at the same number of environment steps?"
+    options: ["It makes plots prettier", "Sample efficiency is part of performance; a method given more steps can look better for that reason alone", "Libraries require it", "To use less memory"]
+    answer: 1
 cards:
-  - q: "Why compare with a random agent?"
-    a: "It shows how much the agent actually learned."
+  - q: "What is an ablation in an RL project?"
+    a: "Removing or changing one component (e.g. reward shaping, observation normalisation, the target network) to measure its effect while keeping everything else fixed."
+  - q: "Why record videos of the agent?"
+    a: "Return curves hide how the agent behaves; videos reveal reward hacking, odd strategies and failure modes that numbers miss."
 ---
-<Draft />
 
-## What you'll learn
+This project turns the course into one experiment you can show in a portfolio and defend in an interview. The goal isn't the highest score on a leaderboard — it's a clean, reproducible comparison with an honest explanation of what the agent learned.
 
-- pick a Gymnasium environment
-- train with DQN or PPO
-- compare against a random baseline
+<Analogy title="a fair taste test">
+
+To prove a new espresso blend is better, you don't serve it once to a friend who already likes you. You brew both blends the same way, serve them blind to many people on different days, and report the results — including the days the old blend won. A good RL project is a fair taste test between agents.
+
+</Analogy>
+
+## Step 1: choose the environment
+
+Pick one:
+
+| Option | Action space | Difficulty |
+|---|---|---|
+| LunarLander-v3 | discrete (4) — or continuous variant | medium; solved at 200 |
+| Acrobot-v1 / MountainCar-v0 | discrete | sparse rewards; exploration matters |
+| Pendulum-v1, BipedalWalker-v3 | continuous | good for PPO vs SAC |
+| an Atari game via `ale-py` | discrete, pixels | hard; needs GPU and millions of frames |
+| **a custom environment** (e.g. the bakery or coupon problem) | your design | most impressive if done carefully |
+
+For a custom environment, implement the Gymnasium API and verify it:
+
+```python
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+
+class BakeryEnv(gym.Env):
+    """Each step is one hour; the agent decides how many croissants to bake."""
+    def __init__(self, hours=12):
+        self.hours = hours
+        self.action_space = spaces.Discrete(4)                       # bake 0, 12, 24, 36
+        self.observation_space = spaces.Box(0, 1, shape=(3,), dtype=np.float32)
+
+    def _obs(self):
+        return np.array([self.stock / 100, self.hour / self.hours, self.weekday / 6], dtype=np.float32)
+
+    def reset(self, seed=None, options=None):
+        super().reset(seed=seed)
+        self.stock, self.hour, self.weekday = 20, 0, int(self.np_random.integers(7))
+        return self._obs(), {}
+
+    def step(self, action):
+        baked = 12 * int(action)
+        demand = self.np_random.poisson(8 + 6 * (self.hour in (1, 2, 3)) + 3 * (self.weekday >= 5))
+        sold = min(self.stock + baked, demand)
+        self.stock = min(self.stock + baked - sold, 100)
+        self.hour += 1
+        reward = 2.0 * sold - 1.0 * baked
+        terminated = self.hour >= self.hours
+        if terminated:
+            reward -= 0.5 * self.stock                                # leftover waste at closing
+        return self._obs(), reward, terminated, False, {"sold": sold, "demand": demand}
+
+from stable_baselines3.common.env_checker import check_env
+check_env(BakeryEnv())
+```
+
+## Step 2: baselines
+
+- **Random policy**: mean and standard deviation of return over 100 episodes.
+- **Heuristic**: a simple rule (CartPole: push toward the falling side; bakery: "bake 12 whenever stock is under 10").
+- For custom environments, also check reward sanity: does the heuristic earn what you'd expect by hand?
+
+## Step 3: train
+
+```python
+from stable_baselines3 import DQN, PPO
+from stable_baselines3.common.env_util import make_vec_env
+from stable_baselines3.common.callbacks import EvalCallback
+
+for algo in (DQN, PPO):
+    for seed in range(5):
+        env = make_vec_env("LunarLander-v3", n_envs=8 if algo is PPO else 1, seed=seed)
+        eval_env = make_vec_env("LunarLander-v3", n_envs=1, seed=1_000 + seed)
+        cb = EvalCallback(eval_env, eval_freq=10_000, n_eval_episodes=20, deterministic=True,
+                          log_path=f"logs/{algo.__name__}/{seed}", best_model_save_path=None)
+        model = algo("MlpPolicy", env, seed=seed, verbose=0, tensorboard_log="runs")
+        model.learn(total_timesteps=1_000_000, callback=cb)
+        model.save(f"models/{algo.__name__}_{seed}")
+```
+
+- Start from tuned hyperparameters (RL Baselines3 Zoo) before tuning yourself.
+- Keep **evaluation separate** from training, with different seeds and no exploration.
+- Track runs with TensorBoard or Weights & Biases; save configs with every run.
+
+## Step 4: evaluate fairly
+
+- Plot **mean evaluation return vs environment steps** for each algorithm, with a shaded band for the spread across seeds (standard deviation or 95% bootstrap confidence interval).
+- Report a final table: mean ± std over seeds of the last evaluation, plus random and heuristic baselines.
+- Consider **interquartile mean** and probability-of-improvement statistics (from the `rliable` library), which are more robust with few seeds.
+
+| Policy | Mean return | Std over seeds | Steps |
+|---|---|---|---|
+| random | | | — |
+| heuristic | | | — |
+| DQN | | | 1M |
+| PPO | | | 1M |
+
+## Step 5: understand the behaviour
+
+```python
+from gymnasium.wrappers import RecordVideo
+env = RecordVideo(gym.make("LunarLander-v3", render_mode="rgb_array"), "videos", episode_trigger=lambda e: e < 5)
+```
+
+- Watch videos of the best and worst seeds: does the agent hover to avoid crashing instead of landing? Does the bakery agent bake nothing on weekdays?
+- Plot action frequencies by state region; check for reward hacking.
+- Identify one **failure mode** and explain its cause.
+
+## Step 6: one ablation
+
+Test one hypothesis with everything else fixed, e.g.:
+
+- PPO with vs without observation normalisation.
+- DQN with vs without the target network.
+- Bakery reward with vs without the waste penalty — and what behaviour changes.
+
+## Step 7: write it up
+
+Publish a repository with: the environment (and custom env code), exact versions and configs, training and evaluation scripts, plots, a few videos or GIFs, the results table, the ablation, failure analysis, and "what I would try next". Anyone should be able to rerun `python train.py --algo ppo --seed 0` and get similar numbers.
+
+<Note>Reproducibility in RL is hard even for experts: seeds, library versions, hardware and parallelism all change results. Pin versions, fix seeds everywhere (environment, NumPy, PyTorch), and say honestly when results vary — that honesty is exactly what reviewers and interviewers look for.</Note>
+
+## Common beginner mistakes
+
+- **Only one seed** — or only reporting the best one.
+- **Evaluating on the training environment** with exploration on.
+- **Different step budgets** for different algorithms.
+- **No baselines**, so a return of 150 means nothing.
+- **Never watching the agent.**
+- **Custom environments that violate the API** (wrong dtypes, terminated vs truncated confusion).
+
+## Practice
+
+Complete steps 1–7, publish the repository with a short video of the trained agent next to the random policy, and include a section explaining the most surprising behaviour you observed.
+
+## Recap
+
+- Choose an environment and verify it; record random and heuristic baselines.
+- Train suitable algorithms with tested libraries, separate evaluation and multiple seeds at equal budgets.
+- Report means and spreads, watch videos, and analyse failure modes.
+- Run one controlled ablation to test a hypothesis.
+- Publish code, configs, plots and videos so results are reproducible.

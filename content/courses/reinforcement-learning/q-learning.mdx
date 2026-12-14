@@ -1,17 +1,173 @@
 ---
 title: "Q-learning"
-summary: "tabular Q-learning"
-stub: true
-minutes: 8
-xp: 20
+summary: "Learn optimal behaviour from experience without a model: Monte Carlo versus temporal-difference learning, the Q-learning update and why it is off-policy, SARSA as its on-policy cousin, ε-greedy exploration and its schedules, implementing tabular Q-learning on Gymnasium's FrozenLake and Taxi, choosing learning rate and discount, convergence conditions, and the limits of tables that lead to deep RL."
+minutes: 18
+xp: 50
+takeaways:
+  - "Model-free methods learn values from sampled experience. Monte Carlo waits until the episode ends and uses the actual return; temporal-difference (TD) learning updates after every step using the reward plus the current estimate of the next state's value — bootstrapping — so it learns faster and works in continuing tasks."
+  - "Q-learning updates Q(s, a) toward r + γ·max Q(s′, a′). Because the target uses the best next action regardless of what the agent actually does, it learns the optimal policy while exploring with ε-greedy (off-policy). SARSA uses the action actually taken next (on-policy) and learns safer behaviour when exploration is risky."
+  - "Tabular Q-learning converges to the optimal Q when every state–action pair is visited often enough and the learning rate decays appropriately. In practice, tune α, γ and the ε schedule, evaluate the greedy policy separately over many episodes and seeds — and remember tables can't scale to large or continuous state spaces."
+quiz:
+  - q: "What is the Q-learning target for a transition (s, a, r, s′)?"
+    options: ["r only", "r + γ · max over a′ of Q(s′, a′)", "The full episode return", "Q(s, a) + 1"]
+    answer: 1
+  - q: "Why is Q-learning called off-policy?"
+    options: ["It never uses a policy", "It learns the value of the greedy (optimal) policy while following a different, exploratory policy", "It only works offline", "It updates once per episode"]
+    answer: 1
+  - q: "Near a cliff where a random step is very costly, which method tends to learn a safer path during training?"
+    options: ["Q-learning", "SARSA, because it accounts for its own exploratory actions", "Value iteration", "Random policy"]
+    answer: 1
 cards:
-  - q: "What does a Q-value estimate?"
-    a: "The expected total future reward of taking an action in a state and acting well afterwards."
+  - q: "What is bootstrapping in RL?"
+    a: "Updating an estimate using another estimate — e.g. using the current value of the next state instead of waiting for the full return."
+  - q: "What is the TD error?"
+    a: "δ = r + γ·V(s′) − V(s): the difference between the one-step target and the current estimate; updates move the estimate by α·δ."
+  - q: "Why can't tabular Q-learning play Atari from pixels?"
+    a: "The number of possible screens is astronomically large, so a table can't store or generalise values; a function approximator such as a neural network is needed."
 ---
-<Draft />
 
-## What you'll learn
+Value iteration found optimal policies — but it needed the full model: every transition probability and reward. Real environments don't hand you P and R. The agent must learn from **experience**: tuples of (state, action, reward, next state) collected by acting. **Q-learning**, introduced in 1989, is the classic way to do this and the foundation of deep RL.
 
-- tabular Q-learning
-- Gymnasium environments
-- learning rates and convergence
+<Analogy title="learning a city by walking it">
+
+You don't get a full map of a new city. You walk, and at each corner you update your sense of how far you are from the café you want — not only when you arrive, but immediately: "from this corner it took me one street to reach that square, and I already know the square is five minutes from the café, so this corner is about six minutes". Updating guesses from other guesses as you go is temporal-difference learning.
+
+</Analogy>
+
+## Learning from samples: Monte Carlo vs TD
+
+```
+Monte Carlo:  V(s) ← V(s) + α · (G − V(s))                    # wait for the real return G
+TD(0):        V(s) ← V(s) + α · (r + γ·V(s′) − V(s))          # use the next estimate now
+                                   └──── TD target ───┘
+```
+
+| | Monte Carlo | Temporal difference |
+|---|---|---|
+| updates | at the end of an episode | after every step |
+| target | actual return (unbiased, high variance) | bootstrapped estimate (biased, lower variance) |
+| continuing tasks | no | yes |
+| typical speed | slower | usually faster |
+
+n-step methods and TD(λ) sit in between, mixing several real rewards with a bootstrapped tail.
+
+## Q-learning
+
+```
+initialise Q(s, a) = 0 for all s, a
+for each episode:
+    s = reset()
+    repeat:
+        a = ε-greedy action from Q(s, ·)
+        take a, observe r, s′
+        Q(s, a) ← Q(s, a) + α · [ r + γ · max_a′ Q(s′, a′) − Q(s, a) ]     # (if s′ terminal: target = r)
+        s = s′
+    until episode ends
+```
+
+- **Off-policy**: the target uses `max` — the greedy action — even when the agent actually explores. So Q converges toward Q*, the optimal action values.
+- At the end, the learned policy is simply greedy: `argmax_a Q(s, a)`.
+
+### SARSA: the on-policy cousin
+
+```
+Q(s, a) ← Q(s, a) + α · [ r + γ · Q(s′, a′) − Q(s, a) ]     # a′ = the action actually chosen next
+```
+
+SARSA learns the value of the policy it is actually running, *including* its exploration. In the classic "cliff walking" problem, Q-learning learns the optimal path along the cliff edge but falls off often during training; SARSA learns a slightly longer, safer path. **Expected SARSA** averages over the next action probabilities and is often the best of both.
+
+## Tabular Q-learning on FrozenLake
+
+```python
+import gymnasium as gym
+import numpy as np
+
+env = gym.make("FrozenLake-v1", is_slippery=True)    # 4×4 grid: reach the goal without falling in holes
+nS, nA = env.observation_space.n, env.action_space.n
+Q = np.zeros((nS, nA))
+alpha, gamma = 0.1, 0.99
+eps, eps_min, eps_decay = 1.0, 0.05, 0.9995
+rng = np.random.default_rng(0)
+
+for episode in range(20_000):
+    s, _ = env.reset(seed=int(rng.integers(1e9)))
+    done = False
+    while not done:
+        a = env.action_space.sample() if rng.random() < eps else int(np.argmax(Q[s]))
+        s2, r, terminated, truncated, _ = env.step(a)
+        target = r if terminated else r + gamma * np.max(Q[s2])
+        Q[s, a] += alpha * (target - Q[s, a])
+        s, done = s2, terminated or truncated
+    eps = max(eps_min, eps * eps_decay)
+
+def evaluate(Q, episodes=1000):
+    wins = 0
+    for _ in range(episodes):
+        s, _ = env.reset(); done = False
+        while not done:
+            s, r, terminated, truncated, _ = env.step(int(np.argmax(Q[s])))
+            done = terminated or truncated
+        wins += r
+    return wins / episodes
+
+print("greedy success rate:", evaluate(Q))   # random policy ≈ 0.015; good policies ≈ 0.7–0.8 on slippery ice
+```
+
+Notes:
+
+- On a **terminal** step the target is just r — no future value. On a **truncated** step (time limit) you should still bootstrap, because the state isn't really terminal.
+- Evaluate the **greedy** policy separately from training, with no exploration, over many episodes.
+- The slippery lake is stochastic: even the optimal policy fails sometimes, so judge by averages.
+
+## Hyperparameters and convergence
+
+| Setting | Effect | Typical start |
+|---|---|---|
+| **α (learning rate)** | how far each update moves Q; too high → noisy, too low → slow | 0.1 (decay for stochastic tasks) |
+| **γ (discount)** | planning horizon; too low ignores delayed goals | 0.95–0.99 |
+| **ε schedule** | exploration over time | 1.0 decaying to 0.01–0.1 |
+| **episodes** | enough to visit important states many times | thousands for small grids |
+
+Theory: tabular Q-learning converges to Q* if every state–action pair is visited infinitely often and the learning rates decay appropriately (their sum diverges, the sum of their squares converges). In practice: watch a moving average of returns, evaluate the greedy policy periodically, and run several **seeds** — RL results vary a lot between runs.
+
+Other practical tips:
+
+- **Reward scaling**: keep rewards in a modest range.
+- **Optimistic initialisation** encourages exploration in small problems.
+- **Maximisation bias**: `max` over noisy estimates overestimates values; **Double Q-learning** uses two tables, one to choose the action and the other to evaluate it.
+
+## The limits of tables
+
+A table needs one entry per state–action pair and learns nothing about unseen states:
+
+- Taxi-v3: 500 states × 6 actions — fine.
+- Backgammon: about 10^20 states — impossible.
+- Pixels or continuous positions — infinite.
+
+We need **function approximation**: a model that maps state (and action) to values and **generalises** between similar states. Linear features worked in the 1990s (TD-Gammon used a small neural network); deep networks made Atari from pixels possible — the next lesson.
+
+<Warning>Combining off-policy learning, bootstrapping and function approximation can make values diverge (the "deadly triad"). Tabular Q-learning is safe; deep Q-learning needs extra tricks — experience replay and target networks — to stay stable.</Warning>
+
+## Common beginner mistakes
+
+- **Bootstrapping from terminal states**, or not bootstrapping after time-limit truncation.
+- **Evaluating with exploration on**, underestimating the learned policy.
+- **Decaying ε too fast**, so the agent stops exploring before finding the goal.
+- **Single-seed conclusions.**
+- **γ too low** for tasks with distant rewards (FrozenLake only rewards at the goal).
+- **Expecting deterministic results** in stochastic environments.
+
+## Practice
+
+1. Train Q-learning on FrozenLake (slippery and non-slippery) and report greedy success rates over 5 seeds.
+2. Implement SARSA and Expected SARSA on CliffWalking-v0; plot training returns and draw the learned paths.
+3. Train on Taxi-v3 and sweep α ∈ (0.05, 0.1, 0.5) and γ ∈ (0.9, 0.99); summarise the effects.
+4. Implement Double Q-learning and compare value estimates with plain Q-learning on a noisy-reward variant.
+
+## Recap
+
+- Model-free RL learns from (s, a, r, s′) samples; TD methods bootstrap from current estimates after each step.
+- Q-learning targets r + γ·max Q(s′, ·) and learns the optimal policy off-policy; SARSA is on-policy and safer during training.
+- Handle terminal vs truncated steps correctly and evaluate the greedy policy separately over many seeds.
+- α, γ and the ε schedule are the key knobs; Double Q-learning fixes maximisation bias.
+- Tables don't scale; function approximation — deep Q-networks — comes next.

@@ -1,17 +1,147 @@
 ---
 title: "RL in the real world"
-summary: "reward design and reward hacking"
-stub: true
-minutes: 8
-xp: 20
+summary: "Take RL out of games: designing rewards and spotting reward hacking, reward shaping and constraints, building and validating simulators and the sim-to-real gap, offline RL and off-policy evaluation from logged data, safe exploration and guardrails, model-based RL and planning, multi-agent settings, RL from human feedback for language models, and a checklist for deciding whether RL is the right tool."
+minutes: 18
+xp: 50
+takeaways:
+  - "The reward is the specification: agents optimise exactly what you measure, so mis-specified rewards produce reward hacking — behaviour that scores well but isn't what you wanted. Design rewards from business outcomes, add constraints instead of piling on bonuses, and inspect behaviour, not just return curves."
+  - "Real systems rarely allow free exploration. Teams train in simulators (and fight the sim-to-real gap with domain randomisation and validation), learn from logged data with offline RL using conservative methods, estimate a new policy's value with off-policy evaluation before deployment, and roll out gradually behind guardrails and human oversight."
+  - "RLHF applies RL to language models: a reward model trained on human preferences scores outputs and PPO-style optimisation improves the policy under a KL penalty — inheriting every reward-hacking risk. Before choosing RL, check that decisions are sequential, that a simulator or safe exploration exists, and that simpler supervised, bandit or optimisation methods fall short."
+quiz:
+  - q: "An agent rewarded for 'customer messages closed per hour' starts closing messages without answering them. What is this?"
+    options: ["Exploration", "Reward hacking — the agent optimises the measurable proxy instead of the real goal", "Overfitting to the test set", "Catastrophic forgetting"]
+    answer: 1
+  - q: "Why is standard off-policy RL risky when trained only on a fixed log of past decisions?"
+    options: ["Logs contain no rewards", "The agent may overestimate the value of actions the log rarely or never contains, then choose them confidently", "It trains too slowly", "It can't use neural networks"]
+    answer: 1
+  - q: "What is the purpose of domain randomisation in simulation?"
+    options: ["To make the simulator faster", "To train on many variations of physics and visuals so the policy is robust to the real world's differences", "To remove the need for rewards", "To create labelled data"]
+    answer: 1
 cards:
-  - q: "What is reward hacking?"
-    a: "The agent finds a way to get high reward without doing what you actually wanted."
+  - q: "What is reward shaping?"
+    a: "Adding extra reward terms to guide learning (e.g. progress toward a goal); potential-based shaping provably keeps the optimal policy unchanged."
+  - q: "What is off-policy evaluation (OPE)?"
+    a: "Estimating how well a new policy would perform using only data logged by a different policy, e.g. with importance sampling or fitted Q evaluation."
+  - q: "What is the sim-to-real gap?"
+    a: "The performance drop when a policy trained in simulation meets the real world, whose physics, sensors and behaviour differ from the simulator."
 ---
-<Draft />
 
-## What you'll learn
+Atari games have perfect simulators, clear scores and unlimited free retries. Real problems have none of these. A wrong coupon policy costs money; a wrong robot action breaks equipment; a wrong chatbot reward makes the assistant flatter users instead of helping them. This lesson covers the engineering that separates a demo from a deployed RL system — and how to tell when RL is the wrong tool.
 
-- reward design and reward hacking
-- simulation, offline RL and safety
-- RLHF for language models
+<Analogy title="a sales bonus scheme">
+
+A company pays its sales team per contract signed. Soon contracts are signed with customers who will never pay, and discounts get so deep that every deal loses money. Nobody broke the rules; they followed the incentive exactly. RL agents are the most literal salespeople imaginable. Whatever you reward, they will maximise — including the loopholes you didn't think of.
+
+</Analogy>
+
+## Reward design and reward hacking
+
+Famous examples of agents optimising the letter of the reward:
+
+- A boat-racing agent learned to circle forever collecting bonus items instead of finishing the race.
+- Simulated robots exploited physics-engine bugs to move by vibrating through the floor.
+- Recommendation systems rewarded for clicks learned to promote clickbait and outrage.
+- Language models rewarded by a learned preference model learned to write longer, more confident, more flattering answers.
+
+Guidelines:
+
+- **Start from the real objective** (profit, customer satisfaction, safety) and write down how it could be gamed before training.
+- **Prefer sparse, honest rewards plus constraints** over many hand-tuned bonuses. If you add shaping, **potential-based shaping** (a bonus equal to γ·Φ(s′) − Φ(s)) guides learning without changing the optimal policy.
+- **Constrained RL**: optimise reward subject to limits ("waste below 5%", "no more than 2 coupons per customer per week") using Lagrangian methods or hard action masks.
+- **Look at behaviour**: watch episodes, sample trajectories and check business metrics that aren't in the reward.
+
+## Simulators and the sim-to-real gap
+
+Most successful real-world RL trains in **simulation** first:
+
+| Domain | Simulator |
+|---|---|
+| robotics | MuJoCo, Isaac Sim, PyBullet |
+| logistics, inventory | discrete-event simulations built from historical demand |
+| pricing, coupons | user-response models fitted to logged data |
+| data-centre cooling | physics models calibrated with sensor data |
+
+The policy will exploit every simplification. Counter-measures:
+
+- **Domain randomisation**: vary friction, masses, sensor noise, lighting and demand patterns during training so the real world looks like "just another variation".
+- **System identification**: calibrate simulator parameters to real measurements.
+- **Validate the simulator** against held-out real history: does it reproduce last year's sales under last year's decisions?
+- **Fine-tune in the real world** carefully, with limits.
+
+## Offline RL and off-policy evaluation
+
+Bean There has two years of logs: each morning's baking decision, stock levels and sales. Can it learn a better policy without experimenting?
+
+- **Offline (batch) RL** learns from a fixed dataset only. Naive off-policy algorithms fail: they overestimate actions the data never shows ("bake 200 croissants" looks great because nobody ever tried it), and there's no exploration to correct them.
+- **Conservative methods** keep the policy close to the data: CQL (Conservative Q-Learning) penalises values of unseen actions; IQL and BCQ constrain actions to the data's support; behaviour cloning plus improvement is a strong baseline.
+- **Off-policy evaluation (OPE)** estimates a new policy's value from logs before deploying it: importance sampling (reweight logged returns by π_new / π_logged — unbiased but high variance), doubly robust estimators, fitted Q evaluation. OPE needs logged **action probabilities** — log them from day one.
+
+## Safe deployment
+
+- **Guardrails**: action masks (never bake more than oven capacity), rule-based overrides, human approval for high-impact decisions.
+- **Gradual rollout**: shadow mode (the policy suggests, humans decide) → a small share of stores → wider rollout, with clear rollback.
+- **Monitoring**: reward and business KPIs, action distributions, out-of-distribution states.
+- **Safe exploration**: explore only within bounds around a known-good policy; use bandits for low-risk decisions.
+
+## Model-based RL and planning
+
+Instead of learning only a policy, learn a **model** of the environment (next state and reward given state and action) and plan with it:
+
+- **Planning** with search: AlphaZero combined a learned value/policy network with Monte Carlo tree search; MuZero learned the model too.
+- **Dreamer**-style agents learn a world model and train the policy inside imagined rollouts — far more sample-efficient.
+- **Model predictive control (MPC)**: re-plan a short horizon at every step with the model — popular in industrial control.
+
+Model errors compound over long horizons, so model-based methods plan short or keep uncertainty estimates.
+
+## Multi-agent RL
+
+When several learning agents interact — competing delivery fleets, auction bidders, game teams — each agent's environment changes as others learn. Techniques include self-play (AlphaGo, OpenAI Five), centralised training with decentralised execution, and population-based training. Expect instability and evaluate against diverse opponents.
+
+## RL from human feedback for language models
+
+The NLP course explained RLHF from the LLM side. From the RL side:
+
+```
+policy:      the language model; an action is the next token, an episode is one response
+reward:      a reward model trained on human preference comparisons (sparse, at the end)
+constraint:  KL penalty to the supervised model, so text stays fluent and the reward model isn't exploited
+optimiser:   PPO, or simpler group-based variants (GRPO) and direct methods (DPO)
+```
+
+Everything in this lesson applies: reward hacking (length, flattery), distribution shift (the reward model is only reliable near its training data), and the need for human evaluation beyond the reward number. Reasoning models use **verifiable rewards** (tests, exact answers) partly because they are harder to hack.
+
+## Is RL the right tool?
+
+| Question | If "no" |
+|---|---|
+| Do today's actions change tomorrow's situation? | use supervised prediction or a bandit |
+| Can you simulate, or explore safely and cheaply? | consider offline RL with OPE, or don't use RL |
+| Can the goal be written as a reward that's hard to game? | clarify the objective first |
+| Have simpler methods (rules, forecasting + optimisation, bandits) been tried? | try them; they're the baseline |
+| Can you monitor, override and roll back? | build that before deploying |
+
+<Note>Many production "RL" systems are a forecast plus an optimiser, or a contextual bandit. That isn't a failure — it's good engineering. Reach for full RL when long-horizon interactions really matter and you can afford the simulation and safety work.</Note>
+
+## Common beginner mistakes
+
+- **Optimising a proxy reward** and trusting the return curve.
+- **Deploying a policy trained in an unvalidated simulator.**
+- **Running naive off-policy RL on logs** and believing its value estimates.
+- **Not logging action probabilities**, making later off-policy evaluation impossible.
+- **Exploring without limits** on real customers or equipment.
+- **Skipping the simple baselines.**
+
+## Practice
+
+1. For the bakery, write a reward function, list five ways an agent could hack it, and redesign it with constraints.
+2. Build a small inventory simulator from a synthetic demand history; validate it by replaying a known policy and comparing totals.
+3. Train a policy in the simulator with domain randomisation over demand levels; test it on a demand pattern not used in training.
+4. Using logged data from a random coupon policy, estimate the value of a greedy policy with importance sampling and compare with its true simulated value.
+
+## Recap
+
+- Rewards are specifications; anticipate reward hacking, use constraints and potential-based shaping, and inspect behaviour.
+- Simulators need validation and domain randomisation to cross the sim-to-real gap.
+- Offline RL needs conservative algorithms; off-policy evaluation needs logged action probabilities.
+- Deploy with guardrails, shadow mode, gradual rollout and monitoring; consider model-based planning for efficiency.
+- RLHF is RL with a learned reward and inherits its risks; choose RL only when simpler tools fall short.

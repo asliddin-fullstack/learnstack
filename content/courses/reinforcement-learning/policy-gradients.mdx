@@ -1,17 +1,181 @@
 ---
 title: "Policy gradients & PPO"
-summary: "REINFORCE"
-stub: true
-minutes: 8
-xp: 20
+summary: "Learn policies directly instead of values: parameterised stochastic policies for discrete and continuous actions, the policy gradient theorem and REINFORCE, baselines and advantages to reduce variance, actor-critic methods and generalised advantage estimation, PPO's clipped objective and why it became the default, entropy bonuses, training PPO with Stable-Baselines3, and when to choose PPO, SAC or DQN."
+minutes: 18
+xp: 50
+takeaways:
+  - "Policy gradient methods learn a parameterised policy π(a given s; θ) directly by gradient ascent on expected return. REINFORCE increases the log-probability of actions in proportion to the return that followed them. This handles continuous and stochastic actions naturally, but raw returns make the gradient very noisy."
+  - "Subtracting a baseline — usually a learned state value V(s) — turns returns into advantages (how much better an action was than expected) and greatly reduces variance. Actor-critic methods train a policy (actor) and a value function (critic) together; generalised advantage estimation (GAE) balances bias and variance with a parameter λ."
+  - "PPO limits each update with a clipped probability ratio so the new policy can't move too far from the one that collected the data, making on-policy training stable and simple to tune. It is the default choice for many problems and the algorithm behind classic RLHF; SAC and TD3 are more sample-efficient for continuous control, and DQN remains good for small discrete action sets."
+quiz:
+  - q: "In REINFORCE, how is the probability of an action changed?"
+    options: ["It is set to 1", "Its log-probability is pushed up in proportion to the return that followed it (and down if the return is low relative to a baseline)", "It is copied from a Q-table", "It is never changed"]
+    answer: 1
+  - q: "Why do actor-critic methods use an advantage A(s, a) = Q(s, a) − V(s) instead of the raw return?"
+    options: ["Advantages are always positive", "Subtracting the expected value reduces the variance of the gradient without changing its expectation", "It removes the need for rewards", "It makes the policy deterministic"]
+    answer: 1
+  - q: "What does PPO's clipping do?"
+    options: ["Clips rewards to ±1", "Limits how far the new policy's action probabilities can move from the old policy's in one update", "Clips gradients to zero", "Removes the critic"]
+    answer: 1
 cards:
-  - q: "What does PPO limit?"
-    a: "How far each update can move the policy, which keeps training stable."
+  - q: "What is the policy gradient theorem in one line?"
+    a: "∇J(θ) = E[ ∇ log π(a given s; θ) · Q(s, a) ] — move parameters to make high-value actions more likely."
+  - q: "What is the actor and what is the critic?"
+    a: "The actor is the policy that chooses actions; the critic estimates values to judge those actions and reduce gradient variance."
+  - q: "Why add an entropy bonus?"
+    a: "It rewards keeping the policy somewhat random, which encourages exploration and prevents premature collapse to one action."
 ---
-<Draft />
 
-## What you'll learn
+Q-learning learns values and derives a policy by taking the best action. That works for a handful of discrete actions, but what about a robot arm with seven continuous joint angles, or a policy that *should* be random — like mixing strategies in a game? **Policy gradient** methods skip the middle step and learn the policy itself. Their most popular member, **PPO**, trains robots, game agents and — through RLHF — chat assistants.
 
-- REINFORCE
-- actor-critic methods
-- PPO and Stable-Baselines3
+<Analogy title="practising free throws with a coach">
+
+A basketball player doesn't compute the value of every possible arm angle. They shoot, see whether it went in, and nudge their technique toward what worked. A coach helps by saying not just "good" or "bad" but "better than your usual" — that comparison with an expected level is the baseline. And a good coach changes technique in small steps: a radical overhaul after one great shot usually makes things worse. That caution is PPO's clipping.
+
+</Analogy>
+
+## Parameterised policies
+
+```
+discrete actions:   network(s) → logits → softmax → probability of each action → sample
+continuous actions: network(s) → mean μ(s) and std σ → a ~ Normal(μ, σ)  (often squashed with tanh)
+```
+
+The objective is the expected return J(θ) = E[G] under the policy. We do gradient **ascent** on J.
+
+## REINFORCE
+
+The policy gradient theorem gives an estimator using only sampled episodes:
+
+```
+∇J(θ) ≈ Σ_t ∇ log π(a_t given s_t; θ) · G_t
+
+loss = − Σ_t log π(a_t given s_t) · G_t      # minimise the negative
+```
+
+Interpretation: actions followed by high returns become more likely, actions followed by low returns less likely.
+
+```python
+import gymnasium as gym, torch, torch.nn as nn
+
+env = gym.make("CartPole-v1")
+policy = nn.Sequential(nn.Linear(4, 64), nn.Tanh(), nn.Linear(64, 2))
+opt = torch.optim.Adam(policy.parameters(), lr=1e-2)
+gamma = 0.99
+
+for episode in range(1_000):
+    s, _ = env.reset(); log_probs, rewards, done = [], [], False
+    while not done:
+        dist = torch.distributions.Categorical(logits=policy(torch.as_tensor(s, dtype=torch.float32)))
+        a = dist.sample()
+        s, r, terminated, truncated, _ = env.step(a.item())
+        log_probs.append(dist.log_prob(a)); rewards.append(r); done = terminated or truncated
+    G, returns = 0.0, []
+    for r in reversed(rewards):
+        G = r + gamma * G; returns.insert(0, G)
+    returns = torch.tensor(returns)
+    returns = (returns - returns.mean()) / (returns.std() + 1e-8)   # simple baseline + scaling
+    loss = -(torch.stack(log_probs) * returns).sum()
+    opt.zero_grad(); loss.backward(); opt.step()
+```
+
+Pros: works with any differentiable policy, continuous actions, stochastic policies, and converges to a local optimum under mild conditions. Cons: **high variance** (returns vary hugely between episodes), **on-policy** (data from old policies can't be reused directly), and slow.
+
+## Baselines, advantages and actor-critic
+
+Subtracting any baseline b(s) that doesn't depend on the action keeps the gradient unbiased but reduces variance. The best common choice is the state value:
+
+```
+advantage A(s, a) = Q(s, a) − V(s)     "how much better was this action than usual?"
+one-step estimate: A ≈ r + γ·V(s′) − V(s)        (the TD error)
+```
+
+**Actor-critic** methods learn both:
+
+- **Actor**: policy π(a given s; θ), updated with ∇ log π · A.
+- **Critic**: value function V(s; w), trained by regression toward returns or TD targets.
+
+**Generalised Advantage Estimation (GAE)** mixes n-step advantages with a parameter λ (typically 0.95): λ near 0 → low variance, more bias; λ near 1 → less bias, more variance.
+
+A2C/A3C run several environments in parallel to collect diverse on-policy data faster.
+
+## PPO: small, safe steps
+
+Policy gradient steps that are too large can collapse performance, and the agent then collects bad data and can't recover. **Proximal Policy Optimization** (2017) constrains each update:
+
+```
+ratio r_t(θ) = π_new(a_t given s_t) / π_old(a_t given s_t)
+
+L_clip = E[ min( r_t · A_t,  clip(r_t, 1 − ε, 1 + ε) · A_t ) ]       ε ≈ 0.2
+
+total loss = −L_clip + c_v · (value loss) − c_e · (entropy bonus)
+```
+
+- If an action was good (A positive), its probability may rise — but not beyond 1 + ε times the old one in this update.
+- If it was bad (A negative), its probability may fall — but not below 1 − ε.
+- PPO reuses each batch of rollouts for several epochs of mini-batch updates, which improves sample efficiency over plain actor-critic.
+- The **entropy bonus** keeps the policy exploratory early on.
+
+PPO is popular because it is robust across tasks with modest tuning, simple to implement, and scales to massively parallel training — and it was the RL algorithm used in the original RLHF pipelines for language models.
+
+## PPO with Stable-Baselines3
+
+```python
+from stable_baselines3 import PPO
+from stable_baselines3.common.env_util import make_vec_env
+from stable_baselines3.common.evaluation import evaluate_policy
+
+env = make_vec_env("LunarLander-v3", n_envs=8, seed=0)
+model = PPO("MlpPolicy", env, n_steps=1024, batch_size=64, n_epochs=4,
+            gamma=0.999, gae_lambda=0.98, ent_coef=0.01, learning_rate=3e-4,
+            clip_range=0.2, verbose=0, seed=0, tensorboard_log="runs/ppo")
+model.learn(total_timesteps=1_000_000)
+mean, std = evaluate_policy(model, make_vec_env("LunarLander-v3", n_envs=1, seed=123),
+                            n_eval_episodes=20, deterministic=True)
+print(f"mean return {mean:.1f} ± {std:.1f}")     # above 200 counts as solved
+model.save("ppo_lunarlander")
+```
+
+Practical tips:
+
+- **Normalise observations and rewards** (`VecNormalize`) — often decisive for continuous control.
+- Watch the **approximate KL** and **clip fraction** in the logs: if they are large, lower the learning rate.
+- Keep the **explained variance** of the critic positive and rising; a useless critic means noisy advantages.
+
+## Choosing an algorithm
+
+| Situation | Good default | Why |
+|---|---|---|
+| small discrete action set, cheap environment | DQN or PPO | both work; DQN reuses data |
+| continuous control, expensive samples | **SAC** or TD3 | off-policy, replay buffer, sample-efficient |
+| massively parallel simulation | **PPO** | stable, scales with many environments |
+| multi-agent or game self-play | PPO variants | stable on-policy updates |
+| LLM fine-tuning with rewards | PPO, GRPO, or DPO-style methods | covered in the NLP course |
+
+**SAC (Soft Actor-Critic)** maximises reward *plus* policy entropy with an off-policy replay buffer — a strong default for robotics-style continuous control.
+
+<Warning>Policy gradient results vary a lot between random seeds and even between implementation details (normalisation, initialisation, learning-rate schedules). Always report the mean and spread over at least 3–5 seeds, compare at equal numbers of environment steps, and prefer well-tested implementations to hand-written ones for anything important.</Warning>
+
+## Common beginner mistakes
+
+- **REINFORCE without a baseline**, then giving up because learning is too noisy.
+- **Reusing old data** with plain on-policy methods.
+- **Forgetting observation normalisation** in continuous control.
+- **Learning rate too high** for PPO, causing policy collapse.
+- **Evaluating stochastic policies with sampling** when deterministic evaluation is intended (or vice versa) without saying so.
+- **Comparing algorithms at different step budgets.**
+
+## Practice
+
+1. Train the REINFORCE code above on CartPole with and without return normalisation; plot both learning curves over 3 seeds.
+2. Add a learned value baseline (actor-critic) and compare variance and speed.
+3. Train PPO on LunarLander-v3 for 1M steps with 1, 4 and 16 parallel environments; compare wall-clock time and final return.
+4. Train SAC and PPO on Pendulum-v1 for the same step budget and compare final returns.
+
+## Recap
+
+- Policy gradients optimise the policy directly: increase log-probabilities of actions in proportion to how good they turned out.
+- Baselines and advantages cut variance; actor-critic combines a policy with a learned value function; GAE tunes the bias–variance trade-off.
+- PPO's clipped objective keeps updates small and stable; it is a robust default and the classic RLHF optimiser.
+- Use SAC/TD3 for sample-efficient continuous control and DQN for small discrete problems.
+- Normalise, log KL and value diagnostics, and report results across seeds.

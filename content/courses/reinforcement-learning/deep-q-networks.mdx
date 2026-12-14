@@ -1,17 +1,187 @@
 ---
 title: "Deep Q-networks"
-summary: "neural networks as value functions"
-stub: true
-minutes: 8
-xp: 20
+summary: "Scale Q-learning with neural networks: approximating Q(s, a) with a network that outputs one value per action, why naive deep Q-learning is unstable, experience replay and target networks, the DQN loss and training loop in PyTorch, frame preprocessing and stacking for Atari-style pixel inputs, improvements like Double DQN, dueling networks, prioritised replay and Rainbow, and using Stable-Baselines3 in practice."
+minutes: 18
+xp: 50
+takeaways:
+  - "A deep Q-network replaces the Q-table with a neural network that takes a state and outputs a Q-value for every discrete action. It is trained by regression toward the Q-learning target r + γ·max Q(s′, a′), so similar states share knowledge and huge state spaces like game screens become learnable."
+  - "Naive training diverges because consecutive samples are correlated and the target moves with every update. DQN stabilises learning with an experience replay buffer that samples random past transitions and a target network — a slowly updated copy used to compute targets."
+  - "Double DQN reduces overestimation, dueling heads separate state value from action advantages, prioritised replay focuses on surprising transitions, and Rainbow combines these. DQN works for discrete actions only; in practice use a tested library such as Stable-Baselines3, monitor returns over seeds, and budget for millions of environment steps."
+quiz:
+  - q: "What does a DQN output for a given state?"
+    options: ["A single action", "One Q-value estimate per possible discrete action", "The next state", "A probability that the episode ends"]
+    answer: 1
+  - q: "Why does DQN sample random mini-batches from a replay buffer instead of learning from the latest transition?"
+    options: ["To save memory", "To break the correlation between consecutive samples and reuse experience, which stabilises training", "Because the environment is deterministic", "To avoid using rewards"]
+    answer: 1
+  - q: "What is the role of the target network?"
+    options: ["It chooses exploratory actions", "It is a periodically updated copy of the Q-network used to compute stable targets", "It stores the replay buffer", "It predicts rewards"]
+    answer: 1
 cards:
-  - q: "Why use experience replay?"
-    a: "Training on random past experiences breaks correlations and stabilises learning."
+  - q: "What is experience replay?"
+    a: "Storing transitions (s, a, r, s′, done) in a buffer and training on random mini-batches from it, which decorrelates data and reuses experience."
+  - q: "What problem does Double DQN fix?"
+    a: "Overestimation of Q-values caused by taking the max over noisy estimates; it selects the next action with the online network and evaluates it with the target network."
+  - q: "Why are Atari frames stacked?"
+    a: "A single frame doesn't show motion; stacking the last 4 frames lets the network infer velocity and direction, making the state closer to Markov."
 ---
-<Draft />
 
-## What you'll learn
+In 2015 DeepMind's DQN learned to play 49 Atari games from raw pixels and the score, reaching human level on many — one network architecture, one set of hyperparameters. It was the moment deep RL took off. The core idea is the Q-learning you already know; the engineering that made it stable is what this lesson is about.
 
-- neural networks as value functions
-- experience replay and target networks
-- Atari-style problems
+<Analogy title="a coach who rewatches old matches">
+
+A football coach doesn't only learn from the last play. They keep recordings of many past matches, rewatch random clips to avoid being swayed by the most recent game, and compare against a fixed playbook they update only every few weeks, so the standard they measure against doesn't shift every day. Replay buffer and target network are exactly those habits.
+
+</Analogy>
+
+## From tables to networks
+
+```
+tabular:   Q[s, a]                         one number per state–action pair
+DQN:       Q(s, ·; θ) = network(s)         state in → vector of |A| values out
+
+CartPole:  4 numbers → MLP (128, 128) → 2 Q-values (left, right)
+Atari:     4 stacked 84×84 grey frames → 3 conv layers → MLP → 18 Q-values
+```
+
+Training is regression: for a transition (s, a, r, s′, done),
+
+```
+target y = r                              if done
+         = r + γ · max_a′ Q(s′, a′; θ⁻)    otherwise          # θ⁻: target network
+loss     = Huber( Q(s, a; θ) − y )                            # robust to large errors
+```
+
+Outputting all action values in one forward pass makes choosing `argmax` cheap — but it also means DQN needs a **small, discrete** action set.
+
+## Why naive deep Q-learning fails
+
+1. **Correlated data**: consecutive frames are almost identical; gradient steps on them overfit to the current situation and forget others.
+2. **Moving targets**: the target uses the same network being trained, so every update shifts the target — like chasing your own shadow.
+3. **Deadly triad**: off-policy learning + bootstrapping + function approximation can make values diverge.
+
+DQN's two fixes:
+
+- **Experience replay**: store the last ~100k–1M transitions; train on random mini-batches (32–256). This decorrelates samples and reuses each experience many times.
+- **Target network**: a copy θ⁻ used only for targets, updated every N steps (hard update) or slowly (soft update: θ⁻ ← τ·θ + (1 − τ)·θ⁻ with τ ≈ 0.005).
+
+## A compact DQN in PyTorch
+
+```python
+import copy, random, collections
+import gymnasium as gym, numpy as np, torch, torch.nn as nn
+
+env = gym.make("CartPole-v1")
+n_obs, n_act = env.observation_space.shape[0], env.action_space.n
+q = nn.Sequential(nn.Linear(n_obs, 128), nn.ReLU(),
+                  nn.Linear(128, 128), nn.ReLU(), nn.Linear(128, n_act))
+q_target = copy.deepcopy(q)
+opt = torch.optim.Adam(q.parameters(), lr=5e-4)
+buffer = collections.deque(maxlen=50_000)
+gamma, batch, eps = 0.99, 64, 1.0
+
+s, _ = env.reset(seed=0)
+for step in range(50_000):
+    if random.random() < eps:
+        a = env.action_space.sample()
+    else:
+        with torch.no_grad():
+            a = int(q(torch.as_tensor(s, dtype=torch.float32)).argmax())
+    s2, r, terminated, truncated, _ = env.step(a)
+    buffer.append((s, a, r, s2, terminated))          # store "terminated", not "truncated"
+    s = env.reset()[0] if (terminated or truncated) else s2
+    eps = max(0.05, eps - 1 / 10_000)                 # linear decay over 10k steps
+
+    if len(buffer) >= 1_000:
+        S, A, R, S2, D = map(np.array, zip(*random.sample(buffer, batch)))
+        S, S2 = torch.as_tensor(S, dtype=torch.float32), torch.as_tensor(S2, dtype=torch.float32)
+        A = torch.as_tensor(A)
+        R, D = torch.as_tensor(R, dtype=torch.float32), torch.as_tensor(D, dtype=torch.float32)
+        with torch.no_grad():
+            y = R + gamma * (1 - D) * q_target(S2).max(dim=1).values
+        pred = q(S).gather(1, A.unsqueeze(1)).squeeze(1)
+        loss = nn.functional.smooth_l1_loss(pred, y)
+        opt.zero_grad(); loss.backward()
+        nn.utils.clip_grad_norm_(q.parameters(), 10)
+        opt.step()
+    if step % 1_000 == 0:
+        q_target.load_state_dict(q.state_dict())       # hard target update
+```
+
+Things that matter: a **warm-up** period before learning, Huber loss and gradient clipping, ε decay over a fixed number of steps, and the `(1 − done)` mask that stops bootstrapping from true terminal states.
+
+## Pixels: preprocessing for Atari-style games
+
+```
+raw frame 210×160×3 → greyscale → resize to 84×84 → stack last 4 frames → (4, 84, 84)
+frame skip: repeat each action for 4 frames (faster, still controllable)
+reward clipping: sign(r) ∈ (−1, 0, +1) so one set of hyperparameters fits all games
+no-op starts / sticky actions: avoid memorising one deterministic sequence
+```
+
+- **Frame stacking** gives the network motion — one frame can't show whether the ball moves up or down.
+- Gymnasium's `AtariPreprocessing` and `FrameStackObservation` wrappers (with `ale-py`) implement these.
+- Budget: classic results used 10–50 million frames per game, hours to days on a GPU.
+
+## Improvements
+
+| Method | Idea | Benefit |
+|---|---|---|
+| **Double DQN** | choose a′ with the online network, evaluate it with the target network | reduces overestimation |
+| **Dueling DQN** | split the head into V(s) and advantages A(s, a), recombined into Q | better values where actions matter little |
+| **Prioritised replay** | sample transitions with large TD error more often (with importance weights) | faster learning |
+| **n-step returns** | use several real rewards before bootstrapping | faster credit propagation |
+| **Distributional RL (C51, QR-DQN)** | predict the distribution of returns, not just the mean | richer signal, better performance |
+| **Noisy networks** | learned noise in weights replaces ε-greedy | state-dependent exploration |
+| **Rainbow** | combines all of the above | strong Atari baseline |
+
+```
+Double DQN target:
+a* = argmax_a′ Q(s′, a′; θ)          # online network chooses
+y  = r + γ · Q(s′, a*; θ⁻)            # target network evaluates
+```
+
+## DQN with Stable-Baselines3
+
+Writing RL algorithms from scratch is great for learning; for real work, use a tested implementation:
+
+```python
+from stable_baselines3 import DQN
+from stable_baselines3.common.evaluation import evaluate_policy
+
+model = DQN("MlpPolicy", "CartPole-v1", learning_rate=5e-4, buffer_size=50_000,
+            learning_starts=1_000, batch_size=64, target_update_interval=1_000,
+            exploration_fraction=0.2, exploration_final_eps=0.05, verbose=0, seed=0)
+model.learn(total_timesteps=100_000)
+mean, std = evaluate_policy(model, model.get_env(), n_eval_episodes=20, deterministic=True)
+print(f"mean return {mean:.1f} ± {std:.1f}")
+```
+
+- Tuned hyperparameters for many environments are collected in **RL Baselines3 Zoo**.
+- Log training curves with TensorBoard (`tensorboard_log=`) and evaluate with a separate environment.
+
+<Note>RL bugs rarely crash; they just learn nothing. Debug in layers: check the environment with a random policy, overfit a trivial environment first, log Q-values (exploding values signal instability), check that the target uses `terminated` correctly, and compare against a library implementation on the same environment and seed.</Note>
+
+## Common beginner mistakes
+
+- **No target network or replay buffer** in a hand-written DQN.
+- **Treating time-limit truncation as terminal.**
+- **Forgetting frame stacking** for pixel inputs.
+- **Training for too few steps** and concluding the method doesn't work.
+- **Using DQN for continuous actions** (use SAC, TD3 or PPO instead).
+- **Reporting the best seed** instead of the mean and spread across seeds.
+
+## Practice
+
+1. Train the PyTorch DQN above on CartPole for 3 seeds; plot episode returns and the average max Q-value.
+2. Remove the target network, then the replay buffer, and describe what happens to stability.
+3. Implement Double DQN (two lines change) and compare overestimation of Q-values on CartPole or LunarLander.
+4. Train Stable-Baselines3 DQN on LunarLander-v3 for 500k steps and compare the mean evaluation return with a random policy.
+
+## Recap
+
+- DQN approximates Q with a neural network that outputs a value per discrete action.
+- Experience replay and target networks tame correlated data and moving targets.
+- Pixel inputs need preprocessing, frame stacking and many millions of frames.
+- Double, dueling, prioritised, n-step and distributional variants — combined in Rainbow — improve results.
+- Use tested libraries, evaluate across seeds, and switch to other methods for continuous actions.

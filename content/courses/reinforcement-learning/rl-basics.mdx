@@ -1,17 +1,159 @@
 ---
 title: "What reinforcement learning is"
-summary: "agents, environments, actions and rewards"
-stub: true
-minutes: 8
-xp: 20
+summary: "Meet the third kind of machine learning: an agent that learns by acting in an environment and receiving rewards instead of labelled answers. Learn the agent–environment loop, states, actions, rewards and policies, episodes and returns, why future rewards are discounted, the exploration–exploitation trade-off, how RL differs from supervised learning, and where it is and isn't worth using."
+minutes: 18
+xp: 50
+takeaways:
+  - "In reinforcement learning an agent observes a state, takes an action, and the environment returns a reward and the next state. Nobody tells the agent the right action; it must discover which behaviour earns the most reward over time. A policy is the agent's rule for choosing actions."
+  - "The goal is to maximise the return — the sum of future rewards, usually discounted by a factor γ between 0 and 1 so that sooner rewards count more and infinite tasks stay finite. Rewards can be delayed, so the agent must learn which earlier actions deserve credit (the credit assignment problem)."
+  - "Because the agent only learns about actions it tries, it must balance exploration (trying uncertain actions) and exploitation (using what already works). RL shines when you can simulate or safely interact many times and the objective is sequential; for one-shot predictions with labels, supervised learning is simpler and better."
+quiz:
+  - q: "What does the agent receive from the environment after each action?"
+    options: ["The correct action it should have taken", "A reward and the next state (observation)", "A labelled training batch", "The full policy"]
+    answer: 1
+  - q: "With discount factor γ = 0.9, how much is a reward of 10 received three steps in the future worth today?"
+    options: ["10", "7.29", "2.7", "0.9"]
+    answer: 1
+  - q: "A café app always shows the coupon that performed best so far and never tries others. What problem does this have?"
+    options: ["Too much exploration", "No exploration — it may never discover a better coupon", "The reward is too large", "The discount factor is too high"]
+    answer: 1
 cards:
+  - q: "What is a policy?"
+    a: "The agent's rule for choosing an action in each state — deterministic (state → action) or stochastic (state → probability of each action)."
+  - q: "What is the return?"
+    a: "The total of future rewards from a time step, usually discounted: G = r1 + γ·r2 + γ²·r3 + …"
   - q: "Exploration vs exploitation?"
-    a: "Trying new actions to learn more versus choosing the best action known so far."
+    a: "Exploitation picks the action that looks best now; exploration tries other actions to learn whether something better exists."
 ---
-<Draft />
 
-## What you'll learn
+Every course so far trained models on answers someone already knew: the label of an image, the class of a message. Some problems don't come with answers. How many croissants should a café bake at 6 a.m. so it sells out without waste? Which coupon should the app show a customer today, when you only see whether *that* coupon worked? How should a delivery robot move through a crowded street? In these problems a system makes **decisions over time** and learns from the **consequences**. That is **reinforcement learning (RL)**.
 
-- agents, environments, actions and rewards
-- episodes, returns and discounting
-- exploration vs exploitation
+<Analogy title="training a new barista without a manual">
+
+Imagine a barista who gets no recipe book. Each time they make a drink, the customer reacts: a smile and a tip, or a frown. Early on they try different grind sizes and milk temperatures; over weeks they settle on what works, while still occasionally experimenting in case something is even better. A bad review today might be the result of a mistake made at opening time hours ago. That's RL: trial, feedback, delayed consequences, and a balance between trying new things and sticking with what works.
+
+</Analogy>
+
+## The agent–environment loop
+
+```
+            action a(t)
+   ┌──────────────────────────────┐
+   │                              ▼
+ AGENT                        ENVIRONMENT
+ (policy π)                   (the world, a simulator, a game)
+   ▲                              │
+   └──────────────────────────────┘
+        reward r(t+1), next state s(t+1)
+```
+
+| Term | Meaning | Bakery example |
+|---|---|---|
+| **state / observation** | what the agent sees now | time, stock on trays, weather, day of week |
+| **action** | what the agent can do | bake 0, 12, 24 or 36 more croissants |
+| **reward** | a number saying how good the last step was | profit from sales minus cost of waste |
+| **policy π** | the rule mapping states to actions | "if stock under 10 after 9 a.m., bake 12" |
+| **episode** | one run from start to end | one trading day |
+
+- A **state** contains everything relevant for the future; an **observation** may be only part of it (a camera image without stock counts).
+- Actions can be **discrete** (left/right, bake 0/12/24) or **continuous** (steering angle, oven temperature).
+- Tasks can be **episodic** (games, a trading day) or **continuing** (a thermostat that runs forever).
+
+## Returns and discounting
+
+The agent doesn't care about one reward; it cares about the **return** — all the reward still to come:
+
+```
+G(t) = r(t+1) + γ·r(t+2) + γ²·r(t+3) + ...
+
+γ = 0.9, rewards 10 at each of the next 4 steps:
+G = 10 + 9 + 8.1 + 7.29 = 34.39
+```
+
+- **γ (gamma)** between 0 and 1: γ near 0 is short-sighted; γ near 1 (0.99) plans far ahead.
+- Discounting keeps returns finite in continuing tasks and reflects uncertainty about the far future.
+- **Delayed rewards** create the **credit assignment problem**: the waste counted at closing time was caused by a baking decision at 7 a.m. RL algorithms must propagate credit backwards through time.
+
+## Exploration vs exploitation
+
+The agent only learns the value of actions it actually tries.
+
+- **Exploit**: use the best-known action → good reward now.
+- **Explore**: try something uncertain → information that may lead to more reward later.
+
+Pure exploitation gets stuck with the first decent option; pure exploration never cashes in. Simple strategies — like acting randomly 10% of the time (ε-greedy) — and smarter ones (optimism, uncertainty bonuses, Thompson sampling) appear in the next lesson.
+
+## How RL differs from other ML
+
+| | Supervised | Unsupervised | Reinforcement |
+|---|---|---|---|
+| feedback | correct answer per example | none | a reward, often delayed |
+| data | fixed dataset | fixed dataset | created by the agent's own actions |
+| goal | predict labels | find structure | maximise long-term return |
+| main challenge | generalisation | defining "good" structure | exploration, credit assignment, stability |
+
+Because the agent's actions change what data it sees, RL data is **not independent and identically distributed** — one reason RL training is less stable than supervised learning.
+
+## A first environment
+
+[Gymnasium](https://gymnasium.farama.org) (the maintained successor of OpenAI Gym) is the standard interface for RL environments:
+
+```python
+import gymnasium as gym
+
+env = gym.make("CartPole-v1")              # balance a pole on a moving cart
+obs, info = env.reset(seed=42)             # obs: [cart pos, cart vel, pole angle, pole ang. vel]
+total = 0.0
+for t in range(500):
+    action = env.action_space.sample()     # a random policy: 0 = push left, 1 = push right
+    obs, reward, terminated, truncated, info = env.step(action)
+    total += reward                        # +1 for every step the pole stays up
+    if terminated or truncated:
+        break
+print("return of a random policy:", total)  # usually 10–40; the max is 500
+```
+
+- `terminated`: the episode ended because of the task (the pole fell).
+- `truncated`: it ended because of a time limit — important later, because the future value is not zero after a time cut.
+- A **random baseline** like this is the first number every RL project should record.
+
+## Where RL is used — and where it isn't worth it
+
+Strong fits:
+
+- **Games and simulation**: board games, video games, robotics in simulators.
+- **Control**: data-centre cooling, chip placement, plasma control, energy management.
+- **Recommendation and pricing**: when actions influence future behaviour (often simplified to bandits).
+- **Language models**: RLHF and RL on verifiable rewards shape modern LLMs.
+
+Poor fits:
+
+- **One-step predictions with labels** (fraud classification, demand forecasting) — supervised learning is simpler and more data-efficient.
+- **Problems where you can't explore safely or cheaply** and have no simulator — every bad action costs real money or harms people.
+- **When a hand-written rule or optimisation solver already works** (inventory formulas, routing solvers).
+
+<Note>RL is sample-hungry. Classic Atari agents used tens of millions of game frames. In real businesses, the practical path is usually: a simulator built from historical data, an offline or bandit approach, and careful, limited online testing — topics of the "RL in the real world" lesson.</Note>
+
+## Common beginner mistakes
+
+- **Using RL for a supervised problem** that has labels.
+- **Rewarding the wrong thing**, then being surprised by strange behaviour.
+- **Forgetting the random baseline.**
+- **Confusing terminated and truncated** episodes.
+- **Judging an agent by a single episode** instead of the average over many seeds.
+- **Setting γ without thinking** about how far ahead the task needs to plan.
+
+## Practice
+
+1. Run the random CartPole policy for 100 episodes and report the mean and standard deviation of the return.
+2. Write a hand-coded policy (push in the direction the pole is falling) and compare its mean return with random.
+3. For the bakery, write down a state, an action set, a reward and an episode definition; list two ways the reward could be gamed.
+4. Compute the discounted return of the reward sequence [1, 0, 0, 10] for γ = 0.5, 0.9 and 0.99, and explain how γ changes which behaviour looks best.
+
+## Recap
+
+- RL agents learn by acting: state → action → reward and next state, with a policy choosing actions.
+- The objective is the discounted return; delayed rewards create the credit assignment problem.
+- Agents must balance exploration and exploitation.
+- RL differs from supervised learning: no correct answers, self-generated non-IID data, less stable training.
+- Use RL for sequential decisions you can simulate or explore safely; prefer simpler tools otherwise.
