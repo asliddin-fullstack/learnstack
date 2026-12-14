@@ -1,0 +1,176 @@
+---
+title: "Siyosat gradiyentlari va PPO"
+summary: "Qiymatlar oʻrniga siyosatlarni toʻgʻridan-toʻgʻri oʻrganing: diskret va uzluksiz harakatlar uchun parametrlangan stoxastik siyosatlar, siyosat gradiyenti teoremasi va REINFORCE, dispersiyani kamaytirish uchun bazaviy qiymatlar va ustunliklar, actor-critic usullari va umumlashgan ustunlikni baholash, PPO ning kesilgan maqsadi va nega u sukut boʻyicha tanlovga aylangani, entropiya bonusi, Stable-Baselines3 da PPO ni oʻqitish hamda qachon PPO, SAC yoki DQN ni tanlash."
+takeaways:
+  - "Siyosat gradiyenti usullari parametrlangan π(a given s; θ) siyosatini kutilgan qaytim boʻyicha gradiyent koʻtarilishi bilan toʻgʻridan-toʻgʻri oʻrganadi. REINFORCE harakatlarning log-ehtimolligini ulardan keyin kelgan qaytimga mutanosib ravishda oshiradi. Bu uzluksiz va stoxastik harakatlar bilan tabiiy ishlaydi, lekin xom qaytimlar gradiyentni juda shovqinli qiladi."
+  - "Bazaviy qiymatni — odatda oʻrganilgan V(s) holat qiymatini — ayirish qaytimlarni ustunliklarga (harakat kutilganidan qanchalik yaxshi boʻlgani) aylantiradi va dispersiyani keskin kamaytiradi. Actor-critic usullari siyosat (actor) va qiymat funksiyasini (critic) birga oʻqitadi; umumlashgan ustunlikni baholash (GAE) siljish va dispersiyani λ parametri bilan muvozanatlaydi."
+  - "PPO har bir yangilanishni kesilgan ehtimollik nisbati bilan cheklaydi, shunda yangi siyosat maʼlumot yigʻgan siyosatdan juda uzoqlashmaydi — bu on-policy oʻqitishni barqaror va sozlashni oson qiladi. U koʻp masalalar uchun sukut boʻyicha tanlov va klassik RLHF algoritmi; SAC va TD3 uzluksiz boshqaruvda tajriba jihatidan samaraliroq, DQN esa kichik diskret harakatlar toʻplami uchun hamon yaxshi."
+quiz:
+  - q: "REINFORCE da harakat ehtimolligi qanday oʻzgaradi?"
+    options: ["U 1 ga tenglashtiriladi", "Uning log-ehtimolligi keyin kelgan qaytimga mutanosib ravishda oshiriladi (va qaytim bazaviy qiymatdan past boʻlsa, kamaytiriladi)", "U Q-jadvaldan nusxalanadi", "U hech qachon oʻzgarmaydi"]
+  - q: "Nega actor-critic usullari xom qaytim oʻrniga A(s, a) = Q(s, a) − V(s) ustunlikdan foydalanadi?"
+    options: ["Ustunliklar doim musbat", "Kutilgan qiymatni ayirish gradiyentning matematik kutilmasini oʻzgartirmasdan dispersiyasini kamaytiradi", "Bu mukofotlarga ehtiyojni yoʻqotadi", "Bu siyosatni deterministik qiladi"]
+  - q: "PPO dagi kesish nima qiladi?"
+    options: ["Mukofotlarni ±1 gacha kesadi", "Bitta yangilanishda yangi siyosat harakat ehtimolliklari eskisidan qanchalik uzoqlasha olishini cheklaydi", "Gradiyentlarni nolga tenglashtiradi", "Critic ni olib tashlaydi"]
+cards:
+  - q: "Siyosat gradiyenti teoremasi bir qatorda?"
+    a: "∇J(θ) = E[ ∇ log π(a given s; θ) · Q(s, a) ] — qimmatli harakatlar ehtimolroq boʻlishi uchun parametrlarni siljitish."
+  - q: "Actor nima va critic nima?"
+    a: "Actor — harakatlarni tanlaydigan siyosat; critic esa bu harakatlarni baholash va gradiyent dispersiyasini kamaytirish uchun qiymatlarni hisoblaydi."
+  - q: "Nega entropiya bonusi qoʻshiladi?"
+    a: "U siyosatni biroz tasodifiy saqlashni mukofotlaydi, bu izlanishni ragʻbatlantiradi va vaqtidan oldin bitta harakatga qulab tushishning oldini oladi."
+---
+
+Q-learning qiymatlarni oʻrganadi va eng yaxshi harakatni tanlab siyosatni chiqaradi. Bu bir nechta diskret harakat uchun ishlaydi, lekin yettita uzluksiz boʻgʻin burchagiga ega robot qoʻli yoki tasodifiy boʻlishi *kerak* boʻlgan siyosat — oʻyinda strategiyalarni aralashtirish kabi — haqida nima deyish mumkin? **Siyosat gradiyenti** usullari oraliq qadamni oʻtkazib yuborib, siyosatning oʻzini oʻrganadi. Ularning eng mashhuri **PPO** robotlar, oʻyin agentlari va — RLHF orqali — chat assistentlarni oʻqitadi.
+
+<Analogy title="murabbiy bilan jarima otishlarini mashq qilish">
+
+Basketbolchi qoʻlning har bir mumkin boʻlgan burchagi qiymatini hisoblamaydi. U otadi, tushdimi yoki yoʻqmi koʻradi va texnikasini ishlagan narsa tomon siljitadi. Murabbiy shunchaki “yaxshi” yoki “yomon” emas, “odatdagidan yaxshiroq” deb yordam beradi — kutilgan daraja bilan bu solishtirish bazaviy qiymatdir. Yaxshi murabbiy esa texnikani kichik qadamlar bilan oʻzgartiradi: bitta ajoyib otishdan keyin tubdan qayta qurish odatda hammasini buzadi. Bu ehtiyotkorlik — PPO dagi kesish.
+
+</Analogy>
+
+## Parametrlangan siyosatlar
+
+```
+discrete actions:   network(s) → logits → softmax → probability of each action → sample
+continuous actions: network(s) → mean μ(s) and std σ → a ~ Normal(μ, σ)  (often squashed with tanh)
+```
+
+Maqsad — siyosat ostidagi kutilgan qaytim J(θ) = E[G]. Biz J boʻyicha gradiyent **koʻtarilishini** bajaramiz.
+
+## REINFORCE
+
+Siyosat gradiyenti teoremasi faqat sempllangan epizodlardan foydalanadigan bahoni beradi:
+
+```
+∇J(θ) ≈ Σ_t ∇ log π(a_t given s_t; θ) · G_t
+
+loss = − Σ_t log π(a_t given s_t) · G_t      # minimise the negative
+```
+
+Talqin: yuqori qaytim kelgan harakatlar ehtimolroq, past qaytim kelganlari esa kamroq ehtimolli boʻladi.
+
+```python
+import gymnasium as gym, torch, torch.nn as nn
+
+env = gym.make("CartPole-v1")
+policy = nn.Sequential(nn.Linear(4, 64), nn.Tanh(), nn.Linear(64, 2))
+opt = torch.optim.Adam(policy.parameters(), lr=1e-2)
+gamma = 0.99
+
+for episode in range(1_000):
+    s, _ = env.reset(); log_probs, rewards, done = [], [], False
+    while not done:
+        dist = torch.distributions.Categorical(logits=policy(torch.as_tensor(s, dtype=torch.float32)))
+        a = dist.sample()
+        s, r, terminated, truncated, _ = env.step(a.item())
+        log_probs.append(dist.log_prob(a)); rewards.append(r); done = terminated or truncated
+    G, returns = 0.0, []
+    for r in reversed(rewards):
+        G = r + gamma * G; returns.insert(0, G)
+    returns = torch.tensor(returns)
+    returns = (returns - returns.mean()) / (returns.std() + 1e-8)   # simple baseline + scaling
+    loss = -(torch.stack(log_probs) * returns).sum()
+    opt.zero_grad(); loss.backward(); opt.step()
+```
+
+Afzalliklari: har qanday differensiallanuvchi siyosat, uzluksiz harakatlar va stoxastik siyosatlar bilan ishlaydi hamda yumshoq shartlarda lokal optimumga yaqinlashadi. Kamchiliklari: **yuqori dispersiya** (qaytim epizodlar orasida juda farq qiladi), **on-policy** (eski siyosatlar maʼlumotlarini toʻgʻridan-toʻgʻri qayta ishlatib boʻlmaydi) va sekinlik.
+
+## Bazaviy qiymatlar, ustunliklar va actor-critic
+
+Harakatga bogʻliq boʻlmagan har qanday b(s) bazaviy qiymatni ayirish gradiyentni siljishsiz saqlaydi, lekin dispersiyani kamaytiradi. Eng yaxshi keng tarqalgan tanlov — holat qiymati:
+
+```
+advantage A(s, a) = Q(s, a) − V(s)     "how much better was this action than usual?"
+one-step estimate: A ≈ r + γ·V(s′) − V(s)        (the TD error)
+```
+
+**Actor-critic** usullari ikkalasini oʻrganadi:
+
+- **Actor**: ∇ log π · A bilan yangilanadigan π(a given s; θ) siyosati.
+- **Critic**: qaytimlar yoki TD maqsadlari tomon regressiya bilan oʻqitiladigan V(s; w) qiymat funksiyasi.
+
+**Umumlashgan ustunlikni baholash (GAE)** n-qadamli ustunliklarni λ parametri (odatda 0,95) bilan aralashtiradi: 0 ga yaqin λ → past dispersiya, koʻproq siljish; 1 ga yaqin λ → kamroq siljish, koʻproq dispersiya.
+
+A2C/A3C xilma-xil on-policy maʼlumotlarni tezroq yigʻish uchun bir nechta muhitni parallel ishga tushiradi.
+
+## PPO: kichik, xavfsiz qadamlar
+
+Juda katta siyosat gradiyenti qadamlari natijani qulatishi mumkin, shundan keyin agent yomon maʼlumot yigʻadi va tiklana olmaydi. **Proximal Policy Optimization** (2017) har bir yangilanishni cheklaydi:
+
+```
+ratio r_t(θ) = π_new(a_t given s_t) / π_old(a_t given s_t)
+
+L_clip = E[ min( r_t · A_t,  clip(r_t, 1 − ε, 1 + ε) · A_t ) ]       ε ≈ 0.2
+
+total loss = −L_clip + c_v · (value loss) − c_e · (entropy bonus)
+```
+
+- Agar harakat yaxshi boʻlsa (A musbat), uning ehtimolligi oshishi mumkin — lekin bu yangilanishda eskisidan 1 + ε baravardan koʻp emas.
+- Agar yomon boʻlsa (A manfiy), ehtimolligi kamayishi mumkin — lekin 1 − ε dan past emas.
+- PPO har bir rollout toʻplamini bir nechta epoxa mini-batch yangilanishlari uchun qayta ishlatadi, bu oddiy actor-critic ga nisbatan tajriba samaradorligini oshiradi.
+- **Entropiya bonusi** siyosatni boshida izlanuvchan saqlaydi.
+
+PPO mashhur, chunki u kam sozlash bilan turli masalalarda barqaror, amalga oshirish oson va ommaviy parallel oʻqitishga masshtablanadi — hamda til modellari uchun dastlabki RLHF konveyerlarida aynan u ishlatilgan.
+
+## Stable-Baselines3 bilan PPO
+
+```python
+from stable_baselines3 import PPO
+from stable_baselines3.common.env_util import make_vec_env
+from stable_baselines3.common.evaluation import evaluate_policy
+
+env = make_vec_env("LunarLander-v3", n_envs=8, seed=0)
+model = PPO("MlpPolicy", env, n_steps=1024, batch_size=64, n_epochs=4,
+            gamma=0.999, gae_lambda=0.98, ent_coef=0.01, learning_rate=3e-4,
+            clip_range=0.2, verbose=0, seed=0, tensorboard_log="runs/ppo")
+model.learn(total_timesteps=1_000_000)
+mean, std = evaluate_policy(model, make_vec_env("LunarLander-v3", n_envs=1, seed=123),
+                            n_eval_episodes=20, deterministic=True)
+print(f"mean return {mean:.1f} ± {std:.1f}")     # above 200 counts as solved
+model.save("ppo_lunarlander")
+```
+
+Amaliy maslahatlar:
+
+- **Kuzatuvlar va mukofotlarni normallashtiring** (`VecNormalize`) — uzluksiz boshqaruvda bu koʻpincha hal qiluvchi.
+- Loglarda **taxminiy KL** va **kesish ulushini** kuzating: ular katta boʻlsa, learning rate ni pasaytiring.
+- Critic ning **tushuntirilgan dispersiyasini** musbat va oʻsib boruvchi saqlang; foydasiz critic shovqinli ustunliklarni bildiradi.
+
+## Algoritmni tanlash
+
+| Vaziyat | Yaxshi sukut boʻyicha tanlov | Nima uchun |
+|---|---|---|
+| kichik diskret harakatlar toʻplami, arzon muhit | DQN yoki PPO | ikkalasi ham ishlaydi; DQN maʼlumotlarni qayta ishlatadi |
+| uzluksiz boshqaruv, qimmat namunalar | **SAC** yoki TD3 | off-policy, qayta ijro buferi, tajriba jihatidan samarali |
+| ommaviy parallel simulyatsiya | **PPO** | barqaror, koʻp muhitlar bilan masshtablanadi |
+| koʻp agentli yoki self-play oʻyinlar | PPO variantlari | barqaror on-policy yangilanishlar |
+| mukofotlar bilan LLM ni dooʻqitish | PPO, GRPO yoki DPO uslubidagi usullar | NLP kursida koʻrib chiqilgan |
+
+**SAC (Soft Actor-Critic)** off-policy qayta ijro buferi bilan mukofot *va* siyosat entropiyasini maksimallashtiradi — robototexnika uslubidagi uzluksiz boshqaruv uchun kuchli sukut boʻyicha tanlov.
+
+<Warning>Siyosat gradiyenti natijalari tasodifiy seedlar va hatto amalga oshirish tafsilotlari (normallashtirish, boshlangʻich qiymatlar, learning rate jadvallari) orasida juda farq qiladi. Doim kamida 3–5 ta seed boʻyicha oʻrtacha va tarqalishni keltiring, teng muhit qadamlarida solishtiring va muhim ishlar uchun oʻzingiz yozganlaridan koʻra yaxshi sinalgan amalga oshirishlarni afzal koʻring.</Warning>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Bazaviy qiymatsiz REINFORCE**, keyin oʻrganish juda shovqinli boʻlgani uchun voz kechish.
+- Oddiy on-policy usullarda **eski maʼlumotlarni qayta ishlatish**.
+- Uzluksiz boshqaruvda **kuzatuvlarni normallashtirishni unutish**.
+- PPO uchun siyosatni qulatadigan **juda yuqori learning rate**.
+- Deterministik baholash nazarda tutilganda (yoki aksincha) aytmasdan **stoxastik siyosatlarni sempllash bilan baholash**.
+- **Algoritmlarni turli qadam byudjetlarida solishtirish.**
+
+## Amaliyot
+
+1. Yuqoridagi REINFORCE kodini CartPole da qaytimni normallashtirish bilan va usiz oʻqiting; 3 ta seed boʻyicha ikkala oʻrganish egri chizigʻini chizing.
+2. Oʻrganilgan qiymat bazaviy modelini (actor-critic) qoʻshing va dispersiya hamda tezlikni solishtiring.
+3. PPO ni LunarLander-v3 da 1, 4 va 16 ta parallel muhit bilan 1 mln qadam oʻqiting; real vaqt va yakuniy qaytimni solishtiring.
+4. SAC va PPO ni Pendulum-v1 da bir xil qadam byudjeti bilan oʻqiting va yakuniy qaytimlarni solishtiring.
+
+## Xulosa
+
+- Siyosat gradiyentlari siyosatni toʻgʻridan-toʻgʻri optimallashtiradi: harakatlar log-ehtimolligini ular qanchalik yaxshi chiqqaniga mutanosib oshiradi.
+- Bazaviy qiymatlar va ustunliklar dispersiyani kamaytiradi; actor-critic siyosatni oʻrganilgan qiymat funksiyasi bilan birlashtiradi; GAE siljish–dispersiya murosasini sozlaydi.
+- PPO ning kesilgan maqsadi yangilanishlarni kichik va barqaror saqlaydi; u ishonchli sukut boʻyicha tanlov va klassik RLHF optimizatori.
+- Samarali uzluksiz boshqaruv uchun SAC/TD3, kichik diskret masalalar uchun DQN dan foydalaning.
+- Normallashtiring, KL va qiymat diagnostikasini loglang va natijalarni seedlar boʻyicha keltiring.

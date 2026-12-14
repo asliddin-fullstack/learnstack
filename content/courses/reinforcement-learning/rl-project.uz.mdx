@@ -1,0 +1,163 @@
+---
+title: "Loyiha: agentni oʻqiting"
+summary: "Butun kursni himoya qila oladigan bitta tajribaga qoʻllang: Gymnasium muhitini tanlang yoki kichik oʻzingiznikini quring, tasodifiy va qoʻlda yozilgan bazaviy modellarni yozib qoʻying, Stable-Baselines3 bilan DQN va PPO ni oʻqiting, ishga tushirishlarni kuzating va seedlar boʻyicha adolatli baholang, xatti-harakat va nosozlik rejimlarini tahlil qiling, ablyatsiya oʻtkazing va natijalarni video, grafiklar va aniq tavsif bilan eʼlon qiling."
+takeaways:
+  - "Ishonchli RL loyihasi aniq belgilangan muhit va bazaviy modellardan boshlanadi: tasodifiy siyosat, oddiy qoʻlda yozilgan evristika va oʻz muhitlari uchun muhit Gymnasium API siga amal qilishi hamda mukofotlar siz oʻylagan maʼnoni bildirishini tekshirish."
+  - "Harakatlar fazosiga mos kamida ikkita algoritmni oʻqiting (diskret uchun DQN va PPO, uzluksiz uchun PPO yoki SAC) — loglangan oʻrganish egri chiziqlari, alohida baholash muhiti, koʻp epizodlarda deterministik baholash va teng qadam byudjetlarida kamida 3–5 ta seed boʻyicha natijalar bilan."
+  - "Faqat raqamlarni emas, xatti-harakatni tushuntiring: yozib olingan epizodlarni koʻring, mukofotni aldash va nosozlik rejimlarini qidiring, gipotezani tekshiradigan bitta ablyatsiya oʻtkazing va har kim natijalarni takrorlay olishi uchun kod, konfiglar, grafiklar va videolarni eʼlon qiling."
+quiz:
+  - q: "PPO agentingiz bitta seedda 220, boshqa ikkitasida 90 va 110 ball oladi. Buni qanday keltirish kerak?"
+    options: ["220 — eng yaxshi ishga tushirish", "Barcha seedlar boʻyicha oʻrtacha va tarqalish, masalan 140 ± 57, alohida ishga tushirishlarni ham koʻrsatib", "Faqat oxirgi epizod medianasi", "Keltirmaslik"]
+  - q: "Nega algoritmlarni bir xil muhit qadamlari sonida solishtirish kerak?"
+    options: ["Grafiklar chiroyliroq boʻladi", "Tajriba samaradorligi — natijaning bir qismi; koʻproq qadam berilgan usul faqat shu sababli yaxshiroq koʻrinishi mumkin", "Kutubxonalar buni talab qiladi", "Kamroq xotira sarflash uchun"]
+cards:
+  - q: "RL loyihasida ablyatsiya nima?"
+    a: "Qolgan hamma narsani oʻzgartirmagan holda bitta komponentni (masalan, mukofotni shakllantirish, kuzatuvlarni normallashtirish, maqsad tarmogʻi) olib tashlash yoki oʻzgartirib, uning taʼsirini oʻlchash."
+  - q: "Nega agentning videosini yozib olish kerak?"
+    a: "Qaytim egri chiziqlari agent oʻzini qanday tutishini yashiradi; videolar raqamlar koʻrsatmaydigan mukofotni aldash, gʻalati strategiyalar va nosozlik rejimlarini ochib beradi."
+---
+
+Bu loyiha kursni portfolioda koʻrsatish va suhbatda himoya qilish mumkin boʻlgan bitta tajribaga aylantiradi. Maqsad lider jadvalidagi eng yuqori ball emas — agent nimani oʻrganganini halol tushuntiradigan toza, takrorlanadigan solishtirish.
+
+<Analogy title="adolatli taʼm sinovi">
+
+Yangi espresso aralashmasi yaxshiroq ekanini isbotlash uchun uni sizni allaqachon yaxshi koʻradigan doʻstingizga bir marta quyib bermaysiz. Ikkala aralashmani bir xil tayyorlaysiz, turli kunlarda koʻp odamga koʻr-koʻrona taqdim etasiz va natijalarni — eski aralashma yutgan kunlarni ham — keltirasiz. Yaxshi RL loyihasi agentlar orasidagi adolatli taʼm sinovidir.
+
+</Analogy>
+
+## 1-qadam: muhitni tanlang
+
+Bittasini tanlang:
+
+| Variant | Harakatlar fazosi | Qiyinlik |
+|---|---|---|
+| LunarLander-v3 | diskret (4) — yoki uzluksiz varianti | oʻrtacha; 200 da yechilgan hisoblanadi |
+| Acrobot-v1 / MountainCar-v0 | diskret | siyrak mukofotlar; izlanish muhim |
+| Pendulum-v1, BipedalWalker-v3 | uzluksiz | PPO va SAC ni solishtirish uchun yaxshi |
+| `ale-py` orqali Atari oʻyini | diskret, piksellar | qiyin; GPU va millionlab kadr kerak |
+| **oʻz muhitingiz** (masalan, novvoyxona yoki kupon masalasi) | sizning dizayningiz | puxta qilinsa, eng taʼsirli |
+
+Oʻz muhitingiz uchun Gymnasium API sini amalga oshiring va tekshiring:
+
+```python
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+
+class BakeryEnv(gym.Env):
+    """Each step is one hour; the agent decides how many croissants to bake."""
+    def __init__(self, hours=12):
+        self.hours = hours
+        self.action_space = spaces.Discrete(4)                       # bake 0, 12, 24, 36
+        self.observation_space = spaces.Box(0, 1, shape=(3,), dtype=np.float32)
+
+    def _obs(self):
+        return np.array([self.stock / 100, self.hour / self.hours, self.weekday / 6], dtype=np.float32)
+
+    def reset(self, seed=None, options=None):
+        super().reset(seed=seed)
+        self.stock, self.hour, self.weekday = 20, 0, int(self.np_random.integers(7))
+        return self._obs(), {}
+
+    def step(self, action):
+        baked = 12 * int(action)
+        demand = self.np_random.poisson(8 + 6 * (self.hour in (1, 2, 3)) + 3 * (self.weekday >= 5))
+        sold = min(self.stock + baked, demand)
+        self.stock = min(self.stock + baked - sold, 100)
+        self.hour += 1
+        reward = 2.0 * sold - 1.0 * baked
+        terminated = self.hour >= self.hours
+        if terminated:
+            reward -= 0.5 * self.stock                                # leftover waste at closing
+        return self._obs(), reward, terminated, False, {"sold": sold, "demand": demand}
+
+from stable_baselines3.common.env_checker import check_env
+check_env(BakeryEnv())
+```
+
+## 2-qadam: bazaviy modellar
+
+- **Tasodifiy siyosat**: 100 epizod boʻyicha qaytimning oʻrtacha qiymati va standart chetlanishi.
+- **Evristika**: oddiy qoida (CartPole: yiqilayotgan tomonga itarish; novvoyxona: “qoldiq 10 tadan kam boʻlsa, 12 ta pishir”).
+- Oʻz muhitlari uchun mukofotning mantiqiyligini ham tekshiring: evristika qoʻlda hisoblaganda kutganingizni oladimi?
+
+## 3-qadam: oʻqiting
+
+```python
+from stable_baselines3 import DQN, PPO
+from stable_baselines3.common.env_util import make_vec_env
+from stable_baselines3.common.callbacks import EvalCallback
+
+for algo in (DQN, PPO):
+    for seed in range(5):
+        env = make_vec_env("LunarLander-v3", n_envs=8 if algo is PPO else 1, seed=seed)
+        eval_env = make_vec_env("LunarLander-v3", n_envs=1, seed=1_000 + seed)
+        cb = EvalCallback(eval_env, eval_freq=10_000, n_eval_episodes=20, deterministic=True,
+                          log_path=f"logs/{algo.__name__}/{seed}", best_model_save_path=None)
+        model = algo("MlpPolicy", env, seed=seed, verbose=0, tensorboard_log="runs")
+        model.learn(total_timesteps=1_000_000, callback=cb)
+        model.save(f"models/{algo.__name__}_{seed}")
+```
+
+- Oʻzingiz sozlashdan oldin sozlangan giperparametrlardan (RL Baselines3 Zoo) boshlang.
+- **Baholashni** oʻqitishdan **alohida** saqlang — boshqa seedlar bilan va izlanishsiz.
+- Ishga tushirishlarni TensorBoard yoki Weights & Biases da kuzating; har bir ishga tushirish bilan konfiglarni saqlang.
+
+## 4-qadam: adolatli baholang
+
+- Har bir algoritm uchun **muhit qadamlariga nisbatan baholashdagi oʻrtacha qaytimni** seedlar boʻyicha tarqalishning soyali tasmasi bilan chizing (standart chetlanish yoki 95% bootstrap ishonch oraligʻi).
+- Yakuniy jadval tuzing: oxirgi baholash uchun seedlar boʻyicha oʻrtacha ± std, shuningdek tasodifiy va evristik bazaviy modellar.
+- Kam seedlarda barqarorroq boʻlgan **kvartillararo oʻrtacha** va yaxshilanish ehtimolligi statistikalarini (`rliable` kutubxonasidan) koʻrib chiqing.
+
+| Siyosat | Oʻrtacha qaytim | Seedlar boʻyicha std | Qadamlar |
+|---|---|---|---|
+| tasodifiy | | | — |
+| evristika | | | — |
+| DQN | | | 1M |
+| PPO | | | 1M |
+
+## 5-qadam: xatti-harakatni tushuning
+
+```python
+from gymnasium.wrappers import RecordVideo
+env = RecordVideo(gym.make("LunarLander-v3", render_mode="rgb_array"), "videos", episode_trigger=lambda e: e < 5)
+```
+
+- Eng yaxshi va eng yomon seedlar videolarini koʻring: agent qoʻnish oʻrniga halokatdan qochish uchun havoda muallaq turmaydimi? Novvoyxona agenti ish kunlarida pishirishni toʻxtatmaydimi?
+- Holat hududlari boʻyicha harakat chastotalarini chizing; mukofotni aldashni tekshiring.
+- Bitta **nosozlik rejimini** aniqlang va uning sababini tushuntiring.
+
+## 6-qadam: bitta ablyatsiya
+
+Qolgan hamma narsani oʻzgartirmasdan bitta gipotezani tekshiring, masalan:
+
+- Kuzatuvlarni normallashtirish bilan va usiz PPO.
+- Maqsad tarmogʻi bilan va usiz DQN.
+- Isrof jarimasi bilan va usiz novvoyxona mukofoti — va xatti-harakat qanday oʻzgaradi.
+
+## 7-qadam: tavsif yozing
+
+Repozitoriyni eʼlon qiling: muhit (va oʻz muhitingiz kodi), aniq versiyalar va konfiglar, oʻqitish va baholash skriptlari, grafiklar, bir nechta video yoki GIF, natijalar jadvali, ablyatsiya, nosozliklar tahlili va “keyin nimani sinab koʻrgan boʻlardim”. Har kim `python train.py --algo ppo --seed 0` ni qayta ishga tushirib, oʻxshash raqamlarni olishi kerak.
+
+<Note>RL da takrorlanuvchanlik hatto ekspertlar uchun ham qiyin: seedlar, kutubxona versiyalari, uskuna va parallelizm natijalarni oʻzgartiradi. Versiyalarni qatʼiylashtiring, seedlarni hamma joyda belgilang (muhit, NumPy, PyTorch) va natijalar farq qilganda buni halol ayting — taqrizchilar va intervyuerlar aynan shu halollikni izlaydi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Faqat bitta seed** — yoki faqat eng yaxshisini keltirish.
+- Izlanish yoqilgan holda **oʻqitish muhitida baholash**.
+- Turli algoritmlar uchun **turli qadam byudjetlari**.
+- **Bazaviy modellar yoʻqligi**, natijada 150 qaytim hech narsani anglatmaydi.
+- **Agentga hech qachon qaramaslik.**
+- **API ni buzadigan oʻz muhitlari** (notoʻgʻri dtype lar, terminated va truncated chalkashligi).
+
+## Amaliyot
+
+1–7-qadamlarni bajaring, repozitoriyni tasodifiy siyosat yonida oʻqitilgan agentning qisqa videosi bilan eʼlon qiling va kuzatgan eng kutilmagan xatti-harakatingizni tushuntiradigan boʻlim qoʻshing.
+
+## Xulosa
+
+- Muhitni tanlang va tekshiring; tasodifiy va evristik bazaviy modellarni yozib qoʻying.
+- Mos algoritmlarni sinalgan kutubxonalar bilan, alohida baholash va teng byudjetlarda bir nechta seed bilan oʻqiting.
+- Oʻrtacha va tarqalishni keltiring, videolarni koʻring va nosozlik rejimlarini tahlil qiling.
+- Gipotezani tekshirish uchun bitta nazoratli ablyatsiya oʻtkazing.
+- Natijalar takrorlanishi uchun kod, konfiglar, grafiklar va videolarni eʼlon qiling.

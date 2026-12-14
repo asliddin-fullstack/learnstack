@@ -1,0 +1,182 @@
+---
+title: "Chuqur Q-tarmoqlar"
+summary: "Q-learning ni neyron tarmoqlar bilan masshtablang: har bir harakat uchun bitta qiymat chiqaradigan tarmoq bilan Q(s, a) ni approksimatsiya qilish, nega oddiy chuqur Q-learning beqaror, tajribani qayta ijro etish va maqsad tarmoqlari, PyTorch da DQN loss va oʻqitish sikli, Atari uslubidagi piksel kirishlari uchun kadrlarni oldindan ishlash va steklash, Double DQN, dueling tarmoqlar, ustuvor qayta ijro va Rainbow kabi yaxshilanishlar hamda amalda Stable-Baselines3 dan foydalanish."
+takeaways:
+  - "Chuqur Q-tarmoq Q-jadvalni holatni qabul qilib, har bir diskret harakat uchun Q-qiymat chiqaradigan neyron tarmoq bilan almashtiradi. U Q-learning maqsadi r + γ·max Q(s′, a′) tomon regressiya bilan oʻqitiladi, shuning uchun oʻxshash holatlar bilim almashadi va oʻyin ekranlari kabi ulkan holat fazolari oʻrganiladigan boʻladi."
+  - "Oddiy oʻqitish uzoqlashadi, chunki ketma-ket namunalar korrelyatsiyalangan va maqsad har bir yangilanish bilan siljiydi. DQN oʻrganishni oʻtgan oʻtishlarni tasodifiy tanlaydigan tajribani qayta ijro etish buferi va maqsad tarmogʻi — maqsadlarni hisoblash uchun sekin yangilanadigan nusxa bilan barqarorlashtiradi."
+  - "Double DQN oshirib baholashni kamaytiradi, dueling boshlar holat qiymatini harakat ustunliklaridan ajratadi, ustuvor qayta ijro kutilmagan oʻtishlarga eʼtibor qaratadi, Rainbow esa bularni birlashtiradi. DQN faqat diskret harakatlar bilan ishlaydi; amalda Stable-Baselines3 kabi sinalgan kutubxonadan foydalaning, qaytimlarni seedlar boʻyicha kuzating va millionlab muhit qadamlarini rejalashtiring."
+quiz:
+  - q: "DQN berilgan holat uchun nima chiqaradi?"
+    options: ["Bitta harakat", "Har bir mumkin boʻlgan diskret harakat uchun bitta Q-qiymat bahosi", "Keyingi holat", "Epizod tugash ehtimolligi"]
+  - q: "Nega DQN oxirgi oʻtishdan oʻrganish oʻrniga qayta ijro buferidan tasodifiy mini-batchlar oladi?"
+    options: ["Xotirani tejash uchun", "Ketma-ket namunalar orasidagi korrelyatsiyani uzish va tajribani qayta ishlatish uchun, bu oʻqitishni barqarorlashtiradi", "Chunki muhit deterministik", "Mukofotlardan foydalanmaslik uchun"]
+  - q: "Maqsad tarmogʻining vazifasi nima?"
+    options: ["U izlanish harakatlarini tanlaydi", "U barqaror maqsadlarni hisoblash uchun ishlatiladigan, vaqti-vaqti bilan yangilanadigan Q-tarmoq nusxasi", "U qayta ijro buferini saqlaydi", "U mukofotlarni bashorat qiladi"]
+cards:
+  - q: "Tajribani qayta ijro etish nima?"
+    a: "Oʻtishlarni (s, a, r, s′, done) buferda saqlash va undan tasodifiy mini-batchlarda oʻqitish; bu maʼlumotlarni dekorrelyatsiya qiladi va tajribani qayta ishlatadi."
+  - q: "Double DQN qaysi muammoni tuzatadi?"
+    a: "Shovqinli baholar boʻyicha maksimum olish tufayli Q-qiymatlarni oshirib baholash; keyingi harakat onlayn tarmoq bilan tanlanadi va maqsad tarmogʻi bilan baholanadi."
+  - q: "Nega Atari kadrlari steklanadi?"
+    a: "Bitta kadr harakatni koʻrsatmaydi; oxirgi 4 kadrni steklash tarmoqqa tezlik va yoʻnalishni aniqlash imkonini beradi va holatni Markov holatiga yaqinlashtiradi."
+---
+
+2015 yilda DeepMind ning DQN i xom piksellar va hisob boʻyicha 49 ta Atari oʻyinini oʻynashni oʻrgandi va koʻpchiligida inson darajasiga yetdi — bitta tarmoq arxitekturasi, bitta giperparametrlar toʻplami. Aynan shu payt chuqur RL jadal rivojlana boshladi. Asosiy gʻoya — siz allaqachon biladigan Q-learning; bu dars uni barqaror qilgan muhandislik haqida.
+
+<Analogy title="eski oʻyinlarni qayta koʻradigan murabbiy">
+
+Futbol murabbiyi faqat oxirgi oʻyin epizodidan oʻrganmaydi. U koʻplab oʻtgan oʻyinlar yozuvlarini saqlaydi, oxirgi oʻyin taʼsiriga berilmaslik uchun tasodifiy lavhalarni qayta koʻradi va faqat bir necha haftada bir yangilaydigan qatʼiy taktik kitob bilan solishtiradi, shunda oʻlchov mezoni har kuni oʻzgarmaydi. Qayta ijro buferi va maqsad tarmogʻi — aynan shu odatlar.
+
+</Analogy>
+
+## Jadvallardan tarmoqlarga
+
+```
+tabular:   Q[s, a]                         one number per state–action pair
+DQN:       Q(s, ·; θ) = network(s)         state in → vector of |A| values out
+
+CartPole:  4 numbers → MLP (128, 128) → 2 Q-values (left, right)
+Atari:     4 stacked 84×84 grey frames → 3 conv layers → MLP → 18 Q-values
+```
+
+Oʻqitish — regressiya: (s, a, r, s′, done) oʻtishi uchun
+
+```
+target y = r                              if done
+         = r + γ · max_a′ Q(s′, a′; θ⁻)    otherwise          # θ⁻: target network
+loss     = Huber( Q(s, a; θ) − y )                            # robust to large errors
+```
+
+Barcha harakat qiymatlarini bitta toʻgʻri oʻtishda chiqarish `argmax` ni tanlashni arzon qiladi — lekin bu DQN ga **kichik, diskret** harakatlar toʻplami kerakligini ham bildiradi.
+
+## Nega oddiy chuqur Q-learning ishlamaydi
+
+1. **Korrelyatsiyalangan maʼlumotlar**: ketma-ket kadrlar deyarli bir xil; ular boʻyicha gradient qadamlari joriy vaziyatga moslashib, boshqalarini unutadi.
+2. **Siljiydigan maqsadlar**: maqsad oʻqitilayotgan tarmoqning oʻzidan foydalanadi, shuning uchun har bir yangilanish maqsadni siljitadi — xuddi oʻz soyangizni quvish kabi.
+3. **Halokatli uchlik**: off-policy oʻrganish + bootstrapping + funksiya approksimatsiyasi qiymatlarni uzoqlashtirishi mumkin.
+
+DQN ning ikki tuzatishi:
+
+- **Tajribani qayta ijro etish**: oxirgi ~100 ming–1 mln oʻtishni saqlash; tasodifiy mini-batchlarda (32–256) oʻqitish. Bu namunalarni dekorrelyatsiya qiladi va har bir tajribani koʻp marta qayta ishlatadi.
+- **Maqsad tarmogʻi**: faqat maqsadlar uchun ishlatiladigan θ⁻ nusxasi, har N qadamda (qattiq yangilanish) yoki sekin (yumshoq: θ⁻ ← τ·θ + (1 − τ)·θ⁻, τ ≈ 0,005) yangilanadi.
+
+## PyTorch da ixcham DQN
+
+```python
+import copy, random, collections
+import gymnasium as gym, numpy as np, torch, torch.nn as nn
+
+env = gym.make("CartPole-v1")
+n_obs, n_act = env.observation_space.shape[0], env.action_space.n
+q = nn.Sequential(nn.Linear(n_obs, 128), nn.ReLU(),
+                  nn.Linear(128, 128), nn.ReLU(), nn.Linear(128, n_act))
+q_target = copy.deepcopy(q)
+opt = torch.optim.Adam(q.parameters(), lr=5e-4)
+buffer = collections.deque(maxlen=50_000)
+gamma, batch, eps = 0.99, 64, 1.0
+
+s, _ = env.reset(seed=0)
+for step in range(50_000):
+    if random.random() < eps:
+        a = env.action_space.sample()
+    else:
+        with torch.no_grad():
+            a = int(q(torch.as_tensor(s, dtype=torch.float32)).argmax())
+    s2, r, terminated, truncated, _ = env.step(a)
+    buffer.append((s, a, r, s2, terminated))          # store "terminated", not "truncated"
+    s = env.reset()[0] if (terminated or truncated) else s2
+    eps = max(0.05, eps - 1 / 10_000)                 # linear decay over 10k steps
+
+    if len(buffer) >= 1_000:
+        S, A, R, S2, D = map(np.array, zip(*random.sample(buffer, batch)))
+        S, S2 = torch.as_tensor(S, dtype=torch.float32), torch.as_tensor(S2, dtype=torch.float32)
+        A = torch.as_tensor(A)
+        R, D = torch.as_tensor(R, dtype=torch.float32), torch.as_tensor(D, dtype=torch.float32)
+        with torch.no_grad():
+            y = R + gamma * (1 - D) * q_target(S2).max(dim=1).values
+        pred = q(S).gather(1, A.unsqueeze(1)).squeeze(1)
+        loss = nn.functional.smooth_l1_loss(pred, y)
+        opt.zero_grad(); loss.backward()
+        nn.utils.clip_grad_norm_(q.parameters(), 10)
+        opt.step()
+    if step % 1_000 == 0:
+        q_target.load_state_dict(q.state_dict())       # hard target update
+```
+
+Muhim jihatlar: oʻrganishdan oldin **isinish** davri, Huber loss va gradient kesish, ε ni qatʼiy qadamlar soni davomida kamaytirish va haqiqiy terminal holatlardan bootstrap qilishni toʻxtatadigan `(1 − done)` niqobi.
+
+## Piksellar: Atari uslubidagi oʻyinlar uchun oldindan ishlov
+
+```
+raw frame 210×160×3 → greyscale → resize to 84×84 → stack last 4 frames → (4, 84, 84)
+frame skip: repeat each action for 4 frames (faster, still controllable)
+reward clipping: sign(r) ∈ (−1, 0, +1) so one set of hyperparameters fits all games
+no-op starts / sticky actions: avoid memorising one deterministic sequence
+```
+
+- **Kadrlarni steklash** tarmoqqa harakatni beradi — bitta kadrdan toʻp yuqoriga yoki pastga uchayotganini bilib boʻlmaydi.
+- Gymnasium ning `AtariPreprocessing` va `FrameStackObservation` oʻramlari (`ale-py` bilan) bularni amalga oshiradi.
+- Byudjet: klassik natijalar oʻyin boshiga 10–50 million kadr, GPU da soatlar va kunlar sarflagan.
+
+## Yaxshilanishlar
+
+| Usul | Gʻoya | Foydasi |
+|---|---|---|
+| **Double DQN** | a′ ni onlayn tarmoq bilan tanlash, maqsad tarmogʻi bilan baholash | oshirib baholashni kamaytiradi |
+| **Dueling DQN** | boshni V(s) va A(s, a) ustunliklariga ajratib, keyin Q ga birlashtirish | harakatlar kam taʼsir qiladigan joylarda yaxshiroq qiymatlar |
+| **Ustuvor qayta ijro** | katta TD xatoli oʻtishlarni koʻproq tanlash (ahamiyat vaznlari bilan) | tezroq oʻrganish |
+| **n-qadamli qaytimlar** | bootstrapdan oldin bir nechta haqiqiy mukofotdan foydalanish | xizmat tezroq tarqaladi |
+| **Taqsimotli RL (C51, QR-DQN)** | faqat oʻrtachani emas, qaytim taqsimotini bashorat qilish | boyroq signal, yaxshiroq natija |
+| **Shovqinli tarmoqlar** | vaznlardagi oʻrganiladigan shovqin ε-greedy ni almashtiradi | holatga bogʻliq izlanish |
+| **Rainbow** | yuqoridagilarning barchasini birlashtiradi | kuchli Atari bazaviy modeli |
+
+```
+Double DQN target:
+a* = argmax_a′ Q(s′, a′; θ)          # online network chooses
+y  = r + γ · Q(s′, a*; θ⁻)            # target network evaluates
+```
+
+## Stable-Baselines3 bilan DQN
+
+RL algoritmlarini noldan yozish oʻrganish uchun foydali; haqiqiy ish uchun sinalgan amalga oshirishdan foydalaning:
+
+```python
+from stable_baselines3 import DQN
+from stable_baselines3.common.evaluation import evaluate_policy
+
+model = DQN("MlpPolicy", "CartPole-v1", learning_rate=5e-4, buffer_size=50_000,
+            learning_starts=1_000, batch_size=64, target_update_interval=1_000,
+            exploration_fraction=0.2, exploration_final_eps=0.05, verbose=0, seed=0)
+model.learn(total_timesteps=100_000)
+mean, std = evaluate_policy(model, model.get_env(), n_eval_episodes=20, deterministic=True)
+print(f"mean return {mean:.1f} ± {std:.1f}")
+```
+
+- Koʻp muhitlar uchun sozlangan giperparametrlar **RL Baselines3 Zoo** da toʻplangan.
+- Oʻqitish egri chiziqlarini TensorBoard da loglang (`tensorboard_log=`) va alohida muhitda baholang.
+
+<Note>RL xatolari kamdan-kam ishdan chiqishga olib keladi; agent shunchaki hech narsa oʻrganmaydi. Qatlamma-qatlam disk raskadrovka qiling: muhitni tasodifiy siyosat bilan tekshiring, avval oddiy muhitga moslang, Q-qiymatlarni loglang (portlayotgan qiymatlar beqarorlik belgisi), maqsad `terminated` ni toʻgʻri ishlatishini tekshiring va xuddi shu muhit va seedda kutubxona amalga oshirishi bilan solishtiring.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- Oʻzingiz yozgan DQN da **maqsad tarmogʻi yoki qayta ijro buferi yoʻqligi**.
+- **Vaqt chegarasi boʻyicha kesishni terminal deb hisoblash.**
+- Piksel kirishlari uchun **kadrlarni steklashni unutish**.
+- **Juda kam qadam oʻqitib**, usul ishlamaydi degan xulosaga kelish.
+- **Uzluksiz harakatlar uchun DQN** (SAC, TD3 yoki PPO dan foydalaning).
+- Seedlar boʻyicha oʻrtacha va tarqalish oʻrniga **eng yaxshi seedni keltirish**.
+
+## Amaliyot
+
+1. Yuqoridagi PyTorch DQN ni CartPole da 3 ta seed bilan oʻqiting; epizod qaytimlari va oʻrtacha maksimal Q-qiymatni chizing.
+2. Maqsad tarmogʻini, keyin qayta ijro buferini olib tashlang va barqarorlikka nima boʻlishini tasvirlang.
+3. Double DQN ni amalga oshiring (ikki qator oʻzgaradi) va CartPole yoki LunarLander da Q-qiymatlarni oshirib baholashni solishtiring.
+4. Stable-Baselines3 DQN ni LunarLander-v3 da 500 ming qadam oʻqiting va baholashdagi oʻrtacha qaytimni tasodifiy siyosat bilan solishtiring.
+
+## Xulosa
+
+- DQN Q ni har bir diskret harakat uchun qiymat chiqaradigan neyron tarmoq bilan approksimatsiya qiladi.
+- Tajribani qayta ijro etish va maqsad tarmoqlari korrelyatsiyalangan maʼlumotlar va siljiydigan maqsadlarni jilovlaydi.
+- Piksel kirishlariga oldindan ishlov, kadrlarni steklash va koʻp millionlab kadrlar kerak.
+- Double, dueling, ustuvor, n-qadamli va taqsimotli variantlar — Rainbow da birlashgan — natijalarni yaxshilaydi.
+- Sinalgan kutubxonalardan foydalaning, seedlar boʻyicha baholang va uzluksiz harakatlar uchun boshqa usullarga oʻting.

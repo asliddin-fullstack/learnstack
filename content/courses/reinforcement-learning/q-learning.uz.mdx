@@ -1,0 +1,168 @@
+---
+title: "Q-learning"
+summary: "Modelsiz tajribadan optimal xatti-harakatni oʻrganing: Monte-Karlo va vaqt farqlari boʻyicha oʻrganish, Q-learning yangilanishi va nega u off-policy, uning on-policy qarindoshi SARSA, ε-greedy izlanish va uning jadvallari, Gymnasium dagi FrozenLake va Taxi da jadvalli Q-learning ni amalga oshirish, learning rate va diskontni tanlash, yaqinlashish shartlari hamda chuqur RL ga olib keladigan jadvallar cheklovlari."
+takeaways:
+  - "Modelsiz usullar qiymatlarni namunaviy tajribadan oʻrganadi. Monte-Karlo epizod tugashini kutib, haqiqiy qaytimdan foydalanadi; vaqt farqlari (TD) boʻyicha oʻrganish har bir qadamdan keyin mukofot va keyingi holat qiymatining joriy bahosi bilan yangilanadi — bootstrapping —, shuning uchun tezroq oʻrganadi va uzluksiz vazifalarda ishlaydi."
+  - "Q-learning Q(s, a) ni r + γ·max Q(s′, a′) tomon siljitadi. Maqsad agent aslida nima qilishidan qatʼi nazar eng yaxshi keyingi harakatdan foydalangani uchun u ε-greedy bilan izlanib, optimal siyosatni oʻrganadi (off-policy). SARSA keyin haqiqatda tanlangan harakatdan foydalanadi (on-policy) va izlanish xavfli boʻlganda xavfsizroq xatti-harakatni oʻrganadi."
+  - "Jadvalli Q-learning har bir holat–harakat juftligi yetarlicha koʻp tashrif buyurilsa va learning rate toʻgʻri kamaysa, optimal Q ga yaqinlashadi. Amalda α, γ va ε jadvalini sozlang, greedy siyosatni koʻp epizod va seedlarda alohida baholang — va jadvallar katta yoki uzluksiz holat fazolariga masshtablanmasligini unutmang."
+quiz:
+  - q: "(s, a, r, s′) oʻtishi uchun Q-learning maqsadi qanday?"
+    options: ["Faqat r", "r + γ · a′ boʻyicha Q(s′, a′) ning maksimumi", "Epizodning toʻliq qaytimi", "Q(s, a) + 1"]
+  - q: "Nega Q-learning off-policy deb ataladi?"
+    options: ["U umuman siyosatdan foydalanmaydi", "U boshqa, izlanuvchi siyosatga amal qilib, greedy (optimal) siyosat qiymatini oʻrganadi", "U faqat oflayn ishlaydi", "U epizodda bir marta yangilanadi"]
+  - q: "Tasodifiy qadam juda qimmat boʻlgan jar yonida oʻqitish paytida qaysi usul xavfsizroq yoʻlni oʻrganadi?"
+    options: ["Q-learning", "SARSA, chunki u oʻz izlanish harakatlarini hisobga oladi", "Qiymatlar iteratsiyasi", "Tasodifiy siyosat"]
+cards:
+  - q: "RL da bootstrapping nima?"
+    a: "Bahoni boshqa baho yordamida yangilash — masalan, toʻliq qaytimni kutish oʻrniga keyingi holatning joriy qiymatidan foydalanish."
+  - q: "TD xatosi nima?"
+    a: "δ = r + γ·V(s′) − V(s): bir qadamli maqsad va joriy baho orasidagi farq; yangilanish bahoni α·δ ga siljitadi."
+  - q: "Nega jadvalli Q-learning Atari ni piksellardan oʻynay olmaydi?"
+    a: "Mumkin boʻlgan ekranlar soni astronomik darajada katta, shuning uchun jadval qiymatlarni saqlay yoki umumlashtira olmaydi; neyron tarmoq kabi funksiya approksimatori kerak."
+---
+
+Qiymatlar iteratsiyasi optimal siyosatlarni topardi — lekin unga toʻliq model kerak edi: har bir oʻtish ehtimolligi va mukofot. Real muhitlar sizga P va R ni bermaydi. Agent **tajribadan** oʻrganishi kerak: harakat qilish orqali yigʻilgan (holat, harakat, mukofot, keyingi holat) kortejlari. 1989 yilda taklif qilingan **Q-learning** — buni qilishning klassik usuli va chuqur RL ning asosi.
+
+<Analogy title="shaharni piyoda oʻrganish">
+
+Yangi shaharning toʻliq xaritasini sizga berishmaydi. Siz yurasiz va har bir burchakda kerakli qahvaxonagacha qancha qolganini aniqlashtirasiz — yetib borganda emas, darhol: “bu burchakdan u maydongacha bitta koʻcha, maydondan qahvaxonagacha besh daqiqa ekanini allaqachon bilaman, demak bu yerdan taxminan olti daqiqa”. Yoʻl-yoʻlakay taxminlarni boshqa taxminlar asosida yangilash — vaqt farqlari boʻyicha oʻrganish.
+
+</Analogy>
+
+## Namunalardan oʻrganish: Monte-Karlo va TD
+
+```
+Monte Carlo:  V(s) ← V(s) + α · (G − V(s))                    # wait for the real return G
+TD(0):        V(s) ← V(s) + α · (r + γ·V(s′) − V(s))          # use the next estimate now
+                                   └──── TD target ───┘
+```
+
+| | Monte-Karlo | Vaqt farqlari |
+|---|---|---|
+| yangilanishlar | epizod oxirida | har bir qadamdan keyin |
+| maqsad | haqiqiy qaytim (siljishsiz, yuqori dispersiya) | bootstrap baho (siljishli, pastroq dispersiya) |
+| uzluksiz vazifalar | yoʻq | ha |
+| odatiy tezlik | sekinroq | odatda tezroq |
+
+n-qadamli usullar va TD(λ) oʻrtada joylashib, bir nechta haqiqiy mukofotni bootstrap dum bilan aralashtiradi.
+
+## Q-learning
+
+```
+initialise Q(s, a) = 0 for all s, a
+for each episode:
+    s = reset()
+    repeat:
+        a = ε-greedy action from Q(s, ·)
+        take a, observe r, s′
+        Q(s, a) ← Q(s, a) + α · [ r + γ · max_a′ Q(s′, a′) − Q(s, a) ]     # (if s′ terminal: target = r)
+        s = s′
+    until episode ends
+```
+
+- **Off-policy**: maqsad `max` dan — greedy harakatdan foydalanadi, hatto agent aslida izlanayotgan boʻlsa ham. Shuning uchun Q optimal harakat qiymatlari Q* ga yaqinlashadi.
+- Oxirida oʻrganilgan siyosat shunchaki greedy: `argmax_a Q(s, a)`.
+
+### SARSA: on-policy qarindosh
+
+```
+Q(s, a) ← Q(s, a) + α · [ r + γ · Q(s′, a′) − Q(s, a) ]     # a′ = the action actually chosen next
+```
+
+SARSA haqiqatda bajarayotgan siyosatining qiymatini, uning izlanishini *ham qoʻshib*, oʻrganadi. Klassik “jar boʻylab yurish” masalasida Q-learning jar chetidan oʻtadigan optimal yoʻlni oʻrganadi, lekin oʻqitish davomida tez-tez yiqiladi; SARSA biroz uzunroq, xavfsizroq yoʻlni oʻrganadi. **Expected SARSA** keyingi harakat ehtimolliklari boʻyicha oʻrtachalaydi va koʻpincha ikkalasining eng yaxshisini oladi.
+
+## FrozenLake da jadvalli Q-learning
+
+```python
+import gymnasium as gym
+import numpy as np
+
+env = gym.make("FrozenLake-v1", is_slippery=True)    # 4×4 grid: reach the goal without falling in holes
+nS, nA = env.observation_space.n, env.action_space.n
+Q = np.zeros((nS, nA))
+alpha, gamma = 0.1, 0.99
+eps, eps_min, eps_decay = 1.0, 0.05, 0.9995
+rng = np.random.default_rng(0)
+
+for episode in range(20_000):
+    s, _ = env.reset(seed=int(rng.integers(1e9)))
+    done = False
+    while not done:
+        a = env.action_space.sample() if rng.random() < eps else int(np.argmax(Q[s]))
+        s2, r, terminated, truncated, _ = env.step(a)
+        target = r if terminated else r + gamma * np.max(Q[s2])
+        Q[s, a] += alpha * (target - Q[s, a])
+        s, done = s2, terminated or truncated
+    eps = max(eps_min, eps * eps_decay)
+
+def evaluate(Q, episodes=1000):
+    wins = 0
+    for _ in range(episodes):
+        s, _ = env.reset(); done = False
+        while not done:
+            s, r, terminated, truncated, _ = env.step(int(np.argmax(Q[s])))
+            done = terminated or truncated
+        wins += r
+    return wins / episodes
+
+print("greedy success rate:", evaluate(Q))   # random policy ≈ 0.015; good policies ≈ 0.7–0.8 on slippery ice
+```
+
+Izohlar:
+
+- **Terminal** qadamda maqsad shunchaki r — kelajak qiymatisiz. **Kesilgan** qadamda (vaqt chegarasi) baribir bootstrap qilish kerak, chunki holat aslida terminal emas.
+- **Greedy** siyosatni oʻqitishdan alohida, izlanishsiz, koʻp epizodlarda baholang.
+- Sirpanchiq muz stoxastik: hatto optimal siyosat ham baʼzan muvaffaqiyatsiz boʻladi, shuning uchun oʻrtacha qiymatlar boʻyicha baholang.
+
+## Giperparametrlar va yaqinlashish
+
+| Sozlama | Taʼsiri | Odatiy boshlanish |
+|---|---|---|
+| **α (learning rate)** | har bir yangilanish Q ni qanchalik siljitadi; juda katta → shovqin, juda kichik → sekin | 0,1 (stoxastik vazifalar uchun kamayuvchi) |
+| **γ (diskont)** | rejalashtirish ufqi; juda past boʻlsa, kechikkan maqsadlarni eʼtiborsiz qoldiradi | 0,95–0,99 |
+| **ε jadvali** | vaqt boʻyicha izlanish | 1,0 dan 0,01–0,1 gacha kamayadi |
+| **epizodlar** | muhim holatlarga koʻp marta tashrif buyurish uchun yetarli | kichik toʻrlar uchun minglab |
+
+Nazariya: jadvalli Q-learning har bir holat–harakat juftligiga cheksiz koʻp tashrif buyurilsa va learning rate lar toʻgʻri kamaysa (ularning yigʻindisi uzoqlashadi, kvadratlari yigʻindisi yaqinlashadi), Q* ga yaqinlashadi. Amalda: qaytimning sirpanuvchi oʻrtachasini kuzating, greedy siyosatni vaqti-vaqti bilan baholang va bir nechta **seed** ishga tushiring — RL natijalari ishga tushirishlar orasida juda farq qiladi.
+
+Boshqa amaliy maslahatlar:
+
+- **Mukofot masshtabi**: mukofotlarni oʻrtacha oraliqda saqlang.
+- **Optimistik boshlangʻich qiymatlar** kichik masalalarda izlanishni ragʻbatlantiradi.
+- **Maksimallashtirish siljishi**: shovqinli baholar boʻyicha `max` qiymatlarni oshirib yuboradi; **Double Q-learning** ikkita jadvaldan foydalanadi — biri harakatni tanlash, ikkinchisi uni baholash uchun.
+
+## Jadvallar cheklovlari
+
+Jadvalga har bir holat–harakat juftligi uchun bitta katak kerak va u koʻrilmagan holatlar haqida hech narsa bilmaydi:
+
+- Taxi-v3: 500 holat × 6 harakat — yaxshi.
+- Nard: taxminan 10^20 holat — imkonsiz.
+- Piksellar yoki uzluksiz koordinatalar — cheksiz.
+
+Bizga **funksiya approksimatsiyasi** kerak: holatni (va harakatni) qiymatlarga moslaydigan va oʻxshash holatlar orasida **umumlashtiradigan** model. 1990-yillarda chiziqli belgilar ishlagan (TD-Gammon kichik neyron tarmoqdan foydalangan); chuqur tarmoqlar Atari ni piksellardan oʻynashni mumkin qildi — keyingi dars.
+
+<Warning>Off-policy oʻrganish, bootstrapping va funksiya approksimatsiyasini birlashtirish qiymatlarning uzoqlashishiga olib kelishi mumkin (“halokatli uchlik”). Jadvalli Q-learning xavfsiz; chuqur Q-learning barqaror qolishi uchun qoʻshimcha usullar — tajribani qayta ijro etish buferi va maqsad tarmoqlari kerak.</Warning>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Terminal holatlardan bootstrap qilish** yoki vaqt chegarasi boʻyicha kesishdan keyin bootstrap qilmaslik.
+- Oʻrganilgan siyosatni past baholaydigan **izlanish yoqilgan holda baholash**.
+- **ε ni juda tez kamaytirish**, natijada agent maqsadni topmasdan izlanishni toʻxtatadi.
+- **Bitta seed boʻyicha xulosalar.**
+- Uzoq mukofotli vazifalar uchun **juda past γ** (FrozenLake faqat maqsadda mukofotlaydi).
+- Stoxastik muhitlarda **deterministik natijalarni kutish**.
+
+## Amaliyot
+
+1. Q-learning ni FrozenLake da (sirpanchiq va sirpanchiq boʻlmagan) oʻqiting va 5 ta seed boʻyicha greedy siyosat muvaffaqiyat ulushini keltiring.
+2. CliffWalking-v0 da SARSA va Expected SARSA ni amalga oshiring; oʻqitish qaytimlarini chizing va oʻrganilgan yoʻllarni tasvirlang.
+3. Taxi-v3 da oʻqiting va α ∈ (0,05, 0,1, 0,5) hamda γ ∈ (0,9, 0,99) ni sinab chiqing; taʼsirlarni xulosa qiling.
+4. Double Q-learning ni amalga oshiring va shovqinli mukofotli variantda qiymat baholarini oddiy Q-learning bilan solishtiring.
+
+## Xulosa
+
+- Modelsiz RL (s, a, r, s′) namunalaridan oʻrganadi; TD usullari har bir qadamdan keyin joriy baholardan bootstrap qiladi.
+- Q-learning r + γ·max Q(s′, ·) ni maqsad qiladi va optimal siyosatni off-policy oʻrganadi; SARSA on-policy va oʻqitish paytida xavfsizroq.
+- Terminal va kesilgan qadamlarni toʻgʻri ishlang va greedy siyosatni koʻp seedlarda alohida baholang.
+- α, γ va ε jadvali — asosiy sozlamalar; Double Q-learning maksimallashtirish siljishini tuzatadi.
+- Jadvallar masshtablanmaydi; keyingi qadam — funksiya approksimatsiyasi, chuqur Q-tarmoqlar.
