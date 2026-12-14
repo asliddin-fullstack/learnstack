@@ -1,14 +1,37 @@
-# Route Map — learn full-stack development
+# Route Map: a learning platform for full-stack, AI and ML engineering
 
-A learning app built from `Full-Stack Syllabus.md`, extended since: 45 courses, 402 lessons in six tracks — Frontend (HTML, CSS, Git…), Backend (starting with the command line), Fullstack & production (deploy, containers & cloud, DSA, system design, product), Software engineering (how computers work — starting with how IT works —, patterns, testing & TDD, clean code, concurrency, security, process), AI engineering (LLM apps, AI in production) and ML engineering (math, data analysis, classical ML, deep learning, MLOps). Each lesson has a plain-language explanation, a real-life analogy, code tasks you run in the browser, a quiz, and flashcards with spaced repetition. You also earn XP, streaks and badges.
+[![CI](https://github.com/asliddin-fullstack/learnstack/actions/workflows/ci.yml/badge.svg)](https://github.com/asliddin-fullstack/learnstack/actions/workflows/ci.yml)
 
-The **HTML, CSS, Git & GitHub, Tailwind, Figma, JavaScript, TypeScript, React, Next.js, React Native, Command line, Node.js, Express, SQL, MongoDB, Auth, APIs & testing, NestJS, Real-time, Supabase, Bots, Python, FastAPI, Django, Deploy & hosting, Containers & cloud, Production, Data structures & algorithms, System design, Product & launch, Senior skills, How computers work, Design patterns, Testing & TDD, Clean code & refactoring, Concurrency, Security engineering, Software process, Math for ML, Data analysis, Classical ML, Deep learning, MLOps, AI engineering and AI in production** courses are written, in English, Russian and Uzbek — every lesson on the route is complete.
+**Live:** https://learnstack-three.vercel.app · **Architecture and decisions:** [docs/architecture.md](docs/architecture.md)
+
+![Landing page](docs/screenshots/home.png)
+
+A full-stack TypeScript app that takes a learner from their first HTML tag to system design, ML and LLM apps: **53 courses, 464 lessons, in English, Russian and Uzbek**. Each lesson has an explanation, code tasks that run and are checked in the browser, a quiz, and flashcards scheduled with spaced repetition.
+
+## What's interesting here
+
+- **Quiz answers never reach the browser.** Pages carry questions only. Each pick is checked by the API, options are shuffled per attempt, and XP is given only once. Missed questions turn into review flashcards.
+- **Spaced repetition (SM-2)** for flashcards and missed questions, with streaks counted in the learner's own time zone.
+- **Code tasks in a sandboxed iframe** with automatic checks. Every task's starter code is verified to fail and its solution to pass, in headless Chrome.
+- **Content as code.** Lessons are MDX files shared by the web app and the API. Translations are overlays on the English lesson, and CI checks that they keep the same structure.
+- **1,700+ pages pre-rendered** at build time; the stateless API only handles progress.
+- **Production basics:** Google sign-in with an httpOnly session cookie, a CSRF guard, per-account rate limits, zod validation on every body, structured logs with request ids, and liveness/readiness checks.
+
+## Stack
+
+| | |
+|---|---|
+| Web | Next.js 16 (App Router), React 19, Tailwind CSS 4, TanStack Query, CodeMirror |
+| API | Node 24, Express 5, Prisma 7, PostgreSQL (Supabase), zod |
+| Tests | Vitest, Supertest, Testing Library + jsdom, headless Chrome for task verification |
+| Ops | Vercel (web), Render (API), GitHub Actions (CI) |
 
 ```
 content/   lessons as MDX files (the source of truth) + courses.json
-api/       Express 5 + Prisma 7 + PostgreSQL — auth, progress, XP, quiz scoring, flashcards
-web/       Next.js 16 (App Router) — every lesson page is pre-rendered at build time
-scripts/   syllabus importer, content checker, task verifier
+api/       Express API: auth, progress, XP, quiz scoring, spaced repetition
+web/       Next.js app: every lesson page pre-rendered at build time
+scripts/   content and translation checks, task verifiers, pass audit
+docs/      architecture and design decisions
 ```
 
 ## Run it locally
@@ -49,11 +72,14 @@ The web app proxies `/api/*` to the API, so the session cookie is first-party.
 
 ## Checks
 
+CI runs all of these on every push (`.github/workflows/ci.yml`).
+
 ```bash
-npm test                 # API (auth, XP-once, quiz scoring, SM-2, streaks) + web (sandbox) tests
-npm run check:content    # every lesson's frontmatter: quiz answers, tasks have tests + solutions, cards
-npm run verify:tasks     # writes scripts/out/verify-tasks.html — open it in a browser:
-                         # every task's solution must pass its tests and every starter must fail one
+npm test                    # API: auth, XP-once, quiz scoring, SM-2, streaks, health. Web: quiz flow, sandbox, tracks
+npm run check:content       # every lesson's frontmatter: quiz answers, tasks have tests + solutions, cards
+npm run check:translations  # ru/uz files keep the English structure (sections, code blocks, quiz/cards)
+npm run verify:headless     # headless Chrome: every starter fails its checks, every solution passes
+npm run verify:tasks        # same, as an HTML page with one iframe per run (open it in a browser)
 ```
 
 ## Writing a lesson
@@ -86,5 +112,6 @@ Add the production web domain to the Google client's authorized origins.
 
 ## Known limits
 
-- **Task passes are self-reported.** Tests run in the learner's browser, so someone determined could fake a pass for 15 XP. Quiz answers are scored on the server.
+- **Task passes are reported by the browser.** A pass sent with unchanged starter code is rejected, and `scripts/audit-task-passes.mjs` re-runs stored passes offline in headless Chrome. Running learners' code on the server would need a real sandboxed browser per submission; see [decision 3](docs/architecture.md#3-code-tasks-run-in-a-sandboxed-iframe-in-the-learners-browser).
 - **An infinite loop in a learner's JavaScript can freeze the tab.** The checks time out after 4 seconds, but the iframe shares the page's thread.
+- **Cold starts.** The API runs on Render's free plan, which sleeps after 15 idle minutes (about a minute to wake).
