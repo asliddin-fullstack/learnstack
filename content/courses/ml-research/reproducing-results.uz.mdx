@@ -1,0 +1,154 @@
+---
+title: "Natijalarni takrorlash"
+summary: "ML natijalarini ishonchli va takrorlanadigan qiling: nega natijalar ishga tushirishlar orasida farq qiladi, seedlar va CPU hamda GPU dagi nodeterminizm manbalari, PyTorch dagi deterministik sozlamalar va ularning narxi, ishga tushirishlar orasidagi tarqalishni oʻlchash, maʼlumotlar, oldindan ishlov, tokenizatsiya va metrikalarni aniq moslashtirish, kod, konfiglar, muhitlar va maʼlumotlar versiyalarini kuzatish, eʼlon qilingan kod va checkpointlardan foydalanish, maqola bilan farqni bosqichma-bosqich tuzatish hamda nima takrorlangan va nima takrorlanmaganini halol bayon qilish."
+takeaways:
+  - "Natijalar tasodifiy boshlangʻich qiymatlar, maʼlumotlar tartibi, dropout, augmentatsiyalar va nodeterministik GPU yadrolari tufayli ishga tushirishlar orasida farq qiladi. Barcha seedlarni belgilang (Python, NumPy, PyTorch, maʼlumot yuklovchi workerlar), bit-barobar qayta ishga tushirish kerak boʻlganda deterministik algoritmlarni yoqing va — eng muhimi — bir nechta seed ishga tushirib, oʻrtacha va tarqalishni keltiring, chunki bitta ishga tushirish haqiqiy taʼsirni shovqindan ajrata olmaydi."
+  - "Takrorlashdagi farqlarning koʻpchiligi asosiy gʻoyadan emas, mos kelmagan tafsilotlardan kelib chiqadi: boshqa maʼlumotlar versiyalari yoki boʻlinishlari, oldindan ishlov va tokenizatsiya, baholash skriptlari va metrika taʼriflari, ilova yoki kodda yashiringan giperparametrlar, oʻqitish davomiyligi, batch oʻlchami va learning rate jadvallari. Avval bularni, mavjud boʻlsa eʼlon qilingan kod, konfiglar va checkpointlar yordamida moslashtiring."
+  - "Oʻz ishingizni takrorlanadigan qiling: har bir natija bilan birga kodni (commit hash), konfiglarni, muhitni (qatʼiylashtirilgan paketlar, konteyner), maʼlumotlarni (hash yoki versiya) va seedlarni tajribalarni kuzatish vositasi bilan versiyalang. Takrorlash haqida hisobot berayotganda nima mos kelgani, nima mos kelmagani, qanchaga va farqni nima tushuntiradi deb oʻylashingizni aniq ayting."
+quiz:
+  - q: "Barcha seedlarni belgiladingiz, lekin bitta GPU dagi ikkita ishga tushirish baribir biroz farqli loss beradi. Eng ehtimolli sabab nima?"
+    options: ["PyTorch seedlarni eʼtiborsiz qoldiradi", "Nodeterministik GPU yadrolari (masalan, baʼzi cuDNN algoritmlaridagi atomar qoʻshishlar) suzuvchi nuqtali yigʻish tartibini oʻzgartiradi", "Dataset ishga tushirishlar orasida oʻzgargan", "Modelda parametrlar juda koʻp"]
+  - q: "Takrorlashingiz maqoladagidan 2 ball past aniqlik beradi. Birinchi navbatda nimani tekshirish kerak?"
+    options: ["Maqola soxtalashtirilganmi", "Maʼlumotlar versiyasi, oldindan ishlov, baholash metrikasi va oʻqitish sozlamalari maqola va uning eʼlon qilingan kodi bilan aynan mos keladimi", "Kattaroq model yordam beradimi", "Boshqa seed yuqoriroq raqam beradimi"]
+  - q: "Nega natijalarni eng yaxshi seed emas, bir nechta seed boʻyicha keltirish kerak?"
+    options: ["Professionalroq koʻrinadi", "Ishga tushirishlar orasidagi tarqalish daʼvo qilinayotgan farqlar bilan teng boʻlishi mumkin; oʻrtacha va tarqalish taʼsir haqiqiymi yoki yoʻqligini koʻrsatadi", "Seedlar muhim emas", "Taqrizchilar aniq beshta seed talab qiladi"]
+cards:
+  - q: "Nega bir nechta seed ishga tushiriladi?"
+    a: "Natijalar ishga tushirishlar orasida farq qiladi; bir nechta seed farq haqiqiymi yoki yoʻqligini koʻrsatadi."
+  - q: "Natija takrorlanadigan boʻlishi uchun u bilan birga nimani yozib qoʻyish kerak?"
+    a: "Kod versiyasi (commit), toʻliq konfig va giperparametrlar, muhit (paket versiyalari, uskuna), maʼlumotlar versiyasi va seedlar."
+  - q: "torch.use_deterministic_algorithms(True) nima qiladi?"
+    a: "PyTorch ni mavjud joylarda deterministik amalga oshirishlardan foydalanishga majbur qiladi va ular boʻlmagan amallar uchun xato chiqaradi — tezlikning bir qismi evaziga."
+---
+
+Takrorlab boʻlmaydigan natija — mish-mish. Bu begona maqolalarga ham tegishli — koʻp eʼlon qilingan raqamlarga erishish qiyin — oʻz ishingizga ham: oʻtgan oydagi tajribani qayta ishga tushirib, xuddi shu javobni ololmasangiz, bugungi oʻzgarish yordam berdimi yoki yoʻqmi bila olmaysiz. Takrorlanuvchanlik — muhandislik intizomi: tasodifiylikni nazorat qilish, tafsilotlarni moslashtirish, hamma narsani yozib borish va halol hisobot berish.
+
+<Analogy title="hech qachon bir xil chiqmaydigan oilaviy retsept">
+
+Buvining shoʻrvasi har safar boshqacha chiqadi. Yozilgan retsept bir xil, lekin sizning piyozlaringiz kattaroq, plitangiz qiziqroq, uning “bir chimdim tuzi” sizdagidan koʻproq boʻlgan va u doim hech qachon tilga olmagan uy qaynatmasidan foydalangan. ML maqolasini takrorlash odatda shunga oʻxshaydi: asosiy retsept toʻgʻri, farq esa yozilmagan tafsilotlarda yashiringan.
+
+</Analogy>
+
+## Nega ishga tushirishlar farq qiladi
+
+| Manba | Misollar |
+|---|---|
+| **tasodifiy boshlangʻich qiymatlar** | vaznlar, embeddinglar boshlangʻich qiymatlari |
+| **maʼlumotlar tartibi va sempllash** | aralashtirish, tasodifiy kesishlar, augmentatsiyalar, dropout niqoblari |
+| **nodeterministik yadrolar** | baʼzi GPU amallaridagi atomar qoʻshishlar, cuDNN algoritmini tanlash |
+| **parallelizm** | boshqa GPU soni reduksiya tartibi va samarali batchni oʻzgartiradi |
+| **uskuna va kutubxonalar** | GPU turi, CUDA/cuDNN/PyTorch versiyalari, TF32 va aralash aniqlik |
+| **suzuvchi nuqta** | qoʻshish assotsiativ emas: boshqa tartib biroz boshqacha yigʻindilar beradi |
+
+Kichik farqlar oʻqitish davomida oʻsadi, shuning uchun “bir xil” sozlamali ikkita ishga tushirish bir necha oʻndan bir ballga — RL yoki kichik datasetlarda esa ancha koʻpga — farq qilishi mumkin.
+
+## Seedlar va determinizm
+
+```python
+import os, random
+import numpy as np
+import torch
+
+def set_seed(seed: int, deterministic: bool = False):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)                       # CPU and all GPUs
+    if deterministic:
+        os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
+        torch.backends.cudnn.benchmark = False
+        torch.use_deterministic_algorithms(True)  # errors on ops without a deterministic version
+
+def seed_worker(worker_id):                       # give each DataLoader worker its own seed
+    s = torch.initial_seed() % 2**32
+    np.random.seed(s); random.seed(s)
+
+g = torch.Generator(); g.manual_seed(0)
+# DataLoader(dataset, shuffle=True, worker_init_fn=seed_worker, generator=g, num_workers=4)
+```
+
+- Determinizm **disk raskadrovkani** osonlashtiradi (qayta ishga tushirish bir xil raqamlar beradi), lekin oʻqitishni sekinlashtirishi mumkin va baribir boshqa uskuna yoki kutubxona versiyalarida saqlanmaydi.
+- Seedlar natijani **toʻgʻri** qilmaydi; ular uni **takrorlanadigan** qiladi. Ishonchlilikni bir nechta seed ishga tushirish beradi.
+
+## Tarqalishni oʻlchash
+
+- Keltiradigan yoki qaror qabul qiladigan har qanday natija uchun kamida 3 ta, yaxshisi 5 va undan ortiq seed ishga tushiring.
+- **Oʻrtacha va standart chetlanishni** (yoki ishonch oraligʻini) keltiring; ishga tushirishlar kam boʻlsa, har birini koʻrsating.
+- Barcha stoxastik narsalarning seedini oʻzgartiring — dataset kichik boʻlsa, maʼlumotlar boʻlinishlarini ham (kross-validatsiya).
+- Ikki usul orasidagi farq seedlar orasidagi tarqalishdan kichik boʻlsa, siz farqni koʻrsatmagansiz (keyingi darslar ahamiyatlilikni tekshirish haqida).
+
+## Tafsilotlarni moslashtirish
+
+Takrorlash va maqola orasidagi farqlarning koʻpchiligi shu yerda yashiringan:
+
+```
+Data:          exact dataset version, train/val/test split, filtering, deduplication
+Preprocessing: resizing, normalisation constants, tokenizer and its version, max length, padding
+Model:         initialisation, layer norm placement, small architectural details in the code
+Training:      batch size (global vs per GPU), learning-rate schedule and warm-up, weight decay,
+               optimiser betas and epsilon, gradient clipping, number of steps or epochs, EMA
+Evaluation:    which checkpoint (last or best on validation), metric implementation,
+               test-time augmentation, decoding settings (beam size, temperature), post-processing
+```
+
+Baholash — klassik tuzoq: xuddi shu model boshqa BLEU yoki ROUGE amalga oshirishi, QA uchun boshqa javobni normallashtirish qadami yoki LLM benchmarki uchun boshqa prompt shabloni bilan turli ball olishi mumkin. Rasmiy baholash skriptidan yoki standart vositadan (masalan, LLM lar uchun `lm-evaluation-harness`) foydalaning.
+
+## Mualliflar eʼlon qilgan narsalardan foydalaning
+
+- **Kod va konfiglar**: rasmiy repozitoriyni, uning issue larini (boshqalar koʻpincha xuddi shu farqlar haqida xabar beradi) va commitlar tarixini tekshiring.
+- **Checkpointlar**: eʼlon qilingan checkpointni oʻz pipelineingiz bilan baholash “mening baholashim farq qiladi”ni “mening oʻqitishim farq qiladi”dan ajratadi.
+- **Loglar**: oʻqitish egri chiziqlari yoki W&B hisobotlari mos qadamlarda lossingizni solishtirish imkonini beradi.
+
+Agar maqola va kod farq qilsa, eʼlon qilingan raqamlarni odatda kod bergan — unga amal qiling va farqni yozib qoʻying.
+
+## Takrorlashdagi farqni tuzatish
+
+1. **Eʼlon qilingan checkpointni** oʻz baholash kodingiz bilan **baholang**. Maqolaga mos kelmasa, muammo baholashda.
+2. Oʻqitish sikli lossni nolga yaqinlashtira olishini tekshirish uchun **kichik qism toʻplamga ortiqcha moslang** (bir necha batch).
+3. **Egri chiziqlarni solishtiring**: N-qadamdagi lossingiz va mualliflar loglari.
+4. **Konfiguratsiyalarni** rasmiy konfig bilan, jumladan kodda yashiringan sukut boʻyicha qiymatlar bilan, qatorma-qator **solishtiring**.
+5. **Bir vaqtda bitta narsani oʻzgartiring** va har bir ishga tushirishni yozib boring.
+
+## Oʻz ishingizni takrorlanadigan qilish
+
+- Har bir ishga tushirish yozib boradi: git commit hash (va commit qilinmagan oʻzgarishlar haqida ogohlantirish), toʻliq yakuniy konfig, seedlar, paket versiyalari (`pip freeze` yoki lock fayl), uskuna, maʼlumotlar versiyasi yoki hashi.
+- Natijalar aniq ishga tushirish bilan bogʻlanishi uchun tajribalarni kuzatish vositasidan (MLflow, Weights & Biases yoki oddiy tuzilmali log) foydalaning.
+- Muhitlarni lock fayl yoki konteyner obrazi bilan qatʼiylashtiring; maʼlumotlarni DVC, dataset hashlari yoki oʻzgarmas saqlash yoʻllari bilan versiyalang.
+- Har bir jadvalni bitta buyruq takrorlaydigan qiling: `python train.py --config configs/exp12.yaml --seed 0`.
+
+## Nima takrorlanmaganini bayon qilish
+
+Yaxshi takrorlash hisoboti raqamlar mos kelmaganda ham — ayniqsa shunda — qimmatli:
+
+| Band | Misol |
+|---|---|
+| nima mos keldi | rasmiy konfigdan maʼlumotlar, model oʻlchami, jadval |
+| nima farq qildi | 8 ta oʻrniga 4 ta GPU (global batchni saqlash uchun gradiyent toʻplash) |
+| natijalar | maqola 76,1; bizda 5 ta seed boʻyicha 75,2 ± 0,4 |
+| eʼlon qilingan checkpoint, bizning baholash | 76,0 — baholash mos keladi |
+| taxminiy sabab | ochiq koddagi augmentatsiyalar maqola matnidan farq qiladi |
+
+<Warning>Koʻp seed yoki checkpointlardan eng yaxshisini tanlab, uni “natija” sifatida keltirish — shovqinga ortiqcha moslashishning bir shakli, baʼzan seed hacking deb ataladi. Test natijalariga qarashdan oldin tanlash qoidasini belgilang (masalan, “oxirgi checkpoint” yoki “validatsiyada eng yaxshisi”).</Warning>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Bitta seed ishga tushirib**, natijani fakt deb hisoblash.
+- **Modelga seed berib, maʼlumot yuklovchiga** yoki augmentatsiyaga bermaslik.
+- **Test toʻplamida sozlab**, keyin test raqamlarini keltirish.
+- Maqoladagidan **boshqa baholash skriptidan foydalanish**.
+- **Commit va konfigni yozmaslik**, natijada oʻtgan oydagi natijani qayta ishga tushirib boʻlmaydi.
+- Boshqa GPU sonidan foydalanganda **GPU boshiga va global batch oʻlchamini chalkashtirish**.
+
+## Amaliyot
+
+1. Kichik modelni (masalan, CIFAR-10 da bir necha epoxa CNN) 5 ta seed bilan oʻqiting; oʻrtacha ± std va diapazonni keltiring.
+2. Deterministik rejimni yoqing, bitta seedni ikki marta qayta ishga tushiring va loss bir xil ekanini tasdiqlang; sekinlashishni oʻlchang.
+3. Maqola repozitoriyasidagi eʼlon qilingan checkpointni oʻz baholash kodingiz bilan baholang va eʼlon qilingan raqam bilan solishtiring.
+4. Oʻqitish skriptingiz loglariga commit hash, konfig, seedlar va paket versiyalarini qoʻshing va ular orqali oʻtgan natijani qayta ishga tushira olishingizni tasdiqlang.
+
+## Xulosa
+
+- Ishga tushirishlar boshlangʻich qiymatlar, maʼlumotlar tartibi, augmentatsiya, nodeterministik yadrolar, parallelizm va kutubxona versiyalari tufayli farq qiladi.
+- Hamma narsaga seed bering va disk raskadrovka uchun deterministik algoritmlardan foydalaning; tarqalishni bir nechta seed bilan oʻlchang.
+- Takrorlashdagi farqlar odatda maʼlumotlar, oldindan ishlov, oʻqitish sozlamalari va baholash tafsilotlarida yashiringan; ularni eʼlon qilingan kod, konfiglar va checkpointlar bilan moslashtiring.
+- Har bir natija uchun kod, konfig, muhit, maʼlumotlar versiyasi va seedlarni yozib boring.
+- Takrorlash haqida halol hisobot bering: nima mos keldi, nima farq qildi, raqamlar va ehtimoliy sabablar.

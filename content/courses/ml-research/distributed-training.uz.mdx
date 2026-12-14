@@ -1,0 +1,181 @@
+---
+title: "Taqsimlangan va samarali oʻqitish"
+summary: "Bitta GPU ga sigʻmaydigan yoki unda oʻqitib ulgurmaydigan modellarni oʻqiting: oʻqitishda xotira qayerga ketadi, bf16 va fp16 bilan aralash aniqlik, gradiyent toʻplash va aktivatsiyalarni checkpointing, PyTorch DDP bilan maʼlumotlar boʻyicha parallelizm, FSDP va ZeRO bilan sharding, juda katta modellar uchun tenzor va konveyer parallelizmi, torchrun bilan koʻp GPU li vazifalarni ishga tushirish, aloqa xarajatlari va masshtablash samaradorligi hamda usullarni sinashning amaliy tartibi."
+takeaways:
+  - "Oʻqitish xotirasi faqat vaznlar emas: aralash aniqlikda Adam bilan vaznlar, gradiyentlar va optimizatorning ikki momenti (taxminan parametr boshiga 16 bayt) hamda batch oʻlchami va ketma-ketlik uzunligi bilan oʻsadigan aktivatsiyalar saqlanadi. Aralash aniqlik (bf16), gradiyent toʻplash va aktivatsiyalarni checkpointing — bitta GPU dagi birinchi vositalar: ular xotirani qisqartiradi yoki oʻrtacha narx evaziga kattaroq batchlarni taqlid qiladi."
+  - "Maʼlumotlar boʻyicha parallelizm modelni har bir GPU ga nusxalaydi, har biriga batchning boshqa qismini beradi va gradiyentlarni all-reduce bilan oʻrtachalaydi — standart PyTorch DDP. Model va optimizator holati bitta GPU ga sigʻmasa, FSDP (yoki DeepSpeed ZeRO) parametrlar, gradiyentlar va optimizator holatini GPU lar orasida shard qiladi va ularni faqat kerak boʻlganda yigʻadi."
+  - "Eng katta modellar uchun tenzor parallelizmi alohida qatlamlarni GPU lar orasida boʻladi, konveyer parallelizmi esa qatlamlarni bosqichlarga ajratadi; ilgʻor modellarni oʻqitish maʼlumotlar, tenzor va konveyer parallelizmini birlashtiradi. Asosiy xarajat — aloqa, shuning uchun sinash tartibi: bf16 va toʻplash bilan bitta GPU, keyin DDP, keyin FSDP va faqat shundan keyin tenzor yoki konveyer parallelizmi."
+quiz:
+  - q: "Maʼlumotlar boʻyicha parallelizm nima qiladi?"
+    options: ["Har bir qatlamni GPU lar orasida boʻladi", "Modelni har bir GPU ga nusxalaydi, har biriga batchning boshqa qismini beradi va barcha nusxalar bir xil qolishi uchun gradiyentlarni oʻrtachalaydi", "Maʼlumotlarni bir nechta diskda saqlaydi", "Har bir GPU da boshqa modellarni oʻqitadi"]
+  - q: "Model bitta GPU ga sigʻadi, lekin kerakli batch oʻlchami sigʻmaydi. Eng oddiy yechim qaysi?"
+    options: ["Kattaroq GPU sotib olish", "Gradiyent toʻplash: bir nechta kichikroq mikro-batchni ishga tushirib, ularning gradiyentlarini yigʻgandan keyin optimizator qadamini qilish", "Konveyer parallelizmi", "Qatlamlar sonini kamaytirish"]
+  - q: "Qachon oddiy DDP emas, FSDP yoki ZeRO kerak?"
+    options: ["Dataset kichik boʻlganda", "Model vaznlari, gradiyentlari va optimizator holati bitta GPU ga sigʻmasa va ularni GPU lar orasida shard qilish kerak boʻlganda", "CPU da oʻqitishda", "Faqat inference uchun"]
+cards:
+  - q: "Maʼlumotlar boʻyicha parallelizm nima qiladi?"
+    a: "Har bir GPU batchning boshqa qismida oʻqiydi va ular gradiyentlarni oʻrtachalaydi."
+  - q: "Nega oʻqitish uchun odatda fp16 emas, bf16 afzal koʻriladi?"
+    a: "bf16 da fp32 bilan bir xil eksponenta diapazoni bor, shuning uchun u kamdan-kam toʻlib ketadi yoki nolga tushadi va odatda loss masshtablashni talab qilmaydi; fp16 aniqroq, lekin diapazoni kichik."
+  - q: "Aktivatsiyalarni checkpointing nima?"
+    a: "Toʻgʻri oʻtishda aktivatsiyalarning faqat bir qismini saqlab, qolganlarini teskari oʻtishda qayta hisoblash — ancha kam xotira evaziga qoʻshimcha hisoblash."
+---
+
+Zamonaviy modellar bitta GPU dan ikki yoʻl bilan oʻsib chiqadi: ular **sigʻmaydi** (vaznlar va oʻqitish holati GPU xotirasidan oshib ketadi) yoki **ulgurmaydi** (oʻqitish oylab davom etardi). Bu dars ikkala muammoni hal qiladigan usullarni — bitta GPU dagi oddiy hiylalardan katta til modellari ortidagi parallelizm strategiyalarigacha — qamrab oladi. Hatto hech qachon ilgʻor modelni oʻqitmasangiz ham, katta modellarni bir nechta GPU da dooʻqitasiz va oʻz sozlamalarini shu atamalarda tasvirlaydigan maqolalarni oʻqiysiz.
+
+<Analogy title="doʻstlar bilan koʻchish">
+
+Hamma narsani yolgʻiz tashigan odam abadiy ovora boʻladi, shuning uchun doʻstlarni chaqirasiz. Agar har kim oʻz qutilarini bir xil yoʻldan olib borsa — bu maʼlumotlar boʻyicha parallelizm, lekin har kimga xarita nusxasi kerak va rejani doimo kelishib olish kerak. Agar divan bir kishi uchun juda katta boʻlsa, uni ikki kishi koʻtaradi — bu qatlamni boʻlish (tenzor parallelizmi). Agar odamlar qator turib qutilarni uzatsa — bu konveyer. Yordamchilar qancha koʻp boʻlsa, tashish oʻrniga muvofiqlashtirishga shuncha koʻp vaqt ketadi.
+
+</Analogy>
+
+## Oʻqitishda xotira qayerga ketadi
+
+```
+per parameter, Adam with mixed precision (typical):
+  weights (bf16)                     2 bytes
+  gradients (bf16)                   2 bytes
+  fp32 master weights                4 bytes
+  Adam first and second moments      8 bytes
+  ≈ 16 bytes per parameter  →  a 7B model needs ≈ 112 GB before activations
+
+activations: grow with batch size × sequence length × hidden size × layers
+```
+
+Demak, bf16 da *ishga tushirish* uchun 14 GB kerak boʻlgan model Adam bilan *oʻqitish* uchun 100 GB dan ortiq talab qilishi mumkin. Shuning uchun dooʻqitishda LoRA (NLP kursidan) mashhur va shuning uchun quyidagi usullar mavjud.
+
+## Avval bitta GPU dagi samaradorlik
+
+**Aralash aniqlik.** Hisoblashlar 16 bitda, sezgir qismlar fp32 da.
+
+```python
+import torch
+
+model = model.cuda()
+opt = torch.optim.AdamW(model.parameters(), lr=3e-4)
+for x, y in loader:
+    with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+        loss = loss_fn(model(x.cuda()), y.cuda())
+    loss.backward()
+    opt.step(); opt.zero_grad(set_to_none=True)
+```
+
+- **bf16** da fp32 bilan bir xil eksponenta diapazoni bor, shuning uchun loss masshtablash kamdan-kam kerak; bu zamonaviy GPU larda (A100, H100 va yangiroq) sukut boʻyicha tanlov.
+- **fp16** ning diapazoni kichik: lossni masshtablash va kichik gradiyentlar yoʻqolmasligi uchun `torch.amp.GradScaler` dan foydalaning.
+- Tezlanish tenzor yadrolaridan, xotira tejash esa kichikroq aktivatsiyalardan keladi.
+
+**Gradiyent toʻplash** katta batchni taqlid qiladi:
+
+```python
+accum = 8                                   # effective batch = micro-batch × 8 (× number of GPUs)
+for i, (x, y) in enumerate(loader):
+    with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+        loss = loss_fn(model(x), y) / accum  # average over micro-batches
+    loss.backward()
+    if (i + 1) % accum == 0:
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step(); opt.zero_grad(set_to_none=True)
+```
+
+**Aktivatsiyalarni checkpointing** (`torch.utils.checkpoint` yoki Hugging Face da `model.gradient_checkpointing_enable()`) aktivatsiyalarning faqat bir qismini saqlaydi va qolganlarini teskari oʻtishda qayta hisoblaydi: katta xotira tejash uchun taxminan 20–30% koʻproq hisoblash.
+
+Boshqa yutuqlar: birlashtirilgan yoki 8-bitli optimizatorlar, `torch.compile`, samarali attention yadrolari (`scaled_dot_product_attention` orqali FlashAttention) va GPU ni band ushlab turadigan maʼlumot yuklovchi.
+
+## DDP bilan maʼlumotlar boʻyicha parallelizm
+
+Har bir GPU modelning toʻliq nusxasini saqlaydi va maʼlumotlarning boshqa qismini qayta ishlaydi; teskari oʻtishdan keyin gradiyentlar **all-reduce** bilan oʻrtachalanadi, shunda har bir nusxa bir xil qadam tashlaydi.
+
+```python
+# train_ddp.py — launch with: torchrun --nproc_per_node=4 train_ddp.py
+import os, torch, torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel as DDP
+from torch.utils.data import DataLoader, DistributedSampler
+
+dist.init_process_group("nccl")
+rank = int(os.environ["LOCAL_RANK"])
+torch.cuda.set_device(rank)
+
+model = DDP(build_model().cuda(rank), device_ids=[rank])
+sampler = DistributedSampler(dataset, shuffle=True)
+loader = DataLoader(dataset, batch_size=32, sampler=sampler, num_workers=4)
+opt = torch.optim.AdamW(model.parameters(), lr=3e-4)
+
+for epoch in range(10):
+    sampler.set_epoch(epoch)                     # a different shuffle each epoch
+    for x, y in loader:
+        loss = loss_fn(model(x.cuda(rank)), y.cuda(rank))
+        loss.backward()                          # DDP all-reduces gradients here
+        opt.step(); opt.zero_grad(set_to_none=True)
+    if rank == 0:
+        torch.save(model.module.state_dict(), f"ckpt_{epoch}.pt")   # save from one process
+dist.destroy_process_group()
+```
+
+- **Global batch** = GPU boshiga batch × GPU soni × toʻplash qadamlari. GPU sonini oʻzgartirganda oʻqitish solishtiriladigan qolishi uchun learning rate yoki toʻplashni moslang.
+- DDP gradiyentlarni uzatishni teskari oʻtish bilan bir vaqtda bajaradi, shuning uchun tez ulanishli (NVLink) bitta tugun ichida yaxshi masshtablanadi.
+- Hugging Face **Accelerate** va **Lightning** bu shablon kodni yashiradi.
+
+## Sharding: FSDP va ZeRO
+
+DDP hamma narsani har bir GPU ga nusxalaydi. **ZeRO** (DeepSpeed) va PyTorch **FSDP** buning oʻrniga shard qiladi:
+
+| Bosqich | GPU lar orasida nima shard qilinadi | Xotira tejash |
+|---|---|---|
+| ZeRO-1 | optimizator holati | katta (optimizator — eng katta qism) |
+| ZeRO-2 | + gradiyentlar | yanada katta |
+| ZeRO-3 / FSDP full shard | + parametrlar | GPU boshiga xotira ≈ umumiy / GPU soni |
+
+Toʻgʻri va teskari oʻtish davomida FSDP har bir qatlam parametrlarini ishlatishdan oldin **all-gather** qiladi, keyin ularni boʻshatadi; gradiyentlar **reduce-scatter** qilinadi, shunda har bir GPU faqat oʻz shardini saqlaydi. Aloqa DDP ga qaraganda koʻproq, lekin bitta GPU xotirasidan ancha katta modellar oʻqitiladigan boʻladi. CPU ga yuklash buni tezlik evaziga yanada kengaytiradi.
+
+## Tenzor va konveyer parallelizmi
+
+Oʻnlab va yuzlab milliard parametrli modellar uchun:
+
+- **Tenzor parallelizmi** alohida matritsa koʻpaytmalarini GPU lar orasida boʻladi (masalan, Megatron-LM dagi kabi har bir qatlamning attention boshlari yoki MLP ustunlari). Unga juda tez ulanishlar kerak, shuning uchun odatda bitta tugun ichida qoladi.
+- **Konveyer parallelizmi** ketma-ket qatlamlarni turli GPU larga bosqichlar sifatida joylashtiradi va bosqichlar bir vaqtda ishlashi uchun har bir batchni mikro-batchlarga boʻladi; boshida va oxiridagi boʻsh vaqt — **konveyer pufagi**.
+- **Ketma-ketlik / kontekst parallelizmi** uzun kontekstli oʻqitish uchun uzun ketma-ketliklarni GPU lar orasida boʻladi.
+- Ilgʻor modellarni oʻqitish ularni birlashtiradi (“3D parallelizm”): tugun ichida tenzor, tugunlar orasida konveyer, replikalar orasida maʼlumotlar boʻyicha (koʻpincha shard qilingan).
+
+## Aloqa va masshtablash samaradorligi
+
+```
+scaling efficiency = (throughput on N GPUs) / (N × throughput on 1 GPU)
+```
+
+- Aloqa xarajati model oʻlchami va GPU soni bilan oʻsadi va ulanishga kuchli bogʻliq: tugun ichidagi NVLink tugunlar orasidagi Ethernet yoki InfiniBand dan ancha tez.
+- GPU boshiga kattaroq batchlar aloqani amortizatsiya qiladi, lekin juda katta global batchlar learning rate va isinish moslashtirilmasa umumlashtirishga zarar yetkazishi mumkin.
+- Oʻzgarishlardan oldin va keyin **soniyasiga tokenlar yoki namunalar** hamda **GPU yuklanishi / MFU** (model FLOPs dan foydalanish ulushi) ni oʻlchang.
+
+## Sinashning amaliy tartibi
+
+1. Bitta GPU: bf16, samarali attention, `torch.compile`, tez maʼlumot yuklovchi.
+2. Xotira yetmaydi: aktivatsiyalarni checkpointing, gradiyent toʻplash, 8-bitli optimizatorlar yoki dooʻqitish uchun LoRA.
+3. Juda sekin: bitta tugundagi GPU larda DDP, keyin bir nechta tugunda.
+4. Yuqoridagilar bilan ham model holati sigʻmaydi: FSDP / ZeRO-3, ehtimol yuklash bilan.
+5. Faqat juda katta modellar uchun: tenzor va konveyer parallelizmi (Megatron-LM, DeepSpeed yoki ularga asoslangan freymvorklar).
+
+<Note>Taqsimlangan oʻqitishdagi xatolarning koʻpchiligi matematikada emas, hisob-kitobda: unutilgan `sampler.set_epoch`, har bir jarayondan saqlash yoki loglash, GPU sonini oʻzgartirgandan keyin global batchning mos kelmasligi yoki faqat bitta GPU ning maʼlumotlar shardini koʻradigan baholash. Masshtablashdan oldin sozlamani 2 ta GPU va kichik modelda sinab koʻring.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- Gradiyentlar, optimizator holati va aktivatsiyalarni hisobga olmay, **xotirani faqat vaznlar boʻyicha baholash**.
+- **Loss masshtablashsiz fp16 dan foydalanish.**
+- **Global batch yoki learning rate ni moslamasdan GPU sonini oʻzgartirish.**
+- **Har bir jarayon checkpoint va loglar yozishi.**
+- DDP yoki FSDP yetarli boʻlgan joyda **konveyer yoki tenzor parallelizmiga murojaat qilish**.
+- **Oʻtkazuvchanlikni oʻlchamaslik**, natijada masshtablash yordam berdimi — nomaʼlum.
+
+## Amaliyot
+
+1. Aralash aniqlikda AdamW bilan 1 mlrd parametrli modelni oʻqitish xotirasini baholang; kuzatganingiz bilan (`torch.cuda.max_memory_allocated`) solishtiring.
+2. Kichik transformerni bf16 autocast va aktivatsiyalarni checkpointing bilan va ularsiz oʻqiting; xotira va soniyasiga namunalarni yozib boring.
+3. Bitta GPU li oʻqitish skriptini 2 ta GPU da (yoki gloo backend bilan 2 ta CPU jarayonida) `torchrun` bilan DDP ga oʻtkazing va bir xil global batchda loss bitta GPU dagi ishga tushirish bilan mos kelishini tekshiring.
+4. Modelni FSDP bilan oʻrang va GPU boshiga eng yuqori xotirani DDP bilan solishtiring.
+
+## Xulosa
+
+- Oʻqitish xotirasi vaznlar, gradiyentlar, optimizator holati va aktivatsiyalarni oʻz ichiga oladi — aralash aniqlikda Adam bilan parametr boshiga taxminan 16 bayt.
+- Bitta GPU dagi samaradorlikdan boshlang: bf16, gradiyent toʻplash, aktivatsiyalarni checkpointing, samarali yadrolar.
+- DDP modelni nusxalaydi va gradiyentlarni all-reduce qiladi; FSDP/ZeRO kattaroq modellarni sigʻdirish uchun holatni shard qiladi.
+- Tenzor va konveyer parallelizmi eng katta modellar uchun qatlamlarni boʻladi; asosiy xarajat — aloqa.
+- Bosqichma-bosqich masshtablang va har bir qadamda oʻtkazuvchanlik va samaradorlikni oʻlchang.

@@ -1,0 +1,146 @@
+---
+title: "Tajribalar va statistik ahamiyatlilik"
+summary: "Bir model qachon haqiqatan yaxshiroq ekanini hal qiling: aniq savolli tajribalarni loyihalash, kuchli va adolatli sozlangan bazaviy modellar, teng hisoblash va sozlash byudjetlari, validatsiya va test intizomi, seedlar va maʼlumotlar boʻlinishlari boʻyicha tarqalish, bootstrap bilan ishonch oraliqlari, juftlangan ahamiyatlilik testlari va Maknemar testi, taʼsir kattaliklari va koʻp marta solishtirish, keyin masshtablash qonunlari, hisoblash byudjetlari va savollarga arzon javob beradigan tajribalarni rejalashtirish."
+takeaways:
+  - "Adolatli solishtirish bir vaqtda bitta narsani oʻzgartiradi: bir xil maʼlumotlar va boʻlinishlar, har bir usul uchun bir xil hisoblash va sozlash byudjeti, oʻz sozlamangizda ishga tushirilgan kuchli bazaviy modellar va modelni faqat validatsiya maʼlumotlari boʻyicha tanlash. Test toʻplamiga oxirida bir marta murojaat qilinadi; unda sozlash natijangizni optimistik taxminga aylantiradi."
+  - "Farq faqat uning noaniqligiga nisbatan maʼnoga ega. Bir nechta seed ishga tushiring, oʻrtachalarni ishonch oraliqlari bilan keltiring (bootstrap deyarli har qanday metrika uchun ishlaydi) va bir xil misollar yoki seedlarda juftlangan testlardan foydalaning — juftlangan bootstrap, juftlangan t-test yoki ikki klassifikator uchun Maknemar testi. Faqat p-qiymatlarni emas, taʼsir kattaliklarini keltiring va koʻp variantlarni sinaganda tuzatish kiriting."
+  - "Masshtablash qonunlari loss model oʻlchami, maʼlumotlar va hisoblash bilan silliq va oldindan aytib boʻladigan tarzda kamayishini koʻrsatadi, shuning uchun kichik ishga tushirishlar kattalarini bashorat qila oladi. Tajribalarni hisoblash byudjeti sifatida rejalashtiring: savollarga taʼsirni saqlaydigan eng kichik ishga tushirishlar bilan javob bering, giperparametrlarni kichik masshtabda sinab chiqing va yutgan sozlamalarni kattaroq masshtabda tekshiring."
+quiz:
+  - q: "B modeli A modelidan har biri bitta ishga tushirishda 0,4 ball aniqlik bilan oʻzib ketadi, A ning turli seedlari esa ±0,6 ball tebranadi. Qanday xulosa chiqarish mumkin?"
+    options: ["B yaxshiroq", "Hozircha hech qanday: farq ishga tushirishlar orasidagi shovqin doirasida; koʻproq seed va ishonch oraligʻi yoki test kerak", "A yaxshiroq", "Test toʻplami buzilgan"]
+  - q: "Ikkala model bir xil test misollarida baholanganda nega juftlangan testdan foydalanish kerak?"
+    options: ["Uni hisoblash tezroq", "Juftlash misollar qiyinligidan kelib chiqadigan oʻzgaruvchanlikni olib tashlaydi, shuning uchun haqiqiy farqlarni ancha kam misollar bilan aniqlaydi", "Juftlanmagan testlar taqiqlangan", "U har qanday maʼlumotda doim kichikroq p-qiymat beradi"]
+  - q: "Siz 20 ta model variantini sinadingiz va bazaviy modelga nisbatan p = 0,04 boʻlganini keltirasiz. Muammo nimada?"
+    options: ["p = 0,04 juda katta", "Koʻp marta solishtirish: 20 urinishda bitta “ahamiyatli” natija tasodifan kutiladi; tuzatish kiriting yoki yangi maʼlumotlarda tasdiqlang", "Koʻproq variantlarni sinash kerak edi", "Hech qanday muammo yoʻq"]
+cards:
+  - q: "Bir model qachon haqiqatan yaxshiroq?"
+    a: "Yaxshilanish seedlar va maʼlumotlar boʻlinishlari boʻyicha saqlanib, odatiy tarqalishdan oshib ketganda."
+  - q: "Bootstrap ishonch oraligʻini qanday beradi?"
+    a: "Test misollarini (yoki seedlarni) qaytarib qoʻyish bilan koʻp marta qayta sempllash, har safar metrikani qayta hisoblash va natijalarning 2,5- va 97,5-persentillarini olish orqali."
+  - q: "Chinchilla masshtablash natijasi nimani taklif qiladi?"
+    a: "Qatʼiy hisoblash byudjetida model oʻlchami va oʻqitish tokenlari birga oʻsishi kerak — hisoblash jihatidan optimal oʻqitish uchun parametr boshiga taxminan 20 token."
+---
+
+“Usulimiz aniqlikni 0,8% ga oshiradi.” Bu haqiqatmi yoki shovqinmi? Gap gʻoyadami yoki bazaviy model kamroq sozlanganidami? Boshqa datasetda yoki kattaroq masshtabda saqlanadimi? Bu dars bunday shubhalarni usulga aylantiradi: adolatli tajribalarni loyihalash, noaniqlikni miqdoriy baholash, farqlarni toʻgʻri tekshirish va hisoblashni qayerga sarflash yaxshiroq ekanini rejalashtirish uchun masshtablash qonunlaridan foydalanish.
+
+<Analogy title="yangi qahva donini baholash">
+
+Yangi qahva doniga oʻtdingiz va bir hafta ichida qahvaxona savdosi 3% oshdi. Gap dondami? Ammo havo ham iliqroq edi, yaqinda festival boʻldi, haftalik savdo esa odatda 5% ga tebranadi. Aniq bilish uchun koʻp haftalarni solishtirib, qolgan hamma narsani bir xil saqlardingiz, balki ikkala donni bir xil mijozlarga yonma-yon taqdim etardingiz. Bu qahvaxonadagi tajriba loyihasi va juftlangan test.
+
+</Analogy>
+
+## Adolatli solishtirishni loyihalash
+
+- **Har bir tajribaga bitta savol**: “yangi augmentatsiya bu vazifada aniqlikni oshiradimi?”
+- **Bir vaqtda bitta narsani oʻzgartiring**; maʼlumotlar, model oʻlchami, oʻqitish qadamlari va baholashni qatʼiy saqlang.
+- **Kuchli bazaviy modellar**: eng oddiy oqilona usul (koʻpincha logistik regressiya, standart sozlamalar bilan dooʻqitilgan oldindan oʻqitilgan model yoki oldingi eng yaxshisi) eski maqoladan koʻchirilgan emas, *sizning* sozlamangizda ishga tushirilgan.
+- **Teng byudjetlar**: har bir usul uchun bir xil giperparametr qidiruv byudjeti va bir xil hisoblash. Sukut boʻyicha bazaviy modelga qarshi sozlangan yangi usul sozlashga sarflangan kuchni oʻlchaydi.
+- **Maʼlumotlar intizomi**: train da oʻqiting, modellar va giperparametrlarni validation da tanlang, test da **bir marta** hisobot bering. Kichik maʼlumotlarda kross-validatsiyadan foydalaning va yakuniy ajratilgan toʻplamni saqlang.
+- **Sizib chiqishlardan ehtiyot boʻling**: train va test orasidagi dublikatlar, belgilardagi kelajak maʼlumotlari, oldindan oʻqitish maʼlumotlaridagi test misollari.
+
+## Tarqalish: seedlar va boʻlinishlar
+
+Noaniqlikning ikki manbai:
+
+- **Oʻqitish tasodifiyligi**: turli seedlar turli modellar beradi (boshlangʻich qiymatlar, maʼlumotlar tartibi).
+- **Baholashdagi sempllash**: test toʻplami chekli namuna; boshqa namuna boshqa ball berardi.
+
+Bir nechta seed ishga tushiring (ishga tushirishlar arzon boʻlsa, 5 — keng tarqalgan minimum), dataset kichik boʻlsa, boʻlinishlarni ham oʻzgartiring. **Oʻrtacha ± standart chetlanish** yoki **ishonch oraligʻini** keltiring va iloji boʻlsa alohida ishga tushirishlarni chizing.
+
+## Bootstrap bilan ishonch oraliqlari
+
+Bootstrap deyarli har qanday metrika — accuracy, F1, BLEU, AUC uchun ishlaydi:
+
+```python
+import numpy as np
+
+def bootstrap_ci(correct, n_boot=10_000, alpha=0.05, seed=0):
+    # correct: array of 0/1 per test example (or per-example metric values)
+    rng = np.random.default_rng(seed)
+    n = len(correct)
+    stats = [correct[rng.integers(0, n, n)].mean() for _ in range(n_boot)]
+    return np.quantile(stats, [alpha / 2, 1 - alpha / 2])
+
+acc_a = np.load("model_a_correct.npy")        # 1 if model A got example i right
+print(acc_a.mean(), bootstrap_ci(acc_a))      # e.g. 0.842, [0.829, 0.855]
+```
+
+Sezgi uchun qoida: 1000 ta misolli test toʻplamida 85% atrofidagi aniqlikning 95% oraligʻi taxminan ±2,2 ball. Kichik benchmarklardagi koʻp “yaxshilanishlar” shu oraliq ichida.
+
+## Farqlarni tekshirish: juftlab solishtiring
+
+Ikkala model **bir xil** misollarda baholanganda ularni **har bir misol boʻyicha** solishtiring. Juftlash misollar qiyinligidan kelib chiqadigan oʻzgaruvchanlikni olib tashlaydi va ikkita alohida oraliqni solishtirishdan ancha sezgirroq.
+
+```python
+def paired_bootstrap(correct_a, correct_b, n_boot=10_000, seed=0):
+    rng = np.random.default_rng(seed)
+    n = len(correct_a); diff = correct_b - correct_a
+    boots = np.array([diff[rng.integers(0, n, n)].mean() for _ in range(n_boot)])
+    ci = np.quantile(boots, [0.025, 0.975])
+    p = 2 * min((boots <= 0).mean(), (boots >= 0).mean())   # two-sided, approximate
+    return diff.mean(), ci, p
+
+from statsmodels.stats.contingency_tables import mcnemar
+table = [[((acc_a == 1) & (acc_b == 1)).sum(), ((acc_a == 1) & (acc_b == 0)).sum()],
+         [((acc_a == 0) & (acc_b == 1)).sum(), ((acc_a == 0) & (acc_b == 0)).sum()]]
+print(mcnemar(table, exact=False, correction=True))         # uses only the disagreements
+```
+
+| Vaziyat | Test |
+|---|---|
+| ikki klassifikator, bir xil test toʻplami | Maknemar testi yoki juftlangan bootstrap |
+| misol boʻyicha ballar (BLEU, F1, loss) | juftlangan bootstrap yoki permutatsiya testi |
+| har bir usulga bir nechta seed, seed boʻyicha juftlangan | juftlangan t-test yoki Uilkokson mezoni |
+| koʻp vazifalar yoki datasetlar | vazifalar boʻyicha belgilar / Uilkokson mezoni; har bir vazifa natijalari |
+| RL yoki yuqori tarqalishli oʻqitish | koʻproq seed, IQM va bootstrap oraliqlari (`rliable`) |
+
+## p-qiymatlar, taʼsir kattaliklari va koʻp marta solishtirish
+
+- **p-qiymat** — haqiqiy farq boʻlmaganda kamida shunchalik katta farq olish ehtimolligi. Bu usulingiz yaxshiroq boʻlish ehtimolligi emas va yutuq qanchalik *katta* ekani haqida hech narsa aytmaydi.
+- Doim **taʼsir kattaligini** (farq va uning ishonch oraligʻini) keltiring. Ulkan test toʻplamidagi kichik, ahamiyatli yutuq muhim boʻlmasligi mumkin; keng oraliqli katta yutuq koʻproq maʼlumot talab qiladi.
+- **Koʻp marta solishtirish**: 0,05 dan past p chegarasi bilan 20 ta variantni sinang — bittasi tasodifan “yutadi”. Tuzatishlardan foydalaning (Bonferroni: chegarani testlar soniga boʻling; Xolm–Bonferroni kamroq konservativ) yoki gʻolibni yangi maʼlumotlar yoki seedlarda tasdiqlang.
+- **Qaror qoidasini oldindan belgilang** oʻz qaydlaringizda: qaysi metrika, qaysi checkpoint, nechta seed — test natijalarini koʻrishdan oldin.
+
+## Masshtablash qonunlari va hisoblash byudjetlari
+
+Empirik ravishda loss model oʻlchami N, maʼlumotlar hajmi D va hisoblash C bilan silliq **daraja qonuni** boʻyicha kamayadi:
+
+```
+L(N, D) ≈ E + A / N^α + B / D^β          (irreducible loss + model-limited + data-limited terms)
+training compute for transformers:  C ≈ 6 · N · D   FLOPs
+Chinchilla (2022): for fixed C, grow N and D together — about 20 tokens per parameter
+```
+
+Bu siz uchun nimani anglatadi:
+
+- **Kichik ishga tushirishlar kattalarini bashorat qiladi**: arzon tajribalarga egri chiziq moslang va koʻp sarflashdan oldin ekstrapolyatsiya qiling.
+- **Hisoblash jihatidan optimal har doim joylashtirish uchun optimal emas**: koʻp soʻrovlarga xizmat qiladigan modellar koʻpincha “Chinchilla boʻyicha optimal”dan ancha koʻp tokenlarda oʻqitiladi, chunki kichikroq model inference da arzonroq.
+- **GPU-soatlarda rejalashtiring**: javob kerak boʻlgan savollarni sanab chiqing, har bir tajriba narxini baholang va koʻpchilik savollarga taʼsir hali koʻrinadigan eng kichik masshtabda javob bering.
+- **Giperparametrlar masshtab bilan siljiydi**: learning rate va batch oʻlchamini koʻpincha moslash kerak; μP (maximal update parametrisation) kabi usullar kichik masshtabdagi sozlashni yaxshiroq koʻchiradi.
+
+<Note>Biror narsani ishga tushirishdan oldin yozib qoʻying: savol, solishtirish, metrika, seedlar soni, byudjet va qanday natija qaroringizni oʻzgartiradi. Bu besh daqiqa oladi va behuda tajribalar hamda oʻz-oʻzini aldashning koʻpchiligining oldini oladi.</Note>
+
+## Yangi boshlovchilarning koʻp uchraydigan xatolari
+
+- **Sozlanmagan yoki eskirgan bazaviy model bilan solishtirish.**
+- **Modellarni test toʻplami boʻyicha tanlash.**
+- Ishonch oraliqlarisiz **har bir usulga bitta ishga tushirish**.
+- Juftlangan test oʻrniga **ustma-ust tushadigan ishonch oraliqlarini solishtirish**.
+- Taʼsir kattaliklarisiz **faqat p-qiymatlarni keltirish**.
+- **Koʻp variantlarni sinab, eng omadlisini keltirish.**
+- Kichik tajriba savolga javob bera olsa ham **har bir tajribani toʻliq masshtabda ishga tushirish**.
+
+## Amaliyot
+
+1. Ikkita dooʻqitilgan modelni bir xil test toʻplamida baholang; har birining aniqligini 95% bootstrap oraligʻi bilan, keyin farq uchun juftlangan bootstrap va Maknemar testini hisoblang.
+2. Bitta modelni 5 ta seed bilan oʻqiting va seedlar orasidagi tarqalishni bitta ishga tushirishning bootstrap oraligʻi bilan solishtiring.
+3. Tasodifiy shovqindan tashqari bazaviy model bilan bir xil boʻlgan 20 ta “variant”ni modellashtiring, har birini unga qarshi sinang va 0,05 dan past p da nechtasi ahamiyatli koʻrinishini sanang; Xolm–Bonferroni tuzatishini qoʻllang.
+4. Bir xil maʼlumotlarda 3–4 oʻlchamdagi kichik modellarni oʻqiting, validatsiya lossini parametrlarga nisbatan logarifmik oʻqlarda chizing, daraja qonunini moslang va keyingi oʻlchamni bashorat qiling; keyin tekshiring.
+
+## Xulosa
+
+- Adolatli tajribalar bitta narsani oʻzgartiradi, teng byudjetlarda kuchli bazaviy modellardan foydalanadi va testga bir marta murojaat qiladi.
+- Noaniqlik oʻqitish tasodifiyligi va chekli test toʻplamlaridan kelib chiqadi; uni seedlar va bootstrap bilan oʻlchang.
+- Juftlangan testlardan (juftlangan bootstrap, Maknemar, juftlangan t-test) foydalaning va taʼsir kattaliklarini ishonch oraliqlari bilan keltiring.
+- Koʻp marta solishtirishga tuzatish kiriting va qaror qoidalarini oldindan belgilang.
+- Masshtablash qonunlari kichik ishga tushirishlarga kattalarini bashorat qilish imkonini beradi; tajribalarni hisoblash byudjeti sifatida rejalashtiring.
