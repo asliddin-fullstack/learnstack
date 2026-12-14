@@ -127,6 +127,17 @@ describe('learning', () => {
     expect((await request(app).post('/api/tasks/attempt').set('Cookie', cookie).send(body)).body).toMatchObject({ xpGained: 0, alreadyPassed: true });
   });
 
+  it('rejects a pass reported with the untouched starter code', async () => {
+    const { getTask } = await import('../src/lib/content.js');
+    const task = getTask('css/box-model/spacing')!.task;
+    const starter = { html: task.html, css: `  ${task.css}\n`, js: task.js }; // whitespace changes don't count
+    for (const code of [starter, {}]) {
+      const res = await request(app).post('/api/tasks/attempt').set('Cookie', cookie).send({ taskId: task.id, passed: true, code });
+      expect(res.status).toBe(422);
+    }
+    expect(db.prisma.taskPass.create).not.toHaveBeenCalled();
+  });
+
   it('scores quizzes on the server and gives XP only for the first attempt', async () => {
     const { getLesson } = await import('../src/lib/content.js');
     const answers = getLesson('css/box-model')!.quiz.map((q) => q.answer);

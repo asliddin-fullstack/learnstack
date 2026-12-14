@@ -81,11 +81,23 @@ learningRouter.post('/progress/:course/:lesson/complete', async (req, res) => {
 
 const codeSchema = z.object({ html: z.string().max(20_000), css: z.string().max(20_000), js: z.string().max(20_000) }).partial();
 
-// shortcut: tests run in the learner's browser, so "passed" is self-reported; fine for XP, not for certificates.
+const squash = (s: string | undefined) => (s ?? '').replace(/\s+/g, '');
+
+/** True when the submitted files are the untouched starter code (ignoring whitespace); a missing file counts as unchanged. */
+export function isStarterCode(task: { html?: string; css?: string; js?: string }, code: { html?: string; css?: string; js?: string }) {
+  return (['html', 'css', 'js'] as const).every((f) => squash(code[f] ?? task[f]) === squash(task[f]));
+}
+
+// Tests run in the learner's browser (running their code on the server would need a real sandboxed browser), so a
+// pass is self-reported. Two guards: the starter code is verified to fail, so a "pass" with it is always rejected, and
+// the passing code is stored, so scripts/audit-task-passes.mjs can re-run passes offline in headless Chrome.
+// Fine for XP; not enough for certificates.
 learningRouter.post('/tasks/attempt', async (req, res) => {
   const { taskId, passed, code } = z.object({ taskId: z.string().max(200), passed: z.boolean(), code: codeSchema }).parse(req.body);
-  if (!getTask(taskId)) throw new HttpError(404, 'Task not found');
+  const found = getTask(taskId);
+  if (!found) throw new HttpError(404, 'Task not found');
   if (!passed) return res.json({ xpGained: 0, newBadges: [] });
+  if (isStarterCode(found.task, code)) throw new HttpError(422, 'The starter code does not pass the checks');
   const userId = uid(req);
   try {
     await prisma.taskPass.create({ data: { userId, taskId, code } });
