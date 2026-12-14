@@ -1,17 +1,146 @@
 ---
 title: "Practice: reproduce a paper"
-summary: "choose a small, well-known paper"
-stub: true
-minutes: 8
-xp: 20
+summary: "Apply the whole course to one paper: choose a small, well-known paper that fits your compute, read it in three passes and extract every detail you need, implement the core from the equations, test components against references, train with tracked runs and several seeds, compare your numbers with the paper's using confidence intervals, run one ablation, and write a short, honest reproduction report."
+minutes: 20
+xp: 60
+takeaways:
+  - "Pick a paper you can actually reproduce: a well-known result, a dataset you can download, training that fits your hardware in hours or days, and ideally released code to check against. Before coding, extract every needed detail — data, preprocessing, architecture, loss, optimiser, schedule, evaluation — into a checklist, marking what the paper leaves unspecified."
+  - "Implement the core yourself from the equations, test each component against a reference or a tiny hand-checked example, overfit a small batch, then train with tracked runs over several seeds. Compare with the paper's numbers using your mean and confidence interval, and run one ablation to test a claim the paper makes."
+  - "The deliverable is a reproduction report: what you implemented, what matched, what differed and by how much, the decisions you made where the paper was silent, an ablation, and your best explanation for any gap — plus code and configs anyone can rerun."
+quiz:
+  - q: "Your reproduction reaches 74.8 ± 0.5 over 5 seeds; the paper reports 75.3 from one run. How should you describe it?"
+    options: ["Failed reproduction", "Consistent with the paper: the reported number lies within the spread of your runs, so the gap is within run-to-run variation", "Better than the paper", "Impossible to say anything"]
+    answer: 1
+  - q: "The paper doesn't state the learning-rate warm-up length. What should you do?"
+    options: ["Ignore warm-up", "Check the released code or appendix; if still unknown, choose a reasonable value, record it as an assumption in the report, and test sensitivity if it matters", "Pick the value that gives the best test score", "Stop the reproduction"]
+    answer: 1
 cards:
   - q: "What should a reproduction report include?"
     a: "What you matched, what differed, your numbers versus the paper's, and why."
+  - q: "Why test components before full training?"
+    a: "Bugs in a loss, attention mask or data pipeline rarely crash — they silently reduce accuracy; unit-checking components and overfitting a small batch catch them cheaply."
 ---
-<Draft />
 
-## What you'll learn
+This project brings together the course: reading a paper properly, turning its maths into code, controlling randomness, comparing numbers with real statistics and reporting honestly. Reproductions are some of the best portfolio pieces for an ML engineer — they show you can take an idea from a PDF to working, verified code, which is exactly what teams need when adopting research.
 
-- choose a small, well-known paper
-- implement and train it
-- write a short reproduction report
+<Analogy title="rebuilding a famous dish from a restaurant review">
+
+A food critic describes a famous restaurant's dish in detail. You try to cook it at home. You won't have the exact oven or the chef's supplier, so you write down what you matched, what you substituted, and how the result compared when friends tasted both. Even if yours is slightly different, a careful write-up of *why* is worth more than claiming it was identical.
+
+</Analogy>
+
+## Step 1: choose the paper
+
+Good candidates (small compute, clear evaluation, well documented):
+
+| Track | Paper | Compute |
+|---|---|---|
+| vision | ResNet on CIFAR-10 (He et al., 2015) | one GPU, hours |
+| vision / regularisation | Dropout, Batch Normalization or Mixup on CIFAR-10 | one GPU, hours |
+| NLP | fine-tuning BERT/DistilBERT on an SST-2 or another GLUE task | one GPU, hours |
+| NLP | LoRA fine-tuning of a small model vs full fine-tuning | one GPU |
+| generative | a DDPM on MNIST or CIFAR-10 at small scale | one GPU, a day |
+| RL | DQN on CartPole, or PPO on a Gymnasium task | CPU or one GPU |
+
+Check: is the dataset downloadable? Is there an official or reputable implementation to compare against? Does a reduced-scale version still test the paper's main claim?
+
+## Step 2: read and extract every detail
+
+Do the three passes from the first lesson, then build a checklist:
+
+```
+Data:         dataset + version, splits, filtering, augmentation
+Model:        architecture details, initialisation, normalisation placement
+Objective:    loss terms and weights (write each equation in words)
+Optimisation: optimiser + betas/eps, learning rate, schedule + warm-up, batch size, weight decay,
+              epochs/steps, gradient clipping, EMA
+Evaluation:   metric definition, which checkpoint, test-time settings
+Claims:       main result(s) to reproduce + one ablation claim to test
+Unknowns:     everything the paper doesn't specify → check code/appendix → assumption list
+```
+
+## Step 3: implement and test the core
+
+- Implement the paper's key component(s) yourself from the equations — the new layer, loss or algorithm. Use standard library pieces for everything else.
+- **Test components**: compare against a reference implementation where one exists, or a tiny hand-computable case; assert shapes.
+- **Overfit a tiny batch**: the loss should approach zero. If it doesn't, fix this before any real training.
+- Set seeds and log everything (commit, config, environment) from the first run.
+
+## Step 4: train and measure
+
+```python
+from dataclasses import dataclass, asdict
+import json, subprocess
+
+@dataclass
+class Config:
+    paper: str = "resnet20-cifar10"
+    lr: float = 0.1; momentum: float = 0.9; weight_decay: float = 1e-4
+    batch_size: int = 128; epochs: int = 182; milestones: tuple = (91, 136)
+    seed: int = 0
+
+def log_run(cfg: Config, metrics: dict, path="runs.jsonl"):
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    with open(path, "a") as f:
+        f.write(json.dumps({"config": asdict(cfg), "commit": commit, **metrics}) + "\n")
+
+# for seed in range(5): train(Config(seed=seed)) → log_run(cfg, {"test_acc": acc})
+```
+
+- Run at least 3–5 seeds of your main configuration.
+- Compare training curves with any released logs.
+- Report the mean, standard deviation and a bootstrap or t-based confidence interval.
+
+## Step 5: compare with the paper
+
+| | Paper | Reproduction |
+|---|---|---|
+| main metric | as reported (note: single run? mean of how many?) | mean ± std over N seeds, 95% CI |
+| training cost | as reported | GPU-hours, hardware |
+| released checkpoint, evaluated by you | — | (if available) |
+
+Interpretation guide:
+
+- Paper's number inside your spread → **reproduced**.
+- Small consistent gap → look for a mismatched detail; check evaluation with a released checkpoint first.
+- Large gap → recheck the component tests, the data pipeline and the evaluation; read the repository's issues.
+
+## Step 6: one ablation
+
+Test one claim the paper makes about *why* the method works — for example "the residual connections are what allow deeper networks to train", "mixup improves calibration" or "the target network stabilises DQN". Remove or change that one component, keep everything else fixed, run the same seeds, and compare with a paired test.
+
+## Step 7: write the report
+
+A 1–2 page report, in the repository README or a short PDF:
+
+1. **Paper and claim**: what you set out to reproduce.
+2. **Setup**: data, model, training, hardware, compute used.
+3. **Implementation notes**: what you wrote yourself; what you took from libraries.
+4. **Assumptions**: every detail the paper didn't specify and what you chose.
+5. **Results**: your table versus the paper's, with uncertainty.
+6. **Ablation**: the result and what it says about the claim.
+7. **Discussion**: what matched, what didn't, likely reasons, what you'd try next.
+8. **Reproduce this**: exact commands, configs and environment.
+
+<Note>Partial reproductions are normal and valuable. "The main result reproduces within noise; the ablation claim does not hold under our setup; here is the evidence" is a strong, honest outcome — and exactly the kind of judgement interviewers and research teams look for.</Note>
+
+## Common beginner mistakes
+
+- **Choosing a paper you can't afford to train.**
+- **Starting to code before extracting the details** and listing unknowns.
+- **Copying the official code entirely**, learning nothing about the method.
+- **Skipping component tests and the small-batch overfit.**
+- **One seed, compared to the paper's single number.**
+- **Hiding the gaps** instead of explaining them.
+
+## Practice
+
+Complete steps 1–7 for one paper and publish the repository with the report, the configs for every table, and a short section on the single most surprising detail you discovered along the way.
+
+## Recap
+
+- Choose a small, well-known paper with available data and, ideally, code.
+- Extract every detail into a checklist and record assumptions for what's missing.
+- Implement the core yourself, test components, overfit a small batch, then train with tracked runs over several seeds.
+- Compare with the paper using means, spread and confidence intervals; run one ablation on a claimed mechanism.
+- Write an honest reproduction report with code and configs anyone can rerun.

@@ -1,17 +1,186 @@
 ---
 title: "Distributed & efficient training"
-summary: "data, model and pipeline parallelism"
-stub: true
-minutes: 8
-xp: 20
+summary: "Train models that don't fit or don't finish on one GPU: where memory goes during training, mixed precision with bf16 and fp16, gradient accumulation and activation checkpointing, data parallelism with PyTorch DDP, sharding with FSDP and ZeRO, tensor and pipeline parallelism for very large models, launching multi-GPU jobs with torchrun, communication costs and scaling efficiency, and a practical order of techniques to try."
+minutes: 18
+xp: 50
+takeaways:
+  - "Training memory is not just the weights: with Adam in mixed precision you store weights, gradients and two optimiser moments (roughly 16 bytes per parameter) plus activations that grow with batch size and sequence length. Mixed precision (bf16), gradient accumulation and activation checkpointing are the first, single-GPU tools: they cut memory or simulate larger batches at modest cost."
+  - "Data parallelism copies the model to every GPU, gives each a different slice of the batch and averages gradients with an all-reduce — PyTorch DDP is the standard. When the model and optimiser state don't fit on one GPU, FSDP (or DeepSpeed ZeRO) shards parameters, gradients and optimiser state across GPUs and gathers them only when needed."
+  - "For the largest models, tensor parallelism splits individual layers across GPUs and pipeline parallelism splits layers into stages; frontier training combines data, tensor and pipeline parallelism. Communication is the limiting cost, so the order to try is: one GPU with bf16 and accumulation, then DDP, then FSDP, and only then tensor or pipeline parallelism."
+quiz:
+  - q: "What does data parallelism do?"
+    options: ["Splits each layer across GPUs", "Copies the model to every GPU, gives each a different part of the batch, and averages gradients so all copies stay identical", "Stores data on several disks", "Trains different models on each GPU"]
+    answer: 1
+  - q: "Your model fits on one GPU but the batch size you want doesn't. What is the simplest fix?"
+    options: ["Buy a bigger GPU", "Gradient accumulation: run several smaller micro-batches and step the optimiser after summing their gradients", "Use pipeline parallelism", "Reduce the number of layers"]
+    answer: 1
+  - q: "When do you need FSDP or ZeRO rather than plain DDP?"
+    options: ["When the dataset is small", "When the model's weights, gradients and optimiser state don't fit on a single GPU, so they must be sharded across GPUs", "When training on CPU", "Only for inference"]
+    answer: 1
 cards:
   - q: "What does data parallelism do?"
     a: "Each GPU trains on a different slice of the batch and they average gradients."
+  - q: "Why is bf16 usually preferred over fp16 for training?"
+    a: "bf16 keeps fp32's exponent range, so it rarely overflows or underflows and usually needs no loss scaling; fp16 has more precision but a small range."
+  - q: "What is activation checkpointing?"
+    a: "Saving only some activations in the forward pass and recomputing the rest during backward — trading extra compute for much less memory."
 ---
-<Draft />
 
-## What you'll learn
+Modern models outgrow single GPUs in two ways: they don't **fit** (weights plus training state exceed GPU memory) or they don't **finish** (training would take months). This lesson covers the techniques that solve both, from simple single-GPU tricks to the parallelism strategies behind large language models. Even if you never train a frontier model, you'll fine-tune large models on several GPUs and read papers that describe their setups in these terms.
 
-- data, model and pipeline parallelism
-- DDP and FSDP in PyTorch
-- mixed precision and gradient accumulation
+<Analogy title="moving house with friends">
+
+One person carrying everything takes forever, so you invite friends. If everyone carries their own boxes along the same route, that's data parallelism — but everyone needs a copy of the map, and you must keep agreeing on the plan. If the sofa is too big for one person, two carry it together — that's splitting a layer (tensor parallelism). If people stand in a line passing boxes along, that's a pipeline. The more helpers, the more time you spend coordinating instead of carrying.
+
+</Analogy>
+
+## Where training memory goes
+
+```
+per parameter, Adam with mixed precision (typical):
+  weights (bf16)                     2 bytes
+  gradients (bf16)                   2 bytes
+  fp32 master weights                4 bytes
+  Adam first and second moments      8 bytes
+  ≈ 16 bytes per parameter  →  a 7B model needs ≈ 112 GB before activations
+
+activations: grow with batch size × sequence length × hidden size × layers
+```
+
+So a model that needs 14 GB to *run* in bf16 can need over 100 GB to *train* with Adam. That's why LoRA (from the NLP course) is popular for fine-tuning, and why the techniques below exist.
+
+## Single-GPU efficiency first
+
+**Mixed precision.** Compute in 16-bit, keep sensitive parts in fp32.
+
+```python
+import torch
+
+model = model.cuda()
+opt = torch.optim.AdamW(model.parameters(), lr=3e-4)
+for x, y in loader:
+    with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+        loss = loss_fn(model(x.cuda()), y.cuda())
+    loss.backward()
+    opt.step(); opt.zero_grad(set_to_none=True)
+```
+
+- **bf16** has the same exponent range as fp32, so it rarely needs loss scaling; it's the default on recent GPUs (A100, H100, newer).
+- **fp16** has a small range: use `torch.amp.GradScaler` to scale the loss and avoid underflowing gradients.
+- Speed-ups come from tensor cores; memory savings come from smaller activations.
+
+**Gradient accumulation** simulates a large batch:
+
+```python
+accum = 8                                   # effective batch = micro-batch × 8 (× number of GPUs)
+for i, (x, y) in enumerate(loader):
+    with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+        loss = loss_fn(model(x), y) / accum  # average over micro-batches
+    loss.backward()
+    if (i + 1) % accum == 0:
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step(); opt.zero_grad(set_to_none=True)
+```
+
+**Activation checkpointing** (`torch.utils.checkpoint`, or `model.gradient_checkpointing_enable()` in Hugging Face) stores only some activations and recomputes the rest during backward: roughly 20–30% more compute for a large memory saving.
+
+Other wins: fused or 8-bit optimisers, `torch.compile`, efficient attention kernels (FlashAttention via `scaled_dot_product_attention`), and a data loader that keeps the GPU busy.
+
+## Data parallelism with DDP
+
+Each GPU holds a full copy of the model and processes a different slice of the data; after backward, gradients are averaged with an **all-reduce** so every copy takes the same step.
+
+```python
+# train_ddp.py — launch with: torchrun --nproc_per_node=4 train_ddp.py
+import os, torch, torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel as DDP
+from torch.utils.data import DataLoader, DistributedSampler
+
+dist.init_process_group("nccl")
+rank = int(os.environ["LOCAL_RANK"])
+torch.cuda.set_device(rank)
+
+model = DDP(build_model().cuda(rank), device_ids=[rank])
+sampler = DistributedSampler(dataset, shuffle=True)
+loader = DataLoader(dataset, batch_size=32, sampler=sampler, num_workers=4)
+opt = torch.optim.AdamW(model.parameters(), lr=3e-4)
+
+for epoch in range(10):
+    sampler.set_epoch(epoch)                     # a different shuffle each epoch
+    for x, y in loader:
+        loss = loss_fn(model(x.cuda(rank)), y.cuda(rank))
+        loss.backward()                          # DDP all-reduces gradients here
+        opt.step(); opt.zero_grad(set_to_none=True)
+    if rank == 0:
+        torch.save(model.module.state_dict(), f"ckpt_{epoch}.pt")   # save from one process
+dist.destroy_process_group()
+```
+
+- **Global batch** = per-GPU batch × number of GPUs × accumulation steps. When you change the GPU count, adjust the learning rate or accumulation to keep training comparable.
+- DDP overlaps gradient communication with the backward pass, so it scales well within a node with fast interconnects (NVLink).
+- Hugging Face **Accelerate** and **Lightning** wrap this boilerplate.
+
+## Sharding: FSDP and ZeRO
+
+DDP copies everything to every GPU. **ZeRO** (DeepSpeed) and PyTorch **FSDP** shard instead:
+
+| Stage | What is sharded across GPUs | Memory saving |
+|---|---|---|
+| ZeRO-1 | optimiser state | large (optimiser is the biggest part) |
+| ZeRO-2 | + gradients | larger |
+| ZeRO-3 / FSDP full shard | + parameters | per-GPU memory ≈ total / number of GPUs |
+
+During the forward and backward pass, FSDP **all-gathers** each layer's parameters just before using it, then frees them; gradients are **reduce-scattered** so each GPU keeps only its shard. More communication than DDP, but models far larger than one GPU's memory become trainable. CPU offloading pushes this further at the cost of speed.
+
+## Tensor and pipeline parallelism
+
+For models with tens or hundreds of billions of parameters:
+
+- **Tensor parallelism** splits individual matrix multiplications across GPUs (for example the attention heads or MLP columns of each layer, as in Megatron-LM). It needs very fast interconnects, so it's usually kept within one node.
+- **Pipeline parallelism** places consecutive layers on different GPUs as stages and splits each batch into micro-batches so stages work concurrently; the idle time at the start and end is the **pipeline bubble**.
+- **Sequence/context parallelism** splits long sequences across GPUs for long-context training.
+- Frontier training combines them ("3D parallelism"): tensor parallel within a node, pipeline across nodes, data parallel (often sharded) across replicas.
+
+## Communication and scaling efficiency
+
+```
+scaling efficiency = (throughput on N GPUs) / (N × throughput on 1 GPU)
+```
+
+- Communication cost grows with model size and the number of GPUs, and depends heavily on interconnect: NVLink inside a node is far faster than Ethernet or InfiniBand between nodes.
+- Larger per-GPU batches amortise communication, but very large global batches can hurt generalisation unless learning rates and warm-up are adjusted.
+- Measure **tokens or samples per second** and **GPU utilisation / MFU** (model FLOPs utilisation) before and after changes.
+
+## A practical order to try
+
+1. One GPU: bf16, efficient attention, `torch.compile`, a fast data loader.
+2. Not enough memory: activation checkpointing, gradient accumulation, 8-bit optimisers, or LoRA for fine-tuning.
+3. Too slow: DDP across GPUs on one node, then multiple nodes.
+4. Model state doesn't fit even with the above: FSDP / ZeRO-3, possibly with offloading.
+5. Only for very large models: tensor and pipeline parallelism (Megatron-LM, DeepSpeed, or frameworks built on them).
+
+<Note>Most bugs in distributed training are in bookkeeping, not maths: forgetting `sampler.set_epoch`, saving or logging from every process, mismatched global batch size after changing GPU count, or evaluation that only sees one GPU's shard of the data. Test the setup on 2 GPUs and a tiny model before scaling up.</Note>
+
+## Common beginner mistakes
+
+- **Estimating memory from weights only**, ignoring gradients, optimiser state and activations.
+- **Using fp16 without loss scaling.**
+- **Changing GPU count without adjusting the global batch or learning rate.**
+- **Every process writing checkpoints and logs.**
+- **Reaching for pipeline or tensor parallelism** when DDP or FSDP would do.
+- **Not measuring throughput**, so you don't know whether scaling helped.
+
+## Practice
+
+1. Estimate the training memory for a 1B-parameter model with AdamW in mixed precision; compare with what you observe (`torch.cuda.max_memory_allocated`).
+2. Train a small transformer with and without bf16 autocast and activation checkpointing; record memory and samples per second.
+3. Convert a single-GPU training script to DDP with `torchrun` on 2 GPUs (or 2 CPU processes with the gloo backend) and verify the loss matches the single-GPU run with the same global batch.
+4. Wrap the model with FSDP and compare peak memory per GPU against DDP.
+
+## Recap
+
+- Training memory includes weights, gradients, optimiser state and activations — about 16 bytes per parameter with Adam in mixed precision.
+- Start with single-GPU efficiency: bf16, gradient accumulation, activation checkpointing, efficient kernels.
+- DDP replicates the model and all-reduces gradients; FSDP/ZeRO shard state to fit bigger models.
+- Tensor and pipeline parallelism split layers for the largest models; communication is the main cost.
+- Scale step by step and measure throughput and efficiency at each step.

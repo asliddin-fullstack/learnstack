@@ -1,17 +1,159 @@
 ---
 title: "Reproducing results"
-summary: "seeds, determinism and variance"
-stub: true
-minutes: 8
-xp: 20
+summary: "Make ML results trustworthy and repeatable: why results differ between runs, seeds and sources of non-determinism on CPU and GPU, deterministic settings in PyTorch and their cost, measuring run-to-run variance, matching data, preprocessing, tokenisation and metrics exactly, tracking code, configs, environments and data versions, using released code and checkpoints, debugging a gap to the paper step by step, and honestly reporting what did and did not reproduce."
+minutes: 18
+xp: 50
+takeaways:
+  - "Results vary between runs because of random initialisation, data order, dropout, augmentation and non-deterministic GPU kernels. Set every seed (Python, NumPy, PyTorch, data loader workers), enable deterministic algorithms when you need bit-exact reruns, and — more importantly — run several seeds and report the mean and spread, because a single run can't tell a real effect from noise."
+  - "Most reproduction gaps come from mismatched details, not the core idea: different data versions or splits, preprocessing and tokenisation, evaluation scripts and metric definitions, hyperparameters hidden in the appendix or code, training length, batch size and learning-rate schedules. Match these first, using released code, configs and checkpoints when available."
+  - "Make your own work reproducible by versioning code (commit hash), configs, environment (pinned packages, container), data (hash or version) and seeds alongside every result, with experiment tracking. When reporting a reproduction, state clearly what matched, what didn't, by how much, and what you believe explains the difference."
+quiz:
+  - q: "You set all seeds but two runs on the same GPU still give slightly different losses. What is the most likely cause?"
+    options: ["The seeds are ignored by PyTorch", "Non-deterministic GPU kernels (for example atomic additions in some cuDNN algorithms) change floating-point summation order", "The dataset changed between runs", "The model has too many parameters"]
+    answer: 1
+  - q: "Your reproduction gets 2 points lower accuracy than the paper. What should you check first?"
+    options: ["Whether the paper is fraudulent", "Whether data version, preprocessing, evaluation metric and training settings exactly match the paper and its released code", "Whether a bigger model fixes it", "Whether a different random seed gets a higher number"]
+    answer: 1
+  - q: "Why report results over several seeds rather than the best seed?"
+    options: ["It looks more professional", "Run-to-run variance can be as large as the differences being claimed; the mean and spread show whether an effect is real", "Seeds don't matter", "Reviewers require exactly five seeds"]
+    answer: 1
 cards:
   - q: "Why run several seeds?"
     a: "Results vary between runs; several seeds show whether a difference is real."
+  - q: "What must be recorded with every result to make it reproducible?"
+    a: "Code version (commit), full config and hyperparameters, environment (package versions, hardware), data version and the seeds."
+  - q: "What does torch.use_deterministic_algorithms(True) do?"
+    a: "Makes PyTorch use deterministic implementations where available and raise an error for operations that have none — at some cost in speed."
 ---
-<Draft />
 
-## What you'll learn
+A result you can't reproduce is a rumour. This applies to other people's papers — many published numbers are hard to match — and to your own work: if you can't rerun last month's experiment and get the same answer, you can't tell whether today's change helped. Reproducibility is an engineering discipline: controlling randomness, matching details, recording everything and reporting honestly.
 
-- seeds, determinism and variance
-- matching data, preprocessing and metrics
-- reporting what did not reproduce
+<Analogy title="a family recipe that never tastes the same">
+
+Grandma's soup tastes different every time you make it. The written recipe is the same, but your onions are bigger, your stove runs hotter, her "pinch of salt" was larger than yours, and she always used homemade stock she never mentioned. Reproducing an ML paper is usually like this: the core recipe is right, and the gap hides in unwritten details.
+
+</Analogy>
+
+## Why runs differ
+
+| Source | Examples |
+|---|---|
+| **random initialisation** | weight init, embedding init |
+| **data order and sampling** | shuffling, random crops, augmentation, dropout masks |
+| **non-deterministic kernels** | atomic adds in some GPU operations, cuDNN algorithm selection |
+| **parallelism** | different number of GPUs changes reduction order and effective batch |
+| **hardware and libraries** | GPU type, CUDA/cuDNN/PyTorch versions, TF32 and mixed precision |
+| **floating point** | addition isn't associative: a different order gives slightly different sums |
+
+Tiny differences grow during training, so two runs with the "same" setup can end several tenths of a point apart — sometimes much more for RL or small datasets.
+
+## Seeds and determinism
+
+```python
+import os, random
+import numpy as np
+import torch
+
+def set_seed(seed: int, deterministic: bool = False):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)                       # CPU and all GPUs
+    if deterministic:
+        os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
+        torch.backends.cudnn.benchmark = False
+        torch.use_deterministic_algorithms(True)  # errors on ops without a deterministic version
+
+def seed_worker(worker_id):                       # give each DataLoader worker its own seed
+    s = torch.initial_seed() % 2**32
+    np.random.seed(s); random.seed(s)
+
+g = torch.Generator(); g.manual_seed(0)
+# DataLoader(dataset, shuffle=True, worker_init_fn=seed_worker, generator=g, num_workers=4)
+```
+
+- Determinism makes **debugging** easier (a rerun gives the same numbers), but it can slow training and still doesn't hold across different hardware or library versions.
+- Seeds don't make a result **true**; they make it **repeatable**. Robustness comes from running multiple seeds.
+
+## Measuring variance
+
+- Run at least 3, ideally 5 or more seeds for any result you'll report or decide on.
+- Report the **mean and standard deviation** (or a confidence interval); show individual runs when there are few.
+- Vary the seed of everything stochastic — including data splits when the dataset is small (cross-validation).
+- If the difference between two methods is smaller than the seed-to-seed spread, you haven't shown a difference (the next lessons cover significance testing).
+
+## Matching the details
+
+Most gaps between a reproduction and a paper come from here:
+
+```
+Data:          exact dataset version, train/val/test split, filtering, deduplication
+Preprocessing: resizing, normalisation constants, tokenizer and its version, max length, padding
+Model:         initialisation, layer norm placement, small architectural details in the code
+Training:      batch size (global vs per GPU), learning-rate schedule and warm-up, weight decay,
+               optimiser betas and epsilon, gradient clipping, number of steps or epochs, EMA
+Evaluation:    which checkpoint (last or best on validation), metric implementation,
+               test-time augmentation, decoding settings (beam size, temperature), post-processing
+```
+
+Evaluation is a classic trap: the same model can score differently with a different BLEU or ROUGE implementation, a different answer-normalisation step for QA, or a different prompt template for an LLM benchmark. Use the official evaluation script or a standard harness (for example `lm-evaluation-harness` for LLMs).
+
+## Use what the authors released
+
+- **Code and configs**: check the official repository, its issues (others often report the same gaps) and its commit history.
+- **Checkpoints**: evaluating a released checkpoint with your pipeline separates "my evaluation differs" from "my training differs".
+- **Logs**: training curves or W&B reports let you compare your loss at matching steps.
+
+If the paper and the code disagree, the code usually produced the reported numbers — follow it, and note the difference.
+
+## Debugging a reproduction gap
+
+1. **Evaluate the released checkpoint** with your evaluation code. If it doesn't match the paper, the problem is evaluation.
+2. **Overfit a tiny subset** (a few batches) to check the training loop can drive the loss to near zero.
+3. **Compare curves**: your training loss at step N versus the authors' logs.
+4. **Diff configurations** line by line against the official config, including defaults hidden in the code.
+5. **Change one thing at a time** and record every run.
+
+## Making your own work reproducible
+
+- Every run records: git commit hash (and a dirty-tree warning), full resolved config, seeds, package versions (`pip freeze` or a lock file), hardware, data version or hash.
+- Use an experiment tracker (MLflow, Weights & Biases, or a simple structured log) so results are linked to the exact run.
+- Pin environments with a lock file or container image; version data with DVC, dataset hashes or immutable storage paths.
+- Make a single command reproduce each table: `python train.py --config configs/exp12.yaml --seed 0`.
+
+## Reporting what didn't reproduce
+
+A good reproduction report is valuable even — especially — when numbers don't match:
+
+| Item | Example |
+|---|---|
+| what you matched | data, model size, schedule from the official config |
+| what differed | 4 GPUs instead of 8 (gradient accumulation to match global batch) |
+| results | paper 76.1; ours 75.2 ± 0.4 over 5 seeds |
+| released checkpoint, our eval | 76.0 — evaluation matches |
+| suspected cause | data augmentation differs in the public code from the paper text |
+
+<Warning>Picking the best of many seeds or checkpoints and reporting it as "the result" is a form of overfitting to noise — sometimes called seed hacking. Decide your selection rule (for example, "last checkpoint" or "best on validation") before looking at test results.</Warning>
+
+## Common beginner mistakes
+
+- **Running one seed** and treating the result as fact.
+- **Seeding the model but not the data loader** or augmentation.
+- **Tuning on the test set**, then reporting test numbers.
+- **Using a different evaluation script** from the paper.
+- **Not recording the commit and config**, so last month's result can't be rerun.
+- **Confusing per-GPU and global batch size** when using a different number of GPUs.
+
+## Practice
+
+1. Train a small model (for example a CNN on CIFAR-10 for a few epochs) with 5 seeds; report mean ± std and the range.
+2. Turn on deterministic mode, rerun the same seed twice, and confirm identical losses; measure the slowdown.
+3. Evaluate a released checkpoint from a paper's repository with your own evaluation code and compare it with the reported number.
+4. Add commit hash, config, seeds and package versions to your training script's logs and confirm you can rerun a past result from them.
+
+## Recap
+
+- Runs differ due to initialisation, data order, augmentation, non-deterministic kernels, parallelism and library versions.
+- Seed everything and use deterministic algorithms for debugging; use multiple seeds to measure variance.
+- Reproduction gaps usually hide in data, preprocessing, training settings and evaluation details; match them using released code, configs and checkpoints.
+- Record code, config, environment, data version and seeds for every result.
+- Report reproductions honestly: what matched, what differed, the numbers and likely causes.

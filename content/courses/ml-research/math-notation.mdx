@@ -1,17 +1,168 @@
 ---
 title: "Reading the maths in papers"
-summary: "common notation and symbols"
-stub: true
-minutes: 8
-xp: 20
+summary: "Stop bouncing off equations: the notation conventions ML papers share (scalars, vectors, matrices, sets, indices), sums, products, expectations and probability notation, gradients and argmax, common loss functions written out, a step-by-step method for turning an equation into NumPy or PyTorch code with shape checks, testing your implementation on tiny examples, and knowing when to skip a derivation and come back."
+minutes: 18
+xp: 50
+takeaways:
+  - "ML papers share conventions: lowercase italic letters are scalars, bold lowercase are vectors, bold uppercase are matrices, calligraphic letters are sets or distributions, subscripts index elements or time steps and superscripts often index examples or layers. Learning about thirty symbols — Σ, Π, E, ∇, argmax, ‖·‖, ⊙, ∼ — unlocks most papers."
+  - "Turn an equation into code systematically: name every symbol and write its shape, identify which indices are summed over and which remain, translate sums into vectorised operations (sum along an axis, matrix multiply, einsum), and assert the output shape. Then test on a tiny example you can compute by hand or against a reference implementation."
+  - "You don't need to follow every derivation. On a first read, understand what each equation computes and why it matters; skip proofs and long derivations, keep reading, and come back only if the paper is important to you. When stuck, look for the same idea in a textbook, a blog post or the authors' code."
+quiz:
+  - q: "In the expression with a sum over i from 1 to N of x_i squared, what does the code look like for a NumPy vector x of length N?"
+    options: ["x * 2", "(x ** 2).sum()", "x.max()", "np.sqrt(x)"]
+    answer: 1
+  - q: "What does the notation E over x drawn from p of f(x) mean?"
+    options: ["The largest value of f", "The expected (average) value of f(x) when x is sampled from the distribution p", "The derivative of f", "The probability that f is positive"]
+    answer: 1
+  - q: "What is the best first check after implementing an equation from a paper?"
+    options: ["Train a large model immediately", "Check shapes and compare the output on a tiny hand-computable example or against a reference implementation", "Read the next paper", "Increase the learning rate"]
+    answer: 1
 cards:
   - q: "How do you check you understood an equation?"
     a: "Implement it on a tiny example and compare with a known result."
+  - q: "What does argmax mean?"
+    a: "The argument (input) at which a function reaches its maximum — for example, the class with the highest score — not the maximum value itself."
+  - q: "What does ⊙ usually denote?"
+    a: "Element-wise (Hadamard) multiplication of two vectors or matrices of the same shape."
 ---
-<Draft />
 
-## What you'll learn
+Many engineers skim past the equations in a paper and hope the text explains them. Usually it doesn't: the equation *is* the precise definition of the method. The good news is that ML papers reuse a small vocabulary of notation, and most equations are just sums, averages, matrix products and derivatives written compactly. With the conventions and a method for turning them into code, equations become the clearest part of the paper.
 
-- common notation and symbols
-- turning equations into code
-- when to skip and come back
+<Analogy title="a recipe in shorthand">
+
+A professional recipe says "200 g flour, cream butter + sugar, fold in, 180 °C × 25 min". To a beginner it's cryptic; to a cook it's faster and more exact than a paragraph. Maths notation is the same shorthand. Once you know that "Σ" means "add these up" and "E" means "average over", an equation reads like a compact list of steps.
+
+</Analogy>
+
+## Notation conventions
+
+| Notation | Usual meaning | Example |
+|---|---|---|
+| x, α, λ (italic lowercase) | scalar | learning rate α |
+| **x**, **h** (bold lowercase) | vector | input features **x** |
+| **W**, **X** (bold uppercase) | matrix | weight matrix **W** |
+| 𝒟, 𝒳, 𝒩 (calligraphic) | set, dataset, distribution | dataset 𝒟, normal 𝒩 |
+| x_i, h_t | element i, time step t | token t's hidden state |
+| x⁽ⁱ⁾, W⁽ˡ⁾ | example i, layer l | i-th training example |
+| ℝ^d, ℝ^(n×d) | real vectors of size d, matrices n by d | **x** ∈ ℝ^d |
+| θ, φ | model parameters | p_θ(y given x) |
+| ŷ (hat) | prediction or estimate | predicted label |
+| **W**ᵀ | transpose | **W**ᵀ**x** |
+
+Conventions vary between papers — check the "notation" paragraph that many papers include near the start of the method section.
+
+## The symbols that do the work
+
+```
+Σ_{i=1}^{N} x_i            sum over i               x.sum()
+Π_i p_i                    product                  p.prod()   (often turned into a sum of logs)
+(1/N) Σ_i ℓ_i              mean                     losses.mean()
+E_{x∼p}[f(x)]              expectation: average of f(x) for x sampled from p
+x ∼ 𝒩(μ, σ²)               x is sampled from a normal distribution
+p(y | x)                   probability of y given x (conditional)
+∇_θ L                      gradient of L with respect to θ     loss.backward()
+∂L/∂w                      partial derivative
+argmax_k s_k               the k with the largest s_k   s.argmax()
+‖x‖₂                       Euclidean (L2) norm      np.linalg.norm(x)
+⟨x, y⟩ or xᵀy              dot product              x @ y
+x ⊙ y                      element-wise product     x * y
+σ(z)                       sigmoid (or a standard deviation, by context)
+𝟙[condition]               indicator: 1 if true, else 0     (cond).float()
+≈, ∝                       approximately, proportional to
+:=                         "is defined as"
+```
+
+Expectations are the one beginners find most abstract. In practice, an expectation is replaced by an **average over samples**: E over the data of the loss becomes the mean loss over a mini-batch.
+
+## Equations you'll meet constantly
+
+```
+Cross-entropy (classification):   L = −(1/N) Σ_i log p_θ(y_i | x_i)
+Mean squared error:               L = (1/N) Σ_i ‖y_i − ŷ_i‖²
+Softmax:                          softmax(z)_k = exp(z_k) / Σ_j exp(z_j)
+Gradient descent:                 θ ← θ − η ∇_θ L(θ)
+Attention:                        Attention(Q, K, V) = softmax(Q Kᵀ / √d_k) V
+KL divergence:                    KL(p ‖ q) = Σ_x p(x) log( p(x) / q(x) )
+```
+
+Recognising these "building blocks" lets you read a new loss as "cross-entropy plus a KL term plus a weighted regulariser" rather than as a wall of symbols.
+
+## From equation to code: a method
+
+Take scaled dot-product attention with a mask.
+
+1. **List every symbol with its shape.**
+
+```
+Q: (n, d_k)   queries          K: (m, d_k)   keys
+V: (m, d_v)   values           M: (n, m)     mask, 0 = allowed, −∞ = blocked
+output: (n, d_v)
+```
+
+2. **Find the summed and free indices.** Q Kᵀ sums over d_k and leaves (n, m); the softmax normalises over m (each query's weights add up to 1); multiplying by V sums over m and leaves (n, d_v).
+
+3. **Write vectorised code and assert shapes.**
+
+```python
+import torch
+
+def attention(Q, K, V, M=None):
+    d_k = Q.shape[-1]
+    scores = Q @ K.transpose(-2, -1) / d_k ** 0.5        # (n, m)
+    if M is not None:
+        scores = scores + M                                # −inf blocks a position
+    weights = torch.softmax(scores, dim=-1)                # normalise over keys
+    out = weights @ V                                      # (n, d_v)
+    assert out.shape == (Q.shape[0], V.shape[1])
+    return out
+```
+
+4. **Test on a tiny case.** With one query identical to one key and very different from the others, the weights should put almost all mass on that key. Also compare with a reference: `torch.nn.functional.scaled_dot_product_attention` should give the same output to within floating-point tolerance.
+
+```python
+Q = torch.randn(4, 8); K = torch.randn(6, 8); V = torch.randn(6, 5)
+ref = torch.nn.functional.scaled_dot_product_attention(Q[None], K[None], V[None])[0]
+assert torch.allclose(attention(Q, K, V), ref, atol=1e-5)
+```
+
+`torch.einsum` (and `numpy.einsum`) maps index notation almost directly to code — the sum over k of A_ik B_kj is `einsum("ik,kj->ij", A, B)` — which is handy for equations with many indices.
+
+## Numerical details papers leave out
+
+- **log-sum-exp**: compute log Σ exp(z) as max(z) + log Σ exp(z − max(z)) to avoid overflow; use library functions (`torch.logsumexp`, `log_softmax`).
+- **Products of probabilities** underflow; papers write Π, code uses Σ log.
+- **Small constants** (ε = 1e-8 in denominators, in Adam, in normalisation) are often only in the appendix or the code.
+- **Means versus sums** over batch or tokens change the effective learning rate — check which the paper uses.
+
+## When to skip and come back
+
+- On a pass-2 read, aim to understand **what** each equation computes and **why** — inputs, outputs, intent — not every derivation step.
+- Skip proofs, convergence theorems and long derivations unless the paper is central to your work.
+- When stuck: re-read the paragraph before the equation, search the symbol in the paper, look for the same idea in a textbook (*Deep Learning* by Goodfellow et al., *Mathematics for Machine Learning* by Deisenroth et al.), or read the authors' code.
+- Write the equation out in words: "the loss is the average, over the batch, of the negative log-probability the model gives to the right answer."
+
+<Note>If an equation and the released code disagree, the code is what produced the numbers in the paper. Note the difference — it's common, and important for reproduction.</Note>
+
+## Common beginner mistakes
+
+- **Skipping every equation** and relying on the text's vague description.
+- **Ignoring shapes**, so broadcasting silently computes something else.
+- **Normalising softmax over the wrong axis.**
+- **Implementing products of probabilities directly** and getting zeros.
+- **Confusing argmax with max.**
+- **Getting stuck on a proof** that doesn't affect how you use the method.
+
+## Practice
+
+1. Write the cross-entropy, softmax and KL equations above in NumPy and check them against `torch.nn.functional` equivalents on random inputs.
+2. Implement masked attention from the equation, verify shapes, and compare with `scaled_dot_product_attention` including a causal mask.
+3. Pick one equation from a paper you are reading; list every symbol with its meaning and shape, then implement it with einsum.
+4. Rewrite three equations from that paper as plain-English sentences.
+
+## Recap
+
+- ML papers share notation: scalars, bold vectors and matrices, calligraphic sets, sub- and superscripts for elements, steps, examples and layers.
+- A few dozen symbols (Σ, E, ∇, argmax, norms, ⊙) cover most papers; expectations become averages over samples.
+- Turn equations into code by listing shapes, tracking summed indices, vectorising and asserting output shapes.
+- Test on tiny or reference cases and mind numerical details such as log-sum-exp.
+- Understand what an equation does before how it was derived; skip and return when needed.

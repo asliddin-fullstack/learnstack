@@ -1,17 +1,151 @@
 ---
 title: "Experiments & statistical significance"
-summary: "baselines and fair comparisons"
-stub: true
-minutes: 8
-xp: 20
+summary: "Decide when one model is really better: designing experiments with a clear question, strong and fairly tuned baselines, equal compute and tuning budgets, validation and test discipline, variance across seeds and data splits, confidence intervals with the bootstrap, paired significance tests and McNemar's test, effect sizes and multiple comparisons, then scaling laws, compute budgets and how to plan experiments that answer questions cheaply."
+minutes: 18
+xp: 50
+takeaways:
+  - "A fair comparison changes one thing at a time: same data and splits, same compute and tuning budget for every method, strong baselines run under your own setup, and model selection only on validation data. The test set is touched once, at the end; tuning on it turns your result into an optimistic guess."
+  - "A difference is only meaningful relative to its uncertainty. Run several seeds, report means with confidence intervals (the bootstrap works for almost any metric), and use paired tests on the same examples or seeds — a paired bootstrap, a paired t-test or McNemar's test for two classifiers. Report effect sizes, not just p-values, and correct for testing many variants."
+  - "Scaling laws show that loss falls smoothly and predictably with model size, data and compute, so small runs can forecast large ones. Plan experiments as a compute budget: answer questions with the smallest runs that preserve the effect, sweep hyperparameters at small scale, and verify the winning settings at larger scale."
+quiz:
+  - q: "Model B beats model A by 0.4 accuracy points on one run each, while different seeds of A vary by ±0.6 points. What can you conclude?"
+    options: ["B is better", "Nothing yet: the difference is within run-to-run noise; you need more seeds and a confidence interval or test", "A is better", "The test set is broken"]
+    answer: 1
+  - q: "Why use a paired test when both models are evaluated on the same test examples?"
+    options: ["It's faster to compute", "Pairing removes the variation from example difficulty, so it detects real differences with far fewer samples", "Unpaired tests are forbidden", "It always gives smaller p-values for any data"]
+    answer: 1
+  - q: "You tried 20 model variants and report the one with p = 0.04 against the baseline. What is the problem?"
+    options: ["p = 0.04 is too large", "Multiple comparisons: with 20 tries, one 'significant' result is expected by chance; correct for it or confirm on fresh data", "You should have tried more variants", "Nothing is wrong"]
+    answer: 1
 cards:
   - q: "When is one model really better?"
     a: "When the improvement holds across seeds and data splits, beyond the normal variation."
+  - q: "How does the bootstrap give a confidence interval?"
+    a: "Resample the test examples (or seeds) with replacement many times, recompute the metric each time, and take the 2.5th and 97.5th percentiles of the results."
+  - q: "What does the Chinchilla scaling result suggest?"
+    a: "For a fixed compute budget, model size and training tokens should grow together — roughly 20 training tokens per parameter for compute-optimal training."
 ---
-<Draft />
 
-## What you'll learn
+"Our method improves accuracy by 0.8%." Is that real, or noise? Is it because of the idea, or because the baseline was tuned less? Would it hold on another dataset or at a larger scale? This lesson turns those doubts into a method: design fair experiments, quantify uncertainty, test differences properly, and use scaling laws to plan where compute is best spent.
 
-- baselines and fair comparisons
-- confidence intervals and significance tests
-- scaling laws and compute budgets
+<Analogy title="judging a new coffee bean">
+
+You switch to a new bean and the café's sales go up 3% that week. Was it the bean? It was also warmer, there was a festival nearby, and weekly sales normally swing by 5%. To know, you'd compare many weeks, keep everything else the same, and maybe serve both beans side by side to the same customers. That's experimental design and paired testing in a café.
+
+</Analogy>
+
+## Designing a fair comparison
+
+- **One question per experiment**: "does adding the new augmentation improve accuracy on this task?"
+- **Change one thing at a time**; keep data, model size, training steps and evaluation fixed.
+- **Strong baselines**: the simplest reasonable method (often logistic regression, a pretrained model fine-tuned with standard settings, or the previous best) run under *your* setup, not copied from an old paper.
+- **Equal budgets**: the same hyperparameter search budget and the same compute for every method. A tuned new method against a default baseline measures tuning effort.
+- **Data discipline**: train on train, choose models and hyperparameters on validation, report on test **once**. With small data, use cross-validation and keep a final held-out set.
+- **Watch for leakage**: duplicates between train and test, future information in features, test examples in pre-training data.
+
+## Variance: seeds and splits
+
+Two sources of uncertainty:
+
+- **Training randomness**: different seeds give different models (initialisation, data order).
+- **Evaluation sampling**: the test set is a finite sample; a different sample would give a different score.
+
+Run several seeds (5 is a common minimum when runs are cheap), and when the dataset is small, vary data splits too. Report **mean ± standard deviation** or a **confidence interval**, and plot individual runs when you can.
+
+## Confidence intervals with the bootstrap
+
+The bootstrap works for almost any metric — accuracy, F1, BLEU, AUC:
+
+```python
+import numpy as np
+
+def bootstrap_ci(correct, n_boot=10_000, alpha=0.05, seed=0):
+    # correct: array of 0/1 per test example (or per-example metric values)
+    rng = np.random.default_rng(seed)
+    n = len(correct)
+    stats = [correct[rng.integers(0, n, n)].mean() for _ in range(n_boot)]
+    return np.quantile(stats, [alpha / 2, 1 - alpha / 2])
+
+acc_a = np.load("model_a_correct.npy")        # 1 if model A got example i right
+print(acc_a.mean(), bootstrap_ci(acc_a))      # e.g. 0.842, [0.829, 0.855]
+```
+
+A rule of thumb for intuition: on a test set of 1,000 examples, accuracy around 85% has a 95% interval about ±2.2 points. Many "improvements" on small benchmarks are inside that range.
+
+## Testing differences: pair your comparisons
+
+When both models are evaluated on the **same** examples, compare them **per example**. Pairing removes variation from example difficulty and is far more sensitive than comparing two separate intervals.
+
+```python
+def paired_bootstrap(correct_a, correct_b, n_boot=10_000, seed=0):
+    rng = np.random.default_rng(seed)
+    n = len(correct_a); diff = correct_b - correct_a
+    boots = np.array([diff[rng.integers(0, n, n)].mean() for _ in range(n_boot)])
+    ci = np.quantile(boots, [0.025, 0.975])
+    p = 2 * min((boots <= 0).mean(), (boots >= 0).mean())   # two-sided, approximate
+    return diff.mean(), ci, p
+
+from statsmodels.stats.contingency_tables import mcnemar
+table = [[((acc_a == 1) & (acc_b == 1)).sum(), ((acc_a == 1) & (acc_b == 0)).sum()],
+         [((acc_a == 0) & (acc_b == 1)).sum(), ((acc_a == 0) & (acc_b == 0)).sum()]]
+print(mcnemar(table, exact=False, correction=True))         # uses only the disagreements
+```
+
+| Situation | Test |
+|---|---|
+| two classifiers, same test set | McNemar's test or paired bootstrap |
+| per-example scores (BLEU, F1, loss) | paired bootstrap or permutation test |
+| several seeds per method, paired by seed | paired t-test or Wilcoxon signed-rank |
+| many tasks or datasets | sign test / Wilcoxon across tasks; report per-task results |
+| RL or high-variance training | more seeds, IQM and bootstrap CIs (`rliable`) |
+
+## p-values, effect sizes and multiple comparisons
+
+- A **p-value** is the probability of a difference at least this large if there were no real difference. It is not the probability that your method is better, and it says nothing about how *big* the gain is.
+- Always report the **effect size** (the difference and its confidence interval). A tiny, significant gain on a huge test set may not matter; a large gain with a wide interval needs more data.
+- **Multiple comparisons**: test 20 variants at p below 0.05 and one will "win" by chance. Use corrections (Bonferroni: divide the threshold by the number of tests; Holm–Bonferroni is less conservative) or confirm the winner on fresh data or seeds.
+- **Pre-register your decision rule** in your own notes: what metric, which checkpoint, how many seeds — before seeing test results.
+
+## Scaling laws and compute budgets
+
+Empirically, loss falls as a smooth **power law** in model size N, data size D and compute C:
+
+```
+L(N, D) ≈ E + A / N^α + B / D^β          (irreducible loss + model-limited + data-limited terms)
+training compute for transformers:  C ≈ 6 · N · D   FLOPs
+Chinchilla (2022): for fixed C, grow N and D together — about 20 tokens per parameter
+```
+
+What this means for you:
+
+- **Small runs predict large runs**: fit a curve on cheap experiments and extrapolate before spending big.
+- **Compute-optimal is not always deployment-optimal**: models that will serve many requests are often trained on far more tokens than "Chinchilla-optimal", because a smaller model is cheaper at inference.
+- **Plan in GPU-hours**: list the questions you need answered, estimate the cost of each experiment, and answer most questions at the smallest scale where the effect still shows.
+- **Hyperparameters shift with scale**: learning rate and batch size often need adjusting; methods such as μP (maximal update parametrisation) make small-scale tuning transfer better.
+
+<Note>Before running anything, write down: the question, the comparison, the metric, the number of seeds, the budget, and what result would change your decision. It takes five minutes and prevents most wasted experiments and most self-deception.</Note>
+
+## Common beginner mistakes
+
+- **Comparing against an untuned or outdated baseline.**
+- **Selecting models on the test set.**
+- **One run per method**, no error bars.
+- **Comparing overlapping confidence intervals** instead of doing a paired test.
+- **Reporting only p-values** without effect sizes.
+- **Trying many variants and reporting the luckiest.**
+- **Running every experiment at full scale** when a small one would answer the question.
+
+## Practice
+
+1. Evaluate two fine-tuned models on the same test set; compute each accuracy with a bootstrap 95% CI, then a paired bootstrap and McNemar's test for the difference.
+2. Train one model with 5 seeds and compare the seed-to-seed spread with the bootstrap CI from a single run.
+3. Simulate 20 "variants" that are identical to the baseline except for random noise, test each against it, and count how many look significant at p below 0.05; apply Holm–Bonferroni.
+4. Train small models at 3–4 sizes on the same data, plot validation loss against parameters on log axes, fit a power law and predict the next size; then check it.
+
+## Recap
+
+- Fair experiments change one thing, use strong baselines under equal budgets, and touch the test set once.
+- Uncertainty comes from training randomness and finite test sets; measure it with seeds and the bootstrap.
+- Use paired tests (paired bootstrap, McNemar, paired t-test) and report effect sizes with confidence intervals.
+- Correct for multiple comparisons and fix your decision rules in advance.
+- Scaling laws let small runs forecast large ones; plan experiments as a compute budget.
