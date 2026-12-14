@@ -8,10 +8,22 @@ import { IconArrowLeft, IconArrowRight, IconCheck, IconReset, IconX } from '../I
 interface Check { correct: boolean; answer: number; explain: string | null }
 interface QuizResponse extends Reward { score: number; total: number; results: Check[] }
 
+/** A random display order of option indices (Fisher–Yates). */
+function shuffled(len: number) {
+  const a = Array.from({ length: len }, (_, i) => i);
+  for (let i = len - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
 /**
  * The lesson quiz as a slider: intro → one question per slide → result.
  * Each pick is checked on the server straight away (POST …/check, no XP); the result slide submits all picks once,
  * which records the best score and gives first-attempt XP.
+ * Options are shown in a shuffled order (after mount, so hydration stays stable, and again on retry); picks and
+ * checks always use the original option indices, so the API knows nothing about the shuffle.
  */
 export function Quiz({ lessonId, questions }: { lessonId: string; questions: { q: string; options: string[] }[] }) {
   const { t } = useI18n();
@@ -26,6 +38,13 @@ export function Quiz({ lessonId, questions }: { lessonId: string; questions: { q
   const celebrate = useCelebrate();
   const best = useProgress().data?.quizzes[lessonId];
   const slides = useRef<(HTMLDivElement | null)[]>([]);
+  // order[qi][pos] = original index of the option shown at position pos. Identity on the server render.
+  const [order, setOrder] = useState<number[][]>(() => questions.map((q) => q.options.map((_, i) => i)));
+  const reshuffle = () => setOrder(questions.map((q) => shuffled(q.options.length)));
+
+  useEffect(() => {
+    setOrder(questions.map((q) => shuffled(q.options.length)));
+  }, [questions]);
 
   useEffect(() => {
     if (slide > 0) slides.current[slide]?.focus({ preventScroll: true });
@@ -75,6 +94,7 @@ export function Quiz({ lessonId, questions }: { lessonId: string; questions: { q
     setPicks(empty());
     setChecks(questions.map(() => null));
     setFinal(null);
+    reshuffle();
     setSlide(1);
   }
 
@@ -82,7 +102,7 @@ export function Quiz({ lessonId, questions }: { lessonId: string; questions: { q
     const qi = slide - 1;
     if (qi < 0 || qi >= n) return;
     const k = Number(e.key);
-    if (k >= 1 && k <= questions[qi].options.length) { e.preventDefault(); pick(qi, k - 1); }
+    if (k >= 1 && k <= questions[qi].options.length) { e.preventDefault(); pick(qi, order[qi][k - 1]); }
     else if (e.key === 'ArrowRight' || (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement))) { e.preventDefault(); next(); }
     else if (e.key === 'ArrowLeft' && slide > 1) { e.preventDefault(); setSlide(slide - 1); }
   }
@@ -104,7 +124,8 @@ export function Quiz({ lessonId, questions }: { lessonId: string; questions: { q
           <div className="font-mono text-xs text-muted">{t.quiz.question(qi + 1, n)}</div>
           <h3 className="mt-2 text-lg leading-snug font-medium text-ink sm:text-xl">{question.q}</h3>
           <div className="mt-5 grid gap-2" role="group" aria-label={question.q}>
-            {question.options.map((opt, oi) => {
+            {order[qi].map((oi, pos) => {
+              const opt = question.options[oi];
               const picked = picks[qi] === oi;
               const right = c && c.answer === oi;
               const wrong = c && picked && !c.correct;
@@ -116,7 +137,7 @@ export function Quiz({ lessonId, questions }: { lessonId: string; questions: { q
                 <button key={oi} disabled={!!c || pending} onClick={() => pick(qi, oi)} aria-pressed={picked}
                   className={`flex min-h-12 items-center gap-3 rounded-xl border px-4 py-2.5 text-left text-sm transition-colors disabled:cursor-default ${tone}`}>
                   <span className={`grid size-6 shrink-0 place-items-center rounded-md border font-mono text-[11px] ${right ? 'border-accent text-accent' : wrong ? 'border-danger text-danger' : 'border-line-strong text-faint'}`}>
-                    {right ? <IconCheck width={13} height={13} /> : wrong ? <IconX width={13} height={13} /> : oi + 1}
+                    {right ? <IconCheck width={13} height={13} /> : wrong ? <IconX width={13} height={13} /> : pos + 1}
                   </span>
                   <span className="flex-1">{opt}</span>
                 </button>
