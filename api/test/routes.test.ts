@@ -139,6 +139,23 @@ describe('learning', () => {
     const retry = await request(app).post('/api/quiz/css/box-model').set('Cookie', cookie).send({ answers });
     expect(retry.body.xpGained).toBe(0);
     expect(db.prisma.quizResult.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ bestScore: answers.length }) }));
+    expect(db.prisma.cardReview.createMany).not.toHaveBeenCalled(); // nothing missed, nothing queued
+  });
+
+  it('queues missed quiz questions as review cards and serves them translated', async () => {
+    const { getLesson } = await import('../src/lib/content.js');
+    const quiz = getLesson('css/box-model')!.quiz;
+    const answers = quiz.map((q, i) => (i === 1 ? (q.answer + 1) % q.options.length : q.answer));
+    db.prisma.quizResult.create.mockResolvedValueOnce({});
+    await request(app).post('/api/quiz/css/box-model').set('Cookie', cookie).send({ answers });
+    expect(db.prisma.cardReview.createMany).toHaveBeenCalledWith({ data: [{ userId: 'u1', cardId: 'css/box-model#q1' }], skipDuplicates: true });
+
+    db.prisma.cardReview.findMany.mockResolvedValue([{ cardId: 'css/box-model#q1', dueAt: new Date(0) }]);
+    const en = await request(app).get('/api/cards/due').set('Cookie', cookie);
+    expect(en.body.cards[0]).toMatchObject({ id: 'css/box-model#q1', q: quiz[1].q, fromQuiz: true });
+    expect(en.body.cards[0].a.startsWith(quiz[1].options[quiz[1].answer])).toBe(true);
+    const ru = await request(app).get('/api/cards/due').set('Cookie', cookie).set('X-Lang', 'ru');
+    expect(ru.body.cards[0].q).not.toBe(quiz[1].q);
   });
 
   it('checks one quiz question without recording anything', async () => {

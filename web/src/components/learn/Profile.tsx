@@ -6,7 +6,9 @@ import { useI18n } from '@/i18n/I18nProvider';
 import { api, type User } from '@/lib/api';
 import { Avatar, AVATAR_COLORS } from '../Avatar';
 import { useToast } from '../Toast';
-import { useMe, useStats } from '@/lib/hooks';
+import { useMe, useProgress, useStats } from '@/lib/hooks';
+import { useCatalog } from './CatalogContext';
+import { TrackProgress } from './TrackProgress';
 import { Heatmap } from './Heatmap';
 import { TitleTag } from '../shop/TitleTag';
 
@@ -14,6 +16,8 @@ export function Profile() {
   const { t, locale, href } = useI18n();
   const me = useMe().data;
   const s = useStats().data;
+  const progress = useProgress().data;
+  const catalog = useCatalog();
   const [editing, setEditing] = useState(false);
   const stats = s && [
     [t.profile.level, s.level],
@@ -56,6 +60,11 @@ export function Profile() {
       <section className="card mt-6 p-6">
         <h2 className="label">{t.profile.weeks}</h2>
         <div className="mt-4">{s && <Heatmap activity={s.activity} />}</div>
+      </section>
+
+      <section className="mt-10">
+        <h2 className="label">{t.profile.tracks}</h2>
+        {progress ? <TrackProgress catalog={catalog} progress={progress} /> : <div className="card mt-4 h-40 animate-pulse" />}
       </section>
 
       <section className="mt-10">

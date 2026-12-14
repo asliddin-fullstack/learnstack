@@ -8,7 +8,7 @@ import { useCelebrate } from '@/lib/hooks';
 import { useSwipe } from '@/lib/useSwipe';
 import { FlipCard } from '../FlipCard';
 
-interface DueCard { id: string; q: string; a: string; lessonId: string; lessonTitle: string }
+interface DueCard { id: string; q: string; a: string; lessonId: string; lessonTitle: string; fromQuiz?: boolean }
 
 const GRADES = [
   { grade: 1, name: 'again', key: '1' },
@@ -105,7 +105,7 @@ export function Review() {
         <FlipCard key={card.id} className={leaving === 'left' ? 'rm-out-left' : leaving === 'right' ? 'rm-out-right' : 'rm-fade-in'}
           flipped={revealed} onFlip={() => { if (!swipe.swiped()) setRevealed((r) => !r); }} front={card.q} back={card.a} />
       </div>
-      <Link href={href(`/learn/${card.lessonId}`)} className="mt-3 inline-block font-mono text-xs text-muted hover:text-ink">{card.lessonTitle}</Link>
+      <Link href={href(`/learn/${card.lessonId}`)} className="mt-3 inline-block font-mono text-xs text-muted hover:text-ink">{card.lessonTitle}{card.fromQuiz && <span className="text-amber"> · {t.review.fromQuiz}</span>}</Link>
 
       <div className="mt-6">
         {revealed ? (

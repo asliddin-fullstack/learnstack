@@ -24,9 +24,16 @@ function shuffled(len: number) {
  * which records the best score and gives first-attempt XP.
  * Options are shown in a shuffled order (after mount, so hydration stays stable, and again on retry); picks and
  * checks always use the original option indices, so the API knows nothing about the shuffle.
+ *
+ * Course mode (no lessonId): questions come from several lessons and carry their own lessonId and index. Each is
+ * checked the same way, the score is counted here, and nothing is recorded (no XP); "New questions" asks the parent
+ * for another set.
  */
-export function Quiz({ lessonId, questions }: { lessonId: string; questions: { q: string; options: string[] }[] }) {
+export interface QuizQuestion { q: string; options: string[]; lessonId?: string; index?: number }
+
+export function Quiz({ lessonId, questions, onNewSet }: { lessonId?: string; questions: QuizQuestion[]; onNewSet?: () => void }) {
   const { t } = useI18n();
+  const courseMode = !lessonId;
   const n = questions.length;
   const empty = () => questions.map(() => -1);
   const [slide, setSlide] = useState(0); // 0 = intro, 1..n = questions, n + 1 = result
@@ -36,7 +43,8 @@ export function Quiz({ lessonId, questions }: { lessonId: string; questions: { q
   const [final, setFinal] = useState<QuizResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const celebrate = useCelebrate();
-  const best = useProgress().data?.quizzes[lessonId];
+  const progress = useProgress().data;
+  const best = lessonId ? progress?.quizzes[lessonId] : undefined;
   const slides = useRef<(HTMLDivElement | null)[]>([]);
   // order[qi][pos] = original index of the option shown at position pos. Identity on the server render.
   const [order, setOrder] = useState<number[][]>(() => questions.map((q) => q.options.map((_, i) => i)));
@@ -56,7 +64,8 @@ export function Quiz({ lessonId, questions }: { lessonId: string; questions: { q
     setPending(true);
     setError(null);
     try {
-      const r = await api<Check>(`/quiz/${lessonId}/check`, { body: { index: qi, answer: oi } });
+      const q = questions[qi];
+      const r = await api<Check>(`/quiz/${q.lessonId ?? lessonId}/check`, { body: { index: q.index ?? qi, answer: oi } });
       setChecks((c) => c.map((v, i) => (i === qi ? r : v)));
     } catch (e) {
       setPicks((p) => p.map((v, i) => (i === qi ? -1 : v)));
@@ -68,6 +77,11 @@ export function Quiz({ lessonId, questions }: { lessonId: string; questions: { q
 
   async function finish() {
     if (final) return setSlide(n + 1);
+    if (courseMode) {
+      const results = checks.filter((c): c is Check => !!c);
+      setFinal({ score: results.filter((c) => c.correct).length, total: n, results, xpGained: 0, newBadges: [] });
+      return setSlide(n + 1);
+    }
     setPending(true);
     setError(null);
     try {
@@ -91,6 +105,7 @@ export function Quiz({ lessonId, questions }: { lessonId: string; questions: { q
   }
 
   function retry() {
+    if (onNewSet) return onNewSet();
     setPicks(empty());
     setChecks(questions.map(() => null));
     setFinal(null);
@@ -110,8 +125,8 @@ export function Quiz({ lessonId, questions }: { lessonId: string; questions: { q
   const all = [
     // Intro
     <div key="intro" className="flex min-h-64 flex-col items-start justify-center gap-4 p-6 sm:p-8">
-      <div className="label">{t.quiz.title}</div>
-      <h2 className="text-2xl font-semibold tracking-tight">{t.quiz.intro(n)}</h2>
+      <div className="label">{courseMode ? t.quiz.courseTitle : t.quiz.title}</div>
+      <h2 className="text-2xl font-semibold tracking-tight">{courseMode ? t.quiz.courseIntro(n) : t.quiz.intro(n)}</h2>
       {best && <p className="font-mono text-xs text-muted">{t.quiz.best(best.bestScore, best.total)}</p>}
       <button className="btn-primary mt-2 min-h-11 px-5" onClick={() => setSlide(1)}>{t.quiz.start}<IconArrowRight width={15} height={15} /></button>
       <p className="hidden font-mono text-[11px] text-faint sm:block">{t.quiz.keys}</p>
@@ -170,7 +185,7 @@ export function Quiz({ lessonId, questions }: { lessonId: string; questions: { q
           </button>
         ))}
       </div>
-      <button className="btn-ghost min-h-10" onClick={retry}><IconReset width={15} height={15} />{t.quiz.retry}</button>
+      <button className="btn-ghost min-h-10" onClick={retry}><IconReset width={15} height={15} />{onNewSet ? t.quiz.newSet : t.quiz.retry}</button>
     </div>,
   ];
 

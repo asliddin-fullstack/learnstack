@@ -73,7 +73,7 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
     ...(parts[0] === 'profile' ? [{ label: t.nav.profile, path: '/learn/profile' }] : []),
     ...(parts[0] === 'analytics' ? [{ label: t.nav.analytics, path: '/learn/analytics' }] : []),
     ...(course ? [{ label: course.title, path: `/learn/${course.slug}` }] : []),
-    ...(course && parts[1] ? [{ label: course.lessons.find((l) => l.slug === parts[1])?.title ?? parts[1], path }] : []),
+    ...(course && parts[1] ? [{ label: parts[1] === 'quiz' ? t.course.reviewQuiz : course.lessons.find((l) => l.slug === parts[1])?.title ?? parts[1], path }] : []),
   ];
 
   return (

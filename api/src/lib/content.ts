@@ -1,12 +1,33 @@
 import { LOCALES, loadAllLessons, loadCatalog, type Card, type Lesson, type Locale, type Task } from '@learnstack/content';
 import type { Request } from 'express';
 
+/** Id of the review card made from a missed quiz question: lesson id + "#q" + question index. */
+export const quizCardId = (lessonId: string, index: number) => `${lessonId}#q${index}`;
+
+/** A quiz question turned into a flashcard: the question on the front, the right answer (and why) on the back. */
+function quizCard(lesson: Lesson, index: number): Card | null {
+  const q = lesson.quiz[index];
+  if (!q) return null;
+  const right = q.options[q.answer];
+  return { id: quizCardId(lesson.id, index), q: q.q, a: q.explain ? `${right} — ${q.explain}` : right };
+}
+
+/** A card's text from a (possibly translated) lesson: a regular card or a quiz-question card. */
+export function cardIn(lesson: Lesson, cardId: string): Card | null {
+  const m = /#q(\d+)$/.exec(cardId);
+  return m ? quizCard(lesson, Number(m[1])) : lesson.cards.find((c) => c.id === cardId) ?? null;
+}
+
 const lessons = loadAllLessons();
 const tasks = new Map<string, { task: Task; lesson: Lesson }>();
 const cards = new Map<string, { card: Card; lesson: Lesson }>();
 for (const lesson of lessons.values()) {
   for (const task of lesson.tasks) tasks.set(task.id, { task, lesson });
   for (const card of lesson.cards) cards.set(card.id, { card, lesson });
+  lesson.quiz.forEach((_, i) => {
+    const card = quizCard(lesson, i);
+    if (card) cards.set(card.id, { card, lesson });
+  });
 }
 
 export const catalog = loadCatalog();

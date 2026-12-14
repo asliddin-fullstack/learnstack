@@ -53,6 +53,7 @@ export const uz: Dict = {
   course: {
     label: (n) => `${n}-kurs`, hours: (h) => `taxminan ${h} soat`, upNext: 'keyingisi',
     progress: (a, b) => `${b} tadan ${a} tasi tugallandi`,
+    reviewQuiz: 'Kurs boʻyicha yakuniy test', reviewQuizHint: 'Barcha darslardan savollar; kurs tugagach ochiladi',
   },
   lesson: {
     practice: 'amaliyot', tasks: (n) => `${n} ta topshiriq`, takeaways: 'Asosiy xulosalar', flashcards: 'Kartalar',
@@ -71,6 +72,8 @@ export const uz: Dict = {
     answered: (a, b) => `${a}/${b} ta javob berildi`, check: 'Javoblarni tekshirish', checking: 'Tekshirilmoqda…',
     start: 'Boshlash', next: 'Keyingi', back: 'Orqaga', finish: 'Natija', question: (n, total) => `${total} tadan ${n}-savol`,
     intro: (n) => `${n} ta savol`, keys: '1–4 tugmalari — javob, Enter — davom',
+    courseTitle: 'Kursni takrorlash', courseIntro: (n) => `Butun kurs boʻyicha ${n} ta savol`, newSet: 'Yangi savollar',
+    locked: (a, b) => `Yakuniy testni ochish uchun kursdagi barcha darslarni tugating (${b} tadan ${a} tasi tugallandi).`,
   },
   cards: {
     flip: 'Aylantirish uchun bosing', question: 'Savol', answer: 'Javob', prev: 'Oldingi karta', next: 'Keyingi karta', swipe: 'Aylantirilgan kartani suring: ← yana, → yaxshi',
@@ -86,6 +89,7 @@ export const uz: Dict = {
     label: 'Takrorlash', done: (n) => `Tayyor — ${n} ta karta takrorlandi.`, nothing: 'Hozircha takrorlash uchun hech narsa yoʻq.',
     doneHint: 'Kartalar esdan chiqa boshlaganda yana qaytadi.', emptyHint: 'Darslarni tugating — ularning kartalari takrorlash navbatiga qoʻshiladi.',
     again: 'Yana tekshirish', show: 'Javobni koʻrsatish', space: 'boʻsh joy',
+    fromQuiz: 'testda xato qilingan',
     grades: { again: 'Yana', hard: 'Qiyin', good: 'Yaxshi', easy: 'Oson' },
     hints: { again: '10 daq', hard: 'tezroq', good: 'oʻz vaqtida', easy: 'keyinroq' },
   },
@@ -104,6 +108,7 @@ export const uz: Dict = {
   profile: {
     level: 'Daraja', totalXp: 'Jami XP', streak: 'Joriy seriya', longest: 'Eng uzun seriya',
     lessonsDone: 'Tugallangan darslar', cardsReviewed: 'Takrorlangan kartalar', weeks: 'Faollik', badges: 'Nishonlar',
+    tracks: 'Yoʻnalishlar boʻyicha natija', coursesDone: (a, b) => `tugallangan kurslar: ${a}/${b}`, quizAccuracy: (p) => `testlardagi aniqlik ${p}%`,
     edit: 'Profilni tahrirlash', name: 'Koʻrsatiladigan ism', bio: 'Oʻzingiz haqingizda', bioPlaceholder: 'Nima uchun oʻqiyapsiz?', avatar: 'Avatar',
     photo: 'Google surati', initials: 'Bosh harflar', save: 'Saqlash', saving: 'Saqlanmoqda…', cancel: 'Bekor qilish', saved: 'Profil saqlandi',
     saveFailed: 'Saqlab boʻlmadi. Qayta urinib koʻring.', chars: (n, max) => `${n}/${max}`,

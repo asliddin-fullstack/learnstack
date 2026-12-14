@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../db.js';
-import { getCard, getLesson, getTask, localized, requestLocale } from '../lib/content.js';
+import { cardIn, getCard, getLesson, getTask, localized, quizCardId, requestLocale } from '../lib/content.js';
 import { addDays, localDate } from '../lib/dates.js';
 import { HttpError, isUniqueViolation } from '../lib/errors.js';
 import { requireAuth, uid } from '../middleware/auth.js';
@@ -126,6 +126,11 @@ learningRouter.post('/quiz/:course/:lesson', async (req, res) => {
       data: { bestScore: Math.max(prev.bestScore, result.score), total: result.total, attempts: { increment: 1 } },
     });
   }
+  // Missed questions go into the review queue as flashcards (already-queued ones keep their schedule).
+  const missed = result.results.flatMap((r, i) => (r.correct ? [] : [quizCardId(lesson.id, i)]));
+  if (missed.length) {
+    await prisma.cardReview.createMany({ data: missed.map((cardId) => ({ userId, cardId })), skipDuplicates: true });
+  }
   // XP only for the first attempt, so retrying until perfect isn't farmed.
   const gained = firstAttempt ? result.score * XP.quizCorrect : 0;
   res.json({ ...result, ...(await reward(userId, gained, localDate(req))) });
@@ -143,8 +148,9 @@ learningRouter.get('/cards/due', async (req, res) => {
     const found = getCard(r.cardId);
     if (!found) return [];
     const text = localized(found.lesson.id, locale);
-    const card = text?.cards.find((c) => c.id === r.cardId) ?? found.card;
-    return [{ id: r.cardId, q: card.q, a: card.a, lessonId: found.lesson.id, lessonTitle: text?.title ?? found.lesson.title }];
+    const card = (text && cardIn(text, r.cardId)) ?? found.card;
+    const fromQuiz = r.cardId.includes('#q');
+    return [{ id: r.cardId, q: card.q, a: card.a, lessonId: found.lesson.id, lessonTitle: text?.title ?? found.lesson.title, fromQuiz }];
   });
   res.json({ cards });
 });

@@ -52,6 +52,7 @@ export const en = {
   course: {
     label: (n: string) => `course ${n}`, hours: (h: number) => `about ${h} h`, upNext: 'up next',
     progress: (a: number, b: number) => `${a} of ${b} lessons done`,
+    reviewQuiz: 'Course review quiz', reviewQuizHint: 'Mixed questions from every lesson, unlocked when the course is finished',
   },
   lesson: {
     practice: 'practice', tasks: (n: number) => s(n, 'task', 'tasks'), takeaways: 'Key takeaways', flashcards: 'Flashcards',
@@ -70,6 +71,8 @@ export const en = {
     answered: (a: number, b: number) => `${a}/${b} answered`, check: 'Check answers', checking: 'Checking…',
     start: 'Start', next: 'Next', back: 'Back', finish: 'See result', question: (n: number, total: number) => `Question ${n} of ${total}`,
     intro: (n: number) => s(n, 'question', 'questions'), keys: 'Keys 1–4 pick, Enter goes on',
+    courseTitle: 'Course review', courseIntro: (n: number) => `${s(n, 'question', 'questions')} from across the course`, newSet: 'New questions',
+    locked: (a: number, b: number) => `Finish every lesson in this course to unlock its review quiz (${a} of ${b} done).`,
   },
   cards: {
     flip: 'Click to flip', question: 'Question', answer: 'Answer', prev: 'Previous card', next: 'Next card', swipe: 'Swipe a flipped card: ← again, → good',
@@ -85,6 +88,7 @@ export const en = {
     label: 'Review', done: (n: number) => `Done — ${s(n, 'card', 'cards')} reviewed.`, nothing: 'Nothing due right now.',
     doneHint: 'Cards come back when they are about to slip from memory.', emptyHint: 'Complete lessons to add their flashcards to your queue.',
     again: 'Check again', show: 'Show answer', space: 'space',
+    fromQuiz: 'missed in a quiz',
     grades: { again: 'Again', hard: 'Hard', good: 'Good', easy: 'Easy' },
     hints: { again: '10 min', hard: 'sooner', good: 'on time', easy: 'later' },
   },
@@ -103,6 +107,7 @@ export const en = {
   profile: {
     level: 'Level', totalXp: 'Total XP', streak: 'Current streak', longest: 'Longest streak',
     lessonsDone: 'Lessons done', cardsReviewed: 'Cards reviewed', weeks: 'Activity', badges: 'Badges',
+    tracks: 'Progress by track', coursesDone: (a: number, b: number) => `${a}/${b} courses finished`, quizAccuracy: (p: number) => `quiz accuracy ${p}%`,
     edit: 'Edit profile', name: 'Display name', bio: 'About you', bioPlaceholder: 'What are you learning for?', avatar: 'Avatar',
     photo: 'Google photo', initials: 'Initials', save: 'Save', saving: 'Saving…', cancel: 'Cancel', saved: 'Profile saved',
     saveFailed: 'Could not save. Try again.', chars: (n: number, max: number) => `${n}/${max}`,
