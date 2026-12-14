@@ -16,6 +16,8 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
   // body-parser errors (malformed JSON, too large) carry a status
   const status = (err as { status?: number }).status;
   if (status && status >= 400 && status < 500) return res.status(status).json({ error: (err as Error).message });
-  console.error(JSON.stringify({ level: 'error', path: req.path, message: (err as Error)?.message, stack: (err as Error)?.stack }));
-  res.status(500).json({ error: 'Something went wrong' });
+  const id = res.locals.requestId as string | undefined;
+  console.error(JSON.stringify({ level: 'error', id, method: req.method, path: req.path, message: (err as Error)?.message, stack: (err as Error)?.stack }));
+  // The id lets a learner's bug report be matched to this log line.
+  res.status(500).json({ error: 'Something went wrong', requestId: id });
 }

@@ -13,6 +13,7 @@ const db = vi.hoisted(() => {
     userBadge: { findMany: fn(), createMany: fn() },
     activity: { upsert: fn(), findMany: fn(), groupBy: fn() },
     $transaction: vi.fn(),
+    $queryRaw: vi.fn(),
   };
   return { prisma };
 });
@@ -42,6 +43,38 @@ beforeEach(() => {
   p.lessonProgress.findMany.mockResolvedValue([]);
   p.taskPass.count.mockResolvedValue(0);
   p.userBadge.findMany.mockResolvedValue([]);
+});
+
+describe('health and request ids', () => {
+  it('reports readiness from the database', async () => {
+    db.prisma.$queryRaw.mockResolvedValueOnce([{ '?column?': 1 }]);
+    expect((await request(app).get('/api/health/ready')).body).toMatchObject({ ok: true, db: 'up' });
+    db.prisma.$queryRaw.mockRejectedValueOnce(new Error('connection refused'));
+    const down = await request(app).get('/api/health/ready');
+    expect(down.status).toBe(503);
+    expect(down.body).toMatchObject({ ok: false, db: 'down' });
+  });
+
+  it('tags every response with a request id, keeping a sane incoming one', async () => {
+    const fresh = await request(app).get('/api/health');
+    expect(fresh.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
+    const kept = await request(app).get('/api/health').set('X-Request-Id', 'trace-12345678');
+    expect(kept.headers['x-request-id']).toBe('trace-12345678');
+    const junk = await request(app).get('/api/health').set('X-Request-Id', '<script>');
+    expect(junk.headers['x-request-id']).not.toBe('<script>');
+  });
+
+  it('returns the request id with a 500 so bug reports can be matched to logs', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    db.prisma.lessonProgress.count.mockRejectedValueOnce(new Error('db exploded'));
+    db.prisma.cardReview.count.mockResolvedValue(0);
+    db.prisma.activity.findMany.mockResolvedValue([]);
+    const res = await request(app).get('/api/me/stats').set('Cookie', cookie);
+    expect(res.status).toBe(500);
+    expect(res.body.requestId).toBe(res.headers['x-request-id']);
+    expect(spy.mock.calls[0][0]).toContain(res.body.requestId);
+    spy.mockRestore();
+  });
 });
 
 describe('auth', () => {
