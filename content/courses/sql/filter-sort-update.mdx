@@ -55,6 +55,8 @@ WHERE active
 | `LIKE` / `ILIKE` | `name ILIKE 'fla%'` |
 | `IS NULL` | `calories IS NULL` |
 
+Mix `AND` and `OR` only with parentheses: `status = 'new' OR status = 'brewing' AND table_no = 4` means something different from what it looks like, because `AND` binds tighter. `ILIKE` is case-insensitive, and a pattern starting with `%` can't use a normal index, so it gets slow on large tables.
+
 ## NULL
 
 `NULL` is "unknown", so `NULL = NULL` is not true — it's `NULL`. Use `IS NULL`, `IS DISTINCT FROM`, and `COALESCE(calories, 0)` for defaults.
@@ -72,6 +74,8 @@ ORDER BY created_at DESC, id DESC
 LIMIT 20;
 ```
 
+Without `ORDER BY`, rows come back in whatever order is convenient for the database, which can change between runs. Add a unique column as a tie-breaker, as in `ORDER BY created_at DESC, id DESC`, so pages never overlap. `OFFSET 10000` still reads and throws away 10,000 rows, so for deep pages filter on the last seen value instead.
+
 ## Updating and deleting
 
 ```sql
@@ -87,3 +91,5 @@ Habit: write `SELECT * FROM … WHERE …` first, check the rows, then change `S
 Many apps use **soft delete** — `deleted_at timestamptz` set instead of removing the row — so mistakes can be undone and history is kept.
 
 <Warning>In a production psql session, start with `BEGIN;`, run the UPDATE/DELETE, check the result, then `COMMIT;` or `ROLLBACK;`. A forgotten WHERE inside a transaction is an embarrassment; outside one, it's an outage.</Warning>
+
+`UPDATE ... RETURNING *` shows exactly which rows changed. `DELETE` without `WHERE` empties the whole table, and so does an `UPDATE` without `WHERE`: every row gets the new value.

@@ -64,6 +64,8 @@ CREATE TABLE todos (
 CREATE INDEX todos_created_idx ON todos (created_at DESC, id DESC);
 ```
 
+Create one `Pool` for the whole app with the connection string from `DATABASE_URL`, and reuse it everywhere. The pool opens a few connections, lends one to each query and takes it back when the query finishes. Hosted databases limit how many connections you may open, so keep `max` modest, around 10 per app instance, and add a pooler like PgBouncer when you run many instances or serverless functions.
+
 ## A Postgres store
 
 ```js
@@ -119,6 +121,8 @@ export const postgresStore = {
 
 Only the **placeholders** (`$1`) are built dynamically — values always travel in the `params` array.
 
+`pool.query(text, params)` returns an object with `rows` and `rowCount`. Use `rowCount` after `UPDATE` and `DELETE` to tell "not found" from success, and `RETURNING *` to get the changed row back in the same round trip instead of running a second `SELECT`.
+
 ## Transactions with one client
 
 ```js
@@ -143,6 +147,8 @@ export async function placeOrder(customerId, items) {
 }
 ```
 
+A transaction must run on *one* connection, so check out a client with `pool.connect()`, run `BEGIN`, your queries and `COMMIT`, and `ROLLBACK` in the `catch`. Always call `client.release()` in `finally`. A client that's never released is gone from the pool for good, and after a few of those every request waits forever.
+
 ## Errors you'll meet
 
 | Postgres code | Meaning | HTTP |
@@ -155,3 +161,5 @@ export async function placeOrder(customerId, items) {
 Map them in your error handler instead of returning 500.
 
 <Warning>The SQL injection rule has no exceptions: not "it's only an admin page", not "I escaped the quotes". If a value comes from outside, it goes in the params array. For dynamic column names (sorting), pick from an allow-list.</Warning>
+
+These codes come from the database's constraints, which is a good reason to define them: the database guards the rules even when two requests race each other or someone edits data by hand.

@@ -54,6 +54,8 @@ GROUP BY day
 ORDER BY day;
 ```
 
+`GROUP BY` collapses many rows into one row per group, so every column in `SELECT` must either be in the `GROUP BY` list or wrapped in an aggregate like `count`, `sum`, `avg`, `min` or `max`. `count(*)` counts rows, while `count(column)` skips `NULL`s, a small difference that often explains numbers that don't add up. Group by `date_trunc('day', created_at)` to get one row per day instead of one per timestamp.
+
 ## HAVING
 
 ```sql
@@ -62,6 +64,8 @@ FROM orders
 GROUP BY customer_id
 HAVING count(*) > 5;
 ```
+
+`WHERE` filters rows *before* grouping; `HAVING` filters groups *after*. Put conditions on raw columns in `WHERE` so the database throws rows away early, and keep `HAVING` for conditions on totals, like "only drinks sold more than 20 times".
 
 ## CTEs and window functions
 
@@ -86,6 +90,8 @@ SELECT * FROM (
   FROM orders o
 ) t WHERE rn = 1;
 ```
+
+A CTE (`WITH daily AS (...)`) names an intermediate result so a long query reads top to bottom like steps. Window functions such as `rank() OVER (PARTITION BY day ORDER BY total DESC)` or a running `sum(...) OVER (ORDER BY day)` compute values across related rows *without* collapsing them, so you keep every row and gain a ranking or running total next to it.
 
 ## JSON in Postgres
 
@@ -115,3 +121,5 @@ SELECT json_agg(d) FROM drinks d WHERE active;   -- a whole result as one JSON a
 A GIN index (`CREATE INDEX ON order_items USING gin (options)`) makes `@>` queries fast.
 
 <Note>Use jsonb for data whose shape really varies (drink options, webhook payloads, settings). If you filter or join on a field all the time, it probably deserves its own column.</Note>
+
+Prefer `jsonb` over `json`: it's stored in a parsed binary form, can be indexed and compares keys regardless of order.

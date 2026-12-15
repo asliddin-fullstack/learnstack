@@ -77,6 +77,8 @@ CREATE TABLE order_items (
 | yes/no | `boolean` |
 | flexible data | `jsonb` |
 
+Constraints are rules the database enforces on every write, no matter which app or person does it. `NOT NULL` makes a field required, `CHECK (price > 0)` rejects impossible values, `UNIQUE` prevents duplicates and `REFERENCES customers(id)` makes sure an order points to a real customer. Use `timestamptz` rather than `timestamp` so times are stored as exact moments and converted correctly for every time zone.
+
 ## Inserting
 
 ```sql
@@ -98,12 +100,16 @@ INSERT INTO drinks (id, name, price) VALUES ('latte', 'Latte', 3.60)
 ON CONFLICT (id) DO UPDATE SET price = EXCLUDED.price;
 ```
 
+Insert several rows in one statement with multiple value lists, which is much faster than one statement per row. `RETURNING id` gives back the generated id, so the app doesn't need a second query to find the row it just created.
+
 ## Reading
 
 ```sql
 SELECT id, name, price FROM drinks;
 SELECT name AS drink, price * 1.12 AS price_with_vat FROM drinks;
 ```
+
+Name the columns you need instead of `SELECT *` in application code. The query stays correct when someone adds a column, and you don't send large or sensitive fields the screen never uses.
 
 ## Changing the structure
 
@@ -115,3 +121,5 @@ ALTER TABLE drinks ALTER COLUMN calories SET DEFAULT 0;
 In real projects, structure changes go through **migrations** (files run in order, tracked in the database) — the Prisma lesson shows how.
 
 <Warning>Try inserting bad data on purpose: a negative price, a missing name, an order for customer 999. Watching the database refuse is the best proof that constraints work — and they protect you even when a bug slips into your code.</Warning>
+
+Some changes are cheap, like adding a nullable column. Others rewrite or lock a big table, such as changing a column type or adding `NOT NULL` with no default, so test them on a copy of production-sized data before running them live.
