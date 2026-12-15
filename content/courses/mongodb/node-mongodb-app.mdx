@@ -69,6 +69,8 @@ process.on('SIGTERM', async () => {
 });
 ```
 
+Create one `MongoClient` when the app starts, `await client.connect()`, and pass the `db` object to the code that needs it. The client keeps a pool of connections and reuses them across requests. On shutdown, call `client.close()` so open operations finish cleanly.
+
 ## The MongoDB store
 
 ```js
@@ -114,6 +116,8 @@ export const mongoStore = {
 
 ObjectIds grow over time, so sorting by `_id` doubles as "newest first" and makes a simple cursor.
 
+The store exposes the same functions as the in-memory version from the Express course: `list`, `get`, `create`, `update`, `remove`. Routes and tests don't change, which is the payoff of keeping storage behind a small interface. One difference: MongoDB ids are `ObjectId`s, so convert the string from the URL with `new ObjectId(id)` and treat an invalid id as "not found".
+
 ## Validate before you query
 
 ```js
@@ -145,3 +149,9 @@ export function errorHandler(err, req, res, next) {
 ```
 
 <Warning>Don't connect inside each request handler — you'll open a new pool every time and quickly run out of connections. Connect once, reuse the client, close it on shutdown.</Warning>
+
+Translate database errors into HTTP answers in one place: a duplicate key (code `11000`) becomes `409`, an invalid id becomes `404` or `400`, and anything unexpected becomes `500` with the details only in the logs.
+
+## Try it
+
+Run your todo API against the MongoDB container from the earlier lesson. Create a few todos, restart the API and check they're still there. Then stop the database and call the API to make sure it answers with a clear `503` or `500` instead of hanging.

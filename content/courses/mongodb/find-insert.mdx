@@ -55,6 +55,8 @@ db.orders.insertOne({
 // { acknowledged: true, insertedId: ObjectId("...") }
 ```
 
+`insertOne` returns the new `_id`; `insertMany` inserts a batch in one round trip, which is much faster than a loop of single inserts. By default `insertMany` stops at the first error, while `{ ordered: false }` keeps going and reports every failed document at the end. Documents in one collection don't have to share a shape, but your code is far simpler when they do.
+
 ## Find
 
 ```js
@@ -80,6 +82,8 @@ db.drinks.findOne({ _id: "latte" })
 | `$exists` | field present or not |
 | `$all`, `$size`, `$elemMatch` | arrays |
 
+An empty filter `{}` matches every document. Several fields in one filter are combined with AND, so `{ status: 'ready', table: 4 }` needs both. `find` returns a cursor, not an array: iterate it, or call `.toArray()` when you know the result is small. `findOne` returns the first match or `null`.
+
 ## Nested fields and arrays
 
 ```js
@@ -89,6 +93,8 @@ db.orders.find({ items: { $elemMatch: { drink: "latte", qty: { $gte: 2 } } } })
 ```
 
 `$elemMatch` makes both conditions apply to the **same** array element; without it, one item could match the drink and another the quantity.
+
+Dot notation reaches inside nested objects: `{ 'customer.city': 'Tashkent' }`. For arrays, a plain value matches if any element equals it, so `{ tags: 'vegan' }` finds documents whose `tags` array contains `"vegan"`.
 
 ## Projection, sort, limit
 
@@ -104,3 +110,5 @@ db.drinks.distinct("tags")
 For pagination, prefer a range on a sorted, indexed field (`{ createdAt: { $lt: lastSeen } }`) over a large `.skip()`, just like keyset pagination in SQL.
 
 <Note>Types matter: `{ price: "3.4" }` (a string) won't match `3.4` (a number), and dates must be real `Date` objects to compare correctly. Store consistent types from the start.</Note>
+
+Projection returns only the fields you need, which saves bandwidth and avoids leaking fields like password hashes. Always sort when you paginate; without a sort, MongoDB returns documents in no guaranteed order and pages can overlap.
