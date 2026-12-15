@@ -6,6 +6,13 @@
 
 ![Landing page](docs/screenshots/home.png)
 
+| Lesson | Code task, checked in the browser |
+|---|---|
+| ![Lesson page](docs/screenshots/lesson.png) | ![Code task with passing checks](docs/screenshots/task.png) |
+| **Quiz, checked by the API** | **Dashboard** |
+| ![Quiz feedback](docs/screenshots/quiz.png) | ![Dashboard](docs/screenshots/dashboard.png) |
+
+
 A full-stack TypeScript app that takes a learner from their first HTML tag to system design, ML and LLM apps: **53 courses, 464 lessons, in English, Russian and Uzbek**. Each lesson has an explanation, code tasks that run and are checked in the browser, a quiz, and flashcards scheduled with spaced repetition.
 
 ## What's interesting here
