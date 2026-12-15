@@ -9,15 +9,15 @@ takeaways:
   - "For the largest models, tensor parallelism splits individual layers across GPUs and pipeline parallelism splits layers into stages; frontier training combines data, tensor and pipeline parallelism. Communication is the limiting cost, so the order to try is: one GPU with bf16 and accumulation, then DDP, then FSDP, and only then tensor or pipeline parallelism."
 quiz:
   - q: "What does data parallelism do?"
-    options: ["Splits each layer across GPUs", "Copies the model to every GPU, gives each a different part of the batch, and averages gradients so all copies stay identical", "Stores data on several disks", "Trains different models on each GPU"]
+    options: ["Splits every layer's weight matrices across GPUs, so each GPU computes part of every matmul","Copies the model to every GPU, gives each a different part of the batch, and averages gradients so all copies stay identical","Shards the dataset across several disks so data loading never becomes the bottleneck","Trains a different model on each GPU and keeps whichever reaches the lowest loss"]
     answer: 1
     explain: "Each GPU processes different examples with a full model copy. An all-reduce averages gradients so every copy takes the same step."
   - q: "Your model fits on one GPU but the batch size you want doesn't. What is the simplest fix?"
-    options: ["Buy a bigger GPU", "Gradient accumulation: run several smaller micro-batches and step the optimiser after summing their gradients", "Use pipeline parallelism", "Reduce the number of layers"]
+    options: ["Pipeline parallelism: split the layers across several GPUs so each holds part of the batch","Gradient accumulation: run several smaller micro-batches and step the optimiser after summing their gradients","Mixed precision alone: switch to fp16, which halves memory for every batch size","Remove layers until the full batch fits, then add them back after training"]
     answer: 1
     explain: "Accumulating gradients over micro-batches gives the same update as one large batch, needing only one GPU and a few lines of code."
   - q: "When do you need FSDP or ZeRO rather than plain DDP?"
-    options: ["When the dataset is small", "When the model's weights, gradients and optimiser state don't fit on a single GPU, so they must be sharded across GPUs", "When training on CPU", "Only for inference"]
+    options: ["When the dataset is too small to split evenly across the GPUs without repeats","When the model's weights, gradients and optimiser state don't fit on a single GPU, so they must be sharded across GPUs","When you train on CPUs, since DDP only supports NVIDIA GPUs and NCCL","Only for inference, where weights must be sharded to serve many users at once"]
     answer: 1
     explain: "DDP keeps a full copy of everything per GPU. Sharding splits weights, gradients and optimiser state so models larger than one GPU can train."
 cards:
