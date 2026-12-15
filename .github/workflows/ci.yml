@@ -1,0 +1,44 @@
+# Runs on every push and pull request: types, tests, content checks and a full production build.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Type-check API
+        run: npm run typecheck -w api
+
+      - name: Type-check web
+        working-directory: web
+        run: npx next typegen && npx tsc --noEmit
+
+      - name: Tests (API + web)
+        run: npm test
+
+      - name: Content checks
+        run: |
+          npm run check:content
+          npm run check:translations
+
+      - name: Build web (pre-renders every lesson in 3 languages)
+        run: npm run build -w web
