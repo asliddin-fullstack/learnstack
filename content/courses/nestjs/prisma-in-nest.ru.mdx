@@ -108,6 +108,8 @@ export class PrismaModule {}
 
 Добавьте `PrismaModule` в `AppModule.imports` и вызовите `app.enableShutdownHooks()` в `main.ts`, чтобы соединения корректно закрывались при остановке процесса.
 
+`PrismaService` наследует `PrismaClient` и подключается в `onModuleInit`, поэтому на всё приложение ровно один клиент и один пул соединений. Пометьте `PrismaModule` как `@Global()`, если он нужен почти каждому модулю, или импортируйте его явно там, где используется, если предпочитаете видимые зависимости.
+
 ## Запросы в сервисе
 
 ```ts
@@ -141,6 +143,8 @@ export class OrdersService {
 }
 ```
 
+Сервисы получают `PrismaService` через конструктор и держат весь доступ к базе в одном месте; контроллеры никогда не трогают Prisma напрямую. Используйте `select`, чтобы возвращать только безопасные поля, и хеш пароля никогда случайно не попадёт в ответ.
+
 ## Транзакции
 
 ```ts
@@ -152,6 +156,8 @@ async complete(orderId: string) {
   });   // both writes or neither
 }
 ```
+
+Интерактивная форма `prisma.$transaction(async (tx) => { ... })` позволяет читать, проверять и писать внутри одной транзакции. Используйте `tx` для каждого запроса внутри колбэка: запрос через `this.prisma` там выполнится вне транзакции.
 
 ## Ошибки Prisma → HTTP
 
@@ -174,6 +180,8 @@ export class PrismaExceptionFilter extends BaseExceptionFilter {
 const { httpAdapter } = app.get(HttpAdapterHost);
 app.useGlobalFilters(new PrismaExceptionFilter(httpAdapter));
 ```
+
+Глобальный фильтр исключений для `PrismaClientKnownRequestError` один раз сопоставляет `P2002` (уникальность) с `409`, а `P2025` (запись не найдена) — с `404`, вместо try/catch в каждом методе сервиса.
 
 ## Миграции на практике
 

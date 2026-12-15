@@ -113,6 +113,8 @@ export class PrismaModule {}
 
 Add `PrismaModule` to `AppModule.imports`, and call `app.enableShutdownHooks()` in `main.ts` so connections close cleanly when the process stops.
 
+`PrismaService` extends `PrismaClient` and connects in `onModuleInit`, so there is exactly one client and one connection pool for the whole app. Mark `PrismaModule` with `@Global()` if almost every feature module needs it, or import it explicitly where it's used if you prefer dependencies to be visible.
+
 ## Queries in a service
 
 ```ts
@@ -146,6 +148,8 @@ export class OrdersService {
 }
 ```
 
+Services inject `PrismaService` through the constructor and keep all database access in one place; controllers never touch Prisma directly. Use `select` to return only safe fields, so a password hash can never end up in a response by accident.
+
 ## Transactions
 
 ```ts
@@ -157,6 +161,8 @@ async complete(orderId: string) {
   });   // both writes or neither
 }
 ```
+
+The interactive form, `prisma.$transaction(async (tx) => { ... })`, lets you read, check and write inside one transaction. Use `tx` for every query inside the callback; using `this.prisma` there runs that query outside the transaction.
 
 ## Prisma errors → HTTP
 
@@ -179,6 +185,8 @@ export class PrismaExceptionFilter extends BaseExceptionFilter {
 const { httpAdapter } = app.get(HttpAdapterHost);
 app.useGlobalFilters(new PrismaExceptionFilter(httpAdapter));
 ```
+
+A global exception filter for `PrismaClientKnownRequestError` maps `P2002` (unique constraint) to `409` and `P2025` (record not found) to `404` once, instead of try/catch in every service method.
 
 ## Migrations in practice
 

@@ -84,6 +84,8 @@ export class AuthService {
 export class AuthModule {}
 ```
 
+`AuthService` owns the logic: find the user, compare the password with bcrypt, and sign a token with `JwtService.signAsync({ sub: user.id, role: user.role })`. Return the same error for a wrong email and a wrong password, so attackers can't use the login form to discover which emails are registered. Keep the payload small and non-secret: anyone holding the token can decode it, the signature only proves nobody changed it.
+
 ## Metadata decorators
 
 ```ts
@@ -101,6 +103,8 @@ export const CurrentUser = createParamDecorator(
   (_: unknown, ctx: ExecutionContext): JwtUser => ctx.switchToHttp().getRequest().user,
 );
 ```
+
+`@Public()` and `@Roles('admin')` don't do anything by themselves; they attach metadata to a handler. Guards read that metadata with the `Reflector` and decide. Separating "what this route needs" from "how it's checked" keeps controllers readable.
 
 ## The JWT guard
 
@@ -127,6 +131,8 @@ export class JwtAuthGuard implements CanActivate {
   }
 }
 ```
+
+A guard's `canActivate` returns `true` to let the request through or throws `UnauthorizedException` (401) when the token is missing, malformed or expired. On success it puts the decoded payload on `request.user`, so later code knows who is calling without parsing the token again.
 
 ## The roles guard
 
@@ -155,6 +161,8 @@ providers: [
 ],
 ```
 
+The roles guard runs after authentication, compares the roles the route requires with `request.user.role`, and throws `ForbiddenException` (403) when they don't match. 401 means "who are you?", 403 means "I know who you are, and the answer is no".
+
 ## Using it
 
 ```ts
@@ -181,6 +189,8 @@ get(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: JwtUser) {
   return this.orders.getForUser(id, user);        // service returns 404 for other people's orders
 }
 ```
+
+A small `@CurrentUser()` parameter decorator that returns `request.user` keeps handlers clean and makes the dependency on the logged-in user obvious.
 
 ## The Passport alternative
 

@@ -79,6 +79,8 @@ export class AuthService {
 export class AuthModule {}
 ```
 
+`AuthService` владеет логикой: найти пользователя, сравнить пароль через bcrypt и подписать токен `JwtService.signAsync({ sub: user.id, role: user.role })`. Возвращайте одну и ту же ошибку для неверной почты и неверного пароля, чтобы злоумышленники не могли через форму входа выяснить, какие почты зарегистрированы. Держите payload маленьким и несекретным: декодировать токен может любой его владелец, подпись лишь доказывает, что его не меняли.
+
 ## Декораторы метаданных
 
 ```ts
@@ -96,6 +98,8 @@ export const CurrentUser = createParamDecorator(
   (_: unknown, ctx: ExecutionContext): JwtUser => ctx.switchToHttp().getRequest().user,
 );
 ```
+
+`@Public()` и `@Roles('admin')` сами ничего не делают — они прикрепляют к обработчику метаданные. Guards читают их через `Reflector` и решают. Разделение «что нужно маршруту» и «как это проверяется» держит контроллеры читаемыми.
 
 ## JWT-гард
 
@@ -122,6 +126,8 @@ export class JwtAuthGuard implements CanActivate {
   }
 }
 ```
+
+`canActivate` у guard возвращает `true`, чтобы пропустить запрос, или бросает `UnauthorizedException` (401), когда токена нет, он испорчен или истёк. При успехе он кладёт декодированный payload в `request.user`, и дальнейший код знает, кто звонит, не разбирая токен заново.
 
 ## Гард ролей
 
@@ -150,6 +156,8 @@ providers: [
 ],
 ```
 
+Guard ролей работает после аутентификации, сравнивает роли, нужные маршруту, с `request.user.role` и бросает `ForbiddenException` (403) при несовпадении. 401 значит «кто вы?», 403 — «я знаю, кто вы, и ответ — нет».
+
 ## Использование
 
 ```ts
@@ -176,6 +184,8 @@ get(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: JwtUser) {
   return this.orders.getForUser(id, user);        // service returns 404 for other people's orders
 }
 ```
+
+Небольшой декоратор параметра `@CurrentUser()`, возвращающий `request.user`, держит обработчики чистыми и делает зависимость от вошедшего пользователя явной.
 
 ## Альтернатива — Passport
 
