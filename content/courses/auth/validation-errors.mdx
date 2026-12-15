@@ -57,6 +57,8 @@ const userSchema = new mongoose.Schema({
 });
 ```
 
+Write each message for the person filling in the form, not for a developer: "Password must be at least 8 characters" beats "Path `password` is shorter than the minimum allowed length". Keeping messages in the schema means every place that creates a user, whether the form, an admin script or a seed, gets the same rules and the same wording.
+
 ## handleErrors
 
 ```js
@@ -113,6 +115,8 @@ export async function login(req, res, next) {
 
 Unknown errors (database down, a bug) aren't shown to users — they go to the error handler from the Express course and are logged.
 
+Mongoose reports two different kinds of failure. A `ValidationError` has an `errors` object with one entry per field, so you can loop over it and copy each `message` into `{ email: "...", password: "..." }`. A duplicate email arrives as error code `11000` from the unique index instead, so handle it separately and attach it to the `email` field. For login, return one message, "Email or password is incorrect", for both cases, so the form doesn't reveal which emails have accounts.
+
 ## Showing them in the form
 
 ```html
@@ -149,6 +153,8 @@ Unknown errors (database down, a bug) aren't shown to users — they go to the e
 
 `aria-live` makes screen readers announce new messages; `aria-invalid` marks the field.
 
+Return errors as JSON with a `400` status and let the page put each message under its field. Keep what the user typed in the inputs (except the password), so a single typo doesn't mean filling in the whole form again. Clear a field's error as soon as the user edits it.
+
 ## Validating at the edge
 
 You can also validate the request body before it reaches Mongoose, as in the Express course:
@@ -164,3 +170,5 @@ export const credentials = z.object({
 This guarantees types (strings, not objects) before any database call. Keep the schema rules too — they protect data written from scripts and other routes.
 
 <Note>Don't over-validate emails with your own regex — `validator.isEmail` or zod's `.email()` handle the real rules. The only true check is sending a confirmation link.</Note>
+
+Validating at the edge also rejects nonsense early and cheaply: wrong types, missing fields or a 5 MB "name" never reach the database.

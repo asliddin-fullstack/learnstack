@@ -69,6 +69,8 @@ export function requireAuthApi(req, res, next) {
 }
 ```
 
+`requireAuth` reads the `jwt` cookie, verifies it with the secret and, if it's valid, puts the user id on `req.userId` and calls `next()`. A missing, tampered or expired token sends the visitor to `/login` instead. Put it only on routes that need a login, so public pages stay fast and cacheable.
+
 ## checkUser
 
 ```js
@@ -87,6 +89,8 @@ export async function checkUser(req, res, next) {
 }
 ```
 
+`checkUser` runs on every page but never blocks. It looks up the user when a valid token is present and puts them on `res.locals.user`, which every template can read, or sets it to `null` for guests. That's how the header knows whether to show "Log in" or "Hi, Aziz". Select only the fields templates need; the password hash should never reach `res.locals`.
+
 ## Wiring it up
 
 ```js
@@ -103,6 +107,8 @@ app.use(authRoutes);
 ```
 
 Note the query uses `req.userId` from the verified token — never an id from the URL or body — so users only ever see their own orders.
+
+Order matters: `cookieParser()` first, then `checkUser` for all routes, then `requireAuth` on the protected ones. A middleware that runs before the cookie is parsed sees no token at all.
 
 ## The header
 
@@ -135,6 +141,8 @@ export function logout(req, res) {
 ```
 
 Prefer `POST /logout` from a small form in production, so a third-party page can't log users out with an image tag.
+
+JWTs can't be cancelled on the server, so logging out means replacing the cookie with an empty one that expires immediately, `res.cookie('jwt', '', { maxAge: 1 })`, and redirecting home. The next lesson shows how refresh tokens make real revocation possible.
 
 ## Redirect back after login
 
