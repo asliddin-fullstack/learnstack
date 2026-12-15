@@ -67,6 +67,8 @@ uv run python manage.py test            # all apps
 uv run python manage.py test menu -v 2  # one app, verbose
 ```
 
+`django.test.TestCase` wraps each test in a transaction and rolls it back afterwards, so every test starts from the same clean database. Django creates a separate test database for the run and deletes it at the end, so your development data is never touched. `setUpTestData` creates shared objects once per class, which is much faster than building them in `setUp` before every test.
+
 ## Logins, permissions and redirects
 
 ```python
@@ -91,6 +93,8 @@ class OrderAccessTests(TestCase):
         self.assertEqual(res.status_code, 404)
 ```
 
+`self.client.force_login(user)` skips the login form, which keeps tests focused on the view you're actually testing. Check the negative cases as carefully as the happy path: an anonymous visitor should be redirected to login, and a logged-in user without permission should get `403`, not someone else's data.
+
 ## Forms and emails
 
 ```python
@@ -106,6 +110,8 @@ def test_password_reset_sends_email(self):
     self.assertEqual(len(mail.outbox), 1)
     self.assertIn("reset", mail.outbox[0].subject.lower())
 ```
+
+Emails sent during tests go to `django.core.mail.outbox` instead of a real server, so you can assert how many were sent, to whom, and what the subject says.
 
 ## Testing the API
 
@@ -144,6 +150,8 @@ class DrinkFactory(factory.django.DjangoModelFactory):
 DrinkFactory.create_batch(5, price="2.50")
 ```
 
+Factories build valid objects with sensible defaults, so each test only spells out the fields that matter to it. When a model gains a required field, you update one factory instead of fifty tests.
+
 ## pytest-django
 
 ```bash
@@ -176,3 +184,5 @@ uv run pytest --cov --cov-report=term-missing
 Run against PostgreSQL in CI (a service container), the same database as production.
 
 <Note>`TestCase` rolls back after each test, so tests can't see each other's data — but code that runs `on_commit` hooks never fires. Use `self.captureOnCommitCallbacks(execute=True)` to test emails or tasks queued after a commit.</Note>
+
+Fail the build when tests fail, and keep the suite fast enough to run on every push. A few minutes is fine; half an hour means people stop running it.

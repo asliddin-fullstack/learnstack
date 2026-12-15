@@ -98,6 +98,8 @@ class DrinkSerializer(serializers.ModelSerializer):
 
 Decimals come out as strings by default so no precision is lost.
 
+A serializer works in both directions. Going out, it turns model instances into plain data for JSON. Coming in, `serializer.is_valid()` checks the request data against the field rules, and `serializer.save()` creates or updates the model. Mark fields the client may see but never set, like `id` and `created_at`, as `read_only_fields`, and use `write_only=True` for things like passwords that must never be returned.
+
 ## Nested writes: an order with items
 
 ```python
@@ -149,6 +151,8 @@ class OrderSerializer(serializers.ModelSerializer):
 { "items": [{ "drink": "latte", "qty": 2 }, { "drink": "croissant", "qty": 1 }] }
 ```
 
+DRF doesn't save nested data for you. Override `create()`, pop the items out of `validated_data`, create the order, then create each item linked to it, all inside `transaction.atomic()` so a failure halfway leaves nothing behind. Compute prices on the server from the drink records, never from numbers the client sends.
+
 ## Object-level validation
 
 ```python
@@ -159,6 +163,8 @@ def validate(self, attrs):
 ```
 
 Errors come back as a 400 with a dict of field → messages, very much like a FastAPI 422.
+
+Field-level checks go in `validate_<field>()`; rules that compare fields, such as "pickup time must be in the future", go in `validate()`, which receives all the data at once. Raise `serializers.ValidationError` with a clear message and DRF turns it into the error response.
 
 ## Context
 

@@ -63,6 +63,8 @@ class DrinkViewSet(viewsets.ModelViewSet):
     lookup_field = "slug"
 ```
 
+Each layer trades control for less code. `APIView` maps HTTP methods to your own methods; generic views like `ListCreateAPIView` add the standard list, create and detail behaviour once you set `queryset` and `serializer_class`; a `ModelViewSet` bundles all of them into one class. Start with the highest layer that fits, and drop down only for endpoints that really don't follow the pattern.
+
 ## Routers
 
 ```python
@@ -86,6 +88,8 @@ urlpatterns += [path("api/", include("config.api_urls"))]
 | `GET /api/drinks/latte/` | `retrieve` |
 | `PATCH /api/drinks/latte/` | `partial_update` |
 | `DELETE /api/drinks/latte/` | `destroy` |
+
+A router reads a viewset and generates the URLs for it: `/orders/` for list and create, `/orders/{id}/` for the rest, plus any `@action` you add, such as `/orders/{id}/cancel/`. That keeps URL names consistent across the whole API.
 
 ## Scoping and ownership
 
@@ -124,6 +128,8 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.ListModelMixin,
 
 There's no update or destroy mixin, so customers can't edit or delete orders at all — only cancel through the action.
 
+Override `get_queryset` to return only the current user's records, such as `Order.objects.filter(customer=self.request.user)`, and set the owner in `perform_create` from `request.user` instead of reading it from the request body. Then another user's id in the URL simply gives `404`, so the API doesn't even reveal that the order exists.
+
 ## Filtering, search, ordering
 
 ```bash
@@ -141,6 +147,8 @@ class DrinkViewSet(viewsets.ModelViewSet):
     ordering_fields = ["price", "name"]
     # GET /api/drinks/?category=1&search=latte&ordering=-price
 ```
+
+Filtering, search and ordering come from query parameters like `?status=ready&search=latte&ordering=-created_at`, so clients get flexible lists without a new endpoint for every question. Add pagination as well, so a list never returns ten thousand rows at once.
 
 ## Authentication for API clients
 
@@ -168,3 +176,5 @@ REST_FRAMEWORK = {
 ```
 
 <Warning>Permission classes alone don't filter lists: `has_object_permission` runs on `retrieve`, not on `list`. Always scope `get_queryset()` to what the user may see — otherwise `GET /api/orders/` returns everyone's orders even though `GET /api/orders/5/` is protected.</Warning>
+
+Throttling limits how many requests a user or IP can make per minute or day, which protects login and expensive endpoints from scripts. Clients that go over get `429 Too Many Requests`.

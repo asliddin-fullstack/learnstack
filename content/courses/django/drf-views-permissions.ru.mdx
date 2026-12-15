@@ -58,6 +58,8 @@ class DrinkViewSet(viewsets.ModelViewSet):
     lookup_field = "slug"
 ```
 
+Каждый слой меняет контроль на меньший объём кода. `APIView` сопоставляет HTTP-методы вашим методам; обобщённые представления вроде `ListCreateAPIView` добавляют стандартные список, создание и детали, как только заданы `queryset` и `serializer_class`; `ModelViewSet` собирает всё это в один класс. Начинайте с самого высокого подходящего слоя и спускайтесь ниже только для эндпоинтов, которые правда не укладываются в шаблон.
+
 ## Роутеры
 
 ```python
@@ -81,6 +83,8 @@ urlpatterns += [path("api/", include("config.api_urls"))]
 | `GET /api/drinks/latte/` | `retrieve` |
 | `PATCH /api/drinks/latte/` | `partial_update` |
 | `DELETE /api/drinks/latte/` | `destroy` |
+
+Роутер читает viewset и генерирует для него URL: `/orders/` для списка и создания, `/orders/{id}/` для остального, плюс каждый добавленный `@action`, например `/orders/{id}/cancel/`. Так имена URL согласованы во всём API.
 
 ## Ограничение данных и владение
 
@@ -119,6 +123,8 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.ListModelMixin,
 
 Миксинов update и destroy нет, поэтому клиенты вообще не могут менять или удалять заказы — только отменять через действие.
 
+Переопределите `get_queryset`, чтобы он возвращал только записи текущего пользователя, например `Order.objects.filter(customer=self.request.user)`, и задавайте владельца в `perform_create` из `request.user`, а не из тела запроса. Тогда чужой id в URL просто даёт `404`, и API даже не выдаёт, что такой заказ существует.
+
 ## Фильтрация, поиск, сортировка
 
 ```bash
@@ -136,6 +142,8 @@ class DrinkViewSet(viewsets.ModelViewSet):
     ordering_fields = ["price", "name"]
     # GET /api/drinks/?category=1&search=latte&ordering=-price
 ```
+
+Фильтрация, поиск и сортировка приходят из параметров запроса вроде `?status=ready&search=latte&ordering=-created_at`, и клиенты получают гибкие списки без нового эндпоинта под каждый вопрос. Добавьте и пагинацию, чтобы список никогда не возвращал десять тысяч строк сразу.
 
 ## Аутентификация для API-клиентов
 
@@ -163,3 +171,5 @@ REST_FRAMEWORK = {
 ```
 
 <Warning>Классы прав сами по себе не фильтруют списки: `has_object_permission` выполняется на `retrieve`, а не на `list`. Всегда ограничивайте `get_queryset()` тем, что пользователю можно видеть, — иначе `GET /api/orders/` вернёт заказы всех, хотя `GET /api/orders/5/` защищён.</Warning>
+
+Троттлинг ограничивает число запросов пользователя или IP в минуту или день и защищает вход и дорогие эндпоинты от скриптов. Превысившие лимит получают `429 Too Many Requests`.
