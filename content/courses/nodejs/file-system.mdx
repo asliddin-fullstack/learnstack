@@ -35,6 +35,8 @@ Servers and scripts constantly touch files: config, logs, uploads, exports, data
 
 </Analogy>
 
+Two built-in modules cover almost everything: `fs` reads and writes, `path` builds file paths that work on every operating system.
+
 ## Reading and writing
 
 ```js
@@ -53,6 +55,8 @@ const loaded = JSON.parse(await readFile(menuFile, 'utf8'));
 await appendFile(path.join(dataDir, 'orders.log'), `${new Date().toISOString()} latte\n`);
 ```
 
+Use the promise API from `node:fs/promises` with `await`. The old `readFileSync` blocks the whole process while the disk works, which is fine in a one-off script but freezes every other request in a server. `writeFile` replaces the whole file; `appendFile` adds to the end, which suits simple logs. To avoid a half-written file after a crash, write to a temporary file first and then `rename` it over the old one: a rename is atomic.
+
 ## Folders and info
 
 ```js
@@ -68,6 +72,8 @@ await rename('old.txt', 'new.txt');
 await rm('tmp', { recursive: true, force: true });   // careful: permanent
 ```
 
+`mkdir(dir, { recursive: true })` creates every missing parent and doesn't fail if the folder already exists, so it's safe to call on every start. `readdir` returns names only; pass `{ withFileTypes: true }` to know which entries are folders without an extra `stat` call per file.
+
 ## Paths
 
 ```js
@@ -79,6 +85,8 @@ path.dirname('/a/b/photo.jpg');          // /a/b
 ```
 
 Prefer `import.meta.dirname` over `process.cwd()` for files that ship with your code — `cwd` depends on where the command was started.
+
+`path.join` glues segments with the right separator for the operating system, so the same code works on Windows (`\`) and Linux (`/`). `path.resolve` turns a relative path into an absolute one, and `path.extname`, `path.basename` and `path.dirname` split a path into parts without string hacks.
 
 ## Errors
 
@@ -96,3 +104,5 @@ async function loadMenu() {
 Common codes: `ENOENT` (not found), `EACCES` (permission), `EEXIST` (already exists), `EISDIR` (it's a folder).
 
 <Warning>Never build a file path from user input without checking it. `path.join(uploads, req.query.name)` with `name = "../../.env"` reads your secrets. Normalise the path and make sure it stays inside the allowed folder.</Warning>
+
+Handle the errors you expect and let the others crash loudly. A missing config file may be fine (use defaults), but a permission error usually means the deployment is broken and someone should know.

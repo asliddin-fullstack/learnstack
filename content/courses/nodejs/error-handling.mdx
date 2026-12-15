@@ -54,6 +54,8 @@ export async function loadConfig(file) {
 - Add context with `{ cause }` instead of losing the original error.
 - `finally` runs either way — close files, release locks.
 
+An `await` that rejects throws at that line, so a normal `try/catch` around it works just like with synchronous code. A promise you start but never `await` is different: if it rejects, nothing catches it and Node reports an unhandled rejection. Always `await` or `return` the promises you create, or attach a `.catch()` on purpose.
+
 ## Custom error classes
 
 ```js
@@ -67,6 +69,8 @@ catch (err) {
   else throw err;
 }
 ```
+
+Custom classes let the rest of the app react to the *kind* of problem instead of parsing messages. An HTTP layer can map `NotFoundError` to `404` and `ValidationError` to `400` in one place, while anything unknown becomes a `500` and gets logged with its stack trace.
 
 ## Error-first callbacks
 
@@ -105,3 +109,9 @@ process.on('unhandledRejection', (err) => { console.error('Unhandled:', err); pr
 `0` means success, anything else means failure — `npm test`, CI and shell `&&` all depend on it.
 
 <Warning>Don't swallow errors with an empty `catch {}`. A silent failure is worse than a crash: data goes missing and nobody knows why. At minimum, log the error with enough context to find it.</Warning>
+
+Global handlers like `process.on('uncaughtException')` are a last line of defence, not a recovery plan. After an unexpected error the process may be in a broken state, so log it, finish what you safely can and exit. A process manager or the platform (Docker, Render, systemd) restarts a fresh copy.
+
+## Try it
+
+Write `readConfig(file)` that returns defaults when the file doesn't exist (`ENOENT`) but throws a clear error with `{ cause }` when the JSON is invalid. Call it from a script, print a friendly message on failure and exit with code `1`. Check with `echo $?`.
