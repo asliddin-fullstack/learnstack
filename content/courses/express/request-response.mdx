@@ -51,6 +51,8 @@ app.post('/api/shops/:shopId/orders', (req, res) => {
 });
 ```
 
+Each part of the request has a different purpose. Use **params** for the identity of a resource (`/orders/42`), **query** for optional filters, sorting and paging (`?status=ready&page=2`), and the **body** for the data you create or change. Headers carry metadata like the auth token and content type. Everything arrives as text, so a missing or malformed value is normal and your code has to expect it.
+
 ## Validating with zod
 
 ```js
@@ -76,6 +78,8 @@ app.post('/api/orders', async (req, res) => {
 
 A small reusable middleware: `validate(schema)` that parses `req.body` and puts the result on `res.locals.body`.
 
+Validation at the edge means the rest of your code works with known, typed data. If parsing fails, answer `400` with the list of problems so the client can fix the request. Zod's `safeParse` returns either the clean data or an error object, and `z.coerce.number()` turns the string from a query parameter into a number before checking it.
+
 ## Sending the response
 
 ```js
@@ -93,8 +97,14 @@ res.locals.user = user;                   // pass data to later middleware
 
 Only one response per request — after `res.json()`, `return` so no code tries to send another.
 
+Pick the status code that tells the client what happened: `200` for a normal read, `201` after creating something (often with a `Location` header), `204` when there's nothing to return, `400` for bad input, `401`/`403` for auth problems and `404` when the resource doesn't exist. Clients and monitoring tools rely on these codes, so a failure sent as `200` with an error message hides real problems.
+
 ## Uploads
 
 `multipart/form-data` (file uploads) isn't parsed by `express.json()`. Use **multer** — covered with storage and limits in the *File uploads & email* lesson.
 
 <Warning>Never pass `req.body` straight into a database update (`db.user.update({ data: req.body })`). A client can add `"role": "admin"`. Parse with a schema and pick the fields you allow.</Warning>
+
+## Try it
+
+Add `GET /drinks?maxPrice=5&sort=price` to your API. Validate the query with zod, return `400` for a negative price, and return the filtered list with `200`. Then call it with curl or the browser and change the values to see each branch work.

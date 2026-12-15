@@ -70,6 +70,8 @@ await fetch('/api/me/avatar', { method: 'POST', body, credentials: 'include' });
 
 Multer errors (too large) arrive in your error handler as `MulterError` — map `LIMIT_FILE_SIZE` to `413`.
 
+Never trust the file name or the `Content-Type` the browser sends; both are chosen by the client. Generate your own name (a UUID), check the real type from the first bytes with a library like `file-type`, and set a strict size limit. Keeping uploads in memory is fine for small images, but stream large files instead of buffering them.
+
 ## Object storage
 
 ```js
@@ -87,6 +89,8 @@ export const storage = {
 ```
 
 For big files (videos, imports), skip your server entirely: the API returns a presigned **PUT** URL, the browser uploads directly to the bucket, then tells the API "done, key = …". Keep buckets private by default; serve files through signed URLs or a CDN.
+
+Store only the object key in your database, not the file itself. The key plus the bucket name is enough to build a signed URL when someone needs the file, and you can move to a different storage provider later without touching the rows.
 
 ## Email
 
@@ -111,3 +115,5 @@ export async function sendOrderReady({ to, name, orderId }) {
 - In development, use a sandbox (provider test mode, Mailpit) so you never email real people.
 
 <Warning>Escape user content in HTML emails, never email passwords or full card/ID numbers, and make reset links single-use and short-lived. Rate-limit "send me a code" endpoints so they can't be used to spam someone.</Warning>
+
+Treat sending email like any other side effect: log what was sent and to whom (without the full content), and keep the provider's message id so you can trace bounces and complaints. If too many messages bounce, providers lower your reputation and even good emails start landing in spam.

@@ -35,6 +35,8 @@ Before the gate you pass several checks in a row: ticket, passport, security. Ea
 
 </Analogy>
 
+Two tools do most of the work: handler chains, which split one route into small reusable steps, and routers, which split the whole API into files by resource.
+
 ## Several handlers per route
 
 ```js
@@ -55,6 +57,8 @@ function validateDrink(req, res, next) {
 
 app.post('/drinks', requireApiKey, validateDrink, createDrink);
 ```
+
+Each function in the chain has one job. `requireApiKey` knows nothing about drinks and `validateDrink` knows nothing about keys, so both can be reused on any route that needs them. The final handler, `createDrink`, can trust that it only runs for an authorised request with a valid body. That keeps it short and keeps the checks in one place instead of copying them into every handler.
 
 ## app.route
 
@@ -91,6 +95,8 @@ app.use('/api/drinks', drinksRouter);
 app.use('/api/orders', ordersRouter);
 ```
 
+A router is a small, self-contained piece of the app. It can have its own middleware with `drinksRouter.use(...)`, and that middleware only runs for routes on that router. This is how you protect a whole area at once, for example an admin router that starts with `adminRouter.use(requireAdmin)`. The router also doesn't know where it's mounted, so you can move it from `/api/drinks` to `/api/v2/drinks` by changing one line in `app.js`.
+
 ## A common structure
 
 ```
@@ -105,3 +111,10 @@ src/
 Keep `req`/`res` in routes; keep services plain functions you can test without HTTP.
 
 <Note>`router.param('id', fn)` runs `fn` whenever a route on that router has `:id` — handy to load a record once and put it on `req`.</Note>
+
+## Common mistakes
+
+- **Forgetting `return` before `res.status(...)`.** Without it the function continues and may call `next()` too, so Express tries to send a second response and throws "Cannot set headers after they are sent".
+- **Calling `next()` and also sending a response.** Do one or the other in each function.
+- **Mounting a router before the middleware it needs.** If `express.json()` is registered after `app.use('/api/drinks', drinksRouter)`, every `req.body` inside the router is `undefined`.
+- **Repeating the mount path inside the router.** With `app.use('/api/drinks', router)`, write `router.get('/:id')`, not `router.get('/api/drinks/:id')`.

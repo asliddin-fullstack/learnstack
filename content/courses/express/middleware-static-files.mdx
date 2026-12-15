@@ -47,6 +47,8 @@ function requestTimer(req, res, next) {
 }
 ```
 
+A middleware is just a function with `(req, res, next)`. It can read or add to `req` (for example `req.user`), set headers on `res`, end the request early, or call `next()` to pass it on. Because it runs for many routes, keep it fast and focused: a logger that awaits a slow database call slows down every request in the app.
+
 ## A typical app.js, in order
 
 ```js
@@ -90,6 +92,8 @@ throw new HttpError(404, 'Drink not found');     // Express 5 catches it, even i
 
 Never send stack traces or database messages to clients.
 
+Express recognises an error handler by its **four** parameters, `(err, req, res, next)`. Errors thrown in a handler, or passed with `next(err)`, skip the normal middleware and land here. In Express 5, a rejected promise from an `async` handler is forwarded automatically, so you no longer need a try/catch in every route just to call `next(err)`.
+
 ## Other app helpers
 
 - `app.use(path, fn)` — middleware for a prefix.
@@ -99,3 +103,7 @@ Never send stack traces or database messages to clients.
 - `app.locals` / `res.locals` — values shared across the app / for one request (e.g. `res.locals.user`).
 
 <Warning>Middleware order is a classic source of bugs: auth registered after the router doesn't protect it; `express.json()` after routes leaves `req.body` empty; the error handler before routes never sees their errors.</Warning>
+
+## Static files
+
+`app.use(express.static('public'))` serves files from a folder as they are: `public/logo.png` becomes `/logo.png`. Put it early so images and CSS don't pass through auth or logging they don't need, and add a prefix like `app.use('/assets', express.static('public'))` to keep them separate from API routes. In production a CDN or the reverse proxy usually serves these files instead.

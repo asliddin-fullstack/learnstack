@@ -49,6 +49,8 @@ export const redis = createClient({ url: process.env.REDIS_URL });
 await redis.connect();
 ```
 
+Redis is a separate server that keeps data in memory and answers in well under a millisecond. Your API connects to it over the network, just like to a database. Run it locally with Docker so it matches production, and give every environment its own instance so test data never mixes with real cache entries.
+
 ## Data types in one minute
 
 ```js
@@ -89,6 +91,8 @@ app.patch('/api/drinks/:id', requireAdmin, async (req, res) => {
 - Invalidate on write; the TTL is the safety net if you forget a place.
 - Cache **computed** or **slow** things. Caching a 2 ms primary-key query adds complexity for nothing.
 
+The pattern is always the same: try the cache, fall back to the source, then store the result with a TTL. Measure before and after. If the endpoint's p95 doesn't drop noticeably, the cache only added a moving part. Also think about a cold start: when a popular key expires, many requests may hit the database at once.
+
 ## Sessions and rate limits
 
 ```js
@@ -105,3 +109,7 @@ async function rateLimit(req, res, next) {
 In practice use `express-rate-limit` with `rate-limit-redis`, and `express-session` with `connect-redis` for sessions — both store their data in Redis so every server instance sees the same state.
 
 <Warning>Redis keeps data in memory and is often configured to evict keys when full. Treat it as a cache, not the only copy of important data — the source of truth stays in your database. Never expose Redis to the internet without a password and TLS.</Warning>
+
+## Try it
+
+Cache `GET /menu` for 5 minutes with cache-aside and log `cache hit` or `cache miss` on every request. Call it a few times, then update a drink and check that the next call is a miss because the write deleted the key. Finally stop Redis and make sure the API still answers from the database instead of crashing.
