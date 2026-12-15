@@ -44,6 +44,8 @@ sudo apt update && sudo apt upgrade -y     # Debian/Ubuntu
 sudo apt install -y nginx git
 ```
 
+On Debian and Ubuntu, `apt update` refreshes the list of available packages and `apt upgrade` installs the newer versions. Run both right after creating a server, and regularly afterwards, since most attacks use holes that were patched long ago. `unattended-upgrades` can install security updates automatically.
+
 ## Users and permissions
 
 ```bash
@@ -58,6 +60,8 @@ chown deploy:deploy -R /srv/cafe
 
 Numbers: read 4, write 2, execute 1 — `7 = rwx`, `6 = rw-`, `4 = r--`.
 
+Don't run your app as `root`. Create a normal user such as `deploy`, give it `sudo` only if it needs to administer the machine, and make the app's files belong to it. `ls -l` shows the owner, the group and three sets of `rwx` permissions for the owner, the group and everyone else. A `.env` file with secrets should be `600`: readable and writable by its owner only.
+
 ## Processes and signals
 
 ```bash
@@ -67,6 +71,8 @@ kill 4123                    # polite stop (SIGTERM)
 kill -KILL 4123              # force (SIGKILL) — only if it won't stop
 df -h; free -h               # disk and memory
 ```
+
+`ps aux` lists processes and `top` or `htop` shows what's using CPU and memory right now. `kill <pid>` sends `TERM`, a polite request to stop that lets the app finish requests and close connections. `kill -KILL` stops it instantly with no cleanup, so use it only when the polite way doesn't work.
 
 ## systemd services
 
@@ -94,6 +100,8 @@ systemctl status cafe-api
 journalctl -u cafe-api -f               # live logs
 ```
 
+A unit file tells systemd how to start the app, which user runs it, where its environment file lives and what to do when it crashes. `Restart=always` brings it back after a crash, and `systemctl enable` starts it on every boot.
+
 ## nginx as a reverse proxy
 
 ```nginx
@@ -117,9 +125,13 @@ sudo certbot --nginx -d api.beanthere.cafe   # free HTTPS certificate
 
 The app listens only on `127.0.0.1:3000`; the world reaches it through nginx on 443.
 
+nginx terminates HTTPS, serves static files fast, and passes everything else to the app. `certbot --nginx` gets a free certificate from Let's Encrypt and renews it automatically. Run `sudo nginx -t` before every reload to catch config typos.
+
 ## Logs
 
 - App logs: `journalctl -u cafe-api`.
 - nginx: `/var/log/nginx/access.log` and `error.log` — `tail -f` them while testing.
 
 <Note>Many teams now ship containers instead of configuring servers by hand (see *Containers & cloud*). The same ideas — processes, ports, logs, a reverse proxy — still apply inside.</Note>
+
+Add `-f` to follow new lines live, or `--since "10 min ago"` to narrow `journalctl` output down.
