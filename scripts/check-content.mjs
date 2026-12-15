@@ -16,6 +16,11 @@ for (const l of loadAllLessons().values()) {
   l.quiz.forEach((q, i) => {
     if (!q.q || !Array.isArray(q.options) || q.options.length < 2) problems.push(`${l.id}: quiz ${i} malformed`);
     else if (!Number.isInteger(q.answer) || q.answer < 0 || q.answer >= q.options.length) problems.push(`${l.id}: quiz ${i} answer out of range`);
+    else {
+      // The right answer shouldn't give itself away by being much longer than every wrong one.
+      const longestWrong = Math.max(...q.options.filter((_, j) => j !== q.answer).map((o) => String(o).length));
+      if (String(q.options[q.answer]).length > 1.6 * longestWrong) problems.push(`${l.id}: quiz ${i} correct answer is much longer than the others`);
+    }
   });
   for (const t of l.tasks) {
     if (!t.tests.length) problems.push(`${t.id}: no tests`);
