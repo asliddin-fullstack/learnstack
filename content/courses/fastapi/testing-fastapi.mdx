@@ -85,6 +85,8 @@ def as_customer(session):
 
 Start the test database with `docker run -d -p 5433:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=cafe_test postgres:17`.
 
+A `conftest.py` holds the shared fixtures: one that creates the tables in the test database, one that yields a session inside a transaction and rolls it back after each test, and one that builds a `TestClient` with `get_session` overridden to use that session. Every test then starts from an empty, known database.
+
 ## HTTP tests
 
 ```python
@@ -112,6 +114,8 @@ def test_rejects_bad_qty(client, as_customer, qty):
     assert res.status_code == 422
     assert res.json()["detail"][0]["loc"][-1] == "qty"
 ```
+
+`TestClient` calls the app in-process, with no real server or network, so each test takes milliseconds. Check the status code and the JSON body, and test the unhappy paths too: `422` for bad input, `404` for a missing order, `403` for someone else's.
 
 ## Testing real auth once
 
@@ -141,6 +145,8 @@ def test_checkout_charges_once(client, session, as_customer):
     assert client.post(f"/orders/{order_id}/pay").status_code == 200
     assert fake.charges == [(order_id, Decimal("7.00"))]
 ```
+
+Override the dependency that wraps the outside service, such as `get_payment_client`, with a fake that records calls and returns canned answers. Tests stay fast and never charge a real card.
 
 ## Async tests
 

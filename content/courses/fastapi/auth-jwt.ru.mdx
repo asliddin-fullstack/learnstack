@@ -56,6 +56,8 @@ def create_access_token(user_id: str, role: str, settings) -> str:
     return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
 ```
 
+Используйте медленный алгоритм с солью, созданный для паролей, — Argon2 (через `pwdlib` или `argon2-cffi`) или bcrypt. Быстрые хеши вроде SHA-256 созданы для скорости, а именно она нужна злоумышленнику, перебирающему миллиарды паролей. Храните только хеш и проверяйте функцией `verify` библиотеки, которая сравнивает за постоянное время.
+
 ## Регистрация и вход
 
 ```python
@@ -82,6 +84,8 @@ def login(form: Annotated[OAuth2PasswordRequestForm, Depends()], session: Sessio
 ```
 
 Одно и то же сообщение для «нет такого пользователя» и «неверный пароль» не подсказывает злоумышленникам, какие email существуют. Добавьте на этот маршрут ограничение частоты запросов.
+
+`OAuth2PasswordRequestForm` читает `username` и `password` из тела формы — именно это отправляет кнопка Authorize в `/docs`. Эндпоинт входа проверяет их и возвращает `{"access_token": ..., "token_type": "bearer"}`. Кладите id пользователя в `sub`, а в токен — claim `exp`; PyJWT сам отклоняет истёкшие токены при декодировании.
 
 ## Текущий пользователь
 
@@ -122,6 +126,8 @@ def ready(order_id: str, session: SessionDep): ...
 ```
 
 В `/docs` нажмите **Authorize**, войдите — и каждый запрос будет нести токен.
+
+`get_current_user` — просто зависимость. Она берёт токен из `OAuth2PasswordBearer`, декодирует его, загружает пользователя и бросает `401` с заголовком `WWW-Authenticate: Bearer`, если что-то не так. Любой маршрут с `user: User = Depends(get_current_user)` защищён, а вторая зависимость вроде `require_admin` строится поверх и возвращает `403`.
 
 ## Refresh-токены и выход
 

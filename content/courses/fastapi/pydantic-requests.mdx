@@ -61,6 +61,8 @@ async def create_order(order: OrderIn):
 { "items": [{ "drink_id": "latte", "qty": 2, "milk": "oat" }], "note": "extra hot" }
 ```
 
+When a parameter's type is a Pydantic model, FastAPI reads it from the JSON body, validates every field and hands your function a ready object. Types do the first layer of checks; `Field(gt=0, le=20)` or `Field(min_length=1, max_length=80)` add limits, and a default value makes a field optional. Nested models and lists of models, like `items: list[OrderItem]`, are validated all the way down.
+
 ## The 422 response
 
 ```json
@@ -78,6 +80,8 @@ async def create_order(order: OrderIn):
 ```
 
 `loc` points exactly at the bad field — frontends can highlight it in the form.
+
+You never write this response yourself. Any validation failure, in the body, path or query, stops the request before your function runs and returns `422` with a list of problems, each with `loc` (where), `msg` (what's wrong) and `type`. Your endpoint only ever sees valid data.
 
 ## Input vs output schemas
 
@@ -103,6 +107,8 @@ async def get_order(order_id: str):
 ```
 
 A return annotation (`-> OrderOut`) works the same way. Response models also appear in `/docs`, so clients see exactly what they'll receive.
+
+Separate models for input and output keep secrets and server-owned fields under control. `OrderCreate` accepts only what the client may send; `OrderOut` adds `id`, `status` and `created_at` and leaves out anything internal. With `response_model=OrderOut`, FastAPI filters the return value, so an extra field such as a password hash never leaks even if the object you return contains it.
 
 ## Validators
 
@@ -144,6 +150,8 @@ async def patch_order(order_id: str, patch: OrderPatch):
     changes = patch.model_dump(exclude_unset=True)     # only fields the client sent
     return await update_order(order_id, changes)
 ```
+
+For `PATCH`, make every field optional and call `body.model_dump(exclude_unset=True)`. That returns only the fields the client actually sent, so a field left out isn't confused with a field deliberately set to `null`.
 
 ## Models from ORM objects
 

@@ -61,6 +61,8 @@ def create_access_token(user_id: str, role: str, settings) -> str:
     return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
 ```
 
+Use a slow, salted algorithm built for passwords, such as Argon2 (via `pwdlib` or `argon2-cffi`) or bcrypt. Fast hashes like SHA-256 are built for speed, which is exactly what an attacker guessing billions of passwords wants. Store only the hash, and verify with the library's `verify` function, which compares in constant time.
+
 ## Sign-up and login
 
 ```python
@@ -87,6 +89,8 @@ def login(form: Annotated[OAuth2PasswordRequestForm, Depends()], session: Sessio
 ```
 
 The same message for "no such user" and "wrong password" avoids telling attackers which emails exist. Add rate limiting on this route.
+
+`OAuth2PasswordRequestForm` reads `username` and `password` from a form body, which is what the Authorize button in `/docs` sends. The login endpoint checks them and returns `{"access_token": ..., "token_type": "bearer"}`. Put the user id in `sub` and an `exp` claim in the token; PyJWT rejects expired tokens automatically when decoding.
 
 ## The current user
 
@@ -127,6 +131,8 @@ def ready(order_id: str, session: SessionDep): ...
 ```
 
 In `/docs`, click **Authorize**, log in, and every request carries the token.
+
+`get_current_user` is just a dependency. It takes the token from `OAuth2PasswordBearer`, decodes it, loads the user and raises `401` with a `WWW-Authenticate: Bearer` header if anything fails. Any route that adds `user: User = Depends(get_current_user)` is protected, and a second dependency like `require_admin` builds on it to return `403`.
 
 ## Refresh tokens and logout
 

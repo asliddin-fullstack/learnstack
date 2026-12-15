@@ -61,6 +61,8 @@ async def info(settings: SettingsDep):
     return {"opens_at": settings.open_hour}
 ```
 
+A dependency is any function, or class, that FastAPI calls before your endpoint; its return value becomes the parameter. Dependencies can declare their own query parameters, headers and other dependencies, and FastAPI resolves the whole tree. Within one request each dependency runs once, even if several parts of the tree ask for it, so everyone shares the same database session.
+
 ## Dependencies with parameters
 
 ```python
@@ -101,6 +103,8 @@ SessionDep = Annotated[Session, Depends(get_session)]
 
 Every request gets its own session, committed on success and rolled back on error.
 
+Code before `yield` runs before the endpoint, the yielded value is injected, and code after `yield` runs once the response is ready. That's the right shape for anything that must be closed or rolled back, like sessions, files and HTTP clients.
+
 ## Sub-dependencies: the current user
 
 ```python
@@ -124,6 +128,8 @@ async def my_orders(user: CurrentUser, session: SessionDep):   # same session as
     return orders_for(session, user.id)
 ```
 
+`get_current_user` depends on `get_session` and on the token, and `require_admin` depends on `get_current_user`. Each layer stays small and testable, and an endpoint just asks for the highest one it needs.
+
 ## Router- and app-level dependencies
 
 ```python
@@ -137,6 +143,8 @@ async def mark_ready(order_id: str, session: SessionDep): ...
 app.include_router(staff)
 # app = FastAPI(dependencies=[Depends(verify_api_version)])  # for every route
 ```
+
+`APIRouter(dependencies=[Depends(require_admin)])` protects every route in a router at once. Use this for whole areas like `/admin`, so forgetting a single decorator can't open a hole.
 
 ## Overriding in tests
 
