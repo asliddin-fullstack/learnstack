@@ -1,0 +1,28 @@
+# Pings the live site every 30 minutes. A failed run makes GitHub email the repo owner.
+# /api/health/ready goes through Vercel to the Render API and then to the database, so one check covers all three.
+name: Uptime
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SITE: https://learnstack-three.vercel.app
+    steps:
+      - name: Home page
+        run: curl --fail --silent --show-error --max-time 30 --retry 3 --retry-delay 10 -o /dev/null "$SITE/en"
+
+      # The free Render plan sleeps when idle and can take about a minute to wake, hence the generous retries.
+      - name: API and database
+        run: |
+          body=$(curl --fail --silent --show-error --max-time 90 --retry 4 --retry-delay 20 --retry-all-errors "$SITE/api/health/ready")
+          echo "$body"
+          echo "$body" | grep -q '"db":"up"'
