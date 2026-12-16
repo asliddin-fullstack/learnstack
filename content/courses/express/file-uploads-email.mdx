@@ -7,6 +7,42 @@ takeaways:
   - "multer parses multipart/form-data. Always set limits (fileSize, files) and check the real type from the file's bytes — never trust the file name or the browser's MIME type."
   - "Don't store uploads on the app server's disk: it's lost on redeploy and doesn't scale. Put them in object storage (S3, R2, Supabase Storage) under a random key; for big files, hand the client a short-lived presigned URL."
   - "Send email through a provider (Resend, Postmark, SES) with a verified domain (SPF, DKIM). Send from a background job, keep templates in code, and never put secrets or full personal data in emails."
+tasks:
+  - id: check-upload
+    title: Check an upload before storing it
+    prompt: 'multer gives you file = { originalname, mimetype, size }. Write checkUpload(file, userId, id): only image/jpeg and image/png up to 2 MB (2 * 1024 * 1024 bytes) are allowed; otherwise return { ok: false, error }. For a good file return { ok: true, key: userId + ''/'' + id + ''.'' + ext }, taking ext from the mimetype (jpg or png), never from the user''s file name.'
+    focus: js
+    js: |
+      function checkUpload(file, userId, id) {
+        const ext = file.originalname.split('.').pop();
+        return { ok: true, key: userId + '/' + file.originalname };
+      }
+
+      console.log(checkUpload({ originalname: 'receipt.php', mimetype: 'image/png', size: 5000 }, 'u1', 'abc'));
+    solution:
+      js: |
+        const TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png' };
+        const MAX = 2 * 1024 * 1024;
+
+        function checkUpload(file, userId, id) {
+          const ext = TYPES[file.mimetype];
+          if (!ext) return { ok: false, error: 'Only JPEG and PNG images are allowed' };
+          if (file.size > MAX) return { ok: false, error: 'File is larger than 2 MB' };
+          return { ok: true, key: userId + '/' + id + '.' + ext };
+        }
+
+        console.log(checkUpload({ originalname: 'receipt.php', mimetype: 'image/png', size: 5000 }, 'u1', 'abc'));
+    tests:
+      - name: a PNG gets the key 'u1/abc.png'
+        code: 'const r = checkUpload({ originalname: ''me.png'', mimetype: ''image/png'', size: 1000 }, ''u1'', ''abc''); return r.ok === true && r.key === ''u1/abc.png'''
+      - name: 'the extension comes from the mimetype, not the name'
+        code: 'const r = checkUpload({ originalname: ''evil.php'', mimetype: ''image/jpeg'', size: 1000 }, ''u1'', ''x''); return r.ok === true && r.key === ''u1/x.jpg'''
+      - name: a PDF is rejected
+        code: 'const r = checkUpload({ originalname: ''a.pdf'', mimetype: ''application/pdf'', size: 1000 }, ''u1'', ''x''); return r.ok === false && typeof r.error === ''string'''
+      - name: a file over 2 MB is rejected
+        code: 'const r = checkUpload({ originalname: ''big.png'', mimetype: ''image/png'', size: 2 * 1024 * 1024 + 1 }, ''u1'', ''x''); return r.ok === false'
+      - name: exactly 2 MB is still allowed
+        code: 'return checkUpload({ originalname: ''ok.png'', mimetype: ''image/png'', size: 2 * 1024 * 1024 }, ''u1'', ''x'').ok === true'
 quiz:
   - q: A user uploads evil.php renamed to cat.jpg. What protects you?
     options: ["Checking that the filename ends in .jpg, .png or .gif before saving it to /public/uploads","Checking the file's actual bytes (magic number), a size limit, storing under a random name outside the web root/in object storage","Trusting req.file.mimetype, which the browser sets from the file's real contents","Nothing — PHP files can't run on a Node.js server, so the upload is harmless anywhere"]

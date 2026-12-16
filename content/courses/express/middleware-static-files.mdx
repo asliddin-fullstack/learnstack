@@ -7,6 +7,64 @@ takeaways:
   - "Middleware signature (req, res, next). app.use(fn) runs it for every request; app.use('/api', fn) only for that prefix. Order of app.use calls = order of execution."
   - "Built-ins: express.json(), express.urlencoded(), express.static('public'). Popular: helmet (security headers), morgan or pino-http (logging), express-rate-limit."
   - "The error handler has four arguments (err, req, res, next) and is registered last. It turns errors into a consistent JSON response and logs them."
+tasks:
+  - id: compose-middleware
+    title: Run a middleware stack
+    prompt: 'Write compose(stack), which returns run(req, res) that calls the middleware in order, each with next. If a middleware never calls next, stop. next(err) skips ordinary middleware and goes to the next error handler, which Express recognises by its four parameters: (err, req, res, next) — fn.length === 4. Error handlers are skipped when there is no error.'
+    focus: js
+    js: |
+      function compose(stack) {
+        return function run(req, res) {
+          for (const fn of stack) fn(req, res, () => {});
+        };
+      }
+
+      const log = [];
+      const app = compose([
+        (req, res, next) => { log.push('logger'); next(); },
+        (req, res, next) => { next(new Error('boom')); },
+        (req, res, next) => { log.push('route'); },
+        (err, req, res, next) => { log.push('error: ' + err.message); },
+      ]);
+      app({}, {});
+      console.log(log);
+    solution:
+      js: |
+        function compose(stack) {
+          return function run(req, res) {
+            let i = 0;
+            function next(err) {
+              while (i < stack.length) {
+                const fn = stack[i++];
+                const isErrorHandler = fn.length === 4;
+                if (err && isErrorHandler) return fn(err, req, res, next);
+                if (!err && !isErrorHandler) return fn(req, res, next);
+              }
+            }
+            next();
+          };
+        }
+
+        const log = [];
+        const app = compose([
+          (req, res, next) => { log.push('logger'); next(); },
+          (req, res, next) => { next(new Error('boom')); },
+          (req, res, next) => { log.push('route'); },
+          (err, req, res, next) => { log.push('error: ' + err.message); },
+        ]);
+        app({}, {});
+        console.log(log);
+    tests:
+      - name: middleware runs in order
+        code: 'const seen = []; compose([(q, s, n) => { seen.push(1); n() }, (q, s, n) => { seen.push(2); n() }])({}, {}); return seen.join() === ''1,2'''
+      - name: a middleware that skips next stops the chain
+        code: 'const seen = []; compose([(q, s, n) => { seen.push(1) }, (q, s, n) => { seen.push(2) }])({}, {}); return seen.join() === ''1'''
+      - name: next(err) skips to the error handler
+        code: 'const seen = []; compose([(q, s, n) => n(new Error(''x'')), (q, s, n) => seen.push(''route''), (e, q, s, n) => seen.push(''err:'' + e.message)])({}, {}); return seen.join() === ''err:x'''
+      - name: error handlers are skipped without an error
+        code: 'const seen = []; compose([(q, s, n) => n(), (e, q, s, n) => seen.push(''err''), (q, s, n) => seen.push(''route'')])({}, {}); return seen.join() === ''route'''
+      - name: req is shared along the chain
+        code: 'const req = {}; compose([(q, s, n) => { q.user = ''ada''; n() }, (q, s, n) => { q.seen = q.user }])(req, {}); return req.seen === ''ada'''
 quiz:
   - q: You register app.use(express.json()) after your routes. What happens?
     options: ["Nothing changes — Express applies middleware to all routes regardless of order","req.body is undefined in those routes because parsing runs too late","Express reorders the stack so body parsers always run before routes","The body gets parsed twice: once by the route and once afterwards"]

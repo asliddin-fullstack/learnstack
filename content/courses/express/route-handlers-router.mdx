@@ -7,6 +7,65 @@ takeaways:
   - "app.get(path, check, handler): each function gets (req, res, next); call next() to continue, or send a response to stop. next(err) jumps to the error handler."
   - "app.route('/drinks').get(list).post(create) chains methods on one path."
   - "const router = express.Router(); define routes on it; mount with app.use('/drinks', router). Split by resource: routes/drinks.js, routes/orders.js."
+tasks:
+  - id: require-role
+    title: 'A middleware factory: requireRole'
+    prompt: 'Write requireRole(role), which returns a middleware (req, res, next). With no req.user it sends 401 { error: ''Sign in first'' }. A user with a different role gets 403 { error: ''Forbidden'' }. The right role calls next() and sends nothing. Use it like router.delete(''/:id'', requireRole(''admin''), deleteDrink).'
+    focus: js
+    js: |
+      // A tiny stand-in for Express's res object (leave it as it is)
+      function mockRes() {
+        return {
+          statusCode: 200, headers: {}, body: undefined,
+          status(code) { this.statusCode = code; return this; },
+          json(body) { this.body = body; return this; },
+          set(name, value) { this.headers[name] = value; return this; },
+          end() { return this; },
+        };
+      }
+
+      function requireRole(role) {
+        return (req, res, next) => {
+          next();
+        };
+      }
+
+      const res = mockRes();
+      requireRole('admin')({ user: { role: 'barista' } }, res, () => console.log('next called'));
+      console.log(res.statusCode, res.body);
+    solution:
+      js: |
+        // A tiny stand-in for Express's res object (leave it as it is)
+        function mockRes() {
+          return {
+            statusCode: 200, headers: {}, body: undefined,
+            status(code) { this.statusCode = code; return this; },
+            json(body) { this.body = body; return this; },
+            set(name, value) { this.headers[name] = value; return this; },
+            end() { return this; },
+          };
+        }
+
+        function requireRole(role) {
+          return (req, res, next) => {
+            if (!req.user) return res.status(401).json({ error: 'Sign in first' });
+            if (req.user.role !== role) return res.status(403).json({ error: 'Forbidden' });
+            next();
+          };
+        }
+
+        const res = mockRes();
+        requireRole('admin')({ user: { role: 'barista' } }, res, () => console.log('next called'));
+        console.log(res.statusCode, res.body);
+    tests:
+      - name: no user → 401 and next is not called
+        code: 'const r = mockRes(); let n = false; requireRole(''admin'')({}, r, () => { n = true }); return r.statusCode === 401 && !n'
+      - name: the wrong role → 403 and next is not called
+        code: 'const r = mockRes(); let n = false; requireRole(''admin'')({ user: { role: ''barista'' } }, r, () => { n = true }); return r.statusCode === 403 && r.body.error === ''Forbidden'' && !n'
+      - name: the right role calls next and sends nothing
+        code: 'const r = mockRes(); let n = false; requireRole(''admin'')({ user: { role: ''admin'' } }, r, () => { n = true }); return n && r.body === undefined'
+      - name: each call makes a separate middleware
+        code: 'const r = mockRes(); let n = false; requireRole(''barista'')({ user: { role: ''barista'' } }, r, () => { n = true }); return n'
 quiz:
   - q: A middleware neither calls next() nor sends a response. What happens?
     options: ["Express moves on to the next handler automatically","The request hangs until the client times out","Express sends a 404 because no response was sent","The server process crashes with an unhandled error"]

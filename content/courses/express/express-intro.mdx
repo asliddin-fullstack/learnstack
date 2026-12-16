@@ -7,6 +7,69 @@ takeaways:
   - "npm install express, then const app = express(); app.get('/', (req, res) => res.json({ ok: true })); app.listen(3000)."
   - "Express 5 (current) catches errors thrown in async handlers for you and uses stricter path syntax. Use node --watch for automatic reloads."
   - "Keep the app and the listen() call in separate files: app.js exports the app (for tests), server.js starts it."
+tasks:
+  - id: async-handler
+    title: Fix an async route handler
+    prompt: 'getDrink is the handler for GET /drinks/:id. db.findDrink is async and expects a number, but req.params.id is always a string. Fix the handler: await the lookup, convert the id, send the drink with res.json, and send 404 { error: ''Drink not found'' } when there is none. (Express 5 forwards rejected promises to the error handler, so no try/catch is needed.)'
+    focus: js
+    js: |
+      // A tiny stand-in for Express's res object (leave it as it is)
+      function mockRes() {
+        return {
+          statusCode: 200, headers: {}, body: undefined,
+          status(code) { this.statusCode = code; return this; },
+          json(body) { this.body = body; return this; },
+          set(name, value) { this.headers[name] = value; return this; },
+          end() { return this; },
+        };
+      }
+
+      const db = {
+        drinks: [{ id: 1, name: 'Latte' }, { id: 2, name: 'Mocha' }],
+        async findDrink(id) { return this.drinks.find((d) => d.id === id) ?? null; },
+      };
+
+      async function getDrink(req, res) {
+        const drink = db.findDrink(req.params.id);
+        if (!drink) return res.status(404).json({ error: 'Drink not found' });
+        res.json(drink);
+      }
+
+      const res = mockRes();
+      getDrink({ params: { id: '2' } }, res).then(() => console.log(res.statusCode, res.body));
+    solution:
+      js: |
+        // A tiny stand-in for Express's res object (leave it as it is)
+        function mockRes() {
+          return {
+            statusCode: 200, headers: {}, body: undefined,
+            status(code) { this.statusCode = code; return this; },
+            json(body) { this.body = body; return this; },
+            set(name, value) { this.headers[name] = value; return this; },
+            end() { return this; },
+          };
+        }
+
+        const db = {
+          drinks: [{ id: 1, name: 'Latte' }, { id: 2, name: 'Mocha' }],
+          async findDrink(id) { return this.drinks.find((d) => d.id === id) ?? null; },
+        };
+
+        async function getDrink(req, res) {
+          const drink = await db.findDrink(Number(req.params.id));
+          if (!drink) return res.status(404).json({ error: 'Drink not found' });
+          res.json(drink);
+        }
+
+        const res = mockRes();
+        getDrink({ params: { id: '2' } }, res).then(() => console.log(res.statusCode, res.body));
+    tests:
+      - name: 'GET /drinks/2 sends { id: 2, name: ''Mocha'' }'
+        code: 'const r = mockRes(); await getDrink({ params: { id: ''2'' } }, r); return r.statusCode === 200 && r.body && r.body.name === ''Mocha'''
+      - name: GET /drinks/9 sends 404
+        code: 'const r = mockRes(); await getDrink({ params: { id: ''9'' } }, r); return r.statusCode === 404 && r.body.error === ''Drink not found'''
+      - name: 'the body is the drink, not a Promise'
+        code: 'const r = mockRes(); await getDrink({ params: { id: ''1'' } }, r); return !(r.body instanceof Promise) && r.body.id === 1'
 quiz:
   - q: What does Express add over node:http?
     options: ["A faster JavaScript engine than the one in Node","Routing, middleware, body parsing and response helpers","A built-in database with an ORM for models","A frontend framework for rendering HTML pages"]

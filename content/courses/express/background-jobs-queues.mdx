@@ -7,6 +7,49 @@ takeaways:
   - "Pattern: the route validates, saves, enqueues a job and responds (often 202 Accepted). A worker process picks jobs up, does the slow work, and retries failures with backoff."
   - "BullMQ: new Queue('emails').add(name, data, { attempts, backoff }); new Worker('emails', handler). Jobs must be idempotent — safe to run twice — because retries happen."
   - "Repeating/scheduled jobs replace cron for app tasks. RabbitMQ routes messages to queues (task distribution); Kafka is a durable, replayable event log (streams between many services)."
+tasks:
+  - id: idempotent-job
+    title: Make a job handler idempotent
+    prompt: 'Queues deliver at least once, so the same job can arrive twice. Write idempotent(handler, done), which returns async (job) => ...: if done already has job.id, skip it and return ''skipped''. Otherwise await handler(job), then add job.id to done and return ''processed''. If the handler throws, don''t mark the job, so a retry can run it again.'
+    focus: js
+    js: |
+      function idempotent(handler, done) {
+        return async (job) => {
+          await handler(job);
+          return 'processed';
+        };
+      }
+
+      const sent = [];
+      const sendReceipt = idempotent(async (job) => { sent.push(job.data.email); }, new Set());
+      sendReceipt({ id: 'order-41', data: { email: 'ada@example.com' } })
+        .then(() => sendReceipt({ id: 'order-41', data: { email: 'ada@example.com' } }))
+        .then(() => console.log('emails sent:', sent.length));
+    solution:
+      js: |
+        function idempotent(handler, done) {
+          return async (job) => {
+            if (done.has(job.id)) return 'skipped';
+            await handler(job);
+            done.add(job.id);
+            return 'processed';
+          };
+        }
+
+        const sent = [];
+        const sendReceipt = idempotent(async (job) => { sent.push(job.data.email); }, new Set());
+        sendReceipt({ id: 'order-41', data: { email: 'ada@example.com' } })
+          .then(() => sendReceipt({ id: 'order-41', data: { email: 'ada@example.com' } }))
+          .then(() => console.log('emails sent:', sent.length));
+    tests:
+      - name: the same job twice runs the handler once
+        code: 'let n = 0; const run = idempotent(async () => { n++ }, new Set()); await run({ id: ''a'' }); await run({ id: ''a'' }); return n === 1'
+      - name: 'it returns ''processed'', then ''skipped'''
+        code: 'const run = idempotent(async () => {}, new Set()); return (await run({ id: ''a'' })) === ''processed'' && (await run({ id: ''a'' })) === ''skipped'''
+      - name: different jobs both run
+        code: 'let n = 0; const run = idempotent(async () => { n++ }, new Set()); await run({ id: ''a'' }); await run({ id: ''b'' }); return n === 2'
+      - name: 'a failed job is not marked, so a retry runs it'
+        code: 'let tries = 0; const done = new Set(); const run = idempotent(async () => { tries++; if (tries === 1) throw new Error(''smtp down'') }, done); try { await run({ id: ''a'' }) } catch {} const r = await run({ id: ''a'' }); return tries === 2 && r === ''processed'' && done.has(''a'')'
 quiz:
   - q: A sign-up request sends a welcome email directly and the email provider takes 8 seconds. What's the fix?
     options: ["Wrap the email call in setTimeout so the response goes out first","Enqueue a send-email job and respond immediately; a worker sends it","Raise the request timeout to 30 seconds so slow emails finish","Drop the welcome email — users don't read it anyway"]

@@ -7,6 +7,69 @@ takeaways:
   - "req.params (path), req.query (query string), req.body (needs express.json()), req.get('header'), req.ip, req.path, req.originalUrl. All are user input — validate them."
   - "res.status(code).json(data), res.send(text), res.set(header, value), res.cookie / clearCookie, res.redirect(url), res.download(file), res.sendStatus(204). Send exactly one response per request."
   - "Validate with a schema (zod): safeParse the body and query, return 400 with the issues on failure, and use the parsed, typed result."
+tasks:
+  - id: validate-order
+    title: Validate a request body
+    prompt: 'createOrder handles POST /orders. Never trust req.body: drinkId must be a positive integer; qty is optional (default 1) but if present must be an integer from 1 to 10. On any problem send 400 { errors: [...] } with one message per bad field. Otherwise send 201 with only { drinkId, qty }, dropping extra fields like price.'
+    focus: js
+    js: |
+      // A tiny stand-in for Express's res object (leave it as it is)
+      function mockRes() {
+        return {
+          statusCode: 200, headers: {}, body: undefined,
+          status(code) { this.statusCode = code; return this; },
+          json(body) { this.body = body; return this; },
+          set(name, value) { this.headers[name] = value; return this; },
+          end() { return this; },
+        };
+      }
+
+      function createOrder(req, res) {
+        const order = req.body;
+        res.status(201).json(order);
+      }
+
+      const res = mockRes();
+      createOrder({ body: { drinkId: 3, price: 0 } }, res);
+      console.log(res.statusCode, res.body);
+    solution:
+      js: |
+        // A tiny stand-in for Express's res object (leave it as it is)
+        function mockRes() {
+          return {
+            statusCode: 200, headers: {}, body: undefined,
+            status(code) { this.statusCode = code; return this; },
+            json(body) { this.body = body; return this; },
+            set(name, value) { this.headers[name] = value; return this; },
+            end() { return this; },
+          };
+        }
+
+        function createOrder(req, res) {
+          const body = req.body ?? {};
+          const errors = [];
+          const { drinkId } = body;
+          const qty = body.qty === undefined ? 1 : body.qty;
+          if (!Number.isInteger(drinkId) || drinkId < 1) errors.push('drinkId must be a positive integer');
+          if (!Number.isInteger(qty) || qty < 1 || qty > 10) errors.push('qty must be an integer from 1 to 10');
+          if (errors.length) return res.status(400).json({ errors });
+          res.status(201).json({ drinkId, qty });
+        }
+
+        const res = mockRes();
+        createOrder({ body: { drinkId: 3, price: 0 } }, res);
+        console.log(res.statusCode, res.body);
+    tests:
+      - name: a valid body → 201 with qty defaulting to 1
+        code: 'const r = mockRes(); createOrder({ body: { drinkId: 3 } }, r); return r.statusCode === 201 && r.body.drinkId === 3 && r.body.qty === 1'
+      - name: extra fields like price are dropped
+        code: 'const r = mockRes(); createOrder({ body: { drinkId: 3, qty: 2, price: 0 } }, r); return r.statusCode === 201 && !(''price'' in r.body)'
+      - name: a missing drinkId → 400 with errors
+        code: 'const r = mockRes(); createOrder({ body: {} }, r); return r.statusCode === 400 && Array.isArray(r.body.errors) && r.body.errors.length === 1'
+      - name: qty '3' (a string) or 11 → 400
+        code: 'const a = mockRes(); createOrder({ body: { drinkId: 1, qty: ''3'' } }, a); const b = mockRes(); createOrder({ body: { drinkId: 1, qty: 11 } }, b); return a.statusCode === 400 && b.statusCode === 400'
+      - name: two bad fields give two errors
+        code: 'const r = mockRes(); createOrder({ body: { drinkId: -1, qty: 0 } }, r); return r.statusCode === 400 && r.body.errors.length === 2'
 quiz:
   - q: req.body is undefined in a POST handler. Most likely cause?
     options: ["The client sent more than the default 100 kB limit, so Express dropped the body","express.json() isn't registered (or the client didn't send content-type: application/json)","POST requests don't carry a body in Express; read the data from req.query instead","The route path has a typo, so a different handler without a body is running"]

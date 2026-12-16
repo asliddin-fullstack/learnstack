@@ -7,6 +7,48 @@ takeaways:
   - "Long-running server: simplest for Express, keeps connections (WebSockets, DB pools, workers), costs money while idle. Serverless: scales to zero and up automatically, but has cold starts, time limits and no in-memory state between requests."
   - "To run Express serverless, export the app instead of calling listen(): Vercel accepts an exported app; elsewhere wrap it with serverless-http."
   - "Production checklist: PORT and secrets from env, NODE_ENV=production, trust proxy, a /health endpoint, structured logs, graceful SIGTERM shutdown, and migrations run on deploy."
+tasks:
+  - id: load-config
+    title: Validate config at startup
+    prompt: 'Write loadConfig(env) for production. PORT defaults to 3000 and must become a number; NODE_ENV defaults to ''development''. DATABASE_URL and SESSION_SECRET are required. If any required variable is missing, throw one Error whose message lists every missing name, so a bad deploy fails at once instead of on the first request.'
+    focus: js
+    js: |
+      function loadConfig(env) {
+        return {
+          port: env.PORT,
+          nodeEnv: env.NODE_ENV,
+          databaseUrl: env.DATABASE_URL,
+          sessionSecret: env.SESSION_SECRET,
+        };
+      }
+
+      console.log(loadConfig({ DATABASE_URL: 'postgres://localhost/cafe', SESSION_SECRET: 's3cret' }));
+    solution:
+      js: |
+        function loadConfig(env) {
+          const required = ['DATABASE_URL', 'SESSION_SECRET'];
+          const missing = required.filter((name) => !env[name]);
+          if (missing.length) throw new Error('Missing environment variables: ' + missing.join(', '));
+          return {
+            port: Number(env.PORT ?? 3000),
+            nodeEnv: env.NODE_ENV ?? 'development',
+            databaseUrl: env.DATABASE_URL,
+            sessionSecret: env.SESSION_SECRET,
+          };
+        }
+
+        console.log(loadConfig({ DATABASE_URL: 'postgres://localhost/cafe', SESSION_SECRET: 's3cret' }));
+    tests:
+      - name: PORT defaults to the number 3000
+        code: 'return loadConfig({ DATABASE_URL: ''x'', SESSION_SECRET: ''y'' }).port === 3000'
+      - name: PORT '8080' becomes the number 8080
+        code: 'return loadConfig({ PORT: ''8080'', DATABASE_URL: ''x'', SESSION_SECRET: ''y'' }).port === 8080'
+      - name: NODE_ENV defaults to 'development'
+        code: 'return loadConfig({ DATABASE_URL: ''x'', SESSION_SECRET: ''y'' }).nodeEnv === ''development'''
+      - name: a missing DATABASE_URL throws
+        code: 'try { loadConfig({ SESSION_SECRET: ''y'' }); return false } catch (e) { return e.message.includes(''DATABASE_URL'') }'
+      - name: the error names every missing variable
+        code: 'try { loadConfig({}); return false } catch (e) { return e.message.includes(''DATABASE_URL'') && e.message.includes(''SESSION_SECRET'') }'
 quiz:
   - q: Your app keeps a WebSocket chat and an in-memory cache. Which hosting fits better?
     options: ["Serverless functions, which scale each chat user separately","A long-running server (Render, Railway, Fly.io, VPS)","A static host with a CDN in front of it","Either one — hosting doesn't affect memory or sockets"]

@@ -7,6 +7,42 @@ takeaways:
   - "Browsers block JavaScript on site A from reading responses from API B unless B replies with Access-Control-Allow-Origin. Use the cors middleware with an explicit list of allowed origins — CORS is a browser rule, not authentication."
   - "Set session cookies with HttpOnly (no JS access), Secure (HTTPS only) and SameSite=Lax or Strict (sent less on cross-site requests). Cross-site cookies need SameSite=None; Secure plus credentials on both sides."
   - "Cache-Control controls reuse (public, private, max-age, no-store); ETag lets clients revalidate and get 304 Not Modified. Never cache personal data publicly."
+tasks:
+  - id: cors-headers
+    title: CORS headers with credentials
+    prompt: 'The API is called from two frontends with cookies, so ''*'' is not allowed. Write corsHeaders(origin): for an origin in ALLOWED return { ''Access-Control-Allow-Origin'': origin, ''Access-Control-Allow-Credentials'': ''true'', Vary: ''Origin'' }. For any other origin (or none) return only { Vary: ''Origin'' }, so the browser blocks the response.'
+    focus: js
+    js: |
+      const ALLOWED = ['https://cafe.example', 'https://admin.cafe.example'];
+
+      function corsHeaders(origin) {
+        return { 'Access-Control-Allow-Origin': '*' };
+      }
+
+      console.log(corsHeaders('https://cafe.example'));
+    solution:
+      js: |
+        const ALLOWED = ['https://cafe.example', 'https://admin.cafe.example'];
+
+        function corsHeaders(origin) {
+          if (origin && ALLOWED.includes(origin)) {
+            return { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Credentials': 'true', Vary: 'Origin' };
+          }
+          return { Vary: 'Origin' };
+        }
+
+        console.log(corsHeaders('https://cafe.example'));
+    tests:
+      - name: an allowed origin is echoed back
+        code: 'return corsHeaders(''https://admin.cafe.example'')[''Access-Control-Allow-Origin''] === ''https://admin.cafe.example'''
+      - name: credentials are allowed for it ('true')
+        code: 'return corsHeaders(''https://cafe.example'')[''Access-Control-Allow-Credentials''] === ''true'''
+      - name: an unknown origin gets no Allow-Origin header
+        code: 'return !(''Access-Control-Allow-Origin'' in corsHeaders(''https://evil.example''))'
+      - name: '''*'' is never sent'
+        code: 'return [undefined, ''https://cafe.example'', ''https://evil.example''].every((o) => corsHeaders(o)[''Access-Control-Allow-Origin''] !== ''*'')'
+      - name: 'Vary: Origin is always set, so caches keep per-origin copies'
+        code: 'return [''https://cafe.example'', ''https://evil.example'', undefined].every((o) => corsHeaders(o).Vary === ''Origin'')'
 quiz:
   - q: Your React app on localhost:5173 calls the API on localhost:3000 and the browser shows a CORS error. Where is the fix?
     options: ["In React: add an Access-Control-Allow-Origin header to the fetch request","On the API: allow the origin http://localhost:5173 (e.g. cors({ origin: [...] }))","Add mode: 'no-cors' to the fetch call so the browser stops checking","In the browser: start Chrome with web security disabled while developing"]

@@ -7,6 +7,75 @@ takeaways:
   - "Layers: routes (HTTP) → service (logic) → store (data). Swapping the in-memory store for Postgres later shouldn't touch the routes."
   - "Correct statuses: 201 + Location on create, 204 on delete, 404 for missing ids, 400/422 for invalid input."
   - "Supertest calls the app in-process: await request(app).post('/api/todos').send({...}).expect(201)."
+tasks:
+  - id: drink-service
+    title: A service layer for drinks
+    prompt: 'Routes should stay thin and call a service. Finish createDrinkService(): create({ name, price }) trims name, requires a non-empty name and a price above 0 (otherwise throw a ValidationError), and assigns ids 1, 2, 3...; get(id) returns the drink or throws a NotFoundError; list() returns copies so callers can''t change the stored drinks.'
+    focus: js
+    js: |
+      class ValidationError extends Error { constructor(m) { super(m); this.status = 400; } }
+      class NotFoundError extends Error { constructor(m) { super(m); this.status = 404; } }
+
+      function createDrinkService() {
+        const drinks = [];
+        return {
+          create(input) {
+            drinks.push(input);
+            return input;
+          },
+          get(id) {
+            return drinks.find((d) => d.id === id);
+          },
+          list() {
+            return drinks;
+          },
+        };
+      }
+
+      const service = createDrinkService();
+      console.log(service.create({ name: ' Latte ', price: 4.5 }));
+    solution:
+      js: |
+        class ValidationError extends Error { constructor(m) { super(m); this.status = 400; } }
+        class NotFoundError extends Error { constructor(m) { super(m); this.status = 404; } }
+
+        function createDrinkService() {
+          const drinks = [];
+          let nextId = 1;
+          return {
+            create(input) {
+              const name = typeof input?.name === 'string' ? input.name.trim() : '';
+              const price = input?.price;
+              if (!name) throw new ValidationError('name is required');
+              if (typeof price !== 'number' || !(price > 0)) throw new ValidationError('price must be above 0');
+              const drink = { id: nextId++, name, price };
+              drinks.push(drink);
+              return { ...drink };
+            },
+            get(id) {
+              const drink = drinks.find((d) => d.id === id);
+              if (!drink) throw new NotFoundError('Drink ' + id + ' not found');
+              return { ...drink };
+            },
+            list() {
+              return drinks.map((d) => ({ ...d }));
+            },
+          };
+        }
+
+        const service = createDrinkService();
+        console.log(service.create({ name: ' Latte ', price: 4.5 }));
+    tests:
+      - name: 'create trims the name and assigns id 1, then 2'
+        code: 'const s = createDrinkService(); const a = s.create({ name: '' Latte '', price: 4.5 }); const b = s.create({ name: ''Mocha'', price: 5 }); return a.id === 1 && a.name === ''Latte'' && b.id === 2'
+      - name: a blank name or price 0 throws a ValidationError
+        code: 'const s = createDrinkService(); let n = 0; try { s.create({ name: ''  '', price: 3 }) } catch (e) { if (e instanceof ValidationError) n++ } try { s.create({ name: ''Tea'', price: 0 }) } catch (e) { if (e instanceof ValidationError) n++ } return n === 2'
+      - name: get returns a stored drink
+        code: 'const s = createDrinkService(); s.create({ name: ''Tea'', price: 3 }); return s.get(1).name === ''Tea'''
+      - name: get with an unknown id throws a NotFoundError
+        code: 'const s = createDrinkService(); try { s.get(9); return false } catch (e) { return e instanceof NotFoundError && e.status === 404 }'
+      - name: changing what list() returns does not change the store
+        code: 'const s = createDrinkService(); s.create({ name: ''Tea'', price: 3 }); s.list()[0].price = 0; s.list().push({}); return s.list().length === 1 && s.get(1).price === 3'
 quiz:
   - q: Which response fits PATCH /api/todos/abc for a todo that doesn't exist?
     options: ["200 with { todo: null }","404 with an error message","201 with an empty body","500, since the lookup failed"]

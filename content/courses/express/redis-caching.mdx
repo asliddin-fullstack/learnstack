@@ -7,6 +7,52 @@ takeaways:
   - "Redis keys hold strings, hashes, lists, sets and sorted sets, each with optional expiry (TTL). Commands are atomic: INCR, SET key value EX 60 NX."
   - "Cache-aside: read the cache; on a miss, read the database, store the result with a TTL, return it. On writes, delete (invalidate) the affected keys."
   - "Redis is also the standard home for sessions, rate-limit counters, locks and job queues — shared by every instance of your API."
+tasks:
+  - id: cache-aside
+    title: Cache-aside for the menu
+    prompt: 'Write async getMenu(cache, db) with the cache-aside pattern. Look in the cache under ''menu'' first and return the parsed JSON on a hit. On a miss, load it with db.loadMenu(), store JSON.stringify(menu) with cache.set(''menu'', value, { EX: 60 }) and return it. The cache is a stand-in for a Redis client: it stores strings only.'
+    focus: js
+    js: |
+      async function getMenu(cache, db) {
+        return db.loadMenu();
+      }
+
+      // Stand-ins for a Redis client and the database
+      function fakeCache() {
+        const data = new Map();
+        return { data, async get(k) { return data.get(k)?.value ?? null; }, async set(k, value, opts) { data.set(k, { value, opts }); } };
+      }
+      const db = { calls: 0, async loadMenu() { this.calls++; return [{ id: 1, name: 'Latte', price: 4.5 }]; } };
+
+      const cache = fakeCache();
+      getMenu(cache, db).then(() => getMenu(cache, db)).then(() => console.log('db calls:', db.calls));
+    solution:
+      js: |
+        async function getMenu(cache, db) {
+          const hit = await cache.get('menu');
+          if (hit !== null) return JSON.parse(hit);
+          const menu = await db.loadMenu();
+          await cache.set('menu', JSON.stringify(menu), { EX: 60 });
+          return menu;
+        }
+
+        function fakeCache() {
+          const data = new Map();
+          return { data, async get(k) { return data.get(k)?.value ?? null; }, async set(k, value, opts) { data.set(k, { value, opts }); } };
+        }
+        const db = { calls: 0, async loadMenu() { this.calls++; return [{ id: 1, name: 'Latte', price: 4.5 }]; } };
+
+        const cache = fakeCache();
+        getMenu(cache, db).then(() => getMenu(cache, db)).then(() => console.log('db calls:', db.calls));
+    tests:
+      - name: the first call returns the menu from the db
+        code: 'const c = fakeCache(); const d = { calls: 0, async loadMenu() { this.calls++; return [{ id: 1 }] } }; const m = await getMenu(c, d); return d.calls === 1 && m[0].id === 1'
+      - name: the second call is served from the cache
+        code: 'const c = fakeCache(); const d = { calls: 0, async loadMenu() { this.calls++; return [{ id: 1 }] } }; await getMenu(c, d); const m = await getMenu(c, d); return d.calls === 1 && m[0].id === 1'
+      - name: it is stored as a JSON string with a 60-second TTL
+        code: 'const c = fakeCache(); await getMenu(c, { async loadMenu() { return [{ id: 2 }] } }); const e = c.data.get(''menu''); return !!e && typeof e.value === ''string'' && JSON.parse(e.value)[0].id === 2 && e.opts && e.opts.EX === 60'
+      - name: a cached value is parsed back to an array
+        code: 'const c = fakeCache(); await c.set(''menu'', JSON.stringify([{ id: 5 }])); const m = await getMenu(c, { async loadMenu() { throw new Error(''db hit'') } }); return Array.isArray(m) && m[0].id === 5'
 quiz:
   - q: In the cache-aside pattern, what happens on a cache miss?
     options: ["Return a 503 error until the cache is warmed up again","Read from the database, store the value in Redis with a TTL, return it","Wait in a loop until another request fills the cache key","Return null and let the client retry after a short delay"]
