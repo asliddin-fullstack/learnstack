@@ -83,3 +83,19 @@ If the password contains characters like `@`, `:` or `/`, URL-encode them (`enco
 - **Atlas Search** and **Vector Search** — full-text and embedding search on the same cluster (used in the AI track).
 
 <Warning>Leaked connection strings are one of the most common breaches. If one ever lands in a commit, screenshot or chat, rotate that user's password in Database Access right away — deleting the commit isn't enough.</Warning>
+
+## Common mistakes
+
+- **Allowing access from 0.0.0.0/0 and forgetting about it.** It's tempting while you test, but it means anyone on the internet can try your password. For a deployed app, allow only your host's outbound IPs, or use private networking if your plan has it.
+- **Using the Atlas admin account in the app.** Create a separate database user with `readWrite` on the one database the app needs. If the connection string leaks, the damage stays inside that database.
+- **Putting the connection string in code.** It contains the password. Keep it in `MONGODB_URI` in `.env` (listed in `.gitignore`) locally and in the host's environment settings in production. If it was ever committed, rotate the password; deleting the commit is not enough.
+- **Special characters in the password.** A password with `@`, `:` or `/` breaks the URI. Either generate one without them or URL-encode it with `encodeURIComponent`.
+- **Opening a new client per request.** `MongoClient` keeps a pool of connections. Create it once when the app starts and reuse it; a client per request quickly exhausts the free tier's connection limit.
+
+```js
+// db.js — one client for the whole app
+import { MongoClient } from 'mongodb';
+export const client = new MongoClient(process.env.MONGODB_URI);
+await client.connect();
+export const db = client.db('cafe');
+```

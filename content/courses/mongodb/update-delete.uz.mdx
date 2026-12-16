@@ -121,3 +121,19 @@ Odat: avval xuddi shu filtrni `find()` yoki `countDocuments()` bilan ishga tushi
 Koʻp ilovalar buyurtmalarni umuman oʻchirmaydi — ular `deletedAt: new Date()` belgilaydi (yumshoq oʻchirish) va soʻrovlarda bunday hujjatlarni chiqarib tashlaydi, shunda xatolarni bekor qilish mumkin va hisobotlar toʻgʻri qoladi. Oʻz-oʻzidan muddati tugashi kerak boʻlgan maʼlumotlar (sessiyalar, bir martalik kodlar) uchun **TTL indeksi** hujjatlarni avtomatik oʻchiradi — Indekslar darsiga qarang.
 
 <Warning>`updateMany({}, …)` va `deleteMany({})` barcha hujjatlarga mos keladi. Production shellʼda Enter bosishdan oldin filtrni va ulangan bazangizni (`db.getName()`) qayta tekshiring.</Warning>
+
+## Koʻp uchraydigan xatolar
+
+- **`$set` ni unutish.** `replaceOne` va shell dagi eski odatlar hujjatni butunlay almashtiradi. `updateOne` da operator kerak: `updateOne({ _id }, { $set: { price: 5 } })` bitta maydonni oʻzgartirib, qolganini saqlaydi.
+- **Oʻqib, JavaScript da oʻzgartirib, qaytarib yozish.** Ikkala soʻrov qoldiq 3 ni oʻqib, 1 ni ayirib, 2 ni saqlasa, bitta yangilanish yoʻqoladi. Buni baza `$inc` bilan bir qadamda qilsin, shartni esa filtrga qoʻying — qoldiq noldan pastga tushmasin.
+- **Boʻsh filtr.** `deleteMany({})` hammasini oʻchiradi, `undefined` qiymatli oʻzgaruvchidan tuzilgan filtr ham shunday. Filtrda kutgan maydoningiz borligini tekshiring va bitta hujjatni nazarda tutsangiz, `deleteOne` ishlating.
+- **Natijani tekshirmaslik.** Hech narsa mos kelmasa, `updateOne` xato tashlamaydi. `matchedCount` (yoki `deletedCount`) ga qarang va u 0 boʻlsa, 404 qaytaring.
+- **Keyin kerak boʻladigan maʼlumotni butunlay oʻchirish.** Buyurtma va toʻlovlarga odatda tarix kerak. `deletedAt` maydoni (yumshoq oʻchirish) yozuvni oddiy soʻrovlardan yashirib, hisobot va qoʻllab-quvvatlash uchun saqlab qoladi.
+
+```js
+const r = await db.collection('drinks').updateOne(
+  { _id: id, stock: { $gt: 0 } },
+  { $inc: { stock: -1 } },
+);
+if (r.matchedCount === 0) throw new Error('Out of stock');
+```

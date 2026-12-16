@@ -111,3 +111,21 @@ The connection string has the same parts everywhere: `mongodb://user:password@ho
 - `db.orders.drop()` deletes a whole collection, so double-check which database you're in first.
 
 Keep a small `seed.js` script that inserts sample data. Then anyone on the team can reset their local database to a known state in one command.
+
+## Common mistakes
+
+- **No volume, so the data disappears.** Without `-v mongo-data:/data/db` the database lives inside the container, and `docker rm` deletes it. Use a named volume, and check it with `docker volume ls`.
+- **Publishing the port to the whole network.** `-p 27017:27017` on a cloud server with no auth exposes your database to the internet; bots scan for exactly this. Locally, bind to your own machine with `-p 127.0.0.1:27017:27017`, and set `MONGO_INITDB_ROOT_USERNAME`/`MONGO_INITDB_ROOT_PASSWORD`.
+- **Using `localhost` from another container.** Inside a container, `localhost` means that container. When the API runs in Compose next to Mongo, connect to the service name: `mongodb://mongo:27017/cafe`.
+- **Changing the root password env var later.** The `MONGO_INITDB_*` variables are read only when the volume is empty. Changing them afterwards does nothing; create users with mongosh instead, or start with a fresh volume.
+- **Floating on `mongo:latest`.** A new major version can arrive with your next pull. Pin a version such as `mongo:7` so your laptop, CI and teammates run the same server.
+
+```yaml
+services:
+  mongo:
+    image: mongo:7
+    ports: ['127.0.0.1:27017:27017']
+    volumes: ['mongo-data:/data/db']
+volumes:
+  mongo-data:
+```

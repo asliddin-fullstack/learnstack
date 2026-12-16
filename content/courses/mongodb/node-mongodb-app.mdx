@@ -152,6 +152,24 @@ export function errorHandler(err, req, res, next) {
 
 Translate database errors into HTTP answers in one place: a duplicate key (code `11000`) becomes `409`, an invalid id becomes `404` or `400`, and anything unexpected becomes `500` with the details only in the logs.
 
+## Common mistakes
+
+- **Leaking the database error to the client.** A raw driver error can include collection names, the query and sometimes the host. Log it on the server with a request id, and send the client a short message with the right status.
+- **Turning every error into 500.** A malformed id is the client's fault (400 or 404), a duplicate email is a conflict (409, error code 11000), and only the rest is a 500. Map them in one error-handling middleware rather than in every route.
+- **Starting the server before the database is ready.** Await `client.connect()` first, then call `app.listen()`. Otherwise the first requests fail while the app looks healthy.
+- **Not closing on shutdown.** When the host sends SIGTERM during a deploy, stop accepting requests, then `client.close()`, then exit. Requests in flight finish instead of being cut off.
+- **Tests that share the real database.** Point tests at a separate database (`cafe_test`) or an in-memory server, and clear the collections in `beforeEach`. Tests that depend on leftover data pass on your laptop and fail in CI.
+
+```js
+const server = app.listen(port);
+process.on('SIGTERM', () => {
+  server.close(async () => {
+    await client.close();
+    process.exit(0);
+  });
+});
+```
+
 ## Try it
 
 Run your todo API against the MongoDB container from the earlier lesson. Create a few todos, restart the API and check they're still there. Then stop the database and call the API to make sure it answers with a clear `503` or `500` instead of hanging.

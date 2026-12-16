@@ -142,3 +142,19 @@ Autentifikatsiya kursi aynan shu usulga asoslanadi.
 <Note>Mongoose yoki oddiy drayver? Mongoose aniq shaklga ega ilova maʼlumotlari uchun tuzilma va validatsiya beradi. Drayver yengilroq va MongoDB hujjatlariga bir-birga mos keladi. Har qanday holatda kiruvchi maʼlumotni API chegarasida (zod) tekshiring — sxema validatsiyasi birinchi emas, ikkinchi himoya chizigʻi.</Note>
 
 `pre('save')` hook i har bir saqlashdan oldin ishlaydi, shuning uchun doim bajarilishi kerak boʻlgan ishlar — parolni xeshlash yoki email ni kichik harfga keltirish — uchun toʻgʻri joy. Hook larni kichik va oldindan aytsa boʻladigan qiling; soʻrovga bogʻliq biznes mantiq servis kodida boʻlishi kerak.
+
+## Koʻp uchraydigan xatolar
+
+- **Validatorlar har yangilanishda ishlaydi deb oʻylash.** Sxema validatsiyasi `save()` va `create()` da ishlaydi, lekin `runValidators: true` berilmasa, `updateOne` va `findByIdAndUpdate` da ishlamaydi. Usiz yangilanish manfiy narx yozib qoʻyishi mumkin.
+- **Hook va metodlarda strelkali funksiyalar.** Mongoose hujjatni `this` orqali beradi. `schema.pre('save', () => ...)` da strelkali funksiyaning oʻz `this` i yoʻq, shuning uchun `this.isModified` yiqiladi. `function` ishlating.
+- **`unique: true` tekshiradi deb kutish.** U unikal indeks yaratadi, validator emas. Xato MongoDB dan 11000 kodi bilan va faqat indeks mavjud boʻlganda keladi, shuning uchun uni ushlab, 409 ga aylantiring.
+- **Hujjatlarni API dan shundayligicha qaytarish.** Foydalanuvchi hujjatida `passwordHash` bor. Sxemada maydonni `select: false` deb belgilang yoki maxfiy maydonlarni olib tashlash uchun `toJSON` oʻzgartirishidan foydalaning.
+- **Har faylda `connect` ni chaqirish.** Ishga tushishda bir marta ulaning, ulanishni kuting va modellarni boshqa joylarda import qiling. Mongoose ulanguncha soʻrovlarni buferlaydi, shuning uchun notoʻgʻri URI aniq xato emas, 10 soniyalik taymaut boʻlib chiqadi.
+
+```js
+const drinkSchema = new Schema({ name: { type: String, required: true, trim: true }, price: { type: Number, min: 0.5 } });
+drinkSchema.pre('save', function () {
+  if (this.isModified('name')) this.slug = this.name.toLowerCase().replace(/\s+/g, '-');
+});
+await Drink.findByIdAndUpdate(id, { price }, { new: true, runValidators: true });
+```

@@ -120,3 +120,22 @@ If you find yourself using `$lookup` on almost every query, that data might be b
 - `$out` / `$merge` — write the result into a collection (a pre-computed report).
 
 <Note>Build pipelines one stage at a time: run with just `$match`, look at the output, add the next stage. Compass has a visual aggregation builder that shows the result after each stage.</Note>
+
+## Common mistakes
+
+- **`$match` late in the pipeline.** Stages run in order. Filter first so the index is used and later stages see fewer documents; a `$match` after `$group` can't use any index.
+- **Forgetting that `$unwind` multiplies documents.** An order with three items becomes three documents. Sum `items.qty` after the unwind, but count orders before it (or with `$addToSet` on the order id), otherwise every number is inflated.
+- **`$lookup` on an unindexed field.** Each input document runs a query against the other collection. Index the `foreignField`, and `$match` and `$limit` before the lookup.
+- **Dates grouped in UTC by accident.** `$dateToString` uses UTC unless you pass a `timezone`. A café in Tashkent then sees late-evening sales counted on the next day. Pass `timezone: 'Asia/Tashkent'`.
+- **Blowing the memory limit.** `$group` and `$sort` stages have a 100 MB limit each. Reduce the data first with `$match` and `$project`; `allowDiskUse: true` helps, but it's slower.
+
+```js
+db.orders.aggregate([
+  { $match: { cafeId: 7, createdAt: { $gte: start } } },
+  { $group: {
+      _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: 'Asia/Tashkent' } },
+      revenue: { $sum: '$total' },
+  } },
+  { $sort: { _id: 1 } },
+]);
+```

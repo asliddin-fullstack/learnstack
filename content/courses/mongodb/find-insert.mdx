@@ -112,3 +112,18 @@ For pagination, prefer a range on a sorted, indexed field (`{ createdAt: { $lt: 
 <Note>Types matter: `{ price: "3.4" }` (a string) won't match `3.4` (a number), and dates must be real `Date` objects to compare correctly. Store consistent types from the start.</Note>
 
 Projection returns only the fields you need, which saves bandwidth and avoids leaking fields like password hashes. Always sort when you paginate; without a sort, MongoDB returns documents in no guaranteed order and pages can overlap.
+
+## Common mistakes
+
+- **Searching by `_id` as a string.** `_id` is an `ObjectId`, not text, so `find({ _id: '665f...' })` finds nothing. Convert it: `new ObjectId(req.params.id)`, and check `ObjectId.isValid(id)` first so a bad id returns 404 instead of crashing.
+- **Expecting `find()` to return an array.** In the Node driver `find()` returns a cursor. Call `.toArray()` (or loop with `for await`) to get the documents; `findOne()` returns a single document or `null`.
+- **Loading the whole collection.** `find({}).toArray()` on a collection with a million documents loads all of them into memory. Always add a `limit`, and a projection when you only need a few fields.
+- **Passing request input straight into a filter.** If `req.body.email` is an object like `{ "$ne": null }`, then `findOne({ email: req.body.email })` matches the first user. Validate that it's a string before it reaches the query.
+- **Dot notation without quotes.** `{ address.city: 'Tashkent' }` is a syntax error; write `{ 'address.city': 'Tashkent' }`.
+
+```js
+import { ObjectId } from 'mongodb';
+
+if (!ObjectId.isValid(req.params.id)) return res.status(404).end();
+const drink = await db.collection('drinks').findOne({ _id: new ObjectId(req.params.id) });
+```

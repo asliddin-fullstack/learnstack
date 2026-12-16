@@ -108,3 +108,18 @@ In Mongoose, declare them in the schema: `orderSchema.index({ status: 1, created
 - Remove indexes nothing uses: `db.orders.aggregate([{ $indexStats: {} }])` shows how often each one is hit.
 
 <Note>Atlas's Performance Advisor watches real slow queries and suggests the exact index to create. Check it after launch — a single missing index is the most common reason an app "suddenly got slow" as data grows.</Note>
+
+## Common mistakes
+
+- **Adding an index without checking it's used.** Run the query with `.explain('executionStats')` before and after. You want `IXSCAN` instead of `COLLSCAN`, and `totalDocsExamined` close to `nReturned`.
+- **The wrong field order in a compound index.** An index on `{ createdAt: 1, cafeId: 1 }` can't serve "orders of café 7, newest first" efficiently. Follow ESR: fields you test for equality first (`cafeId`), then the sort (`createdAt`), then ranges.
+- **One index per field "just in case".** Every index slows down every insert and update and uses RAM. Start from the queries your app actually runs (the slow query log and Atlas Performance Advisor show them), and drop indexes nobody uses.
+- **Forgetting that a unique index is also a rule.** `createIndex({ email: 1 }, { unique: true })` fails if duplicates already exist, and then makes inserts throw error code 11000. Clean the data first, and handle that code as a 409 in the API.
+- **Regex that can't use an index.** `/latte/i` scans everything. A prefix like `/^Lat/` can use a normal index; for real word search use a text index or Atlas Search.
+
+```js
+await db.collection('orders').createIndex({ cafeId: 1, createdAt: -1 });
+const plan = await db.collection('orders')
+  .find({ cafeId: 7 }).sort({ createdAt: -1 }).limit(20)
+  .explain('executionStats');
+```

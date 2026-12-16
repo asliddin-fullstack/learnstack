@@ -147,3 +147,19 @@ The Auth course builds on exactly this pattern.
 <Note>Mongoose or the plain driver? Mongoose gives structure and validation for app data with a clear shape. The driver is lighter and maps one-to-one to the MongoDB docs. Either way, validate request input at the API edge (zod) — schema validation is a second line, not the first.</Note>
 
 A `pre('save')` hook runs before every save, which makes it the right place for things that must always happen, like hashing a password or normalising an email to lower case. Keep hooks small and predictable; business logic that depends on the request belongs in your service code.
+
+## Common mistakes
+
+- **Thinking validators run on every update.** Schema validation runs on `save()` and `create()`, but not on `updateOne` or `findByIdAndUpdate` unless you pass `runValidators: true`. Without it, an update can write a negative price.
+- **Arrow functions in hooks and methods.** Mongoose sets `this` to the document. In `schema.pre('save', () => ...)` the arrow function has no `this`, so `this.isModified` throws. Use `function`.
+- **Expecting `unique: true` to validate.** It creates a unique index; it isn't a validator. The error arrives from MongoDB as code 11000, and only once the index exists, so handle that error and turn it into a 409.
+- **Returning documents straight from the API.** A user document includes `passwordHash`. Mark it `select: false` in the schema, or use a `toJSON` transform to remove secret fields.
+- **Calling `connect` in every file.** Connect once at startup, wait for it, and import the models elsewhere. Mongoose buffers queries until it's connected, so a wrong URI shows up as a 10-second timeout instead of a clear error.
+
+```js
+const drinkSchema = new Schema({ name: { type: String, required: true, trim: true }, price: { type: Number, min: 0.5 } });
+drinkSchema.pre('save', function () {
+  if (this.isModified('name')) this.slug = this.name.toLowerCase().replace(/\s+/g, '-');
+});
+await Drink.findByIdAndUpdate(id, { price }, { new: true, runValidators: true });
+```

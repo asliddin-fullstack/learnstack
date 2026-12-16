@@ -115,3 +115,22 @@ Agar deyarli har bir soʻrovda `$lookup` kerak boʻlsa, bu maʼlumotni ichiga jo
 - `$out` / `$merge` — natijani kolleksiyaga yozish (oldindan hisoblangan hisobot).
 
 <Note>Konveyerni bittadan bosqich bilan quring: faqat `$match` ni ishga tushiring, natijaga qarang, keyingi bosqichni qoʻshing. Compassʼda har bir bosqichdan keyingi natijani koʻrsatadigan vizual agregatsiya quruvchisi bor.</Note>
+
+## Koʻp uchraydigan xatolar
+
+- **`$match` ni konveyer oxiriga qoʻyish.** Bosqichlar tartib bilan bajariladi. Indeks ishlatilishi va keyingi bosqichlar kamroq hujjat koʻrishi uchun avval filtrlang; `$group` dan keyingi `$match` indeksdan foydalana olmaydi.
+- **`$unwind` hujjatlarni koʻpaytirishini unutish.** Uch pozitsiyali buyurtma uchta hujjatga aylanadi. `items.qty` ni unwind dan keyin yigʻing, buyurtmalarni esa undan oldin sanang (yoki buyurtma id si boʻyicha `$addToSet` bilan), aks holda hamma sonlar oshib ketadi.
+- **Indekslanmagan maydon boʻyicha `$lookup`.** Har kiruvchi hujjat boshqa kolleksiyaga soʻrov bajaradi. `foreignField` ni indekslang va lookup dan oldin `$match` va `$limit` qiling.
+- **Sanalar bilmasdan UTC boʻyicha guruhlanadi.** `timezone` berilmasa, `$dateToString` UTC ishlatadi. Shunda Toshkentdagi kafe kechki savdoni keyingi kunda koʻradi. `timezone: 'Asia/Tashkent'` ni bering.
+- **Xotira chegarasidan oshish.** `$group` va `$sort` bosqichlarining har birida 100 MB chegara bor. Avval maʼlumotni `$match` va `$project` bilan kamaytiring; `allowDiskUse: true` yordam beradi, lekin sekinroq.
+
+```js
+db.orders.aggregate([
+  { $match: { cafeId: 7, createdAt: { $gte: start } } },
+  { $group: {
+      _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: 'Asia/Tashkent' } },
+      revenue: { $sum: '$total' },
+  } },
+  { $sort: { _id: 1 } },
+]);
+```

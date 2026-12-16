@@ -126,3 +126,19 @@ Habit: run the same filter with `find()` or `countDocuments()` first, then swap 
 Many apps never remove orders at all — they set `deletedAt: new Date()` (a soft delete) and filter it out in queries, so mistakes can be undone and reports stay correct. For data that should expire on its own (sessions, one-time codes), a **TTL index** removes documents automatically — see the Indexes lesson.
 
 <Warning>`updateMany({}, …)` and `deleteMany({})` match every document. In a production shell, double-check the filter and the database you're connected to (`db.getName()`) before pressing Enter.</Warning>
+
+## Common mistakes
+
+- **Forgetting `$set`.** `replaceOne` and old shell habits replace the whole document. With `updateOne` you must use an operator: `updateOne({ _id }, { $set: { price: 5 } })` changes one field and keeps the rest.
+- **Reading, changing in JavaScript, then writing back.** Two requests that both read stock 3, subtract 1 and save 2 lose an update. Let the database do it in one step with `$inc`, and put the condition in the filter so it can't go below zero.
+- **An empty filter.** `deleteMany({})` deletes everything, and so does a filter built from an `undefined` variable. Check that the filter has the field you expect, and prefer `deleteOne` when you mean one document.
+- **Not checking the result.** `updateOne` doesn't throw when nothing matched. Look at `matchedCount` (or `deletedCount`) and return 404 when it's 0.
+- **Hard-deleting data you'll need later.** Orders and payments usually need history. A `deletedAt` field (a soft delete) keeps the record for reports and support while hiding it from normal queries.
+
+```js
+const r = await db.collection('drinks').updateOne(
+  { _id: id, stock: { $gt: 0 } },
+  { $inc: { stock: -1 } },
+);
+if (r.matchedCount === 0) throw new Error('Out of stock');
+```
