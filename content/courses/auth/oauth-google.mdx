@@ -7,6 +7,43 @@ takeaways:
   - "OAuth 2.0 is delegated access ('let this app do X for me'); OpenID Connect sits on top and returns an ID token — a JWT signed by Google with sub, email, email_verified and name."
   - "Always verify the ID token on the server: signature, audience (your client ID), issuer and expiry. OAuth2Client.verifyIdToken does all of it. Never trust a user id sent from the browser."
   - "Link accounts by Google's sub (stable), not by email alone. Only merge with an existing email account when email_verified is true."
+tasks:
+  - id: google-claims
+    title: Check a Google ID token's claims
+    prompt: 'After the library verifies the signature, you still check the claims. Write checkClaims(payload, clientId, nowMs) that returns { ok: true } or { ok: false, reason }. iss must be ''accounts.google.com'' or ''https://accounts.google.com''; aud must equal your clientId (a token minted for another app is useless to you); exp (seconds) must be in the future; email_verified must be true.'
+    focus: js
+    js: |
+      function checkClaims(payload, clientId, nowMs) {
+        if (!payload.email) return { ok: false, reason: 'no email' };
+        return { ok: true };
+      }
+
+      const payload = { iss: 'https://accounts.google.com', aud: 'other-app.apps.googleusercontent.com', email: 'ada@example.com', email_verified: true, exp: 1900000000 };
+      console.log(checkClaims(payload, 'cafe.apps.googleusercontent.com', Date.now()));
+    solution:
+      js: |
+        function checkClaims(payload, clientId, nowMs) {
+          const issuers = ['accounts.google.com', 'https://accounts.google.com'];
+          if (!issuers.includes(payload.iss)) return { ok: false, reason: 'wrong issuer' };
+          if (payload.aud !== clientId) return { ok: false, reason: 'token is for another app' };
+          if (!(payload.exp * 1000 > nowMs)) return { ok: false, reason: 'token expired' };
+          if (payload.email_verified !== true) return { ok: false, reason: 'email not verified' };
+          return { ok: true };
+        }
+
+        const payload = { iss: 'https://accounts.google.com', aud: 'other-app.apps.googleusercontent.com', email: 'ada@example.com', email_verified: true, exp: 1900000000 };
+        console.log(checkClaims(payload, 'cafe.apps.googleusercontent.com', Date.now()));
+    tests:
+      - name: a good token passes
+        code: 'const p = { iss: ''accounts.google.com'', aud: ''cafe'', email: ''a@x.com'', email_verified: true, exp: 1900000000 }; return checkClaims(p, ''cafe'', Date.UTC(2026, 0, 1)).ok === true'
+      - name: a token for another app (aud) fails
+        code: 'const p = { iss: ''accounts.google.com'', aud: ''other'', email: ''a@x.com'', email_verified: true, exp: 1900000000 }; return checkClaims(p, ''cafe'', Date.UTC(2026, 0, 1)).ok === false'
+      - name: a wrong issuer fails
+        code: 'const p = { iss: ''https://evil.example'', aud: ''cafe'', email: ''a@x.com'', email_verified: true, exp: 1900000000 }; return checkClaims(p, ''cafe'', Date.UTC(2026, 0, 1)).ok === false'
+      - name: an expired token fails (exp is in seconds)
+        code: 'const p = { iss: ''accounts.google.com'', aud: ''cafe'', email: ''a@x.com'', email_verified: true, exp: 1700000000 }; return checkClaims(p, ''cafe'', Date.UTC(2026, 0, 1)).ok === false'
+      - name: an unverified email fails
+        code: 'const p = { iss: ''accounts.google.com'', aud: ''cafe'', email: ''a@x.com'', email_verified: false, exp: 1900000000 }; const r = checkClaims(p, ''cafe'', Date.UTC(2026, 0, 1)); return r.ok === false && typeof r.reason === ''string'''
 quiz:
   - q: "What does OpenID Connect add on top of OAuth 2.0?"
     options: ["Permission to read the user's Google Drive files","An ID token that tells your app who the user is","A faster login that skips the consent screen","Password hashing for accounts made with Google"]

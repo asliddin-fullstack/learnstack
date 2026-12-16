@@ -7,6 +7,42 @@ takeaways:
   - "Role-based access control (RBAC): store role on the user (enum, default 'user'), load it from the database on each request, and guard routes with requireRole('admin')."
   - "Ownership: filter by both ids — Order.findOne({ _id: id, customer: req.userId }). Most real bugs are a missing ownership check, not a missing role check (IDOR)."
   - "401 = not logged in, 403 = logged in but not allowed. Return 404 instead of 403 when even revealing that the item exists would leak information."
+tasks:
+  - id: order-access
+    title: '401, 403, 404 or 409?'
+    prompt: 'Write editStatus(user, order) for PATCH /orders/:id and return the status code. No user → 401. No such order → 404. Someone else''s order → 404 too (don''t reveal that it exists) — unless the user is an admin, who may edit any order. The owner editing an order whose status isn''t ''pending'' → 409. Allowed → 200.'
+    focus: js
+    js: |
+      function editStatus(user, order) {
+        if (!order) return 404;
+        if (order.userId !== user.id) return 403;
+        return 200;
+      }
+
+      console.log(editStatus({ id: 'u1', role: 'customer' }, { id: 9, userId: 'u2', status: 'pending' }));
+    solution:
+      js: |
+        function editStatus(user, order) {
+          if (!user) return 401;
+          if (!order) return 404;
+          const isAdmin = user.role === 'admin';
+          if (!isAdmin && order.userId !== user.id) return 404;
+          if (!isAdmin && order.status !== 'pending') return 409;
+          return 200;
+        }
+
+        console.log(editStatus({ id: 'u1', role: 'customer' }, { id: 9, userId: 'u2', status: 'pending' }));
+    tests:
+      - name: no user → 401
+        code: 'return editStatus(null, { id: 1, userId: ''u1'', status: ''pending'' }) === 401'
+      - name: 'someone else''s order → 404, not 403'
+        code: 'return editStatus({ id: ''u1'', role: ''customer'' }, { id: 1, userId: ''u2'', status: ''pending'' }) === 404'
+      - name: the owner editing a pending order → 200
+        code: 'return editStatus({ id: ''u1'', role: ''customer'' }, { id: 1, userId: ''u1'', status: ''pending'' }) === 200'
+      - name: the owner editing a finished order → 409
+        code: 'return editStatus({ id: ''u1'', role: ''customer'' }, { id: 1, userId: ''u1'', status: ''collected'' }) === 409'
+      - name: an admin may edit anyone's order
+        code: 'return editStatus({ id: ''a1'', role: ''admin'' }, { id: 1, userId: ''u2'', status: ''paid'' }) === 200'
 quiz:
   - q: "A user changes /orders/671a… to another order's id in the URL and sees someone else's order. What's missing?"
     options: ["Stronger password hashing for the user accounts","An ownership check in the query (this is an IDOR bug)","HTTPS, so the URL can't be changed in transit","A refresh token that expires more often"]

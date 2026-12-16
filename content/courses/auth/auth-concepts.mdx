@@ -7,6 +7,55 @@ takeaways:
   - "Authentication (authn) proves identity — password, Google, a code. Authorization (authz) decides access — roles, ownership. Do authn once, authz on every request."
   - "Session: the server stores the login state and gives the browser a random id. JWT: the server signs the state (user id, expiry) into a token and stores nothing. Sessions are easy to revoke; JWTs are easy to scale."
   - "A JWT is header.payload.signature in base64url — anyone can read the payload, only the server's secret can create a valid signature. Never put secrets in it; keep it in an httpOnly, Secure, SameSite cookie rather than localStorage."
+tasks:
+  - id: decode-jwt
+    title: Read a JWT payload (no secret needed)
+    prompt: 'A JWT is signed, not encrypted: anyone can read its payload. Write decodePayload(token): take the middle part, turn base64url back into base64 (- → +, _ → /, pad with = to a multiple of 4), atob it and JSON.parse it. Then write isExpired(payload, nowMs), true when exp (in seconds) is in the past.'
+    focus: js
+    js: |
+      // Builds an unsigned demo token: header.payload.signature (base64url)
+      function b64url(obj) { return btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+      function makeToken(payload) { return b64url({ alg: 'HS256', typ: 'JWT' }) + '.' + b64url(payload) + '.sig'; }
+
+      function decodePayload(token) {
+        return JSON.parse(atob(token));
+      }
+
+      function isExpired(payload, nowMs) {
+        return payload.exp < nowMs;
+      }
+
+      const token = makeToken({ sub: 'u_42', role: 'barista', exp: 1900000000 });
+      console.log(decodePayload(token));
+    solution:
+      js: |
+        // Builds an unsigned demo token: header.payload.signature (base64url)
+        function b64url(obj) { return btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+        function makeToken(payload) { return b64url({ alg: 'HS256', typ: 'JWT' }) + '.' + b64url(payload) + '.sig'; }
+
+        function decodePayload(token) {
+          let part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+          while (part.length % 4) part += '=';
+          return JSON.parse(atob(part));
+        }
+
+        function isExpired(payload, nowMs) {
+          return payload.exp * 1000 <= nowMs;
+        }
+
+        const token = makeToken({ sub: 'u_42', role: 'barista', exp: 1900000000 });
+        console.log(decodePayload(token));
+    tests:
+      - name: the payload's sub and role are read
+        code: 'const p = decodePayload(makeToken({ sub: ''u_42'', role: ''barista'', exp: 1 })); return p.sub === ''u_42'' && p.role === ''barista'''
+      - name: payloads that need padding still decode
+        code: 'return [''a'', ''ab'', ''abc'', ''abcd''].every((sub) => decodePayload(makeToken({ sub })).sub === sub)'
+      - name: base64url characters (- and _) are handled
+        code: 'const p = decodePayload(makeToken({ note: ''???>>>~~~'' })); return p.note === ''???>>>~~~'''
+      - name: 'exp is in seconds: an old token is expired'
+        code: 'return isExpired({ exp: 1700000000 }, Date.UTC(2026, 0, 1)) === true'
+      - name: a token valid until 2030 is not expired in 2026
+        code: 'return isExpired({ exp: 1900000000 }, Date.UTC(2026, 0, 1)) === false'
 quiz:
   - q: "A logged-in user tries to open another user's invoice. Which check should stop them?"
     options: ["Authentication", "Authorization", "Hashing", "CORS"]

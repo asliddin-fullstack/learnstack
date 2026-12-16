@@ -7,6 +7,50 @@ takeaways:
   - "Schema rules carry their own messages: required: [true, 'Please enter an email'], minlength: [8, 'Minimum password length is 8 characters']."
   - "handleErrors(err) builds { email: '', password: '' }: copy messages from err.errors for ValidationError, and map code 11000 to 'That email is already registered'."
   - "The API returns 400 with { errors } and the form fills each .error element. Validate on the server always; browser checks (required, type='email') are only a convenience."
+tasks:
+  - id: field-errors
+    title: Turn validation issues into field errors
+    prompt: 'A schema library gives you issues like { path: [''address'', ''city''], message: ''Required'' }. The form wants one message per field. Write toFieldErrors(issues) that returns an object keyed by the path joined with ''.'', keeping only the first message for each field. An issue with an empty path goes under the key ''_form''.'
+    focus: js
+    js: |
+      function toFieldErrors(issues) {
+        const out = {};
+        for (const issue of issues) out[issue.path[0]] = issue.message;
+        return out;
+      }
+
+      console.log(toFieldErrors([
+        { path: ['email'], message: 'Enter a valid email' },
+        { path: ['email'], message: 'Email is too long' },
+        { path: ['address', 'city'], message: 'Required' },
+      ]));
+    solution:
+      js: |
+        function toFieldErrors(issues) {
+          const out = {};
+          for (const issue of issues) {
+            const key = issue.path.length ? issue.path.join('.') : '_form';
+            if (!(key in out)) out[key] = issue.message;
+          }
+          return out;
+        }
+
+        console.log(toFieldErrors([
+          { path: ['email'], message: 'Enter a valid email' },
+          { path: ['email'], message: 'Email is too long' },
+          { path: ['address', 'city'], message: 'Required' },
+        ]));
+    tests:
+      - name: 'one field, one message'
+        code: 'return toFieldErrors([{ path: [''name''], message: ''Required'' }]).name === ''Required'''
+      - name: only the first message per field is kept
+        code: 'return toFieldErrors([{ path: [''email''], message: ''first'' }, { path: [''email''], message: ''second'' }]).email === ''first'''
+      - name: 'nested paths are joined: ''address.city'''
+        code: 'const r = toFieldErrors([{ path: [''address'', ''city''], message: ''Required'' }]); return r[''address.city''] === ''Required'' && !(''address'' in r)'
+      - name: 'array indexes work too: ''items.2.qty'''
+        code: 'return toFieldErrors([{ path: [''items'', 2, ''qty''], message: ''Too many'' }])[''items.2.qty''] === ''Too many'''
+      - name: an empty path goes under '_form'
+        code: 'return toFieldErrors([{ path: [], message: ''Passwords do not match'' }])._form === ''Passwords do not match'''
 quiz:
   - q: "Signing up with an email that already exists produces which MongoDB error code?"
     options: ["404", "11000", "500", "ValidationError"]

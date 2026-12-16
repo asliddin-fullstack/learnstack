@@ -7,6 +7,35 @@ takeaways:
   - "MVC-style layout: routes/authRoutes.js maps URLs to controllers/authController.js; models/User.js holds data rules; views/ holds EJS templates."
   - "jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: '3d' }) creates the token; res.cookie('jwt', token, { httpOnly: true, secure, sameSite: 'lax', maxAge }) stores it in the browser."
   - "User.login(email, password) is a static that loads the user with the hash and runs bcrypt.compare. On failure, say 'incorrect email or password' — don't reveal which one was wrong."
+tasks:
+  - id: auth-cookie
+    title: Set the auth cookie safely
+    prompt: 'Write authCookie(token, isProduction) that returns the Set-Cookie header value for a 7-day login. It must contain token=<token>, HttpOnly (JavaScript can''t read it), Path=/, SameSite=Lax, Max-Age=604800 (seconds, not milliseconds), and Secure only in production (so it still works on http://localhost). Join the parts with ''; ''.'
+    focus: js
+    js: |
+      function authCookie(token, isProduction) {
+        return 'token=' + token + '; Max-Age=' + 7 * 24 * 60 * 60 * 1000;
+      }
+
+      console.log(authCookie('eyJ.abc.def', true));
+    solution:
+      js: |
+        function authCookie(token, isProduction) {
+          const parts = ['token=' + token, 'HttpOnly', 'Path=/', 'SameSite=Lax', 'Max-Age=' + 7 * 24 * 60 * 60];
+          if (isProduction) parts.push('Secure');
+          return parts.join('; ');
+        }
+
+        console.log(authCookie('eyJ.abc.def', true));
+    tests:
+      - name: it starts with token=<token>
+        code: 'return authCookie(''abc'', true).startsWith(''token=abc;'')'
+      - name: 'HttpOnly, Path=/ and SameSite=Lax are set'
+        code: 'const parts = authCookie(''abc'', true).split(''; ''); return [''HttpOnly'', ''Path=/'', ''SameSite=Lax''].every((p) => parts.includes(p))'
+      - name: Max-Age is 7 days in seconds
+        code: 'return authCookie(''abc'', true).split(''; '').includes(''Max-Age=604800'')'
+      - name: Secure in production only
+        code: 'return authCookie(''abc'', true).split(''; '').includes(''Secure'') && !authCookie(''abc'', false).split(''; '').includes(''Secure'')'
 quiz:
   - q: "Where must JWT_SECRET come from?"
     options: ["Hard-coded in authController.js so it never changes","An environment variable with a long random value, different per environment","Derived from each user's password hash","The JWT header, which carries the signing key"]

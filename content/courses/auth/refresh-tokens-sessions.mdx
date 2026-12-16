@@ -7,6 +7,51 @@ takeaways:
   - "Access token: JWT, ~15 minutes, checked without a database. Refresh token: random string, days to weeks, stored hashed in the database, sent only to /auth/refresh, exchanged for a new pair."
   - "Rotate refresh tokens on every use and remember the old ones. If an already-used token shows up again, someone copied it — revoke the whole family and force a new login."
   - "Server sessions (express-session + a Redis or Mongo store) are simpler for a single web app: one cookie, instant logout, 'log out of all devices' by deleting sessions."
+tasks:
+  - id: refresh-rotation
+    title: Refresh-token rotation with reuse detection
+    prompt: 'store is a Map from refresh token to { userId, used }. Write refresh(store, token, newToken): an unknown token → throw { status: 401 }. A token that was already used means it was stolen, so delete every token of that user and throw { status: 401 }. Otherwise mark it used, store a fresh token from newToken() for the same user and return { userId, refreshToken }.'
+    focus: js
+    js: |
+      function refresh(store, token, newToken) {
+        const entry = store.get(token);
+        const fresh = newToken();
+        store.set(fresh, { userId: entry.userId, used: false });
+        return { userId: entry.userId, refreshToken: fresh };
+      }
+
+      let n = 0;
+      const newToken = () => 'rt_' + ++n;
+      const store = new Map([['rt_0', { userId: 'u1', used: false }]]);
+      console.log(refresh(store, 'rt_0', newToken));
+    solution:
+      js: |
+        function refresh(store, token, newToken) {
+          const entry = store.get(token);
+          if (!entry) throw { status: 401, message: 'Unknown refresh token' };
+          if (entry.used) {
+            for (const [t, e] of [...store]) if (e.userId === entry.userId) store.delete(t);
+            throw { status: 401, message: 'Refresh token reused' };
+          }
+          entry.used = true;
+          const fresh = newToken();
+          store.set(fresh, { userId: entry.userId, used: false });
+          return { userId: entry.userId, refreshToken: fresh };
+        }
+
+        let n = 0;
+        const newToken = () => 'rt_' + ++n;
+        const store = new Map([['rt_0', { userId: 'u1', used: false }]]);
+        console.log(refresh(store, 'rt_0', newToken));
+    tests:
+      - name: a valid token gives a new one for the same user
+        code: 'let i = 0; const s = new Map([[''a'', { userId: ''u1'', used: false }]]); const r = refresh(s, ''a'', () => ''b'' + ++i); return r.userId === ''u1'' && r.refreshToken === ''b1'' && s.get(''b1'').used === false'
+      - name: the old token is marked used
+        code: 'const s = new Map([[''a'', { userId: ''u1'', used: false }]]); refresh(s, ''a'', () => ''b''); return s.get(''a'').used === true'
+      - name: an unknown token → 401
+        code: 'try { refresh(new Map(), ''nope'', () => ''x''); return false } catch (e) { return e.status === 401 }'
+      - name: reusing a token → 401 and all the user's tokens are revoked
+        code: 'let i = 0; const s = new Map([[''a'', { userId: ''u1'', used: false }], [''z'', { userId: ''u2'', used: false }]]); refresh(s, ''a'', () => ''b'' + ++i); let status = 0; try { refresh(s, ''a'', () => ''c'') } catch (e) { status = e.status } return status === 401 && !s.has(''b1'') && !s.has(''a'') && s.has(''z'')'
 quiz:
   - q: "Why keep access tokens short-lived?"
     options: ["Short-lived tokens are smaller, so requests are faster","A stolen access token is only useful for minutes, and you don't need a database lookup to check it","Browsers delete tokens older than an hour anyway","The JWT spec forbids lifetimes longer than 15 minutes, and libraries reject tokens whose exp is further away"]
