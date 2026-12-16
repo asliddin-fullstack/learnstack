@@ -7,6 +7,52 @@ takeaways:
   - "Never trust the client: front-end checks are for convenience. Anyone can send any request with curl, so the server validates every input."
   - "Define a schema per route (z.object({ … }).strict()), parse req.body/req.query/req.params in a validate middleware, and replace them with the parsed result. Unknown fields are rejected or stripped."
   - "Validate shape at the edge (types, lengths, enums, ranges); check business rules (stock, ownership, unique email) in services and the database. Also limit body size, array lengths and string lengths."
+tasks:
+  - id: rate-limit
+    title: A fixed-window rate limiter
+    prompt: 'Limits stop abuse as much as validation does. Write createLimiter({ limit, windowMs }), which returns hit(key, now). Count hits per key in windows of windowMs that start at the key''s first hit. Within the limit return { allowed: true, remaining }; over it return { allowed: false, retryAfter } with the seconds (rounded up) until the window resets. A new window starts fresh.'
+    focus: js
+    js: |
+      function createLimiter({ limit, windowMs }) {
+        const hits = new Map();
+        return function hit(key, now) {
+          const count = (hits.get(key) ?? 0) + 1;
+          hits.set(key, count);
+          return { allowed: true, remaining: limit - count };
+        };
+      }
+
+      const hit = createLimiter({ limit: 3, windowMs: 60000 });
+      for (let i = 0; i < 5; i++) console.log(hit('1.2.3.4', 1000 + i));
+    solution:
+      js: |
+        function createLimiter({ limit, windowMs }) {
+          const windows = new Map();
+          return function hit(key, now) {
+            let w = windows.get(key);
+            if (!w || now - w.start >= windowMs) {
+              w = { start: now, count: 0 };
+              windows.set(key, w);
+            }
+            w.count++;
+            if (w.count > limit) return { allowed: false, retryAfter: Math.ceil((w.start + windowMs - now) / 1000) };
+            return { allowed: true, remaining: limit - w.count };
+          };
+        }
+
+        const hit = createLimiter({ limit: 3, windowMs: 60000 });
+        for (let i = 0; i < 5; i++) console.log(hit('1.2.3.4', 1000 + i));
+    tests:
+      - name: 'the first 3 hits are allowed with 2, 1, 0 remaining'
+        code: 'const hit = createLimiter({ limit: 3, windowMs: 60000 }); const r = [hit(''a'', 0), hit(''a'', 1), hit(''a'', 2)]; return r.every((x) => x.allowed) && r.map((x) => x.remaining).join() === ''2,1,0'''
+      - name: the 4th hit in the window is refused
+        code: 'const hit = createLimiter({ limit: 3, windowMs: 60000 }); for (let i = 0; i < 3; i++) hit(''a'', i); return hit(''a'', 10).allowed === false'
+      - name: 'retryAfter is the seconds left, rounded up'
+        code: 'const hit = createLimiter({ limit: 1, windowMs: 60000 }); hit(''a'', 0); return hit(''a'', 15500).retryAfter === 45'
+      - name: keys are counted separately
+        code: 'const hit = createLimiter({ limit: 1, windowMs: 60000 }); hit(''a'', 0); return hit(''b'', 1).allowed === true'
+      - name: after the window the count starts again
+        code: 'const hit = createLimiter({ limit: 1, windowMs: 60000 }); hit(''a'', 0); hit(''a'', 1); const r = hit(''a'', 60000); return r.allowed === true && r.remaining === 0'
 quiz:
   - q: "Your form limits qty to 1–20 with an <input max='20'>. Is server validation still needed?"
     options: ["No — the max attribute already blocks values above 20","Yes — a request can be sent without the form, with qty: 100000 or qty: 'lots'","No, browsers enforce max on every request to that URL","Only if the API is public; internal APIs can trust the form"]

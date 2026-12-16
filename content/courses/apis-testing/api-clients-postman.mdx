@@ -7,6 +7,42 @@ takeaways:
   - "A request is method + URL + headers + body. Set Content-Type: application/json for JSON bodies, and Authorization: Bearer <token> or cookies for auth."
   - "Collections group requests by feature; environments hold variables like {{baseUrl}} and {{token}}, so the same request runs against localhost or production."
   - "Scripts can save values from a response (the token after login) and assert results (status is 201). File-based clients (Bruno, .http files) keep requests in Git next to the code — without secrets."
+tasks:
+  - id: fill-vars
+    title: 'Fill in {{variables}} like Postman'
+    prompt: 'Write fillVars(template, env) that replaces every {{name}} (spaces inside the braces allowed) with env[name]. If a variable is missing, throw an Error that names it, instead of quietly sending a request to ''undefined/drinks''. Text without braces is returned unchanged.'
+    focus: js
+    js: |
+      const env = { baseUrl: 'https://api.cafe.example', id: 7 };
+
+      function fillVars(template, env) {
+        return template.replace('{{baseUrl}}', env.baseUrl);
+      }
+
+      console.log(fillVars('{{baseUrl}}/drinks/{{ id }}', env));
+    solution:
+      js: |
+        const env = { baseUrl: 'https://api.cafe.example', id: 7 };
+
+        function fillVars(template, env) {
+          return template.replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (match, name) => {
+            if (!(name in env)) throw new Error('Missing variable: ' + name);
+            return String(env[name]);
+          });
+        }
+
+        console.log(fillVars('{{baseUrl}}/drinks/{{ id }}', env));
+    tests:
+      - name: every variable is replaced
+        code: 'return fillVars(''{{baseUrl}}/drinks/{{id}}'', { baseUrl: ''https://a.example'', id: 7 }) === ''https://a.example/drinks/7'''
+      - name: spaces inside the braces are allowed
+        code: 'return fillVars(''{{ baseUrl }}/x'', { baseUrl: ''B'' }) === ''B/x'''
+      - name: the same variable twice is replaced twice
+        code: 'return fillVars(''{{v}}-{{v}}'', { v: ''a'' }) === ''a-a'''
+      - name: a missing variable throws and names it
+        code: 'try { fillVars(''{{baseUrl}}/drinks'', {}); return false } catch (e) { return e.message.includes(''baseUrl'') }'
+      - name: text without variables is unchanged
+        code: 'return fillVars(''/health'', {}) === ''/health'''
 quiz:
   - q: "Your POST returns 400 'body is undefined' although you typed JSON. What's the likely fix?"
     options: ["Switch the request to GET and send the JSON as query parameters","Set the Content-Type: application/json header (choose 'raw → JSON' in Postman)","Wrap the whole JSON body in double quotes so it's sent as one string","Add a trailing slash to the URL so Express matches the POST route"]

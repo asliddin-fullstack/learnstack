@@ -7,6 +7,44 @@ takeaways:
   - "page.getByRole('button', { name: 'Place order' }).click() — locate elements the way users and screen readers see them (role, label, text), not by CSS classes that change."
   - "await expect(locator).toBeVisible() / toHaveText() retry until the condition is met or the timeout passes — no manual sleeps. Every action also auto-waits for the element to be ready."
   - "Keep e2e tests few and focused on critical journeys (sign up, checkout). Seed data through the API, reuse login state with storageState, and upload traces from CI to debug failures."
+tasks:
+  - id: auto-wait
+    title: Write the auto-waiting yourself
+    prompt: 'Playwright doesn''t sleep for a fixed time; it retries until the condition holds. Write async waitFor(check, { timeout = 1000, interval = 20 } = {}): call check() (it may be async) until it returns something truthy, then return that value. If timeout ms pass first, throw an Error whose message contains ''Timed out''.'
+    focus: js
+    js: |
+      async function waitFor(check, { timeout = 1000, interval = 20 } = {}) {
+        await new Promise((r) => setTimeout(r, 500));
+        return check();
+      }
+
+      let ready = false;
+      setTimeout(() => { ready = true; }, 100);
+      waitFor(() => ready && 'visible').then((v) => console.log(v), (e) => console.log(e.message));
+    solution:
+      js: |
+        async function waitFor(check, { timeout = 1000, interval = 20 } = {}) {
+          const start = Date.now();
+          while (true) {
+            const value = await check();
+            if (value) return value;
+            if (Date.now() - start >= timeout) throw new Error('Timed out after ' + timeout + ' ms');
+            await new Promise((r) => setTimeout(r, interval));
+          }
+        }
+
+        let ready = false;
+        setTimeout(() => { ready = true; }, 100);
+        waitFor(() => ready && 'visible').then((v) => console.log(v), (e) => console.log(e.message));
+    tests:
+      - name: it returns as soon as the condition holds (not after a fixed sleep)
+        code: 'let ok = false; setTimeout(() => { ok = true }, 60); const t = Date.now(); await waitFor(() => ok); const ms = Date.now() - t; return ms >= 50 && ms < 300'
+      - name: it returns the check's value
+        code: return (await waitFor(() => 'Paid ✓')) === 'Paid ✓'
+      - name: async checks are awaited
+        code: let n = 0; return (await waitFor(async () => ++n >= 3 && n)) === 3
+      - name: it throws 'Timed out' when the condition never holds
+        code: 'const t = Date.now(); try { await waitFor(() => false, { timeout: 150 }); return false } catch (e) { return e.message.includes(''Timed out'') && Date.now() - t < 600 }'
 quiz:
   - q: "Which locator is most robust?"
     options: ["page.locator('.btn-primary-2')", "page.getByRole('button', { name: 'Log in' })", "page.locator('div > div:nth-child(3) button')", "page.locator('#__next button')"]

@@ -7,6 +7,55 @@ takeaways:
   - "The schema (SDL) defines types (type Order { id: ID!, items: [Item!]! }), Query for reads and Mutation for writes. ! means non-null. The schema is the contract and the documentation."
   - "Clients pick fields: query { order(id: \"42\") { status customer { name } } } — no over- or under-fetching. Resolvers are functions per field that return the data."
   - "Nested resolvers can cause N+1 queries (one per order to load its customer). DataLoader batches them into one query per request. Add depth/complexity limits so one query can't overload the server."
+tasks:
+  - id: data-loader
+    title: Fix N+1 with a DataLoader
+    prompt: 'Each order''s drink resolver asks for one drink, so 50 orders mean 50 queries. Write createLoader(batchFn), which returns load(key) → Promise. All keys requested in the same tick are collected (schedule the flush with queueMicrotask), sent as one call to batchFn(uniqueKeys) — which resolves to results in the same order — and each load gets its own result.'
+    focus: js
+    js: |
+      function createLoader(batchFn) {
+        return async function load(key) {
+          const [result] = await batchFn([key]);
+          return result;
+        };
+      }
+
+      let queries = 0;
+      const loadDrink = createLoader(async (ids) => { queries++; return ids.map((id) => ({ id, name: 'Drink ' + id })); });
+      Promise.all([1, 2, 1, 3].map((id) => loadDrink(id))).then((drinks) => console.log(drinks.length, 'drinks,', queries, 'queries'));
+    solution:
+      js: |
+        function createLoader(batchFn) {
+          let queue = [];
+          function flush() {
+            const batch = queue;
+            queue = [];
+            const keys = [...new Set(batch.map((item) => item.key))];
+            batchFn(keys).then(
+              (results) => batch.forEach((item) => item.resolve(results[keys.indexOf(item.key)])),
+              (err) => batch.forEach((item) => item.reject(err)),
+            );
+          }
+          return function load(key) {
+            return new Promise((resolve, reject) => {
+              if (queue.length === 0) queueMicrotask(flush);
+              queue.push({ key, resolve, reject });
+            });
+          };
+        }
+
+        let queries = 0;
+        const loadDrink = createLoader(async (ids) => { queries++; return ids.map((id) => ({ id, name: 'Drink ' + id })); });
+        Promise.all([1, 2, 1, 3].map((id) => loadDrink(id))).then((drinks) => console.log(drinks.length, 'drinks,', queries, 'queries'));
+    tests:
+      - name: loads in the same tick make one batch call
+        code: 'let calls = 0; const load = createLoader(async (ids) => { calls++; return ids.map((id) => id * 10) }); await Promise.all([1, 2, 3].map(load)); return calls === 1'
+      - name: each load gets its own result
+        code: 'const load = createLoader(async (ids) => ids.map((id) => ''d'' + id)); const r = await Promise.all([3, 1, 2].map(load)); return r.join() === ''d3,d1,d2'''
+      - name: duplicate keys are sent once
+        code: 'let sent = null; const load = createLoader(async (ids) => { sent = ids; return ids.map((id) => id) }); const r = await Promise.all([1, 2, 1].map(load)); return sent.length === 2 && r.join() === ''1,2,1'''
+      - name: loads in a later tick make a new batch
+        code: 'let calls = 0; const load = createLoader(async (ids) => { calls++; return ids }); await load(1); await load(2); return calls === 2'
 quiz:
   - q: "How many HTTP endpoints does a typical GraphQL API expose?"
     options: ["One per type in the schema","Usually one (POST /graphql)","One per field that clients can query","Four, matching create, read, update, delete"]

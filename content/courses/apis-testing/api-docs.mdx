@@ -7,6 +7,67 @@ takeaways:
   - "OpenAPI (formerly Swagger) is a YAML/JSON description of your HTTP API: paths, methods, parameters, schemas, security and examples. Tools turn it into docs, mocks, clients and tests."
   - "Every endpoint needs: a summary, request schema, each response code with a schema, auth requirements and at least one realistic example. Errors deserve examples too."
   - "Avoid drift: generate the spec from code (zod-to-openapi, NestJS decorators, FastAPI) or validate requests against the spec, and lint it in CI. Generate typed clients with openapi-typescript."
+tasks:
+  - id: check-schema
+    title: Check a response against an OpenAPI schema
+    prompt: 'Contract tests compare real responses with the spec. Write schemaErrors(schema, value, path = '''') for a small subset of OpenAPI: type is ''object'', ''array'', ''string'', ''number'' or ''integer''; objects have properties and required; arrays have items. Return a list of messages such as ''items.0.price: expected number'' or ''name: required''. A valid value gives [].'
+    focus: js
+    js: |
+      const Drink = {
+        type: 'object',
+        required: ['id', 'name', 'price'],
+        properties: { id: { type: 'integer' }, name: { type: 'string' }, price: { type: 'number' } },
+      };
+
+      function schemaErrors(schema, value, path = '') {
+        return [];
+      }
+
+      console.log(schemaErrors(Drink, { id: 1, price: '4.50' }));
+    solution:
+      js: |
+        const Drink = {
+          type: 'object',
+          required: ['id', 'name', 'price'],
+          properties: { id: { type: 'integer' }, name: { type: 'string' }, price: { type: 'number' } },
+        };
+
+        function schemaErrors(schema, value, path = '') {
+          const at = (key) => (path ? path + '.' + key : String(key));
+          const label = path || '(root)';
+          const checks = {
+            string: (v) => typeof v === 'string',
+            number: (v) => typeof v === 'number' && Number.isFinite(v),
+            integer: (v) => Number.isInteger(v),
+            array: (v) => Array.isArray(v),
+            object: (v) => typeof v === 'object' && v !== null && !Array.isArray(v),
+          };
+          if (!checks[schema.type](value)) return [label + ': expected ' + schema.type];
+          const errors = [];
+          if (schema.type === 'object') {
+            for (const key of schema.required ?? []) if (!(key in value)) errors.push(at(key) + ': required');
+            for (const [key, sub] of Object.entries(schema.properties ?? {})) {
+              if (key in value) errors.push(...schemaErrors(sub, value[key], at(key)));
+            }
+          }
+          if (schema.type === 'array' && schema.items) {
+            value.forEach((item, i) => errors.push(...schemaErrors(schema.items, item, at(i))));
+          }
+          return errors;
+        }
+
+        console.log(schemaErrors(Drink, { id: 1, price: '4.50' }));
+    tests:
+      - name: 'a valid drink gives []'
+        code: 'return schemaErrors(Drink, { id: 1, name: ''Latte'', price: 4.5 }).length === 0'
+      - name: 'a missing field gives ''name: required'''
+        code: 'return schemaErrors(Drink, { id: 1, price: 4.5 }).includes(''name: required'')'
+      - name: 'a string price gives ''price: expected number'''
+        code: 'return schemaErrors(Drink, { id: 1, name: ''Latte'', price: ''4.50'' }).includes(''price: expected number'')'
+      - name: integer rejects 1.5
+        code: 'return schemaErrors(Drink, { id: 1.5, name: ''Latte'', price: 4.5 }).includes(''id: expected integer'')'
+      - name: 'array items are checked with their index: ''items.1.price'''
+        code: 'const List = { type: ''object'', required: [''items''], properties: { items: { type: ''array'', items: Drink } } }; const errs = schemaErrors(List, { items: [{ id: 1, name: ''a'', price: 1 }, { id: 2, name: ''b'', price: null }] }); return errs.length === 1 && errs[0] === ''items.1.price: expected number'''
 quiz:
   - q: "What's the relationship between Swagger and OpenAPI?"
     options: ["They're competing standards: Swagger is SmartBear's format and OpenAPI is the Linux Foundation's, and you pick one per project","OpenAPI is the specification (formerly called Swagger); Swagger UI and Swagger Editor are tools for it","Swagger is the GraphQL version of OpenAPI","OpenAPI is a language that compiles into Swagger servers"]

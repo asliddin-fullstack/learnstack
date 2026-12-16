@@ -7,6 +7,74 @@ takeaways:
   - "Unit tests check one function in isolation, run in milliseconds and need no network or database. Integration tests run several parts together — route + validation + database — through HTTP with Supertest."
   - "Export the Express app without calling listen(), so tests can do request(app).post('/v1/orders').send({...}).expect(201). Use a separate test database and reset it between tests."
   - "Test behaviour, not implementation: inputs and outputs, status codes and response bodies. Mock only what you don't own or can't run (payment providers, email), and run the suite in CI on every push."
+tasks:
+  - id: mini-expect
+    title: Build expect() yourself
+    prompt: 'Write expect(actual) with three matchers, like Vitest and Jest. toBe(expected) uses Object.is. toEqual(expected) compares plain objects and arrays deeply, key by key. toThrow(text) calls actual as a function and passes if it throws an error whose message includes text (or any error when text is omitted). A failing matcher throws an Error whose message shows both values.'
+    focus: js
+    js: |
+      function expect(actual) {
+        return {
+          toBe(expected) {
+            if (actual != expected) throw new Error('Expected ' + expected + ' but got ' + actual);
+          },
+          toEqual(expected) {
+            if (actual !== expected) throw new Error('Not equal');
+          },
+          toThrow(text) {
+            actual();
+          },
+        };
+      }
+
+      try { expect({ qty: 2 }).toEqual({ qty: 2 }); console.log('pass'); } catch (e) { console.log('fail:', e.message); }
+    solution:
+      js: |
+        function deepEqual(a, b) {
+          if (Object.is(a, b)) return true;
+          if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+          if (Array.isArray(a) !== Array.isArray(b)) return false;
+          const ka = Object.keys(a);
+          const kb = Object.keys(b);
+          if (ka.length !== kb.length) return false;
+          return ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && deepEqual(a[k], b[k]));
+        }
+
+        function expect(actual) {
+          const show = (v) => JSON.stringify(v);
+          return {
+            toBe(expected) {
+              if (!Object.is(actual, expected)) throw new Error('Expected ' + show(expected) + ' but got ' + show(actual));
+            },
+            toEqual(expected) {
+              if (!deepEqual(actual, expected)) throw new Error('Expected ' + show(expected) + ' but got ' + show(actual));
+            },
+            toThrow(text) {
+              try {
+                actual();
+              } catch (err) {
+                if (text === undefined || String(err && err.message).includes(text)) return;
+                throw new Error('Expected an error with ' + show(text) + ' but got ' + show(err && err.message));
+              }
+              throw new Error('Expected the function to throw');
+            },
+          };
+        }
+
+        try { expect({ qty: 2 }).toEqual({ qty: 2 }); console.log('pass'); } catch (e) { console.log('fail:', e.message); }
+    tests:
+      - name: 'toBe passes for 2 and 2, fails for 2 and ''2'''
+        code: 'expect(2).toBe(2); try { expect(2).toBe(''2''); return false } catch { return true }'
+      - name: toEqual compares nested objects and arrays
+        code: 'expect({ a: [1, { b: 2 }] }).toEqual({ a: [1, { b: 2 }] }); try { expect({ a: [1, { b: 2 }] }).toEqual({ a: [1, { b: 3 }] }); return false } catch { return true }'
+      - name: toEqual fails when a key is missing or extra
+        code: 'let n = 0; try { expect({ a: 1 }).toEqual({ a: 1, b: 2 }) } catch { n++ } try { expect({ a: 1, b: 2 }).toEqual({ a: 1 }) } catch { n++ } return n === 2'
+      - name: toThrow checks the message
+        code: 'const f = () => { throw new Error(''qty must be 1 to 10'') }; expect(f).toThrow(''qty''); expect(f).toThrow(); try { expect(f).toThrow(''price''); return false } catch { return true }'
+      - name: toThrow fails when nothing is thrown
+        code: 'try { expect(() => 1).toThrow(); return false } catch { return true }'
+      - name: a failure message shows both values
+        code: 'try { expect({ qty: 1 }).toEqual({ qty: 2 }); return false } catch (e) { return e.message.includes(''1'') && e.message.includes(''2'') }'
 quiz:
   - q: "Which is a unit test?"
     options: ["Clicking through checkout in a real browser", "Calling calculateTotal(items) and checking it returns 7.2", "Sending POST /v1/orders to the running server with a database", "Load-testing with 1,000 users"]
