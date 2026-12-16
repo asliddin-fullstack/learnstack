@@ -148,3 +148,22 @@ with open("orders.json", "w", encoding="utf-8") as f:
 <Warning>Mode `"w"` empties the file the moment it opens — even if your code crashes before writing. To update a file safely, write to a temporary file next to it and then `Path.replace()` it over the original.</Warning>
 
 `json.loads` and `json.dumps` work with strings; `json.load` and `json.dump` work with open files. Pass `ensure_ascii=False` to keep Uzbek and Russian letters readable in the output.
+
+## Common mistakes
+
+- **Opening files without an encoding.** `open('menu.csv')` uses the system's default encoding, which on Windows is often not UTF-8, so "Café" turns into garbage or raises `UnicodeDecodeError`. Always pass `encoding='utf-8'`.
+- **Not using `with`.** A file opened without `with` stays open if an exception happens before `close()`. `with open(...) as f:` closes it in every case.
+- **Building paths with `+`.** `'data/' + name` breaks on Windows and with trailing slashes. Use `pathlib.Path`: `Path('data') / name`, and `Path(__file__).parent` for files next to your script.
+- **Blank lines in CSV on Windows.** Open CSV files for writing with `newline=''`, as the `csv` docs say; otherwise every row is followed by an empty one.
+- **Concatenating strings in a loop.** `s += part` in a loop over thousands of parts copies the string again and again. Collect the parts in a list and `''.join(parts)` once.
+- **`json.dump` for non-ASCII text.** By default it writes `"Café"`. Pass `ensure_ascii=False` (with a UTF-8 file) to keep the text readable.
+
+```python
+import csv, json
+from pathlib import Path
+
+data = Path(__file__).parent / "data"
+with open(data / "orders.csv", "w", encoding="utf-8", newline="") as f:
+    csv.writer(f).writerows(rows)
+(data / "menu.json").write_text(json.dumps(menu, ensure_ascii=False, indent=2), encoding="utf-8")
+```

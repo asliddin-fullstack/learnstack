@@ -151,3 +151,23 @@ async def good():
 | a simple script that does one thing at a time | plain synchronous code |
 
 <Note>FastAPI runs `async def` endpoints on the event loop and plain `def` endpoints in a thread pool. If a library is synchronous (many database drivers, `requests`), write a normal `def` endpoint rather than an `async def` that blocks.</Note>
+
+## Common mistakes
+
+- **Calling a coroutine without `await`.** `fetch_menu()` on its own only creates a coroutine object; nothing runs, and Python warns "coroutine was never awaited". Write `await fetch_menu()`, or schedule it with `asyncio.create_task`.
+- **Awaiting one by one when the calls are independent.** Three `await`s in a row take the sum of their times. `asyncio.gather` (or a `TaskGroup`) runs them at the same time, so you wait only for the slowest.
+- **Unlimited concurrency.** Gathering 10,000 requests at once opens 10,000 connections and gets you rate-limited or banned. Limit it with an `asyncio.Semaphore`.
+- **A new HTTP client per request.** Creating an `httpx.AsyncClient` for every call throws away connection reuse. Create one client, use it for the whole run, and close it with `async with`.
+- **Fire-and-forget tasks that disappear.** The event loop keeps only a weak reference to a task, so a `create_task` result you don't store can be garbage-collected mid-run, and its exceptions are never seen. Keep a reference, or use a `TaskGroup`.
+
+```python
+import asyncio, httpx
+
+async def fetch_all(urls: list[str]) -> list[dict]:
+    limit = asyncio.Semaphore(10)
+    async with httpx.AsyncClient(timeout=5) as client:
+        async def one(url: str) -> dict:
+            async with limit:
+                return (await client.get(url)).json()
+        return await asyncio.gather(*(one(u) for u in urls))
+```

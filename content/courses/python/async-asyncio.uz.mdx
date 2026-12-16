@@ -146,3 +146,23 @@ async def good():
 | bir vaqtda bitta ish qiladigan oddiy skript | oddiy sinxron kod |
 
 <Note>FastAPI `async def` endpointlarini hodisalar siklida, oddiy `def` larni esa oqimlar pulida bajaradi. Kutubxona sinxron boʻlsa (koʻp baza drayverlari, `requests`), bloklaydigan `async def` emas, oddiy `def` endpoint yozing.</Note>
+
+## Koʻp uchraydigan xatolar
+
+- **Korutinani `await` siz chaqirish.** `fetch_menu()` ning oʻzi faqat korutina obyektini yaratadi; hech narsa bajarilmaydi va Python “coroutine was never awaited” deb ogohlantiradi. `await fetch_menu()` deb yozing yoki uni `asyncio.create_task` bilan rejalashtiring.
+- **Chaqiruvlar mustaqil boʻlsa ham birma-bir kutish.** Ketma-ket uchta `await` vaqtlari yigʻindisini oladi. `asyncio.gather` (yoki `TaskGroup`) ularni bir vaqtda ishga tushiradi, siz faqat eng sekinini kutasiz.
+- **Cheklanmagan parallellik.** 10 000 soʻrovni bir vaqtda gather qilish 10 000 ulanish ochadi va sizni cheklashadi yoki bloklashadi. `asyncio.Semaphore` bilan cheklang.
+- **Har soʻrovga yangi HTTP mijoz.** Har chaqiruvga `httpx.AsyncClient` yaratish ulanishlardan qayta foydalanishni yoʻqqa chiqaradi. Bitta mijoz yarating, butun ish davomida ishlating va `async with` bilan yoping.
+- **Yoʻqolib qoladigan “ishga tushirib unut” vazifalari.** Event loop vazifaga faqat kuchsiz havola saqlaydi, shuning uchun saqlanmagan `create_task` natijasi ish oʻrtasida axlat yigʻuvchi tomonidan oʻchirilishi mumkin, uning istisnolarini esa hech kim koʻrmaydi. Havolani saqlang yoki `TaskGroup` ishlating.
+
+```python
+import asyncio, httpx
+
+async def fetch_all(urls: list[str]) -> list[dict]:
+    limit = asyncio.Semaphore(10)
+    async with httpx.AsyncClient(timeout=5) as client:
+        async def one(url: str) -> dict:
+            async with limit:
+                return (await client.get(url)).json()
+        return await asyncio.gather(*(one(u) for u in urls))
+```

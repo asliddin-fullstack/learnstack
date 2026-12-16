@@ -167,3 +167,23 @@ with timer("report"):
 <Warning>Don't swallow errors with `except Exception: pass`. If you truly must catch broadly (a top-level worker loop), log the full traceback with `logging.exception(...)` so the failure is visible — silent failures are the hardest bugs to find.</Warning>
 
 You can write your own context manager with `contextlib.contextmanager`: code before `yield` is the setup, code after it is the cleanup, and it runs even if the block raises.
+
+## Common mistakes
+
+- **A bare `except:`.** It also catches `KeyboardInterrupt` and `SystemExit`, so Ctrl+C stops working and real bugs vanish. Catch the specific errors you expect, such as `except (ValueError, KeyError):`.
+- **Swallowing the error.** `except Exception: pass` turns a crash you could fix into wrong data you'll never trace. At minimum log it with `logger.exception(...)`, which records the traceback, then decide whether to re-raise.
+- **A `try` block that's too big.** Wrapping thirty lines means you can't tell which line failed, and you catch errors you didn't plan for. Keep only the risky call inside `try`, and put the follow-up code in `else`.
+- **Raising strings or bare `Exception`.** `raise 'not found'` is a `TypeError`, and `raise Exception('not found')` forces callers to match on the message text. Raise a specific built-in (`ValueError`, `LookupError`) or your own class.
+- **Losing the original cause.** When you translate an error, use `raise NewError(...) from err`, so the traceback shows both what happened and why.
+
+```python
+import logging
+logger = logging.getLogger(__name__)
+
+try:
+    qty = int(raw_qty)
+except ValueError as err:
+    raise InvalidOrder(f"qty must be a number, got {raw_qty!r}") from err
+else:
+    save(qty)
+```

@@ -331,3 +331,27 @@ Aim for a few focused tests per function: a normal day, an empty file, a malform
 - Run it nightly from cron or GitHub Actions and send the summary to the owner's Telegram.
 
 <Note>The test suite never touches the network: the CLI takes its `RatesClient` as a parameter, so tests pass a fake. That one design choice — passing dependencies in — is what makes the whole tool easy to test.</Note>
+
+## Common mistakes
+
+- **Putting logic in the CLI layer.** If the report calculation lives inside the `argparse` handler, the only way to test it is to run the whole program. Keep the CLI thin: parse arguments, call a pure function, print the result.
+- **Floats for money.** Summing exchange-rate conversions in `float` gives totals like `104.99999999`. Use `Decimal` throughout and round once, at the end, with `quantize(Decimal("0.01"))`.
+- **No timeout on HTTP calls.** `httpx.get(url)` without a timeout can hang forever when the rates API is slow. Always pass `timeout=`, and handle `httpx.HTTPError` with a clear message.
+- **Tests that hit the real API.** They fail when you're offline, when the API changes its rates, or when it rate-limits CI. Pass the rate fetcher in as a parameter and give tests a fake.
+- **Printing errors and exiting with 0.** Scripts and CI read the exit code. Print errors to `stderr` and exit non-zero (`sys.exit(1)`) when something went wrong.
+
+```python
+import sys
+from decimal import Decimal, ROUND_HALF_UP
+
+def to_money(value: Decimal) -> Decimal:
+    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+def main() -> int:
+    try:
+        print(render(build_report(load_orders(), fetch_rates)))
+    except FileNotFoundError as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 1
+    return 0
+```

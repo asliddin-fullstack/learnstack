@@ -183,3 +183,26 @@ class OrderService:
 A `Protocol` describes a shape ("has a send method") without inheritance — duck typing that type checkers understand. In tests you pass a fake sender.
 
 <Note>Not everything needs a class. A module of plain functions plus a few dataclasses is often the most Pythonic design — reach for classes when data and behaviour truly belong together.</Note>
+
+## Common mistakes
+
+- **Forgetting `self`.** Every method gets the instance as its first parameter. `def total():` inside a class fails with "takes 0 positional arguments but 1 was given", and `price` instead of `self.price` reads a variable that doesn't exist.
+- **Mutable class attributes.** `items = []` written in the class body is shared by every instance, so one order's items appear in all of them. Create it in `__init__` (`self.items = []`), or use `field(default_factory=list)` in a dataclass.
+- **Getters and setters for everything.** Python doesn't need `get_price()`/`set_price()`. Use a plain attribute, and switch to `@property` later if you need validation; the calling code doesn't change.
+- **Deep inheritance trees.** `Drink → HotDrink → CoffeeDrink → MilkCoffee` breaks the moment a drink fits two branches. Prefer composition (an order *has* items) and keep inheritance to one or two levels.
+- **No readable `repr`.** Printing an object shows `<Order object at 0x10f...>`, which helps nobody debugging. A dataclass writes `__repr__` for you; for a normal class, add one.
+
+```python
+from dataclasses import dataclass, field
+
+@dataclass
+class Order:
+    cafe_id: int
+    items: list[str] = field(default_factory=list)
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.items
+
+print(Order(7))   # Order(cafe_id=7, items=[])
+```

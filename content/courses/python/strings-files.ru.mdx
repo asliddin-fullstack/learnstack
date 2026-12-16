@@ -143,3 +143,22 @@ with open("orders.json", "w", encoding="utf-8") as f:
 <Warning>Режим `"w"` опустошает файл в момент открытия — даже если код упадёт до записи. Чтобы безопасно обновить файл, запишите временный файл рядом, а затем замените им оригинал через `Path.replace()`.</Warning>
 
 `json.loads` и `json.dumps` работают со строками, `json.load` и `json.dump` — с открытыми файлами. Передайте `ensure_ascii=False`, чтобы узбекские и русские буквы в выводе оставались читаемыми.
+
+## Частые ошибки
+
+- **Открывать файлы без кодировки.** `open('menu.csv')` берёт системную кодировку по умолчанию, которая в Windows часто не UTF-8, и «Café» превращается в мусор или вызывает `UnicodeDecodeError`. Всегда передавайте `encoding='utf-8'`.
+- **Не использовать `with`.** Файл, открытый без `with`, остаётся открытым, если исключение случилось до `close()`. `with open(...) as f:` закрывает его в любом случае.
+- **Собирать пути через `+`.** `'data/' + name` ломается в Windows и при лишних слешах. Используйте `pathlib.Path`: `Path('data') / name`, а для файлов рядом со скриптом — `Path(__file__).parent`.
+- **Пустые строки в CSV в Windows.** Открывайте CSV на запись с `newline=''`, как сказано в документации `csv`; иначе после каждой строки идёт пустая.
+- **Склеивать строки в цикле.** `s += part` в цикле по тысячам частей снова и снова копирует строку. Соберите части в список и один раз сделайте `''.join(parts)`.
+- **`json.dump` для не-ASCII текста.** По умолчанию он пишет `"Café"`. Передайте `ensure_ascii=False` (и файл в UTF-8), чтобы текст остался читаемым.
+
+```python
+import csv, json
+from pathlib import Path
+
+data = Path(__file__).parent / "data"
+with open(data / "orders.csv", "w", encoding="utf-8", newline="") as f:
+    csv.writer(f).writerows(rows)
+(data / "menu.json").write_text(json.dumps(menu, ensure_ascii=False, indent=2), encoding="utf-8")
+```
