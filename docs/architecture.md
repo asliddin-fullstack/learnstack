@@ -58,6 +58,7 @@ The page gets questions and options only (`publicLesson()` strips `answer`). Eac
 ### 3. Code tasks run in a sandboxed iframe, in the learner's browser
 **Chosen:** `sandbox="allow-scripts"` iframe with no origin; tests are function bodies run inside it and the results are posted back.
 **Rejected:** running learner code on the server. Node's `vm` is not a security boundary, and a real sandbox (a headless browser per submission) is too heavy for the hosting budget.
+**Python and SQL use the same iframe.** For Python, the iframe loads Pyodide (CPython in WebAssembly) from a CDN, runs `main.py`, then runs the Python tests in the same namespace. For SQL, it loads sql.js (SQLite in WebAssembly) and builds a fresh in-memory database from the task's hidden setup script on every run. This was chosen over a hosted Python or Postgres runner for the same reason as above: the code runs only on the learner's machine, so a bad query or an endless loop costs the server nothing. The cost is a download on the first Python run of about 12 MB, which the browser then caches, and SQLite's dialect instead of Postgres's.
 **Trade-off:** a pass is reported by the browser. Two guards limit faking. A "pass" sent with the untouched starter code is rejected (every starter is verified to fail). The passing code is stored, so `scripts/audit-task-passes.mjs` can re-run passes in headless Chrome offline. Good enough for XP; not for certificates.
 
 ### 4. Spaced repetition with SM-2

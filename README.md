@@ -11,15 +11,22 @@
 | ![Lesson page](docs/screenshots/lesson.png) | ![Code task with passing checks](docs/screenshots/task.png) |
 | **Quiz, checked by the API** | **Dashboard** |
 | ![Quiz feedback](docs/screenshots/quiz.png) | ![Dashboard](docs/screenshots/dashboard.png) |
+| **Python task, running in the browser (Pyodide)** | **SQL task on a throwaway SQLite database** |
+| ![Python task with passing checks](docs/screenshots/python-task.png) | ![SQL task with a result table](docs/screenshots/sql-task.png) |
 
 
-A full-stack TypeScript app that takes a learner from their first HTML tag to system design, ML and LLM apps: **53 courses, 464 lessons, in English, Russian and Uzbek**. Each lesson has an explanation, code tasks that run and are checked in the browser, a quiz, and flashcards scheduled with spaced repetition.
+A full-stack TypeScript app that takes a learner from their first HTML tag to system design, ML and LLM apps: **53 courses, 464 lessons, in English, Russian and Uzbek**. Each lesson has an explanation, a quiz and flashcards scheduled with spaced repetition. 144 lessons also have code tasks in JavaScript, Python or SQL, which run and are checked in the browser.
 
 ## What's interesting here
 
 - **Quiz answers never reach the browser.** Pages carry questions only. Each pick is checked by the API, options are shuffled per attempt, and XP is given only once. Missed questions turn into review flashcards.
 - **Spaced repetition (SM-2)** for flashcards and missed questions, with streaks counted in the learner's own time zone.
-- **Code tasks in a sandboxed iframe** with automatic checks. Every task's starter code is verified to fail and its solution to pass, in headless Chrome.
+- **Three runtimes in one sandboxed iframe, with no code-execution server.**
+  - **HTML/CSS/JS and React** run as a normal page.
+  - **Python** runs on Pyodide, CPython compiled to WebAssembly.
+  - **SQL** runs on sql.js, SQLite in WebAssembly. Each run starts from a fresh in-memory database built by a hidden setup script.
+
+  The iframe has no origin, so learner code can't touch the app's cookies, storage or page. Every task's starter code is verified to fail its checks and its solution to pass, in headless Chrome.
 - **Content as code.** Lessons are MDX files shared by the web app and the API. Translations are overlays on the English lesson, and CI checks that they keep the same structure.
 - **1,700+ pages pre-rendered** at build time; the stateless API only handles progress.
 - **Production basics:** Google sign-in with an httpOnly session cookie, a CSRF guard, per-account rate limits, zod validation on every body, structured logs with request ids, and liveness/readiness checks.
@@ -95,6 +102,9 @@ Replace a stub in `content/courses/<course>/<lesson>.mdx`. The written CSS lesso
 
 A task test is the body of a function that runs inside the preview iframe. It gets `$` (querySelector), `$$` (querySelectorAll as an array), `css(selector, property)` (computed style) and `logs` (console output), and must return true to pass.
 
+- **Python tasks** set `python: true` and give the starter as `py`. The tests are Python, and each one passes if it doesn't raise. They run after `main.py` in the same namespace, so they can call the learner's functions. `_stdout` holds everything printed.
+- **SQL tasks** set `sqlite: true` and give the starter as `sql`, plus a hidden `db` setup script. The tests are JavaScript with `rows` (the last result set, as objects) and `query(sql)`, which runs against the database after the learner's query.
+
 After editing: `npm run check:content`, then `npm run verify:tasks`. Restart the API, because it loads content once at startup.
 
 ## Languages (English, Russian, Uzbek)
@@ -120,5 +130,7 @@ Add the production web domain to the Google client's authorized origins.
 ## Known limits
 
 - **Task passes are reported by the browser.** A pass sent with unchanged starter code is rejected, and `scripts/audit-task-passes.mjs` re-runs stored passes offline in headless Chrome. Running learners' code on the server would need a real sandboxed browser per submission; see [decision 3](docs/architecture.md#3-code-tasks-run-in-a-sandboxed-iframe-in-the-learners-browser).
-- **An infinite loop in a learner's JavaScript can freeze the tab.** The checks time out after 4 seconds, but the iframe shares the page's thread.
+- **An infinite loop in a learner's JavaScript can freeze the tab.** The checks time out after 4 seconds (15 s for SQL, 45 s for Python, which downloads its runtime of about 12 MB on the first run), but the iframe shares the page's thread.
+- **SQL tasks run on SQLite, while the course teaches Postgres.** The tasks stick to syntax the two share. Postgres-only features such as `SERIAL`, `JSONB` or `ILIKE` fail in a task.
+- **MongoDB, Django, FastAPI and Java/Spring have no runnable tasks.** They would need a server-side runner.
 - **Cold starts.** The API runs on Render's free plan, which sleeps after 15 idle minutes (about a minute to wake).
