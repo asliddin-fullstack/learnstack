@@ -17,6 +17,12 @@
 
 A full-stack TypeScript app that takes a learner from their first HTML tag to system design, ML and LLM apps: **53 courses, 464 lessons, in English, Russian and Uzbek**. Each lesson has an explanation, a quiz and flashcards scheduled with spaced repetition. 144 lessons also have code tasks in JavaScript, Python or SQL, which run and are checked in the browser.
 
+## Why I built it
+
+I wanted one place to learn the whole path to a middle engineer, from HTML to system design and ML, in my own languages. Most good material is English-only, and very little of it exists in Uzbek. So I built it as a real product, not a tutorial project: I designed the data model, the API and the security rules, set up CI and the deploys, and decided what each course has to cover.
+
+I used Claude Code as a pair programmer, for most of the lesson text and for a lot of the code. Because of that, I put my effort into checks that don't depend on trusting it. Every task is verified in headless Chrome. Every quiz answer is validated. The translations are checked against the English structure. All of it runs in CI on every push.
+
 ## What's interesting here
 
 - **Quiz answers never reach the browser.** Pages carry questions only. Each pick is checked by the API, options are shuffled per attempt, and XP is given only once. Missed questions turn into review flashcards.
