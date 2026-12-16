@@ -7,6 +7,47 @@ takeaways:
   - "http.createServer((req, res) => { … }).listen(3000). Read req.method and new URL(req.url, 'http://localhost') for path and query."
   - "Respond with res.statusCode, res.setHeader('content-type', 'application/json') and res.end(body). Always end every response, including errors."
   - "The request body arrives as a stream: collect chunks (for await (const chunk of req)), then JSON.parse inside try/catch, and limit its size."
+tasks:
+  - id: route-by-hand
+    title: Route requests by hand
+    prompt: 'Write handle(req) for a node:http server. It gets { method, url } and returns { status, body }. GET /health → 200 { ok: true }. GET /drinks → 200 with the drinks array. Ignore the query string (/drinks?sort=name is still /drinks). A known path with another method → 405. Anything else → 404 { error: ''Not found'' }.'
+    focus: js
+    js: |
+      const drinks = [{ id: 1, name: 'Latte' }, { id: 2, name: 'Flat white' }];
+
+      function handle(req) {
+        if (req.url === '/health') return { status: 200, body: { ok: true } };
+        return { status: 404, body: { error: 'Not found' } };
+      }
+
+      console.log(handle({ method: 'GET', url: '/drinks?sort=name' }));
+    solution:
+      js: |
+        const drinks = [{ id: 1, name: 'Latte' }, { id: 2, name: 'Flat white' }];
+
+        function handle(req) {
+          const path = new URL(req.url, 'http://localhost').pathname;
+          const routes = {
+            '/health': () => ({ ok: true }),
+            '/drinks': () => drinks,
+          };
+          if (!routes[path]) return { status: 404, body: { error: 'Not found' } };
+          if (req.method !== 'GET') return { status: 405, body: { error: 'Method not allowed' } };
+          return { status: 200, body: routes[path]() };
+        }
+
+        console.log(handle({ method: 'GET', url: '/drinks?sort=name' }));
+    tests:
+      - name: 'GET /health → 200 { ok: true }'
+        code: 'const r = handle({ method: ''GET'', url: ''/health'' }); return r.status === 200 && r.body.ok === true'
+      - name: GET /drinks → 200 with 2 drinks
+        code: 'const r = handle({ method: ''GET'', url: ''/drinks'' }); return r.status === 200 && Array.isArray(r.body) && r.body.length === 2'
+      - name: the query string is ignored
+        code: 'const r = handle({ method: ''GET'', url: ''/drinks?sort=name'' }); return r.status === 200 && r.body.length === 2'
+      - name: DELETE /drinks → 405
+        code: 'return handle({ method: ''DELETE'', url: ''/drinks'' }).status === 405'
+      - name: an unknown path → 404
+        code: 'const r = handle({ method: ''GET'', url: ''/nope'' }); return r.status === 404 && r.body.error === ''Not found'''
 quiz:
   - q: What must every request handler eventually call?
     options: ["res.close()", "res.end()", "req.finish()", "server.stop()"]

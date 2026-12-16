@@ -7,6 +7,59 @@ takeaways:
   - "await readFile(file, 'utf8') returns text; JSON.parse it for JSON. writeFile replaces the file, appendFile adds to the end, mkdir(dir, { recursive: true }) creates folders."
   - "Build paths with path.join / path.resolve and import.meta.dirname — never by gluing strings with '/'. path.extname, basename and dirname split them."
   - "Handle missing files: catch errors and check err.code === 'ENOENT'. For big files use streams instead of reading everything into memory."
+tasks:
+  - id: read-notes
+    title: 'Read a file, handle ENOENT'
+    prompt: 'fs below behaves like fs/promises: readFile rejects with an error whose code is ''ENOENT'' when the file doesn''t exist. Write async loadNotes(path) that returns the file''s non-empty lines as an array, returns [] when the file is missing, and rethrows any other error (like EACCES).'
+    focus: js
+    js: |
+      // A stand-in for fs/promises with three files
+      const files = { 'notes.txt': 'buy milk\n\ncall Bo\n', 'empty.txt': '' };
+      const fs = {
+        async readFile(path, encoding) {
+          if (path === 'locked.txt') throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+          if (!(path in files)) throw Object.assign(new Error('no such file: ' + path), { code: 'ENOENT' });
+          return files[path];
+        },
+      };
+
+      async function loadNotes(path) {
+        const text = await fs.readFile(path, 'utf8');
+        return text.split('\n');
+      }
+
+      loadNotes('notes.txt').then((lines) => console.log(lines));
+    solution:
+      js: |
+        const files = { 'notes.txt': 'buy milk\n\ncall Bo\n', 'empty.txt': '' };
+        const fs = {
+          async readFile(path, encoding) {
+            if (path === 'locked.txt') throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+            if (!(path in files)) throw Object.assign(new Error('no such file: ' + path), { code: 'ENOENT' });
+            return files[path];
+          },
+        };
+
+        async function loadNotes(path) {
+          try {
+            const text = await fs.readFile(path, 'utf8');
+            return text.split('\n').filter((line) => line.trim() !== '');
+          } catch (err) {
+            if (err.code === 'ENOENT') return [];
+            throw err;
+          }
+        }
+
+        loadNotes('notes.txt').then((lines) => console.log(lines));
+    tests:
+      - name: 'notes.txt gives [''buy milk'', ''call Bo'']'
+        code: 'return JSON.stringify(await loadNotes(''notes.txt'')) === JSON.stringify([''buy milk'', ''call Bo''])'
+      - name: 'an empty file gives []'
+        code: const r = await loadNotes('empty.txt'); return Array.isArray(r) && r.length === 0
+      - name: 'a missing file gives [] instead of throwing'
+        code: const r = await loadNotes('nope.txt'); return Array.isArray(r) && r.length === 0
+      - name: other errors (EACCES) are rethrown
+        code: 'try { await loadNotes(''locked.txt''); return false } catch (e) { return e.code === ''EACCES'' }'
 quiz:
   - q: How do you read a UTF-8 text file with modern Node?
     options: ["fs.read(file) and wait for the callback","await readFile(file, 'utf8') from node:fs/promises","await fetch(file).then(r => r.text())","require(file) and read its default export"]

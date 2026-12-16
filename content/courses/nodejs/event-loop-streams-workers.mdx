@@ -7,6 +7,44 @@ takeaways:
   - "The event loop runs one callback at a time. After each, it runs all microtasks (promise callbacks, queueMicrotask) before the next macrotask (timers, I/O, setImmediate)."
   - "Blocking the loop — a long loop, JSON.parse of a huge file, sync crypto, readFileSync in a request — freezes every request. Keep handlers short and async."
   - "Streams read/write in chunks with constant memory: pipeline(createReadStream(src), zlib.createGzip(), createWriteStream(dst)). Worker threads run CPU-heavy code (images, hashing, parsing) in parallel."
+tasks:
+  - id: dont-block
+    title: Don't block the event loop
+    prompt: 'The starter handles a big array in one synchronous loop, so timers and requests wait until it finishes. Rewrite it as async processInChunks(items, size, fn): call fn on each item, but after every size items await new Promise((r) => setTimeout(r)) so other work can run. Return how many items were processed.'
+    focus: js
+    js: |
+      async function processInChunks(items, size, fn) {
+        let count = 0;
+        for (const item of items) {
+          fn(item);
+          count++;
+        }
+        return count;
+      }
+
+      const items = Array.from({ length: 5000 }, (_, i) => i);
+      processInChunks(items, 1000, () => {}).then((n) => console.log('processed', n));
+    solution:
+      js: |
+        async function processInChunks(items, size, fn) {
+          let count = 0;
+          for (const item of items) {
+            fn(item);
+            count++;
+            if (count % size === 0) await new Promise((r) => setTimeout(r));
+          }
+          return count;
+        }
+
+        const items = Array.from({ length: 5000 }, (_, i) => i);
+        processInChunks(items, 1000, () => {}).then((n) => console.log('processed', n));
+    tests:
+      - name: every item is passed to fn once
+        code: 'const seen = []; await processInChunks([1, 2, 3, 4, 5], 2, (x) => seen.push(x)); return seen.join() === ''1,2,3,4,5'''
+      - name: it returns the number of items
+        code: 'return (await processInChunks(Array.from({ length: 2500 }), 1000, () => {})) === 2500'
+      - name: a timer set before the call runs before the last item
+        code: 'let ran = false; setTimeout(() => { ran = true }); let seenAtEnd = null; const items = Array.from({ length: 3000 }, (_, i) => i); await processInChunks(items, 1000, (x) => { if (x === 2999) seenAtEnd = ran }); return seenAtEnd === true'
 quiz:
   - q: "What prints first? setTimeout(() => log('timeout')); Promise.resolve().then(() => log('promise')); log('sync')"
     options: ["timeout, promise, sync", "sync, promise, timeout", "promise, sync, timeout", "sync, timeout, promise"]

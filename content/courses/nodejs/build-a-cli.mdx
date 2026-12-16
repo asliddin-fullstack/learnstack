@@ -7,6 +7,51 @@ takeaways:
   - "Start the file with #!/usr/bin/env node and add \"bin\": { \"cafe\": \"./bin/cafe.js\" } to package.json. npm link makes the cafe command available in your terminal."
   - "Parse arguments with parseArgs from node:util (flags, options, positionals). Print data to stdout, messages and errors to stderr, and exit with a non-zero code on failure."
   - "Good CLIs have --help, clear errors, sensible defaults, and work in pipes (e.g. --json output)."
+tasks:
+  - id: parse-flags
+    title: Parse CLI arguments
+    prompt: 'Write parseArgs(args) for a todo CLI (args is process.argv.slice(2)). The first item is the command, plain words are args, ''--name value'' is a flag with a value, and a ''--name'' that is last or followed by another flag is true. Return { command, args, flags }.'
+    focus: js
+    js: |
+      function parseArgs(args) {
+        const [command, ...rest] = args;
+        return { command, args: rest, flags: {} };
+      }
+
+      console.log(parseArgs(['add', 'Buy milk', '--due', 'friday', '--urgent']));
+    solution:
+      js: |
+        function parseArgs(args) {
+          const [command, ...rest] = args;
+          const out = { command, args: [], flags: {} };
+          for (let i = 0; i < rest.length; i++) {
+            const item = rest[i];
+            if (item.startsWith('--')) {
+              const name = item.slice(2);
+              const next = rest[i + 1];
+              if (next !== undefined && !next.startsWith('--')) {
+                out.flags[name] = next;
+                i++;
+              } else {
+                out.flags[name] = true;
+              }
+            } else {
+              out.args.push(item);
+            }
+          }
+          return out;
+        }
+
+        console.log(parseArgs(['add', 'Buy milk', '--due', 'friday', '--urgent']));
+    tests:
+      - name: 'the command is ''add'' and args is [''Buy milk'']'
+        code: 'const r = parseArgs([''add'', ''Buy milk'', ''--due'', ''friday'', ''--urgent'']); return r.command === ''add'' && JSON.stringify(r.args) === ''["Buy milk"]'''
+      - name: '--due friday becomes flags.due = ''friday'''
+        code: 'return parseArgs([''add'', ''Buy milk'', ''--due'', ''friday'', ''--urgent'']).flags.due === ''friday'''
+      - name: a flag at the end is true
+        code: 'return parseArgs([''add'', ''Buy milk'', ''--due'', ''friday'', ''--urgent'']).flags.urgent === true'
+      - name: a flag followed by another flag is true
+        code: 'const f = parseArgs([''list'', ''--all'', ''--sort'', ''due'']).flags; return f.all === true && f.sort === ''due'''
 quiz:
   - q: "What does the first line #!/usr/bin/env node do?"
     options: ["It's a comment for humans that the OS ignores","Tells the OS to run the file with Node when executed directly","It imports Node's standard library into the file","It pins the script to the Node version in .nvmrc"]

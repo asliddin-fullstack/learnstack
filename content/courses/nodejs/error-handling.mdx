@@ -7,6 +7,48 @@ takeaways:
   - "Wrap awaited calls in try/catch; catch only what you can handle, and rethrow the rest. Always throw Error objects, not strings."
   - "Old callback APIs pass the error first: fs.readFile(file, (err, data) => { if (err) … }). Use the promise versions (node:fs/promises, util.promisify) in new code."
   - "Exit with process.exitCode = 1 on failure so scripts and CI notice. Listen for unhandledRejection / uncaughtException to log and exit — don't keep running in an unknown state."
+tasks:
+  - id: http-errors
+    title: Custom errors to HTTP responses
+    prompt: 'Make NotFoundError a real Error subclass with name ''NotFoundError'' and status 404. Then write toResponse(err): errors that carry a status become { status, body: { error: err.message } }; anything else becomes { status: 500, body: { error: ''Internal error'' } }, so internals never leak.'
+    focus: js
+    js: |
+      class NotFoundError {
+        constructor(message) {
+          this.message = message;
+        }
+      }
+
+      function toResponse(err) {
+        return { status: 500, body: { error: err.message } };
+      }
+
+      console.log(toResponse(new NotFoundError('Drink 7 not found')));
+    solution:
+      js: |
+        class NotFoundError extends Error {
+          constructor(message) {
+            super(message);
+            this.name = 'NotFoundError';
+            this.status = 404;
+          }
+        }
+
+        function toResponse(err) {
+          if (err && err.status) return { status: err.status, body: { error: err.message } };
+          return { status: 500, body: { error: 'Internal error' } };
+        }
+
+        console.log(toResponse(new NotFoundError('Drink 7 not found')));
+    tests:
+      - name: NotFoundError is an instance of Error
+        code: return new NotFoundError('x') instanceof Error
+      - name: it has name 'NotFoundError' and status 404
+        code: const e = new NotFoundError('x'); return e.name === 'NotFoundError' && e.status === 404 && e.message === 'x'
+      - name: a NotFoundError becomes a 404 with its message
+        code: const r = toResponse(new NotFoundError('Drink 7 not found')); return r.status === 404 && r.body.error === 'Drink 7 not found'
+      - name: an unexpected error becomes 500 'Internal error'
+        code: const r = toResponse(new TypeError('db password is hunter2')); return r.status === 500 && r.body.error === 'Internal error'
 quiz:
   - q: What happens to a rejected promise that nobody catches in modern Node?
     options: ["Nothing — it's silently ignored and the process keeps running","Node prints the error and the process exits with a non-zero code","Node retries the promise three times before giving up","The promise resolves to null and the code carries on"]

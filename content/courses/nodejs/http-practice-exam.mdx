@@ -7,6 +7,53 @@ takeaways:
   - "A framework-free API needs: a router (method + path), body parsing with limits, validation, consistent JSON errors, and correct status codes."
   - "Write data safely: write to a temp file and rename, so a crash never leaves half-written JSON."
   - "node:test and fetch can test the server end to end without extra packages."
+tasks:
+  - id: read-json-body
+    title: Read and validate a JSON body
+    prompt: 'In node:http the body arrives in chunks: for await (const chunk of req). Write async createTodo(req) that joins the chunks, parses JSON and returns { status, body }. Invalid JSON → 400 { error: ''Invalid JSON'' }. A missing or blank title → 400 { error: ''title is required'' }. Otherwise → 201 { id: nextId++, title (trimmed), done: false }.'
+    focus: js
+    js: |
+      let nextId = 1;
+
+      async function createTodo(req) {
+        let raw = '';
+        for await (const chunk of req) raw += chunk;
+        const data = JSON.parse(raw);
+        return { status: 201, body: { id: nextId++, title: data.title, done: false } };
+      }
+
+      // A fake request: an async generator that yields the body in two chunks
+      async function* fakeReq(...chunks) { yield* chunks; }
+      createTodo(fakeReq('{"title": "  Buy', ' beans "}')).then((r) => console.log(r));
+    solution:
+      js: |
+        let nextId = 1;
+
+        async function createTodo(req) {
+          let raw = '';
+          for await (const chunk of req) raw += chunk;
+          let data;
+          try {
+            data = JSON.parse(raw);
+          } catch {
+            return { status: 400, body: { error: 'Invalid JSON' } };
+          }
+          const title = typeof data?.title === 'string' ? data.title.trim() : '';
+          if (!title) return { status: 400, body: { error: 'title is required' } };
+          return { status: 201, body: { id: nextId++, title, done: false } };
+        }
+
+        async function* fakeReq(...chunks) { yield* chunks; }
+        createTodo(fakeReq('{"title": "  Buy', ' beans "}')).then((r) => console.log(r));
+    tests:
+      - name: a body split across chunks is created with 201
+        code: 'async function* g() { yield ''{"title":''; yield ''"Grind"}'' } const r = await createTodo(g()); return r.status === 201 && r.body.title === ''Grind'' && r.body.done === false && typeof r.body.id === ''number'''
+      - name: the title is trimmed
+        code: 'async function* g() { yield ''{"title": "  Mop  "}'' } return (await createTodo(g())).body.title === ''Mop'''
+      - name: invalid JSON → 400 'Invalid JSON'
+        code: 'async function* g() { yield ''{oops'' } const r = await createTodo(g()); return r.status === 400 && r.body.error === ''Invalid JSON'''
+      - name: a missing or blank title → 400
+        code: 'async function* a() { yield ''{}'' } async function* b() { yield ''{"title": "   "}'' } return (await createTodo(a())).status === 400 && (await createTodo(b())).status === 400'
 quiz:
   - q: PUT /drinks/unicorn for an id that doesn't exist. Which status?
     options: ["200 OK with the body echoed back","404 Not Found","500 because the lookup failed","201 Created, since PUT can create"]
