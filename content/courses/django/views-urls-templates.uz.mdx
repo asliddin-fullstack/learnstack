@@ -175,3 +175,26 @@ def old_menu(request):
 Toʻliq APIʼlar uchun Django REST Framework (keyingi darslar) yaxshiroq vosita.
 
 <Warning>Shablonlar oʻzgaruvchilarni avtomatik ekranlaydi va bu XSSʼning koʻp qismini toʻsadi. `safe` filtri va `mark_safe()` buni oʻchiradi — ulardan faqat oʻzingiz yaratgan HTML uchun foydalaning, foydalanuvchi yozgan narsa uchun hech qachon.</Warning>
+
+## Koʻp uchraydigan xatolar
+
+- **Qattiq yozilgan URL lar.** `href="/menu/7/"` URL shablonini oʻzgartirgan kuningiz buziladi. Marshrutlarga nom bering va shablonlarda `{% url 'menu:detail' drink.id %}`, Python da `reverse()` ishlating.
+- **“Topilmadi” ni ishlamasdan `get()`.** `Drink.objects.get(pk=pk)` `DoesNotExist` tashlaydi va u 500 ga aylanadi. `get_object_or_404` ishlating.
+- **GET orqali maʼlumotni oʻzgartirish.** Oʻchiradigan yoki “toʻlangan deb belgilaydigan” havolani kraulerlar, oldindan yuklash yoki `<img>` tegi ishga tushirishi mumkin. Holatni oʻzgartiradigan hamma narsa uchun POST formalaridan (CSRF tokeni bilan) foydalaning.
+- **Muvaffaqiyatli POST dan keyin render qilish.** View sahifani darhol render qilsa, brauzerda yangilash formani yana yuboradi va ikkinchi buyurtma yaratadi. Muvaffaqiyatdan keyin yoʻnaltiring (Post/Redirect/Get).
+- **Avtomatik ekranlashni oʻchirish.** Foydalanuvchi kiritmasiga `|safe` yoki `mark_safe` mijozning “ismi” xodim brauzerida JavaScript bajarishiga yoʻl ochadi. Ekranlashni yoqiq qoldiring va HTML ni faqat oʻzingiz yaratgan boʻlsangiz, xavfsiz deb belgilang.
+- **Shablonlardagi mantiq.** Uzun `{% if %}` zanjirlari va hisob-kitoblar view yoki modelga tegishli — u yerda ularni test qilish mumkin.
+
+```python
+from django.shortcuts import get_object_or_404, redirect, render
+
+def drink_detail(request, pk):
+    drink = get_object_or_404(Drink, pk=pk, is_active=True)
+    return render(request, "menu/detail.html", {"drink": drink})
+
+def add_to_order(request, pk):
+    if request.method != "POST":
+        return redirect("menu:detail", pk=pk)
+    ...
+    return redirect("orders:current")
+```

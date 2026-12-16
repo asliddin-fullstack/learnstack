@@ -139,3 +139,22 @@ With DEBUG off, users see your `404.html` and `500.html` templates; the details 
 - [ ] CI runs tests and `makemigrations --check` before deploying `main`.
 
 <Warning>Never deploy with `DEBUG = True`. A single error page then shows your settings, environment, SQL queries and source code to anyone who triggers it — including database hosts and API keys.</Warning>
+
+## Common mistakes
+
+- **Forgetting `collectstatic`.** With `DEBUG = False`, Django stops serving static files, and the site loads without CSS. Run `collectstatic` during the build and serve the files with WhiteNoise or a CDN.
+- **Uploaded media on the container's disk.** Most platforms give each deploy a fresh filesystem, so user uploads disappear on the next release. Store media in object storage (S3, Cloudflare R2) with `django-storages`.
+- **Missing proxy and HTTPS settings.** Behind a proxy, Django sees plain HTTP and builds `http://` links, and secure cookies aren't sent. Set `SECURE_PROXY_SSL_HEADER`, `CSRF_TRUSTED_ORIGINS`, `SESSION_COOKIE_SECURE` and `CSRF_COOKIE_SECURE`.
+- **Migrations racing the new code.** If new code that expects a column starts before the migration runs, requests fail. Run `migrate` as a release step before traffic moves, and keep migrations backwards-compatible for one release.
+- **No error reporting.** With `DEBUG` off, a 500 shows a plain page and you never hear about it. Configure logging to stdout and an error tracker (Sentry or similar), and run `python manage.py check --deploy` before go-live.
+
+```python
+# settings/production.py
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+CSRF_TRUSTED_ORIGINS = ["https://cafe.example"]
+SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = True
+STORAGES = {
+    "default": {"BACKEND": "storages.backends.s3.S3Storage"},
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+}
+```

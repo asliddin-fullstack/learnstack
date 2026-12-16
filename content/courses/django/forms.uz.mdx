@@ -183,3 +183,24 @@ form = DrinkPhotoForm(request.POST, request.FILES, instance=drink)
 Har qanday yoʻnaltirishdan keyin muvaffaqiyat va xato bildirishnomalari chiqishi uchun buni `base.html` ga qoʻying.
 
 <Warning>Brauzer tekshirsa ham serverda tekshiring — `required`, `min` va `max` atributlari qulaylik, xavfsizlik emas. Istalgan kishi curl bilan HTMLʼingizni chetlab oʻtib POST yubora oladi.</Warning>
+
+## Koʻp uchraydigan xatolar
+
+- **`request.POST` ni toʻgʻridan-toʻgʻri oʻqish.** `request.POST["qty"]` — tekshirilmagan va yoʻq boʻlishi ham mumkin boʻlgan satr. Formani bogʻlang va tekshirilgan hamda aylantirilgan `form.cleaned_data["qty"]` dan foydalaning.
+- **`fields = "__all__"` li ModelForm.** Modelning har maydoni, jumladan keyin qoʻshiladigan `is_paid` yoki `discount` kabilar ham tahrirlanadigan boʻladi. Foydalanuvchi oʻzgartirishi mumkin boʻlgan maydonlarni aniq sanab chiqing.
+- **`{% csrf_token %}` ni unutish.** U har POST formasida kerak, aks holda Django yuborishni 403 bilan rad etadi. Buni `@csrf_exempt` bilan “tuzatmang”.
+- **`enctype` siz yuklashlar.** Fayl maydonli formaga `enctype="multipart/form-data"` kerak, view esa formaga `request.FILES` ni berishi kerak; aks holda fayl shunchaki yetib kelmaydi.
+- **Tekshiruv formada emas, view da.** “Olib ketish kamida 10 daqiqadan keyin” `clean_pickup_at` (bitta maydon) yoki `clean` (bir nechta maydon) ga tegishli: shunda xato maydon yonida chiqadi va formani ishlatadigan har view qoidani oladi.
+
+```python
+class OrderForm(forms.ModelForm):
+    class Meta:
+        model = Order
+        fields = ["drink", "qty", "pickup_at"]
+
+    def clean_pickup_at(self):
+        value = self.cleaned_data["pickup_at"]
+        if value < timezone.now() + timedelta(minutes=10):
+            raise forms.ValidationError("Pick a time at least 10 minutes from now.")
+        return value
+```

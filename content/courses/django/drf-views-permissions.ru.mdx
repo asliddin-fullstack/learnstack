@@ -173,3 +173,23 @@ REST_FRAMEWORK = {
 <Warning>Классы прав сами по себе не фильтруют списки: `has_object_permission` выполняется на `retrieve`, а не на `list`. Всегда ограничивайте `get_queryset()` тем, что пользователю можно видеть, — иначе `GET /api/orders/` вернёт заказы всех, хотя `GET /api/orders/5/` защищён.</Warning>
 
 Троттлинг ограничивает число запросов пользователя или IP в минуту или день и защищает вход и дорогие эндпоинты от скриптов. Превысившие лимит получают `429 Too Many Requests`.
+
+## Частые ошибки
+
+- **`queryset = Order.objects.all()` без ограничения.** Класс прав, проверяющий только «вошёл ли», всё равно позволяет любому пользователю видеть чужие заказы. Переопределите `get_queryset()` с фильтром по `request.user`, чтобы чужие объекты давали 404.
+- **Только `has_permission`, без проверки объекта.** `has_permission` срабатывает до загрузки объекта. Правилам вроде «отменить может только владелец» нужен `has_object_permission`, который DRF вызывает в `get_object()`, — но не в списках, поэтому так важно ограничивать queryset.
+- **Оставить права по умолчанию `AllowAny`.** Задайте в настройках `DEFAULT_PERMISSION_CLASSES` равным `IsAuthenticated` и открывайте отдельные эндпоинты явно. Тогда забытый декоратор закрывает доступ, а не открывает.
+- **Списки без ограничений.** Без пагинации `GET /orders/` возвращает все строки. Задайте `DEFAULT_PAGINATION_CLASS` и `PAGE_SIZE`.
+- **Нет троттлинга на входе и регистрации.** Эти эндпоинты — первая цель подбора паролей. Добавьте им ограничение по области (например, `5/min`).
+
+```python
+class OrderViewSet(viewsets.ModelViewSet):
+    serializer_class = OrderSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        qs = Order.objects.select_related("cafe").prefetch_related("items")
+        if self.request.user.is_staff:
+            return qs
+        return qs.filter(customer=self.request.user)
+```

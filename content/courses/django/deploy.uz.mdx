@@ -134,3 +134,22 @@ DEBUG oʻchiq boʻlganda foydalanuvchilar `404.html` va `500.html` shablonlaring
 - [ ] CI `main` ni deploy qilishdan oldin testlar va `makemigrations --check` ni ishga tushiradi.
 
 <Warning>Hech qachon `DEBUG = True` bilan deploy qilmang. Shunda bitta xato sahifasi sozlamalaringiz, muhit, SQL soʻrovlari va manba kodini uni keltirib chiqargan har kimga koʻrsatadi — baza xostlari va API kalitlari bilan birga.</Warning>
+
+## Koʻp uchraydigan xatolar
+
+- **`collectstatic` ni unutish.** `DEBUG = False` da Django statik fayllarni bermay qoʻyadi va sayt CSS siz yuklanadi. Yigʻish paytida `collectstatic` ni ishga tushiring va fayllarni WhiteNoise yoki CDN orqali bering.
+- **Yuklangan media konteyner diskida.** Koʻp platformalar har deploy ga yangi fayl tizimi beradi, shuning uchun foydalanuvchi yuklagan fayllar keyingi relizda yoʻqoladi. Media ni `django-storages` bilan obyekt omborida (S3, Cloudflare R2) saqlang.
+- **Proksi va HTTPS sozlamalari yoʻq.** Proksi ortida Django oddiy HTTP ni koʻradi va `http://` havolalar quradi, xavfsiz cookie lar esa yuborilmaydi. `SECURE_PROXY_SSL_HEADER`, `CSRF_TRUSTED_ORIGINS`, `SESSION_COOKIE_SECURE` va `CSRF_COOKIE_SECURE` ni oʻrnating.
+- **Migratsiyalar yangi kod bilan poyga qiladi.** Ustun kutadigan yangi kod migratsiyadan oldin ishga tushsa, soʻrovlar yiqiladi. `migrate` ni trafik oʻtishidan oldin reliz qadami sifatida bajaring va migratsiyalarni bir reliz davomida orqaga mos saqlang.
+- **Xato hisobotlari yoʻq.** `DEBUG` oʻchiq boʻlsa, 500 oddiy sahifa koʻrsatadi va siz bundan xabar topmaysiz. Loglarni stdout ga va xato kuzatuvchisiga (Sentry yoki shunga oʻxshash) sozlang va ishga tushirishdan oldin `python manage.py check --deploy` ni bajaring.
+
+```python
+# settings/production.py
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+CSRF_TRUSTED_ORIGINS = ["https://cafe.example"]
+SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = True
+STORAGES = {
+    "default": {"BACKEND": "storages.backends.s3.S3Storage"},
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+}
+```

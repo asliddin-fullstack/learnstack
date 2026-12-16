@@ -164,3 +164,20 @@ with transaction.atomic():
 `atomic()` ichida biror narsa xato chiqarsa, hammasi orqaga qaytariladi. `F("stock") - 1` ni baza hisoblaydi, shuning uchun ikki bir vaqtdagi sotuv bir-birini ustidan yozib yubormaydi.
 
 <Warning>Productionda yoki hamkasbingiz bazasida allaqachon bajarilgan migratsiyani hech qachon tahrirlamang — yangisini yozing. Muhim maʼlumotlarda `on_delete=CASCADE` dan oldin oʻylab koʻring: mijozni oʻchirish yillab yigʻilgan buyurtmalarni ham oʻchirib yuborishi buxgalteriya istagan narsa emas.</Warning>
+
+## Koʻp uchraydigan xatolar
+
+- **Boshqa joyda allaqachon bajarilgan migratsiyani tahrirlash.** Hamkasblar va prodakshn eski versiyani qoʻllab boʻlgan, shuning uchun sizning tuzatishingiz ularda hech qachon bajarilmaydi. Yangi migratsiya yarating; faqat sizning kompyuteringizdagina mavjud migratsiyalarni qayta yozing.
+- **Commit dan oldin `makemigrations` ni unutish.** Model oʻzgaradi, baza esa yoʻq, va deploy “column does not exist” bilan yiqiladi. Buni ushlash uchun CI da `python manage.py makemigrations --check` ni ishga tushiring.
+- **Pul uchun `FloatField`.** `4.10` `4.10` boʻlib qolishi uchun `DecimalField(max_digits=8, decimal_places=2)` ishlating.
+- **Hamma joyda `on_delete=CASCADE`.** Shunda ichimlikni oʻchirish u biror marta boʻlgan barcha buyurtmalarni oʻchiradi. Saqlanishi kerak boʻlgan tarix uchun `PROTECT` (yoki `SET_NULL`) ishlating.
+- **Katta jadvalga NOT NULL ustunni bir qadamda qoʻshish.** Migratsiya har qatorni toʻldirishi kerak va jadvalni bloklashi mumkin. Ustunni nullable (yoki standart qiymat bilan) qoʻshing, maʼlumotni toʻldiring, majburiy qilishni esa keyingi migratsiyada bajaring.
+- **Sanash uchun `len(queryset)`.** U har qatorni Python ga yuklaydi. `.count()` ni, biror narsa mos kelishini tekshirish uchun esa `.exists()` ni ishlating.
+
+```python
+class OrderItem(models.Model):
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="items")
+    drink = models.ForeignKey(Drink, on_delete=models.PROTECT)
+    price = models.DecimalField(max_digits=8, decimal_places=2)
+    qty = models.PositiveSmallIntegerField(default=1)
+```

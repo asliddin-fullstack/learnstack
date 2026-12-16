@@ -188,3 +188,24 @@ Set `MEDIA_ROOT`/`MEDIA_URL` and, in production, store uploads on S3-compatible 
 Put this in `base.html` so success and error notices appear after any redirect.
 
 <Warning>Validate on the server even if the browser validates too — `required`, `min` and `max` attributes are a convenience, not security. Anyone can send a POST with curl that skips your HTML entirely.</Warning>
+
+## Common mistakes
+
+- **Reading `request.POST` directly.** `request.POST["qty"]` is an unvalidated string that may be missing. Bind a form and use `form.cleaned_data["qty"]`, which has been validated and converted.
+- **ModelForm with `fields = "__all__"`.** Every model field becomes editable, including ones you add later, such as `is_paid` or `discount`. List the fields the user may change explicitly.
+- **Forgetting `{% csrf_token %}`.** Every POST form needs it, or Django rejects the submit with 403. Don't "fix" that with `@csrf_exempt`.
+- **Uploads without `enctype`.** A form with a file field needs `enctype="multipart/form-data"`, and the view must pass `request.FILES` to the form; otherwise the file simply never arrives.
+- **Validation in the view instead of the form.** "Pickup must be at least 10 minutes from now" belongs in `clean_pickup_at` (one field) or `clean` (several fields), so the error appears next to the field and every view using the form gets the rule.
+
+```python
+class OrderForm(forms.ModelForm):
+    class Meta:
+        model = Order
+        fields = ["drink", "qty", "pickup_at"]
+
+    def clean_pickup_at(self):
+        value = self.cleaned_data["pickup_at"]
+        if value < timezone.now() + timedelta(minutes=10):
+            raise forms.ValidationError("Pick a time at least 10 minutes from now.")
+        return value
+```

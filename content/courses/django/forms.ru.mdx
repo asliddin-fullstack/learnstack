@@ -183,3 +183,24 @@ form = DrinkPhotoForm(request.POST, request.FILES, instance=drink)
 Поместите это в `base.html`, чтобы уведомления об успехе и ошибках появлялись после любого редиректа.
 
 <Warning>Проверяйте на сервере, даже если проверяет и браузер, — атрибуты `required`, `min` и `max` лишь удобство, а не защита. Любой может отправить POST через curl в обход вашего HTML.</Warning>
+
+## Частые ошибки
+
+- **Читать `request.POST` напрямую.** `request.POST["qty"]` — непроверенная строка, которой может не быть. Привяжите форму и используйте `form.cleaned_data["qty"]` — оно проверено и преобразовано.
+- **ModelForm с `fields = "__all__"`.** Редактируемым становится каждое поле модели, включая добавленные позже, вроде `is_paid` или `discount`. Перечисляйте поля, которые пользователь может менять, явно.
+- **Забыть `{% csrf_token %}`.** Он нужен в каждой POST-форме, иначе Django отклонит отправку с 403. Не «чините» это через `@csrf_exempt`.
+- **Загрузки без `enctype`.** Форме с файловым полем нужен `enctype="multipart/form-data"`, а представление должно передать в форму `request.FILES`; иначе файл просто не дойдёт.
+- **Проверка в представлении вместо формы.** «Самовывоз не раньше чем через 10 минут» место в `clean_pickup_at` (одно поле) или `clean` (несколько полей): тогда ошибка появится рядом с полем, а правило получит каждое представление с этой формой.
+
+```python
+class OrderForm(forms.ModelForm):
+    class Meta:
+        model = Order
+        fields = ["drink", "qty", "pickup_at"]
+
+    def clean_pickup_at(self):
+        value = self.cleaned_data["pickup_at"]
+        if value < timezone.now() + timedelta(minutes=10):
+            raise forms.ValidationError("Pick a time at least 10 minutes from now.")
+        return value
+```

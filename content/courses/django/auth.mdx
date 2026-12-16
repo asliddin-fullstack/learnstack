@@ -175,3 +175,23 @@ For "Sign in with Google" and email verification, django-allauth plugs into this
 <Warning>Permissions say "can change orders" — not "can change *this* order". Every view that loads an object by id must also filter by the current user (or check a role). Forgetting that is the most common access-control bug in Django apps.</Warning>
 
 Django stores passwords with a slow, salted hash (PBKDF2 by default, Argon2 if you install it) and upgrades old hashes when users log in, so you never handle plain passwords yourself.
+
+## Common mistakes
+
+- **Starting with the default `User` and switching later.** Changing `AUTH_USER_MODEL` after the first migration is painful. Create a custom user model in a new project, even if it's identical to the default at first.
+- **Referring to `User` directly.** `from django.contrib.auth.models import User` in your models ties you to the default class. Use `settings.AUTH_USER_MODEL` in foreign keys and `get_user_model()` in code.
+- **Protecting the page but not the data.** `@login_required` lets any signed-in user open `/orders/42/`. Filter by owner too: `get_object_or_404(Order, pk=pk, customer=request.user)`.
+- **Storing or comparing passwords yourself.** Use `user.set_password()` and `authenticate()`; they hash with a slow algorithm and handle upgrades. Never put a plain password on the model.
+- **Open redirects after login.** Redirecting to whatever `?next=` says can send users to a phishing site. Django's `LoginView` checks it; if you write your own, use `url_has_allowed_host_and_scheme`.
+
+```python
+# models.py of an "accounts" app, before the first migrate
+class User(AbstractUser):
+    phone = models.CharField(max_length=20, blank=True)
+
+# settings.py
+AUTH_USER_MODEL = "accounts.User"
+
+# elsewhere
+customer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+```

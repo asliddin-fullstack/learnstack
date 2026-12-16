@@ -184,3 +184,28 @@ class DrinkSerializer(serializers.ModelSerializer):
 Open any DRF endpoint in a browser and you get an HTML page with the JSON, forms for POST/PUT and a login link — great for development. Add drf-spectacular to generate an OpenAPI schema and Swagger UI like FastAPI's `/docs`.
 
 <Warning>Never use `fields = "__all__"` on serializers that accept input, and never accept price, owner, status or role from the request body. Mark them read-only and set them on the server, or a client will happily order a free latte on someone else's account.</Warning>
+
+## Common mistakes
+
+- **`fields = "__all__"` on a serializer.** Every model field goes out in responses and can be written in requests, including ones you add later. List the fields, and mark server-set ones (`total`, `status`, `customer`) as `read_only_fields`.
+- **Taking the owner from the request body.** If the client sends `"customer": 5`, they can create orders for someone else. Set it on the server: `serializer.save(customer=self.request.user)`.
+- **Nested serializers without `prefetch_related`.** Each nested item triggers queries per object. Pair nested output with `select_related`/`prefetch_related` in the view's queryset.
+- **Expecting nested writes to just work.** DRF doesn't save nested objects for you. Override `create()` (and `update()`), wrap it in `transaction.atomic()`, and create the parent and children together.
+- **Validation in the view.** Rules like "at most 10 items per order" belong in `validate_items` or `validate`, so the error comes back as a normal 400 with the field name.
+
+```python
+class OrderSerializer(serializers.ModelSerializer):
+    items = OrderItemSerializer(many=True)
+
+    class Meta:
+        model = Order
+        fields = ["id", "items", "total", "status"]
+        read_only_fields = ["total", "status"]
+
+    def create(self, data):
+        items = data.pop("items")
+        with transaction.atomic():
+            order = Order.objects.create(**data)
+            OrderItem.objects.bulk_create(OrderItem(order=order, **i) for i in items)
+        return order
+```

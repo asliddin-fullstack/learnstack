@@ -161,3 +161,20 @@ The generated `settings.py` hard-codes a `SECRET_KEY` and `DEBUG = True` — fin
 Both are excellent; many teams use Django for the main product and admin, and FastAPI for a small, fast service beside it.
 
 <Note>Run `python manage.py migrate` once right after creating the project — the built-in apps (auth, sessions, admin) need their tables, and the dev server warns about "unapplied migrations" until you do.</Note>
+
+## Common mistakes
+
+- **`DEBUG = True` in production.** Error pages then show your settings, SQL and file paths to anyone who triggers a 500. Read it from the environment, default it to `False`, and set `ALLOWED_HOSTS` to your real domain.
+- **The secret key in `settings.py`.** It signs sessions and password-reset links; if it's in git, anyone can forge them. Load `SECRET_KEY` from the environment and generate a new one for each environment.
+- **Forgetting to add the app to `INSTALLED_APPS`.** Models, templates and migrations of an app that isn't listed are silently ignored, and `makemigrations` says "No changes detected".
+- **One giant app.** Putting everything in `core` works for a week. Split by business area (`menu`, `orders`, `accounts`), so each app has its own models, views and tests.
+- **Running `runserver` in production.** It's single-threaded, unoptimised and not security-reviewed. Use Gunicorn (or Uvicorn for ASGI) behind the platform's proxy.
+
+```python
+# settings.py
+import os
+
+DEBUG = os.environ.get("DJANGO_DEBUG", "") == "1"
+SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
+ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost").split(",")
+```

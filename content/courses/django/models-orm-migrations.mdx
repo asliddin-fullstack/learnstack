@@ -169,3 +169,20 @@ with transaction.atomic():
 If anything inside `atomic()` raises, everything is rolled back. `F("stock") - 1` is computed by the database, so two simultaneous sales can't overwrite each other.
 
 <Warning>Never edit a migration that has already run on production or on a teammate's database — write a new one. And think before `on_delete=CASCADE` on important data: deleting a customer that cascades away years of orders is rarely what accounting wants.</Warning>
+
+## Common mistakes
+
+- **Editing a migration that has already run elsewhere.** Teammates and production already applied the old version, so your change never runs for them. Create a new migration instead; only rewrite migrations that exist nowhere but your machine.
+- **Forgetting `makemigrations` before committing.** The model changes, but the database doesn't, and the deploy fails with "column does not exist". Run `python manage.py makemigrations --check` in CI to catch it.
+- **`FloatField` for money.** Use `DecimalField(max_digits=8, decimal_places=2)`, so `4.10` stays `4.10`.
+- **`on_delete=CASCADE` everywhere.** Deleting a drink would then delete every order that ever included it. Use `PROTECT` (or `SET_NULL`) for history you must keep.
+- **Adding a non-null column to a big table in one step.** The migration has to fill every row and may lock the table. Add the column as nullable (or with a default), backfill, then make it required in a later migration.
+- **`len(queryset)` to count.** It loads every row into Python. Use `.count()`, and `.exists()` to check whether anything matches.
+
+```python
+class OrderItem(models.Model):
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="items")
+    drink = models.ForeignKey(Drink, on_delete=models.PROTECT)
+    price = models.DecimalField(max_digits=8, decimal_places=2)
+    qty = models.PositiveSmallIntegerField(default=1)
+```

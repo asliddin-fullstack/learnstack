@@ -181,3 +181,28 @@ CIʼda testlarni PostgreSQLʼda (servis konteyneri) — productiondagi bilan bir
 <Note>`TestCase` har bir testdan keyin orqaga qaytadi, shuning uchun testlar bir-birining maʼlumotlarini koʻrmaydi — lekin `on_commit` hooklaridagi kod hech qachon ishga tushmaydi. Commitʼdan keyin navbatga qoʻyilgan xatlar yoki vazifalarni test qilish uchun `self.captureOnCommitCallbacks(execute=True)` dan foydalaning.</Note>
 
 Testlar yiqilganda build ham yiqilsin, toʻplam esa har bir push da ishga tushadigan darajada tez boʻlsin. Bir necha daqiqa — normal; yarim soat esa ularni ishga tushirmay qoʻyishadi degani.
+
+## Koʻp uchraydigan xatolar
+
+- **Oʻz kodingiz oʻrniga Django ni test qilish.** Modelni saqlab, qayta oʻqiydigan test ilovangizni emas, ORM ni tekshiradi. Oʻz qoidalaringizni test qiling: buyurtmani kim koʻra oladi, jami qancha chiqadi, qaysi xat yuboriladi.
+- **Ulkan JSON fayllar koʻrinishidagi fixture lar.** Ular har migratsiya bilan eskiradi va har test nimaga bogʻliqligini yashiradi. Testga kerakli maʼlumotni test ichida fabrikalar (factory_boy yoki kichik yordamchi funksiyalar) bilan yarating.
+- **Huquq va yoʻnaltirishlarni tekshirmaslik.** Haqiqiy xatolarning aksariyati — “buni notoʻgʻri odam qila olardi”. Har view uchun anonim foydalanuvchi, boshqa foydalanuvchi va egasini tekshiring va status kodini solishtiring (kirishga 302, 403 yoki 404, 200).
+- **Haqiqiy xatlar va HTTP chaqiruvlar.** Django test yuritgichi email backend ni xotiraga almashtiradi; `mail.outbox` ni tekshiring. Tashqi API lar uchun mijozni chegarada almashtiring.
+- **Parol xeshlash tufayli sekin testlar.** Har testda prodakshn algoritmi bilan xeshlash yigʻilib qoladi. `MD5PasswordHasher` ni faqat test sozlamalarida ishlating.
+- **pytest da bazani unutish.** pytest-django bilan bazaga tegadigan testlarga `db` fixture yoki `django_db` belgisi kerak, aks holda ular “Database access not allowed” bilan yiqiladi.
+
+```python
+import pytest
+from django.core import mail
+
+@pytest.mark.django_db
+def test_other_customer_gets_404(client, order_factory, user_factory):
+    order = order_factory()
+    client.force_login(user_factory())
+    assert client.get(f"/orders/{order.id}/").status_code == 404
+
+@pytest.mark.django_db
+def test_paid_order_sends_receipt(order_factory):
+    order_factory().mark_paid()
+    assert len(mail.outbox) == 1
+```

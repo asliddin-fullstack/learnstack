@@ -170,3 +170,23 @@ SESSION_COOKIE_AGE = 60 * 60 * 24 * 14
 <Warning>Ruxsatlar “buyurtmalarni oʻzgartira oladi” deydi — “*shu* buyurtmani oʻzgartira oladi” emas. Obyektni id boʻyicha yuklaydigan har bir view joriy foydalanuvchi boʻyicha ham filtrlashi (yoki rolni tekshirishi) kerak. Buni unutish — Django ilovalaridagi eng keng tarqalgan kirishni boshqarish xatosi.</Warning>
 
 Django parollarni sekin, tuzli xesh bilan saqlaydi (standart holatda PBKDF2, oʻrnatsangiz Argon2) va foydalanuvchilar kirganda eski xeshlarni yangilaydi, shuning uchun ochiq parollar bilan oʻzingiz ishlamaysiz.
+
+## Koʻp uchraydigan xatolar
+
+- **Standart `User` dan boshlab, keyin almashtirish.** Birinchi migratsiyadan keyin `AUTH_USER_MODEL` ni oʻzgartirish ogʻriqli. Yangi loyihada, dastlab standartnikiga aynan oʻxshash boʻlsa ham, oʻz foydalanuvchi modelingizni yarating.
+- **`User` ga toʻgʻridan-toʻgʻri murojaat qilish.** Modellardagi `from django.contrib.auth.models import User` sizni standart klassga bogʻlab qoʻyadi. Tashqi kalitlarda `settings.AUTH_USER_MODEL`, kodda esa `get_user_model()` ishlating.
+- **Sahifani himoyalab, maʼlumotni himoyalamaslik.** `@login_required` har qanday kirgan foydalanuvchini `/orders/42/` ga kiritadi. Egasi boʻyicha ham filtrlang: `get_object_or_404(Order, pk=pk, customer=request.user)`.
+- **Parollarni oʻzingiz saqlash yoki solishtirish.** `user.set_password()` va `authenticate()` dan foydalaning: ular sekin algoritm bilan xeshlaydi va uni yangilashni biladi. Hech qachon modelga ochiq parol qoʻymang.
+- **Kirishdan keyingi ochiq yoʻnaltirishlar.** `?next=` koʻrsatgan joyga yoʻnaltirish foydalanuvchini fishing saytiga yuborishi mumkin. Django ning `LoginView` i buni tekshiradi; oʻzingiznikini yozsangiz, `url_has_allowed_host_and_scheme` ishlating.
+
+```python
+# "accounts" ilovasining models.py fayli, birinchi migrate dan oldin
+class User(AbstractUser):
+    phone = models.CharField(max_length=20, blank=True)
+
+# settings.py
+AUTH_USER_MODEL = "accounts.User"
+
+# boshqa joylarda
+customer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+```

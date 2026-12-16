@@ -134,3 +134,22 @@ LOGGING = {
 - [ ] CI запускает тесты и `makemigrations --check` перед деплоем `main`.
 
 <Warning>Никогда не деплойте с `DEBUG = True`. Тогда одна страница ошибки показывает ваши настройки, окружение, SQL-запросы и исходный код любому, кто её вызовет, — включая хосты баз данных и API-ключи.</Warning>
+
+## Частые ошибки
+
+- **Забыть `collectstatic`.** С `DEBUG = False` Django перестаёт отдавать статику, и сайт грузится без CSS. Запускайте `collectstatic` при сборке и отдавайте файлы через WhiteNoise или CDN.
+- **Загруженные файлы на диске контейнера.** Большинство платформ дают каждому деплою свежую файловую систему, поэтому загрузки пользователей пропадают со следующим релизом. Храните media в объектном хранилище (S3, Cloudflare R2) через `django-storages`.
+- **Нет настроек прокси и HTTPS.** За прокси Django видит обычный HTTP и строит ссылки `http://`, а защищённые cookie не отправляются. Задайте `SECURE_PROXY_SSL_HEADER`, `CSRF_TRUSTED_ORIGINS`, `SESSION_COOKIE_SECURE` и `CSRF_COOKIE_SECURE`.
+- **Миграции наперегонки с новым кодом.** Если новый код, которому нужен столбец, стартует до миграции, запросы падают. Запускайте `migrate` шагом релиза до переключения трафика и держите миграции обратно совместимыми на один релиз.
+- **Нет отчётов об ошибках.** С выключенным `DEBUG` ошибка 500 показывает простую страницу, и вы о ней не узнаёте. Настройте логи в stdout и трекер ошибок (Sentry или похожий) и перед запуском выполните `python manage.py check --deploy`.
+
+```python
+# settings/production.py
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+CSRF_TRUSTED_ORIGINS = ["https://cafe.example"]
+SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = True
+STORAGES = {
+    "default": {"BACKEND": "storages.backends.s3.S3Storage"},
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+}
+```

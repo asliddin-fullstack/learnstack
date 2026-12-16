@@ -186,3 +186,28 @@ Run against PostgreSQL in CI (a service container), the same database as product
 <Note>`TestCase` rolls back after each test, so tests can't see each other's data — but code that runs `on_commit` hooks never fires. Use `self.captureOnCommitCallbacks(execute=True)` to test emails or tasks queued after a commit.</Note>
 
 Fail the build when tests fail, and keep the suite fast enough to run on every push. A few minutes is fine; half an hour means people stop running it.
+
+## Common mistakes
+
+- **Testing Django instead of your code.** A test that saves a model and reads it back checks the ORM, not your app. Test your rules: who may see an order, what the total comes to, which email is sent.
+- **Fixtures as giant JSON files.** They go stale with every migration and hide what each test depends on. Build the data a test needs in the test, with factories (factory_boy or small helper functions).
+- **Not checking permissions and redirects.** Most real bugs are "the wrong person could do it". For each view, test an anonymous user, a different user and the owner, and assert the status code (302 to login, 403 or 404, 200).
+- **Real emails and HTTP calls.** Django's test runner swaps the email backend for memory; check `mail.outbox`. For outside APIs, patch the client at the boundary.
+- **Slow test suites from password hashing.** Hashing with the production algorithm in every test adds up. Use `MD5PasswordHasher` in the test settings only.
+- **Forgetting the database in pytest.** With pytest-django, tests that touch the database need the `db` fixture or the `django_db` mark, or they fail with "Database access not allowed".
+
+```python
+import pytest
+from django.core import mail
+
+@pytest.mark.django_db
+def test_other_customer_gets_404(client, order_factory, user_factory):
+    order = order_factory()
+    client.force_login(user_factory())
+    assert client.get(f"/orders/{order.id}/").status_code == 404
+
+@pytest.mark.django_db
+def test_paid_order_sends_receipt(order_factory):
+    order_factory().mark_paid()
+    assert len(mail.outbox) == 1
+```

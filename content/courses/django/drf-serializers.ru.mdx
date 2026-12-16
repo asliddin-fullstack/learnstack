@@ -179,3 +179,28 @@ class DrinkSerializer(serializers.ModelSerializer):
 Откройте любой эндпоинт DRF в браузере — и получите HTML-страницу с JSON, формами для POST/PUT и ссылкой на вход: отлично для разработки. Добавьте drf-spectacular, чтобы генерировать схему OpenAPI и Swagger UI, как `/docs` в FastAPI.
 
 <Warning>Никогда не используйте `fields = "__all__"` в сериализаторах, принимающих ввод, и никогда не принимайте цену, владельца, статус или роль из тела запроса. Помечайте их только для чтения и задавайте на сервере — иначе клиент с удовольствием закажет бесплатный латте за чужой счёт.</Warning>
+
+## Частые ошибки
+
+- **`fields = "__all__"` в сериализаторе.** Каждое поле модели уходит в ответы и может быть записано в запросах, включая добавленные позже. Перечислите поля, а заданные сервером (`total`, `status`, `customer`) отметьте в `read_only_fields`.
+- **Брать владельца из тела запроса.** Если клиент присылает `"customer": 5`, он может создавать заказы за другого. Задавайте его на сервере: `serializer.save(customer=self.request.user)`.
+- **Вложенные сериализаторы без `prefetch_related`.** Каждый вложенный элемент вызывает запросы на каждый объект. Сочетайте вложенный вывод с `select_related`/`prefetch_related` в queryset представления.
+- **Ждать, что вложенная запись заработает сама.** DRF не сохраняет вложенные объекты за вас. Переопределите `create()` (и `update()`), оберните в `transaction.atomic()` и создавайте родителя и детей вместе.
+- **Проверка в представлении.** Правила вроде «не больше 10 позиций в заказе» место в `validate_items` или `validate`, чтобы ошибка возвращалась обычным 400 с именем поля.
+
+```python
+class OrderSerializer(serializers.ModelSerializer):
+    items = OrderItemSerializer(many=True)
+
+    class Meta:
+        model = Order
+        fields = ["id", "items", "total", "status"]
+        read_only_fields = ["total", "status"]
+
+    def create(self, data):
+        items = data.pop("items")
+        with transaction.atomic():
+            order = Order.objects.create(**data)
+            OrderItem.objects.bulk_create(OrderItem(order=order, **i) for i in items)
+        return order
+```

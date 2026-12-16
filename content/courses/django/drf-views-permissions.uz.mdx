@@ -173,3 +173,23 @@ REST_FRAMEWORK = {
 <Warning>Ruxsat klasslarining oʻzi roʻyxatlarni filtrlamaydi: `has_object_permission` `list` da emas, `retrieve` da ishlaydi. `get_queryset()` ni doim foydalanuvchi koʻrishi mumkin boʻlgan narsa bilan cheklang — aks holda `GET /api/orders/5/` himoyalangan boʻlsa ham `GET /api/orders/` hammaning buyurtmalarini qaytaradi.</Warning>
 
 Throttling foydalanuvchi yoki IP ning daqiqa yoki kundagi soʻrovlar sonini cheklaydi va kirish hamda qimmat endpointlarni skriptlardan himoya qiladi. Chegaradan oshganlar `429 Too Many Requests` oladi.
+
+## Koʻp uchraydigan xatolar
+
+- **Cheklovsiz `queryset = Order.objects.all()`.** Faqat “kirganmi” ni tekshiradigan huquq klassi baribir har foydalanuvchiga hammaning buyurtmalarini koʻrishga imkon beradi. `get_queryset()` ni `request.user` boʻyicha filtr bilan qayta yozing — birovning obyektlari 404 bersin.
+- **Faqat `has_permission`, obyekt tekshiruvisiz.** `has_permission` obyekt yuklanishidan oldin ishlaydi. “Faqat egasi bekor qila oladi” kabi qoidalarga DRF `get_object()` da chaqiradigan `has_object_permission` kerak — lekin roʻyxatlarda emas, shuning uchun queryset ni cheklash muhim.
+- **Standart huquqni `AllowAny` qoldirish.** Sozlamalarda `DEFAULT_PERMISSION_CLASSES` ni `IsAuthenticated` qiling va alohida endpointlarni aniq ochib qoʻying. Shunda unutilgan dekorator kirishni ochmaydi, yopadi.
+- **Chegarasiz roʻyxat endpointlari.** Sahifalashsiz `GET /orders/` har qatorni qaytaradi. `DEFAULT_PAGINATION_CLASS` va `PAGE_SIZE` ni oʻrnating.
+- **Kirish va roʻyxatdan oʻtishda throttling yoʻq.** Bu endpointlar parol taxmin qilishning birinchi nishoni. Ularga doirali cheklov qoʻshing (masalan, `5/min`).
+
+```python
+class OrderViewSet(viewsets.ModelViewSet):
+    serializer_class = OrderSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        qs = Order.objects.select_related("cafe").prefetch_related("items")
+        if self.request.user.is_staff:
+            return qs
+        return qs.filter(customer=self.request.user)
+```

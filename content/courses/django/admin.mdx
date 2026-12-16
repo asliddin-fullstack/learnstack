@@ -147,3 +147,21 @@ urlpatterns = [
 - Huge tables — add `list_per_page`, `show_full_result_count = False` and indexes, or build a dedicated screen.
 
 <Warning>The admin is powerful: anyone with superuser rights can read and change everything. Require strong passwords (or SSO), consider django-otp for two-factor login, and never create shared "admin/admin" accounts — even on staging.</Warning>
+
+## Common mistakes
+
+- **Giving staff superuser accounts.** A superuser can do everything, including deleting users. Create groups ("Baristas", "Managers") with only the permissions each role needs, and keep superusers for the two people who run the system.
+- **Leaving the admin at `/admin/`.** Bots try that path with common passwords all day. Move it to a less obvious URL, require strong passwords, and consider two-factor authentication for staff.
+- **Slow change lists.** A list that shows `order.customer.name` for 100 rows runs 100 extra queries. Add `list_select_related = ["customer"]`, and use `autocomplete_fields` instead of dropdowns that load every user.
+- **Actions with no safeguards.** A custom "refund selected" action runs on whatever was ticked. Check permissions inside the action, show a confirmation page for destructive ones, and report how many items changed with `message_user`.
+- **Building customer features in the admin.** It's a tool for trusted staff. Anything customers or untrusted partners use should be a normal view or API with its own checks.
+
+```python
+@admin.register(Order)
+class OrderAdmin(admin.ModelAdmin):
+    list_display = ["id", "customer", "status", "total", "created_at"]
+    list_select_related = ["customer"]
+    list_filter = ["status", "cafe"]
+    autocomplete_fields = ["customer"]
+    readonly_fields = ["total", "created_at"]
+```

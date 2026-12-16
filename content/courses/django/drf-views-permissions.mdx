@@ -178,3 +178,23 @@ REST_FRAMEWORK = {
 <Warning>Permission classes alone don't filter lists: `has_object_permission` runs on `retrieve`, not on `list`. Always scope `get_queryset()` to what the user may see — otherwise `GET /api/orders/` returns everyone's orders even though `GET /api/orders/5/` is protected.</Warning>
 
 Throttling limits how many requests a user or IP can make per minute or day, which protects login and expensive endpoints from scripts. Clients that go over get `429 Too Many Requests`.
+
+## Common mistakes
+
+- **`queryset = Order.objects.all()` with no scoping.** A permission class that only checks "is authenticated" still lets every user list everyone's orders. Override `get_queryset()` to filter by `request.user`, so other people's objects return 404.
+- **Only `has_permission`, no object check.** `has_permission` runs before the object is loaded. Rules like "only the owner can cancel" need `has_object_permission`, which DRF calls on `get_object()` — but not on list views, which is why scoping the queryset matters.
+- **Leaving the default permission as `AllowAny`.** Set `DEFAULT_PERMISSION_CLASSES` to `IsAuthenticated` in settings, and open individual endpoints explicitly. Forgetting a decorator then fails closed.
+- **Unbounded list endpoints.** Without pagination, `GET /orders/` returns every row. Set `DEFAULT_PAGINATION_CLASS` and a `PAGE_SIZE`.
+- **No throttling on login and sign-up.** These endpoints are the first target of password guessing. Add a scoped throttle (for example `5/min`) to them.
+
+```python
+class OrderViewSet(viewsets.ModelViewSet):
+    serializer_class = OrderSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        qs = Order.objects.select_related("cafe").prefetch_related("items")
+        if self.request.user.is_staff:
+            return qs
+        return qs.filter(customer=self.request.user)
+```
