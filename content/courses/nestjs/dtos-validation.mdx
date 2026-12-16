@@ -7,6 +7,48 @@ takeaways:
   - "A DTO is a class with decorators: @IsString(), @IsInt(), @Min(1), @IsEmail(), @IsOptional(), @ValidateNested() + @Type(). Classes (not interfaces) are needed because decorators and runtime checks need something that exists at runtime."
   - "app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true })) validates every @Body/@Query/@Param, strips or rejects unknown fields, and converts payloads into DTO instances with real types."
   - "Update DTOs come from create DTOs: PartialType(CreateDrinkDto) makes every field optional; PickType/OmitType select fields. Built-in pipes like ParseIntPipe and ParseUUIDPipe handle single params."
+tasks:
+  - id: query-pipe
+    title: A ValidationPipe for a query DTO
+    prompt: 'Query strings are always text. Write parseListQuery(query) the way ValidationPipe with transform, whitelist and forbidNonWhitelisted would treat ListDrinksQuery: page is an integer ≥ 1 (default 1), limit is an integer from 1 to 100 (default 20), search is optional and trimmed. Unknown keys and bad values are errors. Return the parsed object, or throw { status: 400, errors: [...] } with one message per problem.'
+    focus: js
+    js: |
+      function parseListQuery(query) {
+        return { page: query.page, limit: query.limit, search: query.search };
+      }
+
+      console.log(parseListQuery({ page: '2', search: ' latte ' }));
+    solution:
+      js: |
+        function parseListQuery(query) {
+          const allowed = ['page', 'limit', 'search'];
+          const errors = [];
+          for (const key of Object.keys(query)) {
+            if (!allowed.includes(key)) errors.push('property ' + key + ' should not exist');
+          }
+          const toInt = (value, fallback) => (value === undefined ? fallback : /^\d+$/.test(value) ? Number(value) : NaN);
+          const page = toInt(query.page, 1);
+          const limit = toInt(query.limit, 20);
+          if (!(page >= 1)) errors.push('page must be an integer of at least 1');
+          if (!(limit >= 1 && limit <= 100)) errors.push('limit must be an integer from 1 to 100');
+          if (errors.length) throw { status: 400, errors };
+          const out = { page, limit };
+          if (query.search !== undefined && query.search.trim()) out.search = query.search.trim();
+          return out;
+        }
+
+        console.log(parseListQuery({ page: '2', search: ' latte ' }));
+    tests:
+      - name: 'an empty query gives { page: 1, limit: 20 }'
+        code: 'const r = parseListQuery({}); return r.page === 1 && r.limit === 20 && !(''search'' in r)'
+      - name: '''2'' becomes the number 2 and search is trimmed'
+        code: 'const r = parseListQuery({ page: ''2'', search: '' latte '' }); return r.page === 2 && r.search === ''latte'''
+      - name: limit '500' and page '0' are rejected
+        code: 'let n = 0; try { parseListQuery({ limit: ''500'' }) } catch (e) { if (e.status === 400) n++ } try { parseListQuery({ page: ''0'' }) } catch (e) { if (e.status === 400) n++ } return n === 2'
+      - name: page '1.5' or 'abc' is rejected
+        code: 'let n = 0; for (const page of [''1.5'', ''abc'']) { try { parseListQuery({ page }) } catch (e) { if (e.status === 400) n++ } } return n === 2'
+      - name: an unknown key is an error
+        code: 'try { parseListQuery({ page: ''1'', admin: ''true'' }); return false } catch (e) { return e.status === 400 && e.errors.length === 1 }'
 quiz:
   - q: "A client sends { \"name\": \"Latte\", \"price\": 3.4, \"isAdmin\": true } and CreateDrinkDto has no isAdmin. With whitelist and forbidNonWhitelisted, what happens?"
     options: ["isAdmin is saved, because extra fields pass through to the service","The request is rejected with 400: property isAdmin should not exist","isAdmin is silently stripped and a warning is written to the log","The pipe throws an unhandled error and the server process crashes"]

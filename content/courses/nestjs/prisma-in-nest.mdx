@@ -7,6 +7,40 @@ takeaways:
   - "PrismaService extends PrismaClient and implements OnModuleInit to connect at start-up. Export it from a @Global() PrismaModule so every feature service can inject it."
   - "Services own the queries: findMany with where/select/include, create with nested writes, $transaction for several writes that must succeed together. Keep Prisma out of controllers."
   - "Map known Prisma errors once: P2002 (unique) → 409, P2025 (record not found) → 404 — in the service or a global exception filter. Run prisma migrate dev locally and prisma migrate deploy on the server, never the other way round."
+tasks:
+  - id: prisma-errors
+    title: Prisma errors → HTTP
+    prompt: 'Write toHttpError(err) for an exception filter. Prisma''s P2002 (unique constraint) → { status: 409, message: ''Already exists: '' + the fields in err.meta.target joined with '', '' }. P2025 (record not found) → { status: 404, message: ''Not found'' }. Anything else → { status: 500, message: ''Internal server error'' }, never the raw database message.'
+    focus: js
+    js: |
+      function toHttpError(err) {
+        return { status: 500, message: err.message };
+      }
+
+      const err = Object.assign(new Error('Unique constraint failed on the fields: (email)'), { code: 'P2002', meta: { target: ['email'] } });
+      console.log(toHttpError(err));
+    solution:
+      js: |
+        function toHttpError(err) {
+          if (err && err.code === 'P2002') {
+            const fields = [].concat(err.meta?.target ?? []).join(', ');
+            return { status: 409, message: 'Already exists: ' + fields };
+          }
+          if (err && err.code === 'P2025') return { status: 404, message: 'Not found' };
+          return { status: 500, message: 'Internal server error' };
+        }
+
+        const err = Object.assign(new Error('Unique constraint failed on the fields: (email)'), { code: 'P2002', meta: { target: ['email'] } });
+        console.log(toHttpError(err));
+    tests:
+      - name: 'P2002 on email → 409 ''Already exists: email'''
+        code: 'const r = toHttpError(Object.assign(new Error(''x''), { code: ''P2002'', meta: { target: [''email''] } })); return r.status === 409 && r.message === ''Already exists: email'''
+      - name: several fields are joined with a comma
+        code: 'const r = toHttpError(Object.assign(new Error(''x''), { code: ''P2002'', meta: { target: [''cafeId'', ''name''] } })); return r.message === ''Already exists: cafeId, name'''
+      - name: P2025 → 404
+        code: 'return toHttpError(Object.assign(new Error(''x''), { code: ''P2025'' })).status === 404'
+      - name: other errors → 500 without the database's message
+        code: 'const r = toHttpError(new Error(''connect ECONNREFUSED 10.0.0.5:5432'')); return r.status === 500 && !r.message.includes(''10.0.0.5'')'
 quiz:
   - q: "Where should prisma.order.findMany(...) be called?"
     options: ["In the controller method, right where the request arrives","In OrdersService (or a repository it uses), injected with PrismaService","In main.ts, once at startup, with results kept in memory","In the DTO, so validation and loading happen together"]

@@ -7,6 +7,66 @@ takeaways:
   - "Controllers stay thin: read the request with @Param/@Query/@Body, call a service, return the result. Use @HttpCode, @Header and the built-in HttpExceptions (NotFoundException, ConflictException…) instead of touching res."
   - "A provider is any class Nest can create and inject — mark it @Injectable(), list it in a module's providers and ask for it in a constructor. Nest creates one shared instance (singleton) by default."
   - "Custom providers let you inject values and factories: { provide: CLOCK, useValue: () => new Date() }, useFactory with inject, useClass for swapping implementations. Tests use the same mechanism to replace real services with fakes."
+tasks:
+  - id: di-container
+    title: Build a tiny DI container
+    prompt: 'This is what Nest''s injector does for you. Finish Container: register(token, factory, deps = []) records how to build a provider; get(token) builds it by first getting each dependency and passing them to factory in order. Every provider is a singleton: get returns the same instance each time. An unknown token throws an Error that names it.'
+    focus: js
+    js: |
+      class Container {
+        constructor() { this.providers = new Map(); }
+        register(token, factory, deps = []) {
+          this.providers.set(token, { factory, deps });
+        }
+        get(token) {
+          const p = this.providers.get(token);
+          return p.factory();
+        }
+      }
+
+      class DrinksRepo { all() { return ['Latte', 'Mocha']; } }
+      class DrinksService { constructor(repo) { this.repo = repo; } names() { return this.repo.all(); } }
+
+      const c = new Container();
+      c.register('DrinksRepo', () => new DrinksRepo());
+      c.register('DrinksService', (repo) => new DrinksService(repo), ['DrinksRepo']);
+      console.log(c.get('DrinksService').names());
+    solution:
+      js: |
+        class Container {
+          constructor() { this.providers = new Map(); this.instances = new Map(); }
+          register(token, factory, deps = []) {
+            this.providers.set(token, { factory, deps });
+          }
+          get(token) {
+            if (this.instances.has(token)) return this.instances.get(token);
+            const p = this.providers.get(token);
+            if (!p) throw new Error('No provider for ' + token);
+            const args = p.deps.map((dep) => this.get(dep));
+            const instance = p.factory(...args);
+            this.instances.set(token, instance);
+            return instance;
+          }
+        }
+
+        class DrinksRepo { all() { return ['Latte', 'Mocha']; } }
+        class DrinksService { constructor(repo) { this.repo = repo; } names() { return this.repo.all(); } }
+
+        const c = new Container();
+        c.register('DrinksRepo', () => new DrinksRepo());
+        c.register('DrinksService', (repo) => new DrinksService(repo), ['DrinksRepo']);
+        console.log(c.get('DrinksService').names());
+    tests:
+      - name: dependencies are injected
+        code: 'const c = new Container(); c.register(''A'', () => ({ v: 2 })); c.register(''B'', (a) => ({ v: a.v * 3 }), [''A'']); return c.get(''B'').v === 6'
+      - name: get returns the same instance every time
+        code: 'const c = new Container(); c.register(''A'', () => ({})); return c.get(''A'') === c.get(''A'')'
+      - name: a shared dependency is built once
+        code: 'let built = 0; const c = new Container(); c.register(''Db'', () => { built++; return {} }); c.register(''X'', (db) => ({ db }), [''Db'']); c.register(''Y'', (db) => ({ db }), [''Db'']); return c.get(''X'').db === c.get(''Y'').db && built === 1'
+      - name: dependencies are passed in order
+        code: 'const c = new Container(); c.register(''a'', () => ''a''); c.register(''b'', () => ''b''); c.register(''ab'', (x, y) => x + y, [''a'', ''b'']); return c.get(''ab'') === ''ab'''
+      - name: an unknown token throws with its name
+        code: 'const c = new Container(); try { c.get(''MailService''); return false } catch (e) { return e.message.includes(''MailService'') }'
 quiz:
   - q: "How do you read the id in GET /orders/42?"
     options: ["@Body('id') id: string on the handler","@Param('id') id: string, with the route @Get(':id')","@Query('id') id: string with @Get()","@Req() req, then read req.id"]

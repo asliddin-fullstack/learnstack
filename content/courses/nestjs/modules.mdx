@@ -7,6 +7,50 @@ takeaways:
   - "@Module({ imports, controllers, providers, exports }): providers are private to the module unless you list them in exports. Another module must import the module to inject its exported providers."
   - "One module per feature (DrinksModule, OrdersModule, UsersModule), plus shared modules for things many features need (PrismaModule, MailModule). The root AppModule just imports them."
   - "@Global() makes a module's exports available everywhere without importing — use it sparingly, for true infrastructure like config or the database. Dynamic modules (forRoot/register) take options at import time."
+tasks:
+  - id: module-exports
+    title: Which providers can a module see?
+    prompt: 'In Nest a module can inject its own providers, plus the providers that its imported modules export. Everything else is private. Write canInject(modules, from, token): modules maps a name to { providers, imports, exports }. Return true if module from can inject token, otherwise false.'
+    focus: js
+    js: |
+      const modules = {
+        PrismaModule: { providers: ['PrismaService'], imports: [], exports: ['PrismaService'] },
+        DrinksModule: { providers: ['DrinksService', 'DrinksRepo'], imports: ['PrismaModule'], exports: ['DrinksService'] },
+        OrdersModule: { providers: ['OrdersService'], imports: ['DrinksModule'], exports: [] },
+      };
+
+      function canInject(modules, from, token) {
+        return Object.values(modules).some((m) => m.providers.includes(token));
+      }
+
+      console.log(canInject(modules, 'OrdersModule', 'DrinksRepo'));
+    solution:
+      js: |
+        const modules = {
+          PrismaModule: { providers: ['PrismaService'], imports: [], exports: ['PrismaService'] },
+          DrinksModule: { providers: ['DrinksService', 'DrinksRepo'], imports: ['PrismaModule'], exports: ['DrinksService'] },
+          OrdersModule: { providers: ['OrdersService'], imports: ['DrinksModule'], exports: [] },
+        };
+
+        function canInject(modules, from, token) {
+          const mod = modules[from];
+          if (!mod) return false;
+          if (mod.providers.includes(token)) return true;
+          return mod.imports.some((name) => modules[name] && modules[name].exports.includes(token));
+        }
+
+        console.log(canInject(modules, 'OrdersModule', 'DrinksRepo'));
+    tests:
+      - name: a module can inject its own provider
+        code: 'return canInject(modules, ''DrinksModule'', ''DrinksRepo'') === true'
+      - name: an exported provider of an imported module is visible
+        code: 'return canInject(modules, ''OrdersModule'', ''DrinksService'') === true'
+      - name: a provider that is not exported stays private
+        code: 'return canInject(modules, ''OrdersModule'', ''DrinksRepo'') === false'
+      - name: exports aren't passed on through two imports
+        code: 'return canInject(modules, ''OrdersModule'', ''PrismaService'') === false'
+      - name: a module that imports nothing sees only its own providers
+        code: 'return canInject(modules, ''PrismaModule'', ''DrinksService'') === false'
 quiz:
   - q: "OrdersService injects DrinksService and Nest says it can't resolve the dependency. The most likely fix?"
     options: ["Make DrinksService a global variable that OrdersService reads directly","Export DrinksService from DrinksModule and import DrinksModule in OrdersModule","Copy DrinksService into OrdersModule's providers so it gets its own instance","Add @Injectable() to OrdersService and restart the dev server"]

@@ -7,6 +7,51 @@ takeaways:
   - "CI runs on every push and pull request: npm ci → lint → build → unit tests → e2e tests with a Postgres service container. Protect main so nothing merges with a red pipeline."
   - "A multi-stage Dockerfile builds with dev dependencies and ships only dist/, production node_modules and the Prisma client, running as a non-root user. The same image runs locally, in CI and in production."
   - "On Render (or any host): secrets in environment variables, a /health endpoint, prisma migrate deploy as the pre-deploy command, and auto-deploy only after CI passes. Roll back by redeploying the previous image."
+tasks:
+  - id: health-check
+    title: A health endpoint with timeouts
+    prompt: 'Write async health(checks), where checks maps a name to an async function such as a database ping. Run them all at once. A check is ''up'' if it resolves within 500 ms, otherwise ''down'' (rejected or too slow). Return { status: 200, body: { status: ''ok'', checks } } when everything is up, or 503 with status ''error'', so the platform stops sending traffic.'
+    focus: js
+    js: |
+      async function health(checks) {
+        const results = {};
+        for (const [name, check] of Object.entries(checks)) {
+          await check();
+          results[name] = 'up';
+        }
+        return { status: 200, body: { status: 'ok', checks: results } };
+      }
+
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      health({ db: async () => { await sleep(10); }, redis: async () => { throw new Error('ECONNREFUSED'); } })
+        .then((r) => console.log(r.status, r.body), (e) => console.log('crashed:', e.message));
+    solution:
+      js: |
+        async function health(checks) {
+          const withTimeout = (fn) => Promise.race([
+            Promise.resolve().then(fn),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 500)),
+          ]);
+          const names = Object.keys(checks);
+          const settled = await Promise.allSettled(names.map((name) => withTimeout(checks[name])));
+          const results = {};
+          names.forEach((name, i) => { results[name] = settled[i].status === 'fulfilled' ? 'up' : 'down'; });
+          const ok = Object.values(results).every((s) => s === 'up');
+          return { status: ok ? 200 : 503, body: { status: ok ? 'ok' : 'error', checks: results } };
+        }
+
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        health({ db: async () => { await sleep(10); }, redis: async () => { throw new Error('ECONNREFUSED'); } })
+          .then((r) => console.log(r.status, r.body), (e) => console.log('crashed:', e.message));
+    tests:
+      - name: all checks up → 200 ok
+        code: 'const r = await health({ db: async () => {}, cache: async () => {} }); return r.status === 200 && r.body.status === ''ok'' && r.body.checks.db === ''up'''
+      - name: a failing check → 503 and that check is down
+        code: 'const r = await health({ db: async () => {}, redis: async () => { throw new Error(''x'') } }); return r.status === 503 && r.body.checks.redis === ''down'' && r.body.checks.db === ''up'''
+      - name: a check slower than 500 ms counts as down
+        code: 'const r = await health({ db: () => new Promise((res) => setTimeout(res, 900)) }); return r.status === 503 && r.body.checks.db === ''down'''
+      - name: 'checks run at the same time, not one after another'
+        code: 'const slow = () => new Promise((res) => setTimeout(res, 300)); const t = Date.now(); await health({ a: slow, b: slow, c: slow }); return Date.now() - t < 700'
 quiz:
   - q: "Where should prisma migrate deploy run?"
     options: ["On every developer laptop before pushing, against the production URL","As a pre-deploy (release) step on the host, before the new version starts serving","At the start of each request, so the schema is always up to date","Nowhere — production tables are changed by hand in the Supabase editor"]

@@ -7,6 +7,49 @@ takeaways:
   - "Scope it like a product: a short brief, the data model, the list of endpoints and who may call them — before writing code. Ship in milestones, each deployed and usable."
   - "Production-ready means more than working routes: validation everywhere, consistent errors, auth with roles and ownership checks, pagination, caching where it pays, jobs for slow work, tests, docs, logs and a health check."
   - "Finish like a professional: OpenAPI docs at /docs, a README with the live URL and architecture diagram, seed data and a demo account, and a short write-up of the trade-offs you made."
+tasks:
+  - id: order-states
+    title: Order status as a state machine
+    prompt: 'Orders move pending → paid → preparing → ready → collected. A pending or paid order can also be cancelled; nothing else can. Write transition(order, to): if the move is allowed, return a new order with status = to and to appended to history (don''t change the original). Otherwise throw { status: 409, message: ''Cannot go from '' + from + '' to '' + to }.'
+    focus: js
+    js: |
+      function transition(order, to) {
+        order.status = to;
+        return order;
+      }
+
+      const order = { id: 41, status: 'pending', history: ['pending'] };
+      console.log(transition(order, 'paid'));
+    solution:
+      js: |
+        const NEXT = {
+          pending: ['paid', 'cancelled'],
+          paid: ['preparing', 'cancelled'],
+          preparing: ['ready'],
+          ready: ['collected'],
+          collected: [],
+          cancelled: [],
+        };
+
+        function transition(order, to) {
+          const from = order.status;
+          if (!(NEXT[from] ?? []).includes(to)) throw { status: 409, message: 'Cannot go from ' + from + ' to ' + to };
+          return { ...order, status: to, history: [...order.history, to] };
+        }
+
+        const order = { id: 41, status: 'pending', history: ['pending'] };
+        console.log(transition(order, 'paid'));
+    tests:
+      - name: pending → paid works and is added to history
+        code: 'const o = transition({ id: 1, status: ''pending'', history: [''pending''] }, ''paid''); return o.status === ''paid'' && o.history.join() === ''pending,paid'''
+      - name: the original order is not changed
+        code: 'const a = { id: 1, status: ''pending'', history: [''pending''] }; transition(a, ''paid''); return a.status === ''pending'' && a.history.length === 1'
+      - name: skipping a step (pending → ready) → 409
+        code: 'try { transition({ id: 1, status: ''pending'', history: [] }, ''ready''); return false } catch (e) { return e.status === 409 && e.message === ''Cannot go from pending to ready'' }'
+      - name: 'paid can be cancelled, preparing cannot'
+        code: 'const ok = transition({ id: 1, status: ''paid'', history: [] }, ''cancelled'').status === ''cancelled''; try { transition({ id: 1, status: ''preparing'', history: [] }, ''cancelled''); return false } catch (e) { return ok && e.status === 409 }'
+      - name: a collected order is final
+        code: 'try { transition({ id: 1, status: ''collected'', history: [] }, ''pending''); return false } catch (e) { return e.status === 409 }'
 quiz:
   - q: "Sending the order receipt email takes 2 seconds. Where should it happen?"
     options: ["Inside the POST /orders handler, awaited before responding so nothing is lost","In a background job queued after the order is saved, so the response returns immediately","In the frontend, which calls the email provider right after the order is created","In a database trigger that sends the email when the order row is inserted"]

@@ -7,6 +7,73 @@ takeaways:
   - "Test.createTestingModule({ providers: [OrdersService, { provide: PrismaService, useValue: prismaMock }] }).compile() builds only what you need; module.get(OrdersService) returns the instance with fakes injected."
   - "overrideProvider(X).useValue(fake) and overrideGuard(JwtAuthGuard).useValue({ canActivate: () => true }) swap pieces inside a real module — useful for payments, mail and auth in e2e tests."
   - "E2E tests import AppModule, apply the same global pipes and filters as main.ts, call app.init() and use request(app.getHttpServer()). Point them at a separate test database and reset it between tests."
+tasks:
+  - id: fake-repos
+    title: Fakes for a service unit test
+    prompt: 'OrdersService is finished; to unit-test it without a database you need fakes at the edges. Make FakeDrinksRepo take an array of drinks and return a copy of the matching one (or null) from async findById(id). Make FakeOrdersRepo keep saved orders in this.saved and return the order with an id (1, 2, ...) from async save(order).'
+    focus: js
+    js: |
+      // The service under test — don't change it
+      class OrdersService {
+        constructor(drinks, orders) { this.drinks = drinks; this.orders = orders; }
+        async place(drinkId, qty) {
+          const drink = await this.drinks.findById(drinkId);
+          if (!drink) throw Object.assign(new Error('Unknown drink'), { status: 404 });
+          return this.orders.save({ drinkId, qty, total: drink.price * qty });
+        }
+      }
+
+      class FakeDrinksRepo {
+        constructor(drinks) {}
+        async findById(id) { return null; }
+      }
+
+      class FakeOrdersRepo {
+        constructor() { this.saved = []; }
+        async save(order) { return order; }
+      }
+
+      const service = new OrdersService(new FakeDrinksRepo([{ id: 1, price: 4.5 }]), new FakeOrdersRepo());
+      service.place(1, 2).then((o) => console.log(o), (e) => console.log(e.message));
+    solution:
+      js: |
+        class OrdersService {
+          constructor(drinks, orders) { this.drinks = drinks; this.orders = orders; }
+          async place(drinkId, qty) {
+            const drink = await this.drinks.findById(drinkId);
+            if (!drink) throw Object.assign(new Error('Unknown drink'), { status: 404 });
+            return this.orders.save({ drinkId, qty, total: drink.price * qty });
+          }
+        }
+
+        class FakeDrinksRepo {
+          constructor(drinks) { this.drinks = drinks; }
+          async findById(id) {
+            const drink = this.drinks.find((d) => d.id === id);
+            return drink ? { ...drink } : null;
+          }
+        }
+
+        class FakeOrdersRepo {
+          constructor() { this.saved = []; }
+          async save(order) {
+            const saved = { id: this.saved.length + 1, ...order };
+            this.saved.push(saved);
+            return saved;
+          }
+        }
+
+        const service = new OrdersService(new FakeDrinksRepo([{ id: 1, price: 4.5 }]), new FakeOrdersRepo());
+        service.place(1, 2).then((o) => console.log(o), (e) => console.log(e.message));
+    tests:
+      - name: placing 2 × 4.5 gives total 9 and id 1
+        code: 'const s = new OrdersService(new FakeDrinksRepo([{ id: 1, price: 4.5 }]), new FakeOrdersRepo()); const o = await s.place(1, 2); return o.total === 9 && o.id === 1'
+      - name: the order is stored in saved
+        code: 'const orders = new FakeOrdersRepo(); const s = new OrdersService(new FakeDrinksRepo([{ id: 3, price: 2 }]), orders); await s.place(3, 1); await s.place(3, 5); return orders.saved.length === 2 && orders.saved[1].id === 2 && orders.saved[1].total === 10'
+      - name: an unknown drink gives a 404 error
+        code: 'const s = new OrdersService(new FakeDrinksRepo([]), new FakeOrdersRepo()); try { await s.place(9, 1); return false } catch (e) { return e.status === 404 }'
+      - name: 'findById returns a copy, not the stored object'
+        code: 'const list = [{ id: 1, price: 4 }]; const repo = new FakeDrinksRepo(list); const d = await repo.findById(1); d.price = 0; return list[0].price === 4'
 quiz:
   - q: "A unit test for OrdersService should not touch the real database. How do you supply PrismaService?"
     options: ["You can't — skip OrdersService tests and rely on e2e tests instead","Register { provide: PrismaService, useValue: mock } in the testing module","Edit OrdersService so it accepts null and checks for it in each method","Point DATABASE_URL at the production database with a read-only user"]

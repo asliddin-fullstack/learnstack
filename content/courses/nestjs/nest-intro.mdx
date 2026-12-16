@@ -7,6 +7,52 @@ takeaways:
   - "Nest gives a large Express app a fixed shape: every feature is a module with a controller (HTTP), a service (logic) and DTOs (input). New developers know where things go."
   - "The Nest CLI scaffolds everything: nest new cafe-api creates the project, nest g resource drinks generates a module, controller, service, DTOs and tests in one go."
   - "Decorators (@Module, @Controller, @Get, @Injectable, @Body) are metadata. Nest reads them at start-up to build the routes and the dependency graph — you describe, Nest wires."
+tasks:
+  - id: request-lifecycle
+    title: The request lifecycle in miniature
+    prompt: 'Nest runs guards, then pipes, then the handler. Write async handle(req, { guards, pipe, handler }) that returns { status, body }. Every guard gets req and must return true, otherwise reply 403 { error: ''Forbidden'' } without running the pipe or handler. The pipe turns req.body into the handler''s argument. A thrown error with a status becomes { status, body: { error: message } }; any other error becomes 500. Success is 200 with the handler''s result.'
+    focus: js
+    js: |
+      async function handle(req, { guards, pipe, handler }) {
+        const result = await handler(req.body);
+        return { status: 200, body: result };
+      }
+
+      const isStaff = (req) => req.user?.role === 'staff';
+      const toInt = (body) => ({ ...body, qty: Number(body.qty) });
+      handle({ user: { role: 'guest' }, body: { qty: '2' } }, { guards: [isStaff], pipe: toInt, handler: (b) => b })
+        .then((r) => console.log(r));
+    solution:
+      js: |
+        async function handle(req, { guards, pipe, handler }) {
+          try {
+            for (const guard of guards) {
+              if (!(await guard(req))) return { status: 403, body: { error: 'Forbidden' } };
+            }
+            const input = pipe ? await pipe(req.body) : req.body;
+            const result = await handler(input);
+            return { status: 200, body: result };
+          } catch (err) {
+            if (err && err.status) return { status: err.status, body: { error: err.message } };
+            return { status: 500, body: { error: 'Internal server error' } };
+          }
+        }
+
+        const isStaff = (req) => req.user?.role === 'staff';
+        const toInt = (body) => ({ ...body, qty: Number(body.qty) });
+        handle({ user: { role: 'guest' }, body: { qty: '2' } }, { guards: [isStaff], pipe: toInt, handler: (b) => b })
+          .then((r) => console.log(r));
+    tests:
+      - name: a failing guard gives 403 and the handler never runs
+        code: 'let ran = false; const r = await handle({ body: {} }, { guards: [() => false], pipe: (b) => b, handler: () => { ran = true } }); return r.status === 403 && !ran'
+      - name: the pipe output reaches the handler
+        code: 'const r = await handle({ body: { qty: ''2'' } }, { guards: [], pipe: (b) => ({ qty: Number(b.qty) }), handler: (b) => b.qty * 10 }); return r.status === 200 && r.body === 20'
+      - name: guards run before the pipe
+        code: 'let piped = false; await handle({ body: {} }, { guards: [() => false], pipe: (b) => { piped = true; return b }, handler: () => 1 }); return !piped'
+      - name: an error with status 404 becomes a 404
+        code: 'const r = await handle({ body: {} }, { guards: [], pipe: (b) => b, handler: () => { throw Object.assign(new Error(''No such order''), { status: 404 }) } }); return r.status === 404 && r.body.error === ''No such order'''
+      - name: an unexpected error becomes a 500
+        code: 'const r = await handle({ body: {} }, { guards: [], pipe: (b) => b, handler: () => { throw new Error(''db down'') } }); return r.status === 500'
 quiz:
   - q: "What does NestJS use under the hood to handle HTTP by default?"
     options: ["Its own HTTP server written in C","Express (Fastify is an option)","Koa","Nothing — it only works with GraphQL"]

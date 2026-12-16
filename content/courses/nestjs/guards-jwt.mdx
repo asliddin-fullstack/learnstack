@@ -7,6 +7,42 @@ takeaways:
   - "A guard implements canActivate(context) and returns true or throws (UnauthorizedException 401, ForbiddenException 403). Apply it with @UseGuards() on a route or controller, or register it globally with APP_GUARD."
   - "AuthService hashes with bcrypt and signs short-lived access tokens with JwtService.signAsync({ sub: user.id, role }). The JWT guard verifies the token and puts the payload on request.user; @CurrentUser() reads it."
   - "Metadata drives behaviour: @Public() marks open routes for a global auth guard, @Roles('ADMIN') is read by a RolesGuard via Reflector. Ownership checks (is this my order?) still live in services."
+tasks:
+  - id: roles-guard
+    title: A roles guard with metadata
+    prompt: 'Write canActivate({ handler, controller, user }), where handler and controller hold the metadata that decorators set (isPublic, roles). @Public() on either lets everyone in. Otherwise no user → throw { status: 401 }. Roles on the handler override roles on the controller (like reflector.getAllAndOverride). No roles → any signed-in user passes. A user without a required role → throw { status: 403 }.'
+    focus: js
+    js: |
+      function canActivate({ handler, controller, user }) {
+        const roles = controller.roles;
+        if (!roles) return true;
+        return roles.includes(user.role);
+      }
+
+      console.log(canActivate({ handler: { roles: ['admin'] }, controller: { roles: ['staff'] }, user: { role: 'staff' } }));
+    solution:
+      js: |
+        function canActivate({ handler, controller, user }) {
+          if (handler.isPublic || controller.isPublic) return true;
+          if (!user) throw { status: 401, message: 'Unauthorized' };
+          const roles = handler.roles ?? controller.roles;
+          if (!roles || roles.length === 0) return true;
+          if (!roles.includes(user.role)) throw { status: 403, message: 'Forbidden' };
+          return true;
+        }
+
+        console.log(canActivate({ handler: { roles: ['admin'] }, controller: { roles: ['staff'] }, user: { role: 'admin' } }));
+    tests:
+      - name: '@Public() lets a guest in'
+        code: 'return canActivate({ handler: { isPublic: true }, controller: {}, user: null }) === true'
+      - name: no user on a protected route → 401
+        code: 'try { canActivate({ handler: {}, controller: {}, user: null }); return false } catch (e) { return e.status === 401 }'
+      - name: no roles → any signed-in user passes
+        code: 'return canActivate({ handler: {}, controller: {}, user: { role: ''guest'' } }) === true'
+      - name: handler roles override controller roles
+        code: 'let blocked = false; try { canActivate({ handler: { roles: [''admin''] }, controller: { roles: [''staff''] }, user: { role: ''staff'' } }) } catch (e) { blocked = e.status === 403 } return blocked && canActivate({ handler: { roles: [''admin''] }, controller: { roles: [''staff''] }, user: { role: ''admin'' } }) === true'
+      - name: controller roles apply when the handler has none
+        code: 'try { canActivate({ handler: {}, controller: { roles: [''staff''] }, user: { role: ''guest'' } }); return false } catch (e) { return e.status === 403 }'
 quiz:
   - q: "A logged-in customer calls an admin-only route. Which status should the roles guard produce?"
     options: ["401 Unauthorized", "403 Forbidden", "404 Not Found", "500"]
