@@ -7,6 +7,66 @@ takeaways:
   - "BEGIN … COMMIT makes changes atomic; ROLLBACK undoes them. ACID: atomic, consistent, isolated, durable. Use SELECT … FOR UPDATE or a conditional UPDATE to avoid two requests overwriting each other."
   - "An index (usually a B-tree) lets Postgres find rows without scanning the table. Index foreign keys and columns you filter or sort by; check with EXPLAIN ANALYZE. Every index slows writes a little."
   - "Normalize: one fact in one place (customer email lives only in customers). Denormalize deliberately (cached totals, materialized views) when reads need it — and keep it in sync."
+tasks:
+  - id: order-with-stock
+    title: An index and a transaction
+    prompt: 'First create an index named idx_orders_customer on orders(customer_id). Then, inside BEGIN ... COMMIT, add an order of 2 Lattes (drink 1) for customer 4 at cafe 1 on 2026-12-05 and take 2 Lattes off the stock table, so both changes happen or neither does.'
+    sqlite: true
+    focus: sql
+    db: |
+      CREATE TABLE cafes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, city TEXT NOT NULL);
+      CREATE TABLE drinks (id INTEGER PRIMARY KEY, name TEXT NOT NULL, price REAL NOT NULL, category TEXT);
+      CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE);
+      CREATE TABLE orders (
+        id INTEGER PRIMARY KEY,
+        customer_id INTEGER NOT NULL REFERENCES customers(id),
+        cafe_id INTEGER NOT NULL REFERENCES cafes(id),
+        drink_id INTEGER NOT NULL REFERENCES drinks(id),
+        qty INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO cafes VALUES (1, 'Bean There', 'Tashkent'), (2, 'Cup & Co', 'Samarkand'), (3, 'Brew Lab', 'Tashkent');
+      INSERT INTO drinks VALUES (1, 'Latte', 4.5, 'coffee'), (2, 'Espresso', 3.0, 'coffee'), (3, 'Green tea', 2.5, 'tea'), (4, 'Mocha', 5.0, 'coffee'), (5, 'Lemonade', 3.5, NULL);
+      INSERT INTO customers VALUES (1, 'Ada', 'ada@x.io'), (2, 'Bo', 'bo@x.io'), (3, 'Cy', NULL), (4, 'Di', 'di@x.io');
+      INSERT INTO orders VALUES
+        (1, 1, 1, 1, 2, '2026-12-01'), (2, 2, 1, 3, 1, '2026-12-01'), (3, 1, 2, 4, 1, '2026-12-02'),
+        (4, 3, 3, 1, 3, '2026-12-03'), (5, 2, 3, 2, 2, '2026-12-03'), (6, 1, 1, 2, 1, '2026-12-04');
+      CREATE TABLE stock (drink_id INTEGER PRIMARY KEY REFERENCES drinks(id), qty INTEGER NOT NULL CHECK (qty >= 0));
+      INSERT INTO stock VALUES (1, 5), (2, 8), (3, 10), (4, 2), (5, 6);
+    sql: |
+      -- Tables: cafes(id, name, city), drinks(id, name, price, category),
+      --         customers(id, name, email), orders(id, customer_id, cafe_id, drink_id, qty, created_at)
+      -- stock(drink_id, qty)
+
+      -- 1. the index
+
+      -- 2. the order and the stock change, in one transaction
+      INSERT INTO orders (customer_id, cafe_id, drink_id, qty, created_at)
+      VALUES (4, 1, 1, 2, '2026-12-05');
+    solution:
+      sql: |
+        -- Tables: cafes(id, name, city), drinks(id, name, price, category),
+        --         customers(id, name, email), orders(id, customer_id, cafe_id, drink_id, qty, created_at)
+        -- stock(drink_id, qty)
+
+        CREATE INDEX idx_orders_customer ON orders (customer_id);
+
+        BEGIN;
+        INSERT INTO orders (customer_id, cafe_id, drink_id, qty, created_at)
+        VALUES (4, 1, 1, 2, '2026-12-05');
+        UPDATE stock SET qty = qty - 2 WHERE drink_id = 1;
+        COMMIT;
+    tests:
+      - name: the index exists
+        code: return query("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_orders_customer'").length === 1
+      - name: lookups by customer use the index
+        code: return query('EXPLAIN QUERY PLAN SELECT * FROM orders WHERE customer_id = 4').some((r) => String(r.detail).includes('idx_orders_customer'))
+      - name: the order for customer 4 was added once
+        code: 'return query(''SELECT count(*) AS n FROM orders WHERE customer_id = 4 AND drink_id = 1 AND qty = 2'')[0].n === 1'
+      - name: Latte stock went from 5 to 3
+        code: 'return query(''SELECT qty FROM stock WHERE drink_id = 1'')[0].qty === 3'
+      - name: the transaction was committed
+        code: 'try { query(''BEGIN''); query(''ROLLBACK''); return true; } catch { return false; }'
 quiz:
   - q: Money moves from wallet A to wallet B in two UPDATEs and the server crashes between them. What prevents a lost payment?
     options: ["Retrying the second UPDATE in a catch block until it works","Running both UPDATEs in one transaction so they commit together or not at all","A unique index on wallets so a payment can't be lost","Running both UPDATEs in parallel so they finish together"]

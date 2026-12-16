@@ -7,6 +7,47 @@ takeaways:
   - "Common Postgres types: integer/bigint, numeric(10,2) for money, text, boolean, timestamptz, uuid, jsonb. Use identity or uuid primary keys."
   - "Constraints are free validation: NOT NULL, UNIQUE, CHECK (price > 0), REFERENCES other_table(id), DEFAULT now()."
   - "INSERT … VALUES (…) RETURNING * gives you the new row back. SELECT column list FROM table reads data — avoid SELECT * in application code."
+tasks:
+  - id: menu-table
+    title: Create a table with constraints
+    prompt: 'Create menu_items with id (INTEGER PRIMARY KEY), name (required and unique) and price (required, above 0). Insert Latte 4.5, Tea 2.5 and Mocha 5.0, then select everything. The checks also try to insert bad rows: your constraints must reject them.'
+    sqlite: true
+    focus: sql
+    sql: |
+      CREATE TABLE menu_items (
+        id INTEGER,
+        name TEXT,
+        price REAL
+      );
+
+      -- insert three rows here, then SELECT * FROM menu_items;
+    solution:
+      sql: |
+        CREATE TABLE menu_items (
+          id INTEGER PRIMARY KEY,
+          name TEXT NOT NULL UNIQUE,
+          price REAL NOT NULL CHECK (price > 0)
+        );
+
+        INSERT INTO menu_items (name, price) VALUES
+          ('Latte', 4.5),
+          ('Tea', 2.5),
+          ('Mocha', 5.0);
+
+        SELECT * FROM menu_items;
+    tests:
+      - name: the table has the three rows
+        code: 'return query(''SELECT count(*) AS n FROM menu_items'')[0].n === 3'
+      - name: the last query returns them
+        code: 'return rows.map((r) => r.name).sort().join('','') === ''Latte,Mocha,Tea'''
+      - name: ids are filled in automatically
+        code: 'return query(''SELECT count(*) AS n FROM menu_items WHERE id IS NULL'')[0].n === 0'
+      - name: a row without a name is rejected
+        code: 'try { query("INSERT INTO menu_items (name, price) VALUES (NULL, 1)"); return false; } catch { return true; }'
+      - name: a duplicate name is rejected
+        code: 'try { query("INSERT INTO menu_items (name, price) VALUES (''Latte'', 1)"); return false; } catch { return true; }'
+      - name: a price of 0 or below is rejected
+        code: 'try { query("INSERT INTO menu_items (name, price) VALUES (''Free'', 0)"); return false; } catch { return true; }'
 quiz:
   - q: Which type should store a price like 3.40?
     options: ["real (float)", "numeric(10,2)", "text", "integer"]

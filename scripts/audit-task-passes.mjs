@@ -34,7 +34,7 @@ let suspicious = 0;
 for (const r of rows) {
   const task = tasks.get(r.taskId);
   if (!task) continue; // task removed from the syllabus since
-  const results = run({ html: task.html, css: task.css, js: task.js, ...r.code }, task);
+  const results = run({ html: task.html, css: task.css, js: task.js, py: task.py, sql: task.sql, ...r.code }, task);
   const ok = results && results.length > 0 && results.every((x) => x.pass);
   if (!ok) suspicious++;
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${r.taskId}  user ${r.userId}  ${new Date(r.passedAt).toISOString().slice(0, 10)}`);

@@ -79,13 +79,13 @@ learningRouter.post('/progress/:course/:lesson/complete', async (req, res) => {
   res.json(await reward(userId, lesson.xp, localDate(req)));
 });
 
-const codeSchema = z.object({ html: z.string().max(20_000), css: z.string().max(20_000), js: z.string().max(20_000), py: z.string().max(20_000) }).partial();
+const codeSchema = z.object({ html: z.string().max(20_000), css: z.string().max(20_000), js: z.string().max(20_000), py: z.string().max(20_000), sql: z.string().max(20_000) }).partial();
 
 const squash = (s: string | undefined) => (s ?? '').replace(/\s+/g, '');
 
 /** True when the submitted files are the untouched starter code (ignoring whitespace); a missing file counts as unchanged. */
-export function isStarterCode(task: { html?: string; css?: string; js?: string; py?: string }, code: { html?: string; css?: string; js?: string; py?: string }) {
-  return (['html', 'css', 'js', 'py'] as const).every((f) => squash(code[f] ?? task[f]) === squash(task[f]));
+export function isStarterCode(task: { html?: string; css?: string; js?: string; py?: string; sql?: string }, code: { html?: string; css?: string; js?: string; py?: string; sql?: string }) {
+  return (['html', 'css', 'js', 'py', 'sql'] as const).every((f) => squash(code[f] ?? task[f]) === squash(task[f]));
 }
 
 // Tests run in the learner's browser (running their code on the server would need a real sandboxed browser), so a

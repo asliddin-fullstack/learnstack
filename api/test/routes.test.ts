@@ -181,6 +181,13 @@ describe('learning', () => {
     expect(db.prisma.taskPass.create).toHaveBeenCalledOnce();
   });
 
+  it('rejects untouched SQL starter code too', async () => {
+    const { getTask } = await import('../src/lib/content.js');
+    const task = getTask('sql/joins/orders-per-customer')!.task;
+    const res = await request(app).post('/api/tasks/attempt').set('Cookie', cookie).send({ taskId: task.id, passed: true, code: { sql: ` ${task.sql}` } });
+    expect(res.status).toBe(422);
+  });
+
   it('scores quizzes on the server and gives XP only for the first attempt', async () => {
     const { getLesson } = await import('../src/lib/content.js');
     const answers = getLesson('css/box-model')!.quiz.map((q) => q.answer);

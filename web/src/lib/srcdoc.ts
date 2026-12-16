@@ -1,5 +1,5 @@
 // Builds the sandboxed preview document for a code task and parses what it reports back.
-export interface Files { html?: string; css?: string; js?: string; py?: string }
+export interface Files { html?: string; css?: string; js?: string; py?: string; sql?: string }
 export interface TestSpec { name: string; code: string }
 export interface TestResult { name: string; pass: boolean; error?: string }
 export interface LogLine { level: 'log' | 'warn' | 'error'; text: string }
@@ -58,7 +58,41 @@ const PY_BOOT = `(async function(){
   if(tests)window.__rmPost({type:'results',results:results});
 })();`;
 
-export function buildSrcdoc(files: Files, runId: string, tests?: TestSpec[], opts: { tailwind?: boolean; react?: boolean; python?: boolean } = {}): string {
+// SQL lessons: SQLite compiled to WebAssembly (sql.js). A fresh in-memory database per run: the task's hidden setup
+// script, then the learner's query.sql. Every result set is shown as a table. Tests are JS and get
+// rows (the last result set, as objects) and query(sql) (runs SQL against the database afterwards).
+const SQLJS = 'https://cdn.jsdelivr.net/npm/sql.js@1.17.0/dist/';
+const SQL_BOOT = `(async function(){
+  var out=document.getElementById('rm-out'),tests=window.__rmSqlTests,results=[];
+  var objs=function(set){return set?set.values.map(function(v){var o={};set.columns.forEach(function(c,i){o[c]=v[i];});return o;}):[];};
+  var cell=function(v){var td=document.createElement('td');td.textContent=v===null?'NULL':String(v);if(v===null)td.style.color='#999';return td;};
+  var table=function(set){var t=document.createElement('table'),h=document.createElement('tr');
+    set.columns.forEach(function(c){var th=document.createElement('th');th.textContent=c;h.appendChild(th);});t.appendChild(h);
+    set.values.forEach(function(v){var tr=document.createElement('tr');v.forEach(function(x){tr.appendChild(cell(x));});t.appendChild(tr);});out.appendChild(t);
+    var n=document.createElement('p');n.textContent=set.values.length+(set.values.length===1?' row':' rows');out.appendChild(n);};
+  var note=function(text,err){var p=document.createElement('p');p.textContent=text;if(err)p.style.color='#c00';out.appendChild(p);};
+  try{
+    var SQL=await initSqlJs({locateFile:function(f){return ${JSON.stringify(SQLJS)}+f;}});
+    var db=new SQL.Database();
+    if(window.__rmSqlSetup)db.exec(window.__rmSqlSetup);
+    var sets=[];
+    try{sets=db.exec(document.getElementById('rm-src').textContent);}
+    catch(e){note('Error: '+e.message,true);console.error(e.message);}
+    sets.forEach(table);
+    if(!sets.length&&!out.textContent)note('Done. No rows returned (changed '+db.getRowsModified()+' rows in the last statement).');
+    var rows=objs(sets[sets.length-1]);
+    var query=function(q){var r=db.exec(q);return objs(r[r.length-1]);};
+    if(tests){for(var i=0;i<tests.length;i++){var t=tests[i];
+      try{var ok=await new Function('rows','query','logs','return (async function(){'+t.code+'\\n})()')(rows,query,window.__rmLogs);results.push({name:t.name,pass:!!ok});}
+      catch(e){results.push({name:t.name,pass:false,error:String(e&&e.message||e)});}}}
+  }catch(e){
+    console.error('Could not load SQLite: '+(e&&e.message||e));
+    if(tests)results=tests.map(function(t){return {name:t.name,pass:false,error:'SQLite did not load'};});
+  }
+  if(tests)window.__rmPost({type:'results',results:results});
+})();`;
+
+export function buildSrcdoc(files: Files, runId: string, tests?: TestSpec[], opts: { tailwind?: boolean; react?: boolean; python?: boolean; sqlite?: boolean; setup?: string } = {}): string {
   const harness = `
 (function(){
   var RUN=${json(runId)};
@@ -85,7 +119,7 @@ export function buildSrcdoc(files: Files, runId: string, tests?: TestSpec[], opt
   window.__rmPost=post;
 })();`;
 
-  const runner = tests && !opts.python
+  const runner = tests && !opts.python && !opts.sqlite
     ? `
 window.addEventListener('load',function(){
   var t0=Date.now();
@@ -116,7 +150,14 @@ function run(){
 ${opts.tailwind ? `<script src="${TAILWIND}"></script>\n` : ''}${opts.react ? `<script type="importmap">${JSON.stringify({ imports: REACT_IMPORTS })}</script>\n<script src="${BABEL}"></script>\n` : ''}<style${opts.tailwind ? ' type="text/tailwindcss"' : ''}>${safeCss(files.css ?? '')}</style>
 <script>${harness}</script></head><body>
 ${files.html ?? ''}
-${opts.python
+${opts.sqlite
+    ? `<style>#rm-out table{border-collapse:collapse;font:13px ui-monospace,monospace;margin:0 0 4px}#rm-out th,#rm-out td{border:1px solid #ddd;padding:3px 8px;text-align:left}#rm-out th{background:#f4f4f4}#rm-out p{margin:0 0 12px;font-size:12px;color:#666}</style>
+<div id="rm-out"></div>
+<script type="text/plain" id="rm-src">${safeJs(files.sql ?? '')}</script>
+<script>window.__rmSqlTests=${tests ? json(tests) : 'null'};window.__rmSqlSetup=${json(opts.setup ?? '')};</script>
+<script src="${SQLJS}sql-wasm.js"></script>
+<script>${SQL_BOOT}</script>`
+    : opts.python
     ? `<pre id="rm-out" style="margin:0;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap"></pre>
 <script type="text/plain" id="rm-src">${safeJs(files.py ?? '')}</script>
 <script>window.__rmPyTests=${tests ? json(tests) : 'null'};</script>

@@ -17,7 +17,7 @@ let bad = 0, count = 0;
 for (const lesson of loadAllLessons('en').values()) {
   if (!lesson.id.startsWith(prefix)) continue;
   for (const task of lesson.tasks) {
-    const starter = { html: task.html, css: task.css, js: task.js };
+    const starter = { html: task.html, css: task.css, js: task.js, py: task.py, sql: task.sql };
     const s = run(starter, task);
     const f = run({ ...starter, ...task.solution }, task);
     count += 2;

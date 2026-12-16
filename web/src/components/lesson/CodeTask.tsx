@@ -4,6 +4,7 @@ import { html as htmlLang } from '@codemirror/lang-html';
 import { acceptCompletion } from '@codemirror/autocomplete';
 import { javascript, javascriptLanguage, scopeCompletionSource } from '@codemirror/lang-javascript';
 import { python } from '@codemirror/lang-python';
+import { sql as sqlLang, SQLite } from '@codemirror/lang-sql';
 import { Prec } from '@codemirror/state';
 import { abbreviationTracker, EmmetKnownSyntax } from '@emmetio/codemirror6-plugin';
 import { keymap } from '@codemirror/view';
@@ -25,16 +26,20 @@ export interface TaskData {
   css?: string;
   js?: string;
   py?: string;
-  focus?: 'html' | 'css' | 'js' | 'py';
+  sql?: string;
+  focus?: 'html' | 'css' | 'js' | 'py' | 'sql';
   tailwind?: boolean;
   react?: boolean;
   python?: boolean;
+  sqlite?: boolean;
+  /** SQL tasks: hidden script that creates and fills the tables before query.sql runs */
+  db?: string;
   solution?: Files;
   tests: { name: string; code: string }[];
 }
 
-type Tab = 'html' | 'css' | 'js' | 'py';
-const TAB_FILE: Record<Tab, string> = { html: 'index.html', css: 'style.css', js: 'script.js', py: 'main.py' };
+type Tab = 'html' | 'css' | 'js' | 'py' | 'sql';
+const TAB_FILE: Record<Tab, string> = { html: 'index.html', css: 'style.css', js: 'script.js', py: 'main.py', sql: 'query.sql' };
 // Tab: expand an Emmet abbreviation, else accept the highlighted suggestion, else indent (the wrapper's default).
 // Highest precedence, because @uiw/react-codemirror puts its indent-with-Tab keymap first.
 const tabKeys = Prec.highest(keymap.of([{ key: 'Tab', run: acceptCompletion }]));
@@ -45,6 +50,7 @@ const LANGS = {
   css: [cssLang(), Prec.highest(abbreviationTracker({ syntax: EmmetKnownSyntax.css })), tabKeys],
   js: [javascript(), javascriptLanguage.data.of({ autocomplete: scopeCompletionSource(globalThis) }), tabKeys],
   py: [python(), tabKeys],
+  sql: [sqlLang({ dialect: SQLite, upperCaseKeywords: true }), tabKeys],
 };
 // React tasks: JSX syntax in the JS tab.
 const JSX = [javascript({ jsx: true }), javascriptLanguage.data.of({ autocomplete: scopeCompletionSource(globalThis) }), tabKeys];
@@ -73,8 +79,8 @@ const draftKey = (id: string) => `rm:task:${id}`;
 const newRunId = () => Math.random().toString(36).slice(2);
 
 export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) {
-  const starter = useMemo<Files>(() => ({ html: task.html, css: task.css, js: task.js, py: task.py }), [task]);
-  const tabs = (['html', 'css', 'js', 'py'] as Tab[]).filter((k) => typeof starter[k] === 'string');
+  const starter = useMemo<Files>(() => ({ html: task.html, css: task.css, js: task.js, py: task.py, sql: task.sql }), [task]);
+  const tabs = (['html', 'css', 'js', 'py', 'sql'] as Tab[]).filter((k) => typeof starter[k] === 'string');
   const [files, setFiles] = useState<Files>(starter);
   const [tab, setTab] = useState<Tab>(task.focus ?? tabs[tabs.length - 1] ?? 'html');
   const [srcdoc, setSrcdoc] = useState('');
@@ -103,7 +109,7 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
       if (task.python) return;
       runId.current = newRunId();
       setLogs([]);
-      setSrcdoc(buildSrcdoc(files, runId.current, undefined, { tailwind: task.tailwind, react: task.react }));
+      setSrcdoc(buildSrcdoc(files, runId.current, undefined, { tailwind: task.tailwind, react: task.react, sqlite: task.sqlite, setup: task.db }));
     }, 350);
     return () => clearTimeout(id);
   }, [files, task.id]);
@@ -140,11 +146,11 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
     setLogs([]);
     setRunning(true);
     runId.current = newRunId();
-    setSrcdoc(buildSrcdoc(files, runId.current, task.tests, { tailwind: task.tailwind, react: task.react, python: task.python }));
+    setSrcdoc(buildSrcdoc(files, runId.current, task.tests, { tailwind: task.tailwind, react: task.react, python: task.python, sqlite: task.sqlite, setup: task.db }));
     timeout.current = setTimeout(() => {
       setRunning(false);
       setError(t.task.timeout);
-    }, task.python ? 45_000 : 4000); // the first Python run downloads the runtime (~10 MB, cached after)
+    }, task.python ? 45_000 : task.sqlite ? 15_000 : 4000); // the first Python run downloads the runtime (~10 MB, cached after)
   }
 
   // Ctrl/Cmd+Enter in the editor runs the checks; the ref keeps the keymap pointed at the latest files.
@@ -209,7 +215,7 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
       </div>
 
       <div className="flex h-[35vh] flex-col border-t border-line md:h-auto md:border-t-0 md:border-l">
-        <div className="label shrink-0 border-b border-line bg-surface px-4 py-2">{task.python ? t.task.output : t.task.preview}</div>
+        <div className="label shrink-0 border-b border-line bg-surface px-4 py-2">{task.python || task.sqlite ? t.task.output : t.task.preview}</div>
         <iframe ref={frame} title={t.task.preview} sandbox="allow-scripts allow-modals allow-forms" srcDoc={srcdoc} className="block min-h-0 w-full flex-1 bg-white" />
       </div>
       </div>

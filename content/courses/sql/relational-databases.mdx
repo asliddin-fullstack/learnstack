@@ -7,6 +7,49 @@ takeaways:
   - "Table = a type of thing (drinks, orders); row = one thing; column = one property with a fixed type. A primary key identifies each row; a foreign key points to a row in another table."
   - "PostgreSQL: powerful, strict, the default for web backends. SQLite: a single file, great for local tools, tests and small apps. MySQL/MariaDB: widespread on older stacks."
   - "Databases guarantee things your code can't easily: types, uniqueness, relationships, transactions — and they survive restarts."
+tasks:
+  - id: cheap-drinks
+    title: Your first SELECT
+    prompt: 'The drinks table is already filled in. Write one query that returns only the name and price of drinks that cost less than 4, cheapest first.'
+    sqlite: true
+    focus: sql
+    db: |
+      CREATE TABLE cafes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, city TEXT NOT NULL);
+      CREATE TABLE drinks (id INTEGER PRIMARY KEY, name TEXT NOT NULL, price REAL NOT NULL, category TEXT);
+      CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE);
+      CREATE TABLE orders (
+        id INTEGER PRIMARY KEY,
+        customer_id INTEGER NOT NULL REFERENCES customers(id),
+        cafe_id INTEGER NOT NULL REFERENCES cafes(id),
+        drink_id INTEGER NOT NULL REFERENCES drinks(id),
+        qty INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO cafes VALUES (1, 'Bean There', 'Tashkent'), (2, 'Cup & Co', 'Samarkand'), (3, 'Brew Lab', 'Tashkent');
+      INSERT INTO drinks VALUES (1, 'Latte', 4.5, 'coffee'), (2, 'Espresso', 3.0, 'coffee'), (3, 'Green tea', 2.5, 'tea'), (4, 'Mocha', 5.0, 'coffee'), (5, 'Lemonade', 3.5, NULL);
+      INSERT INTO customers VALUES (1, 'Ada', 'ada@x.io'), (2, 'Bo', 'bo@x.io'), (3, 'Cy', NULL), (4, 'Di', 'di@x.io');
+      INSERT INTO orders VALUES
+        (1, 1, 1, 1, 2, '2026-12-01'), (2, 2, 1, 3, 1, '2026-12-01'), (3, 1, 2, 4, 1, '2026-12-02'),
+        (4, 3, 3, 1, 3, '2026-12-03'), (5, 2, 3, 2, 2, '2026-12-03'), (6, 1, 1, 2, 1, '2026-12-04');
+    sql: |
+      -- Tables: cafes(id, name, city), drinks(id, name, price, category),
+      --         customers(id, name, email), orders(id, customer_id, cafe_id, drink_id, qty, created_at)
+      SELECT * FROM drinks;
+    solution:
+      sql: |
+        -- Tables: cafes(id, name, city), drinks(id, name, price, category),
+        --         customers(id, name, email), orders(id, customer_id, cafe_id, drink_id, qty, created_at)
+        SELECT name, price
+        FROM drinks
+        WHERE price < 4
+        ORDER BY price;
+    tests:
+      - name: returns only the name and price columns
+        code: 'return rows.length > 0 && Object.keys(rows[0]).join('','') === ''name,price'''
+      - name: only drinks under 4
+        code: return rows.length === 3 && rows.every((r) => r.price < 4)
+      - name: cheapest first
+        code: 'return rows.map((r) => r.name).join('','') === ''Green tea,Espresso,Lemonade'''
 quiz:
   - q: What does a foreign key do?
     options: ["Encrypts the column so only the linked table can read it","Links a row to a row in another table and stops links to rows that don't exist","Makes the column unique across both tables","Copies the other table's row into this one on insert"]

@@ -7,6 +7,57 @@ takeaways:
   - "const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL }); await pool.query(sql, params) returns { rows }. One pool per app, created once."
   - "Never build SQL by gluing strings with user input. Use placeholders: pool.query('SELECT * FROM todos WHERE id = $1', [id]). The driver sends values separately."
   - "Transactions need one client: const c = await pool.connect(); BEGIN … COMMIT/ROLLBACK; c.release() in finally."
+tasks:
+  - id: upsert-customer
+    title: Upsert instead of a unique-violation error
+    prompt: 'email is UNIQUE, so inserting ada@x.io again fails with a unique violation (Postgres code 23505). Rewrite the insert with ON CONFLICT (email) DO UPDATE so Ada''s name becomes ''Ada Lovelace'' and Eve is added. In Node this is the SQL you would pass to pool.query with $1, $2 parameters.'
+    sqlite: true
+    focus: sql
+    db: |
+      CREATE TABLE cafes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, city TEXT NOT NULL);
+      CREATE TABLE drinks (id INTEGER PRIMARY KEY, name TEXT NOT NULL, price REAL NOT NULL, category TEXT);
+      CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE);
+      CREATE TABLE orders (
+        id INTEGER PRIMARY KEY,
+        customer_id INTEGER NOT NULL REFERENCES customers(id),
+        cafe_id INTEGER NOT NULL REFERENCES cafes(id),
+        drink_id INTEGER NOT NULL REFERENCES drinks(id),
+        qty INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO cafes VALUES (1, 'Bean There', 'Tashkent'), (2, 'Cup & Co', 'Samarkand'), (3, 'Brew Lab', 'Tashkent');
+      INSERT INTO drinks VALUES (1, 'Latte', 4.5, 'coffee'), (2, 'Espresso', 3.0, 'coffee'), (3, 'Green tea', 2.5, 'tea'), (4, 'Mocha', 5.0, 'coffee'), (5, 'Lemonade', 3.5, NULL);
+      INSERT INTO customers VALUES (1, 'Ada', 'ada@x.io'), (2, 'Bo', 'bo@x.io'), (3, 'Cy', NULL), (4, 'Di', 'di@x.io');
+      INSERT INTO orders VALUES
+        (1, 1, 1, 1, 2, '2026-12-01'), (2, 2, 1, 3, 1, '2026-12-01'), (3, 1, 2, 4, 1, '2026-12-02'),
+        (4, 3, 3, 1, 3, '2026-12-03'), (5, 2, 3, 2, 2, '2026-12-03'), (6, 1, 1, 2, 1, '2026-12-04');
+    sql: |
+      -- Tables: cafes(id, name, city), drinks(id, name, price, category),
+      --         customers(id, name, email), orders(id, customer_id, cafe_id, drink_id, qty, created_at)
+      INSERT INTO customers (name, email) VALUES
+        ('Ada Lovelace', 'ada@x.io'),
+        ('Eve', 'eve@x.io');
+
+      SELECT name, email FROM customers ORDER BY id;
+    solution:
+      sql: |
+        -- Tables: cafes(id, name, city), drinks(id, name, price, category),
+        --         customers(id, name, email), orders(id, customer_id, cafe_id, drink_id, qty, created_at)
+        INSERT INTO customers (name, email) VALUES
+          ('Ada Lovelace', 'ada@x.io'),
+          ('Eve', 'eve@x.io')
+        ON CONFLICT (email) DO UPDATE SET name = excluded.name;
+
+        SELECT name, email FROM customers ORDER BY id;
+    tests:
+      - name: Ada's name was updated
+        code: 'return query("SELECT name FROM customers WHERE email = ''ada@x.io''")[0]?.name === ''Ada Lovelace'''
+      - name: Eve was added
+        code: 'return query("SELECT count(*) AS n FROM customers WHERE email = ''eve@x.io''")[0].n === 1'
+      - name: there is no duplicate Ada
+        code: 'return query(''SELECT count(*) AS n FROM customers'')[0].n === 5'
+      - name: the last query lists the five customers
+        code: return rows.length === 5
 quiz:
   - q: "Why is `SELECT * FROM users WHERE email = '${email}'` dangerous?"
     options: ["Template strings make Postgres re-plan the query on every call","A crafted email can change the SQL (SQL injection) and read or destroy data","Postgres rejects template strings unless they're tagged with sql","It returns every column, including password hashes, to the client"]
