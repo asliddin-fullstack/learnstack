@@ -7,6 +7,70 @@ takeaways:
   - "Structure even small tools as a package: src/cafe_report with separate modules for parsing (io), domain logic (report), outside services (rates) and the CLI layer (cli). The CLI only parses arguments and prints; everything else is plain, testable functions."
   - "argparse gives subcommands, typed arguments, defaults and --help for free; [project.scripts] in pyproject.toml installs a cafe-report command. Return non-zero exit codes on failure so shells, cron and CI can react."
   - "Validate input rows and report bad lines instead of crashing, use Decimal for money, log with the logging module (-v for debug), and cover the logic with pytest using tmp_path files and a fake rates client passed in as a parameter."
+tasks:
+  - id: report-in-usd
+    title: The report logic
+    prompt: 'orders have an ''amount'' (a string like ''12.50'') and a ''currency''. rates maps a currency to its USD rate as a string. Write build_report(orders, rates) that returns {currency: total in USD} as Decimals rounded to cents, plus a ''TOTAL'' key. Use Decimal, not float.'
+    python: true
+    focus: py
+    py: |
+      from decimal import Decimal
+
+      orders = [
+          {"amount": "12.50", "currency": "EUR"},
+          {"amount": "7.25", "currency": "EUR"},
+          {"amount": "10000", "currency": "UZS"},
+      ]
+      rates = {"EUR": "1.08", "UZS": "0.000079"}
+
+      def build_report(orders, rates):
+          report = {}
+          for o in orders:
+              usd = float(o["amount"]) * float(rates[o["currency"]])
+              report[o["currency"]] = report.get(o["currency"], 0) + usd
+          return report
+
+      print(build_report(orders, rates))
+    solution:
+      py: |
+        from decimal import Decimal, ROUND_HALF_UP
+
+        orders = [
+            {"amount": "12.50", "currency": "EUR"},
+            {"amount": "7.25", "currency": "EUR"},
+            {"amount": "10000", "currency": "UZS"},
+        ]
+        rates = {"EUR": "1.08", "UZS": "0.000079"}
+
+        def to_money(value):
+            return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+        def build_report(orders, rates):
+            sums = {}
+            for o in orders:
+                usd = Decimal(o["amount"]) * Decimal(rates[o["currency"]])
+                sums[o["currency"]] = sums.get(o["currency"], Decimal(0)) + usd
+            report = {cur: to_money(v) for cur, v in sums.items()}
+            report["TOTAL"] = to_money(sum(sums.values(), Decimal(0)))
+            return report
+
+        print(build_report(orders, rates))
+    tests:
+      - name: EUR is Decimal("21.33")
+        code: |-
+          from decimal import Decimal
+          r = build_report(orders, rates)
+          assert r.get("EUR") == Decimal("21.33") and isinstance(r["EUR"], Decimal), r
+      - name: UZS is Decimal("0.79")
+        code: |-
+          from decimal import Decimal
+          assert build_report(orders, rates).get("UZS") == Decimal("0.79")
+      - name: TOTAL is Decimal("22.12")
+        code: |-
+          from decimal import Decimal
+          assert build_report(orders, rates).get("TOTAL") == Decimal("22.12"), build_report(orders, rates)
+      - name: no orders gives a TOTAL of 0
+        code: 'assert build_report([], rates) == {"TOTAL": 0}, build_report([], rates)'
 quiz:
   - q: "Where should the report calculations live?"
     options: ["Inside the argparse handler, next to the flags they use","In plain functions in their own module, so tests can call them without the CLI","In a global dictionary that every function can update","In the main block, so they only run from the terminal"]

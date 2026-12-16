@@ -7,6 +7,58 @@ takeaways:
   - "def name(params): with an indented body; return sends a value back (None if omitted). Return several values as a tuple and unpack them: total, tax = calc(order)."
   - "Call with positional or keyword arguments (price(drink='latte', size='L')). *args collects extra positional arguments as a tuple, **kwargs extra keyword arguments as a dict; parameters after * are keyword-only."
   - "Never use a mutable default (def f(items=[])) — it's shared between calls; use None and create the list inside. Functions are values: pass them around, wrap them in decorators, use lambda for tiny one-liners."
+tasks:
+  - id: orders-and-discounts
+    title: Keyword arguments and a closure
+    prompt: 'Fix make_order(drink, *, qty=1, extras=None) so it returns {''drink'', ''qty'', ''extras''} and every order gets its own extras list. Then write discount(percent) that returns a function: discount(10)(50) should be 45.0.'
+    python: true
+    focus: py
+    py: |
+      def make_order(drink, *, qty=1, extras=[]):
+          extras.append("napkin")
+          return {"drink": drink, "qty": qty, "extras": extras}
+
+      def discount(percent):
+          # return a function that takes a price and applies the discount
+          pass
+
+      print(make_order("Latte"), make_order("Tea", qty=2))
+    solution:
+      py: |
+        def make_order(drink, *, qty=1, extras=None):
+            extras = list(extras or [])
+            extras.append("napkin")
+            return {"drink": drink, "qty": qty, "extras": extras}
+
+        def discount(percent):
+            def apply(price):
+                return price * (100 - percent) / 100
+            return apply
+
+        print(make_order("Latte"), make_order("Tea", qty=2))
+    tests:
+      - name: two orders do not share their extras
+        code: |-
+          a = make_order("Latte")
+          b = make_order("Tea")
+          assert a["extras"] == ["napkin"] and b["extras"] == ["napkin"], (a, b)
+      - name: qty must be passed by keyword
+        code: |-
+          try:
+              make_order("Latte", 2)
+          except TypeError:
+              pass
+          else:
+              raise AssertionError("make_order('Latte', 2) should be a TypeError")
+      - name: discount(10)(50) is 45.0
+        code: |-
+          f = discount(10)
+          assert callable(f), "discount() must return a function"
+          assert f(50) == 45.0, f(50)
+      - name: each discount remembers its own percent
+        code: |-
+          half, tenth = discount(50), discount(10)
+          assert half(20) == 10 and tenth(20) == 18
 quiz:
   - q: "What does **kwargs collect?"
     options: ["Extra positional arguments as a list", "Extra keyword arguments as a dict", "All arguments as a tuple", "Only required arguments"]

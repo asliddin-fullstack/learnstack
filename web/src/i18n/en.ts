@@ -79,7 +79,7 @@ export const en = {
   },
   task: {
     yourTurn: 'Your turn', console: 'Console', openEditor: 'Open the editor', passed: 'passed', tab: (n: number) => `Task ${n}`, tasks: 'Tasks', label: (t: string) => `Task: ${t}`,
-    reset: 'Reset to starter code', run: 'Run checks', running: 'Running…', preview: 'Preview', editor: (f: string) => `${f} editor`,
+    reset: 'Reset to starter code', run: 'Run checks', running: 'Running…', preview: 'Preview', output: 'Output', editor: (f: string) => `${f} editor`,
     timeout: 'The checks did not finish in time. Is there an endless loop in your code?',
     summary: (p: number, f: number) => `${p} passed, ${f} failed`, nice: 'nice work', stuck: 'Stuck? Show solution',
     ready: 'Press “Run checks” when you’re ready.',

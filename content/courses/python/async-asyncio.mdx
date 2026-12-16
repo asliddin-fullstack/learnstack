@@ -7,6 +7,55 @@ takeaways:
   - "async def makes a coroutine; await pauses it until the awaited I/O is done, letting the event loop run other tasks. asyncio.run(main()) starts the loop. Calling an async function without await does nothing but create a coroutine object."
   - "Run independent I/O concurrently with asyncio.gather(...) or async with asyncio.TaskGroup(); bound it with asyncio.timeout(5) and asyncio.Semaphore(10). Use async libraries (httpx.AsyncClient, asyncpg, SQLAlchemy async) — a blocking call like time.sleep or requests.get freezes everything."
   - "Async helps when the program waits on I/O: many HTTP calls, database queries, sockets. CPU-heavy work (image processing, number crunching) needs processes (ProcessPoolExecutor), and blocking libraries can be pushed to a thread with asyncio.to_thread."
+tasks:
+  - id: gather-menus
+    title: Fetch menus at the same time
+    prompt: 'fetch_menu(cafe_id) pretends to be a slow HTTP call (0.1 s). fetch_all(ids) awaits them one by one, so 5 cafes take 0.5 s. Rewrite it with asyncio.gather so all requests run at once, keeping the results in the same order as ids.'
+    python: true
+    focus: py
+    py: |
+      import asyncio
+
+      async def fetch_menu(cafe_id):
+          await asyncio.sleep(0.1)
+          return {"cafe": cafe_id, "drinks": ["Latte", "Tea"]}
+
+      async def fetch_all(ids):
+          results = []
+          for cafe_id in ids:
+              results.append(await fetch_menu(cafe_id))
+          return results
+
+      menus = await fetch_all([1, 2, 3])
+      print([m["cafe"] for m in menus])
+    solution:
+      py: |
+        import asyncio
+
+        async def fetch_menu(cafe_id):
+            await asyncio.sleep(0.1)
+            return {"cafe": cafe_id, "drinks": ["Latte", "Tea"]}
+
+        async def fetch_all(ids):
+            return await asyncio.gather(*(fetch_menu(cafe_id) for cafe_id in ids))
+
+        menus = await fetch_all([1, 2, 3])
+        print([m["cafe"] for m in menus])
+    tests:
+      - name: 'returns one menu per id, in order'
+        code: |-
+          r = await fetch_all([3, 1, 2])
+          assert [m["cafe"] for m in r] == [3, 1, 2], r
+      - name: 'five cafes take about 0.1 s, not 0.5 s'
+        code: |-
+          import asyncio
+          loop = asyncio.get_running_loop()
+          t = loop.time()
+          await fetch_all([1, 2, 3, 4, 5])
+          elapsed = loop.time() - t
+          assert elapsed < 0.3, f"took {elapsed:.2f} s"
+      - name: returns a list
+        code: 'assert list(await fetch_all([1])) == [{"cafe": 1, "drinks": ["Latte", "Tea"]}]'
 quiz:
   - q: "When does async help?"
     options: ["For CPU-heavy calculations like resizing images or crunching large numbers","When the program spends time waiting on I/O — network, database, files","Always — rewriting any code with async/await makes it run faster","When the machine has many CPU cores, because each coroutine gets its own core"]

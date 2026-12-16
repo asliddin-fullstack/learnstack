@@ -7,6 +7,54 @@ takeaways:
   - "Every .py file is a module; a folder of modules (usually with __init__.py) is a package. import cafe.orders or from cafe.orders import place_order — prefer explicit imports over from x import *."
   - "if __name__ == '__main__': runs code only when the file is executed directly, not when it's imported — and python -m cafe.cli runs a module inside a package with correct imports."
   - "The standard library covers a lot (pathlib, json, csv, datetime, logging, argparse, collections, itertools). For the rest, install packages into the venv: httpx or requests for HTTP, python-dotenv or pydantic-settings for configuration."
+tasks:
+  - id: settings-from-env
+    title: Settings from the environment
+    prompt: 'Write load_settings(env) that takes a dict like os.environ and returns {''debug'', ''port'', ''db_url''}. debug is True only for ''1'' or ''true'' (any case), port is an int with a default of 8000, and a missing DB_URL raises RuntimeError with a message that names it.'
+    python: true
+    focus: py
+    py: |
+      def load_settings(env):
+          return {
+              "debug": env.get("DEBUG"),
+              "port": env.get("PORT"),
+              "db_url": env.get("DB_URL"),
+          }
+
+      print(load_settings({"DEBUG": "true", "DB_URL": "postgres://localhost/cafe"}))
+    solution:
+      py: |
+        def load_settings(env):
+            if "DB_URL" not in env:
+                raise RuntimeError("DB_URL is not set")
+            return {
+                "debug": env.get("DEBUG", "").lower() in ("1", "true"),
+                "port": int(env.get("PORT", "8000")),
+                "db_url": env["DB_URL"],
+            }
+
+        print(load_settings({"DEBUG": "true", "DB_URL": "postgres://localhost/cafe"}))
+    tests:
+      - name: DEBUG='True' gives debug True
+        code: |-
+          s = load_settings({"DEBUG": "True", "DB_URL": "x"})
+          assert s["debug"] is True, s
+      - name: no DEBUG gives debug False
+        code: |-
+          s = load_settings({"DB_URL": "x"})
+          assert s["debug"] is False, s
+      - name: 'port is an int, 8000 by default'
+        code: |-
+          assert load_settings({"DB_URL": "x"})["port"] == 8000
+          assert load_settings({"DB_URL": "x", "PORT": "5000"})["port"] == 5000
+      - name: a missing DB_URL raises RuntimeError naming it
+        code: |-
+          try:
+              load_settings({})
+          except RuntimeError as e:
+              assert "DB_URL" in str(e), str(e)
+          else:
+              raise AssertionError("no RuntimeError")
 quiz:
   - q: "What does if __name__ == '__main__' do?"
     options: ["Defines main() as the entry point, like in C or Java","Runs the block only when the file is run directly, not when imported","Makes the names in the block private to the module","Required at the top of every Python file to run it"]

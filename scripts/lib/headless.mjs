@@ -17,7 +17,7 @@ export function headless() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rm-verify-'));
   /** @returns {{name: string, pass: boolean}[] | null} test results, or null if Chrome hung or crashed */
   function run(files, task) {
-    const doc = buildSrcdoc(files, 'r1', task.tests, { tailwind: task.tailwind, react: task.react }).replace('<head>', '<head>' + probe);
+    const doc = buildSrcdoc(files, 'r1', task.tests, { tailwind: task.tailwind, react: task.react, python: task.python }).replace('<head>', '<head>' + probe);
     const file = path.join(tmp, 'page.html');
     fs.writeFileSync(file, doc);
     let out;

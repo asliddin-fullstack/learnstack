@@ -7,6 +7,57 @@ takeaways:
   - "try: risky code, except SpecificError as e: handle it, else: runs if nothing failed, finally: always runs. Catch the narrowest exception you expect (KeyError, ValueError) — never a bare except: that hides bugs and even Ctrl+C."
   - "raise ValueError('qty must be 1–20') signals bad input; define class OutOfStock(CafeError) for domain errors callers can catch. Use raise NewError(...) from e to keep the original cause in the traceback."
   - "Read tracebacks bottom-up: the last line is the error, the lines above show the call path. Python favours EAFP — try the operation and handle failure — over checking every condition first."
+tasks:
+  - id: invalid-quantity
+    title: A custom exception with a cause
+    prompt: 'Define InvalidQuantity as a subclass of ValueError. Write parse_qty(text) that returns an int from 1 to 10. For text that isn''t a number, raise InvalidQuantity from the original ValueError; for numbers outside 1-10, raise InvalidQuantity too.'
+    python: true
+    focus: py
+    py: |
+      class InvalidQuantity(Exception):
+          pass
+
+      def parse_qty(text):
+          return int(text)
+
+      print(parse_qty("3"))
+    solution:
+      py: |
+        class InvalidQuantity(ValueError):
+            pass
+
+        def parse_qty(text):
+            try:
+                qty = int(text)
+            except ValueError as err:
+                raise InvalidQuantity(f"not a number: {text!r}") from err
+            if not 1 <= qty <= 10:
+                raise InvalidQuantity(f"qty must be 1-10, got {qty}")
+            return qty
+
+        print(parse_qty("3"))
+    tests:
+      - name: InvalidQuantity is a ValueError
+        code: 'assert issubclass(InvalidQuantity, ValueError)'
+      - name: parse_qty("3") is 3
+        code: assert parse_qty("3") == 3
+      - name: parse_qty("abc") raises InvalidQuantity from the ValueError
+        code: |-
+          try:
+              parse_qty("abc")
+          except InvalidQuantity as e:
+              assert isinstance(e.__cause__, ValueError), "use raise ... from err"
+          else:
+              raise AssertionError("no exception raised")
+      - name: parse_qty("0") and parse_qty("11") raise InvalidQuantity
+        code: |-
+          for bad in ("0", "11"):
+              try:
+                  parse_qty(bad)
+              except InvalidQuantity:
+                  pass
+              else:
+                  raise AssertionError(f"parse_qty({bad!r}) did not raise")
 quiz:
   - q: "How do you catch only a missing key?"
     options: ["except:", "except KeyError:", "except Exception:", "catch (KeyError)"]

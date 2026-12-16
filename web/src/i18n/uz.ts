@@ -80,7 +80,7 @@ export const uz: Dict = {
   },
   task: {
     yourTurn: 'Endi siz', console: 'Konsol', openEditor: 'Muharrirni ochish', passed: 'bajarildi', tab: (n) => `${n}-topshiriq`, tasks: 'Topshiriqlar', label: (t) => `Topshiriq: ${t}`,
-    reset: 'Boshlangʻich kodga qaytarish', run: 'Tekshirish', running: 'Tekshirilmoqda…', preview: 'Koʻrinish', editor: (f) => `${f} muharriri`,
+    reset: 'Boshlangʻich kodga qaytarish', run: 'Tekshirish', running: 'Tekshirilmoqda…', preview: 'Koʻrinish', output: 'Natija', editor: (f) => `${f} muharriri`,
     timeout: 'Tekshiruvlar vaqtida tugamadi. Kodingizda cheksiz sikl yoʻqmi?',
     summary: (p, f) => `${p} ta oʻtdi, ${f} ta oʻtmadi`, nice: 'barakalla', stuck: 'Qiynalyapsizmi? Yechimni koʻrsatish',
     ready: 'Tayyor boʻlgach, “Tekshirish” tugmasini bosing.',

@@ -7,6 +7,55 @@ takeaways:
   - "Hints like def total(lines: list[OrderLine], tax: float = 0.12) -> Decimal don't change how code runs; mypy or Pyright check them, and editors use them for autocomplete. Use X | None for optional values, Literal for fixed strings, TypedDict for dict shapes."
   - "Pydantic models validate data at runtime (API input, config files) from the same annotations: OrderIn.model_validate(payload) raises a clear error for bad data. FastAPI is built on it."
   - "pytest finds test_*.py files and test_* functions and uses plain assert. Fixtures provide reusable setup by name, @pytest.mark.parametrize runs one test over many inputs, pytest.raises checks errors, and monkeypatch / tmp_path isolate tests from the real world."
+tasks:
+  - id: typed-total-and-test
+    title: Type hints and a test that catches bugs
+    prompt: 'Add type hints so total(prices: list[float]) -> float, and make it return the sum rounded to 2 decimals. Then write test_total() with at least two asserts. The checks also run your test against a broken total(): a good test must fail then.'
+    python: true
+    focus: py
+    py: |
+      def total(prices):
+          return sum(prices)
+
+      def test_total():
+          assert True
+
+      test_total()
+      print("tests passed")
+    solution:
+      py: |
+        def total(prices: list[float]) -> float:
+            return round(sum(prices), 2)
+
+        def test_total():
+            assert total([4.5, 2.0]) == 6.5
+            assert total([0.1, 0.2]) == 0.3
+            assert total([]) == 0
+
+        test_total()
+        print("tests passed")
+    tests:
+      - name: total() has the type hints
+        code: |-
+          h = total.__annotations__
+          assert h.get("prices") == list[float] and h.get("return") is float, h
+      - name: 'total([0.1, 0.2]) is 0.3'
+        code: 'assert total([0.1, 0.2]) == 0.3, total([0.1, 0.2])'
+      - name: your test_total() passes on your code
+        code: test_total()
+      - name: your test_total() fails on a broken total()
+        code: |-
+          real = total
+          globals()["total"] = lambda prices: 0
+          try:
+              test_total()
+          except AssertionError:
+              caught = True
+          else:
+              caught = False
+          finally:
+              globals()["total"] = real
+          assert caught, "test_total() should fail when total() always returns 0"
 quiz:
   - q: "What does a type hint do at runtime?"
     options: ["Raises a TypeError as soon as a value of the wrong type is passed in","Nothing by itself — it's checked by tools like mypy/Pyright and used by libraries like Pydantic","Converts each argument to the hinted type before the function body runs","Makes the code faster, because the interpreter can skip type checks"]
