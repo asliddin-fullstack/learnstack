@@ -168,3 +168,25 @@ app.dependency_overrides.clear()
 | `overrideProvider` in tests | `app.dependency_overrides` |
 
 <Note>Keep dependencies small and focused — settings, session, user, permissions, pagination. Business logic belongs in service functions that receive these values, so it stays testable without HTTP.</Note>
+
+## Common mistakes
+
+- **Calling the dependency instead of passing it.** `Depends(get_db())` runs the function once at import time and passes its result; `Depends(get_db)` is what you want, so FastAPI calls it per request.
+- **Creating heavy objects in a dependency.** A dependency that builds a new HTTP client or database engine runs on every request. Create those once (at startup or in a lifespan handler) and have the dependency return the shared object.
+- **Forgetting cleanup in `yield` dependencies.** Code after `yield` must run even when the endpoint fails. Put it in `finally`, so a session is closed and a transaction rolled back after an exception.
+- **Checking auth inside each endpoint.** Copying "read the token, load the user" into every handler means one day you'll forget it. Make it a dependency (`current_user`), and attach it at router level with `dependencies=[Depends(require_staff)]` for whole groups.
+- **Overrides leaking between tests.** `app.dependency_overrides` is global. Clear it after each test (a fixture with `yield` and `app.dependency_overrides.clear()`), or one test's fake user shows up in the next.
+
+```python
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+staff = APIRouter(prefix="/staff", dependencies=[Depends(require_staff)])
+
+@staff.get("/orders")
+def list_orders(db: Session = Depends(get_db)): ...
+```

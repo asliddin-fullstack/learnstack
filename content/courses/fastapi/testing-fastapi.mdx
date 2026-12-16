@@ -172,3 +172,27 @@ async def test_health_async():
 Run `uv run pytest --cov=app` in CI with a Postgres service container, alongside `ruff` and `mypy`.
 
 <Note>Always clear `app.dependency_overrides` after each test (the fixtures above do), or an override from one test silently leaks into the next and hides real failures.</Note>
+
+## Common mistakes
+
+- **Tests against the development database.** A test that deletes all orders deletes yours too. Use a separate test database (or a transaction rolled back after each test) and point the app at it with a dependency override.
+- **Using `TestClient` without the lifespan.** Startup code (connecting to Redis, loading settings) runs only when the client is used as a context manager: `with TestClient(app) as client:`. Without it, tests fail in confusing ways.
+- **Faking authentication in every test.** Override `current_user` once in a fixture that returns a fake user; then write one or two tests that go through real login, so the real code path is still covered.
+- **Only testing the happy path.** Most API bugs live in the 401, 403, 404 and 422 responses. For each endpoint, test at least "not logged in", "not allowed" and "bad input".
+- **Real network calls.** A test that calls the payment provider is slow, flaky and may cost money. Put the provider behind a dependency or a small client class, and give tests a fake that records what was sent.
+
+```python
+import pytest
+from fastapi.testclient import TestClient
+
+@pytest.fixture
+def client():
+    app.dependency_overrides[current_user] = lambda: User(id=1, role="staff")
+    with TestClient(app) as c:
+        yield c
+    app.dependency_overrides.clear()
+
+def test_guest_cannot_list_orders():
+    with TestClient(app) as c:
+        assert c.get("/staff/orders").status_code == 401
+```

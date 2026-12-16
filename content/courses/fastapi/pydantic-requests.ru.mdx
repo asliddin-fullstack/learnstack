@@ -163,3 +163,27 @@ DrinkOut.model_validate(drink_row)       # works with SQLAlchemy objects (next l
 ```
 
 <Warning>Никогда не возвращайте из эндпоинта объекты базы или словари «со всем подряд». Всегда объявляйте модель ответа — это та самая строка, которая не даёт хешам паролей, внутренним заметкам и себестоимости утечь в ответы API.</Warning>
+
+## Частые ошибки
+
+- **Возвращать модель базы напрямую.** Без `response_model` наружу уходит всё, что есть у объекта, включая `password_hash` и внутренние флаги. Объявите схему ответа, и FastAPI отфильтрует лишнее.
+- **Принимать поля, которые клиент не должен задавать.** Если в `OrderIn` есть `status` или `total`, клиент может прислать `"total": 0`. Не включайте вычисляемые сервером поля во входные схемы и задайте `model_config = ConfigDict(extra="forbid")`, чтобы отклонять неизвестные ключи.
+- **Нет ограничений на строки и списки.** Поле `note: str` примет строку на 50 МБ. Используйте `Field(max_length=200)` и ограничения длины для списков, чтобы один запрос не съел память.
+- **float для цен.** `price: float` превращает `4.10` в `4.0999999...`. Используйте `Decimal` с `max_digits` и `decimal_places` или храните целые копейки как `int`.
+- **Логика проверки в эндпоинте.** Проверки вроде «время самовывоза должно быть в будущем» место в `field_validator` или `model_validator`: тогда их получает каждый эндпоинт со схемой, а ошибки возвращаются обычным 422.
+
+```python
+from decimal import Decimal
+from pydantic import BaseModel, ConfigDict, Field
+
+class OrderIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    drink_id: int = Field(gt=0)
+    qty: int = Field(default=1, ge=1, le=10)
+    note: str | None = Field(default=None, max_length=200)
+
+class OrderOut(BaseModel):
+    id: int
+    qty: int
+    total: Decimal
+```

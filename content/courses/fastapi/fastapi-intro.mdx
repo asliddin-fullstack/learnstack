@@ -141,3 +141,27 @@ Routers are FastAPI's version of Express routers and Nest controllers; `tags` gr
 - Plain `def` when it calls blocking libraries — FastAPI runs it in a thread pool so the event loop isn't blocked.
 
 <Note>The docs at `/docs` are generated from the OpenAPI schema at `/openapi.json`. Frontend teams can generate a typed TypeScript client from that same file, so your Python types flow all the way to React.</Note>
+
+## Common mistakes
+
+- **Running with `--reload` in production.** It watches files and restarts the server, which is meant for your laptop. In production run `fastapi run` or `uvicorn app.main:app --host 0.0.0.0` with workers, and no reload.
+- **Binding to `127.0.0.1` in a container.** The server then accepts connections only from inside the container, and the platform's health check fails. Use `--host 0.0.0.0` and read the port from the `PORT` variable.
+- **Route order with path parameters.** `@app.get("/drinks/{drink_id}")` declared before `@app.get("/drinks/popular")` catches `popular` as an id and returns 422. Declare the fixed path first.
+- **Returning 200 for everything.** A created resource should be 201 (`status_code=201` on the decorator), and a missing one should raise `HTTPException(status_code=404)`, not return `None` with 200.
+- **Forgetting the docs are public.** `/docs` and `/openapi.json` list every endpoint and schema. That's great in development; in production protect them or turn them off with `docs_url=None` if the API isn't meant to be public.
+
+```python
+from fastapi import FastAPI, HTTPException
+
+app = FastAPI()
+
+@app.get("/drinks/popular")
+def popular(): ...
+
+@app.get("/drinks/{drink_id}")
+def get_drink(drink_id: int):
+    drink = DRINKS.get(drink_id)
+    if drink is None:
+        raise HTTPException(status_code=404, detail="Drink not found")
+    return drink
+```

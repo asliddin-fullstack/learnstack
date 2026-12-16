@@ -136,3 +136,27 @@ app.include_router(orders.router)
 - Обычный `def`, когда она вызывает блокирующие библиотеки — FastAPI выполнит её в пуле потоков, чтобы не блокировать цикл событий.
 
 <Note>Документация на `/docs` генерируется из схемы OpenAPI на `/openapi.json`. Фронтенд-команды могут сгенерировать из того же файла типизированный клиент на TypeScript, так что ваши типы Python доходят до самого React.</Note>
+
+## Частые ошибки
+
+- **Запускать с `--reload` в продакшене.** Он следит за файлами и перезапускает сервер — это для ноутбука. В продакшене запускайте `fastapi run` или `uvicorn app.main:app --host 0.0.0.0` с воркерами и без reload.
+- **Слушать `127.0.0.1` в контейнере.** Тогда сервер принимает соединения только изнутри контейнера, и проверка здоровья платформы падает. Используйте `--host 0.0.0.0` и берите порт из переменной `PORT`.
+- **Порядок маршрутов с параметрами пути.** `@app.get("/drinks/{drink_id}")`, объявленный до `@app.get("/drinks/popular")`, ловит `popular` как id и возвращает 422. Объявляйте фиксированный путь первым.
+- **Возвращать 200 на всё.** Созданный ресурс — это 201 (`status_code=201` в декораторе), а отсутствующий — `HTTPException(status_code=404)`, а не `None` с 200.
+- **Забыть, что документация публична.** `/docs` и `/openapi.json` показывают все эндпоинты и схемы. В разработке это отлично; в продакшене защитите их или выключите через `docs_url=None`, если API не публичный.
+
+```python
+from fastapi import FastAPI, HTTPException
+
+app = FastAPI()
+
+@app.get("/drinks/popular")
+def popular(): ...
+
+@app.get("/drinks/{drink_id}")
+def get_drink(drink_id: int):
+    drink = DRINKS.get(drink_id)
+    if drink is None:
+        raise HTTPException(status_code=404, detail="Drink not found")
+    return drink
+```

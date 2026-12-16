@@ -158,3 +158,23 @@ def refresh(response: Response, session: SessionDep, settings: SettingsDep,
 Chiqish refresh tokenni bekor qilingan deb belgilaydi va cookieʼni tozalaydi; qisqa kirish tokeni esa bir necha daqiqada oʻzi tugaydi.
 
 <Warning>JWT sirini `secrets.token_urlsafe(64)` bilan yarating, uni muhit oʻzgaruvchilarida saqlang va `jwt.decode` ga doim `algorithms=["HS256"]` ni bering — token daʼvo qilgan har qanday algoritmni qabul qilish klassik zaiflikdir. Payloadʼga shaxsiy maʼlumot qoʻymang: JWTʼni istalgan kishi dekodlay oladi, imzo faqat uni oʻzgartirishga yoʻl qoʻymaydi.</Warning>
+
+## Koʻp uchraydigan xatolar
+
+- **Zaif yoki commit qilingan `SECRET_KEY`.** Kalitga ega har kim istalgan foydalanuvchi nomidan token chiqara oladi. Uni `secrets.token_urlsafe(32)` bilan yarating, muhitda saqlang va u biror marta git ga tushgan boʻlsa, almashtiring.
+- **Algoritmni mahkamlamaslik.** `jwt.decode` ga `algorithms=["HS256"]` ni bering. Token sarlavhasida nima yozilgan boʻlsa, shuni qabul qilish — “alg: none” va kalitni chalkashtirish hujumlari aynan shunday ishlaydi.
+- **Uzoq yashaydigan access tokenlar.** 30 kunlik token sizib chiqsa, uni qaytarib olib boʻlmaydi. Access tokenlarni qisqa (15 daqiqa) qiling va bekor qilsa boʻladigan refresh token ishlating.
+- **“Bunday foydalanuvchi yoʻq” va “notoʻgʻri parol” uchun turli xatolar.** Ular hujumchiga qaysi emaillar roʻyxatdan oʻtganini bildiradi. Ikkala holat uchun bir xil 401 xabarini qaytaring va foydalanuvchi yoʻq boʻlsa ham xesh tekshiruvini bajaring — javob vaqti ham buni oshkor qilmasin.
+- **Oʻzingiz qoʻymagan claimʼlarga ishonish.** Foydalanuvchi id sini `sub` dan oling, keyin joriy rolni olish uchun foydalanuvchini bazadan yuklang. Uzoq yashaydigan tokenga tikilgan rol foydalanuvchini pasaytirganingizdan keyin ham qoladi.
+
+```python
+import jwt
+from fastapi import HTTPException
+
+def decode_token(token: str) -> int:
+    try:
+        payload = jwt.decode(token, settings.secret_key, algorithms=["HS256"])
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    return int(payload["sub"])
+```

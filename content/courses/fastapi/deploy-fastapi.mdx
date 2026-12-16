@@ -147,3 +147,16 @@ Log to stdout; the platform collects it. Add request ids and send errors to Sent
 - [ ] Error tracking and uptime monitoring set up.
 
 <Warning>Never ship `fastapi dev` or `uvicorn --reload` to production — the reloader watches files, uses more memory and is not built for real traffic. And never bake `.env` into the image: anyone who can pull the image can read every secret in it.</Warning>
+
+## Common mistakes
+
+- **Too many workers for the machine.** Each Uvicorn worker is a full copy of your app in memory. On a 512 MB instance, four workers can run out of RAM and get killed. Start with one or two, and watch memory before adding more.
+- **Running migrations in every worker on start.** Several workers racing to apply the same Alembic migration can lock or break the schema. Run `alembic upgrade head` once, as a release or pre-deploy step.
+- **No health endpoint.** Without one, the platform can't tell when a new version is ready and may send traffic to a broken release. Add `/health`, make it cheap, and point the platform's health check at it.
+- **Wrong client IPs and URLs behind a proxy.** Behind Render's or Vercel's proxy, `request.client.host` is the proxy's IP and redirects may use `http`. Start Uvicorn with `--proxy-headers --forwarded-allow-ips='*'` (only when the platform is the one adding those headers).
+- **`print` instead of logging.** Prints have no level and no timestamp, and they're hard to search. Use `logging` with one line per event (JSON if your platform supports it), and include a request id so you can follow a single request.
+
+```dockerfile
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", \
+     "--workers", "2", "--proxy-headers", "--forwarded-allow-ips=*"]
+```

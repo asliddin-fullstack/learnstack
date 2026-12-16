@@ -167,3 +167,27 @@ async def test_health_async():
 CIʼda `uv run pytest --cov=app` ni Postgres servis konteyneri bilan, `ruff` va `mypy` bilan birga ishga tushiring.
 
 <Note>Har bir testdan keyin `app.dependency_overrides` ni doim tozalang (yuqoridagi fixturelar shunday qiladi), aks holda bir testdagi almashtirish jimgina keyingisiga oʻtib, haqiqiy nosozliklarni yashiradi.</Note>
+
+## Koʻp uchraydigan xatolar
+
+- **Ishlab chiqish bazasida testlar.** Barcha buyurtmalarni oʻchiradigan test sizning buyurtmalaringizni ham oʻchiradi. Alohida test bazasi (yoki har testdan keyin orqaga qaytariladigan tranzaksiya) ishlating va ilovani unga bogʻliqlikni almashtirish orqali yoʻnaltiring.
+- **lifespan siz `TestClient`.** Ishga tushish kodi (Redis ga ulanish, sozlamalarni yuklash) faqat mijoz kontekst menejeri sifatida ishlatilganda bajariladi: `with TestClient(app) as client:`. Usiz testlar tushunarsiz tarzda yiqiladi.
+- **Har testda autentifikatsiyani soxtalashtirish.** `current_user` ni soxta foydalanuvchi qaytaradigan fixture da bir marta almashtiring; keyin haqiqiy kirish orqali bir-ikkita test yozing — haqiqiy yoʻl ham qamralsin.
+- **Faqat muvaffaqiyatli holatni tekshirish.** API xatolarining aksariyati 401, 403, 404 va 422 javoblarida yashaydi. Har endpoint uchun kamida “kirmagan”, “mumkin emas” va “yomon kiritma” ni tekshiring.
+- **Haqiqiy tarmoq chaqiruvlari.** Toʻlov provayderiga murojaat qiladigan test sekin, beqaror va pul turishi mumkin. Provayderni bogʻliqlik yoki kichik mijoz klassi ortiga yashiring va testlarga nima yuborilganini eslab qoladigan fake bering.
+
+```python
+import pytest
+from fastapi.testclient import TestClient
+
+@pytest.fixture
+def client():
+    app.dependency_overrides[current_user] = lambda: User(id=1, role="staff")
+    with TestClient(app) as c:
+        yield c
+    app.dependency_overrides.clear()
+
+def test_guest_cannot_list_orders():
+    with TestClient(app) as c:
+        assert c.get("/staff/orders").status_code == 401
+```

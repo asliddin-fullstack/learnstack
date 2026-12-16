@@ -171,3 +171,25 @@ class OrderOut(BaseModel):
 Ikkalasi ham yaxshi; asinxron kerakligini aniq bilmasangiz, sinxrondan boshlang.
 
 <Warning>Hech qachon SQLʼni foydalanuvchi kiritishi bilan satrlarni formatlab qurmang. SQLAlchemyʼdagi `select().where(...)` va `text("... :id").bindparams(id=x)` parametrlarni alohida yuboradi — SQL inyeksiyasidan aynan shu himoya qiladi.</Warning>
+
+## Koʻp uchraydigan xatolar
+
+- **Siklda dangasa yuklash.** Buyurtmalarni olib, keyin har biri uchun `order.items` ni oʻqish har buyurtmaga bitta soʻrov bajaradi (N+1). Bogʻlanishni oldindan `selectinload(Order.items)` bilan yuklang; asinxron kodda dangasa yuklash umuman ishlamaydi va `MissingGreenlet` chaqiradi.
+- **Bitta global sessiya.** `Session` ni soʻrovlar orasida boʻlishib boʻlmaydi. Uni har soʻrovga bogʻliqlik orqali yarating va hech qachon ilovada yoki modul oʻzgaruvchisida saqlamang.
+- **Migratsiyalar oʻrniga `Base.metadata.create_all()`.** U yetishmagan jadvallarni yaratadi, lekin mavjudlarini hech qachon oʻzgartirmaydi, shuning uchun yangi ustun prodakshnga yetib bormaydi. Birinchi jadvaldan Alembic ishlating va har avtomatik yaratilgan migratsiyani qoʻllashdan oldin koʻrib chiqing.
+- **Commit ni unutish yoki juda tez-tez commit qilish.** `commit()` siz hech narsa saqlanmaydi; har kichik oʻzgarishdan keyin commit bitta mantiqiy amalni bir nechtaga boʻladi. Har ish birligiga bir marta commit qiling va xatoda orqaga qaytaring.
+- **SQL ni f-satrlar bilan yigʻish.** `text(f"... WHERE name = '{name}'")` — SQL inʼeksiya. ORM soʻrovlari yoki bogʻlangan parametrlardan foydalaning: `{"name": name}` bilan `text("... WHERE name = :name")`.
+
+```python
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+
+stmt = (
+    select(Order)
+    .where(Order.cafe_id == cafe_id)
+    .options(selectinload(Order.items))
+    .order_by(Order.created_at.desc())
+    .limit(20)
+)
+orders = db.scalars(stmt).all()
+```

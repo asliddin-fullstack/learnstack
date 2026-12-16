@@ -163,3 +163,25 @@ async def relay():                                   # start in the app's lifesp
 Every instance relays every event to the sockets it holds, so it doesn't matter which instance a customer is connected to.
 
 <Note>Run long-lived tasks like `relay()` from FastAPI's `lifespan` context manager — start them on startup and cancel them cleanly on shutdown, so deploys don't leave orphaned connections.</Note>
+
+## Common mistakes
+
+- **Using `BackgroundTasks` for important work.** The task runs in the same process after the response; if the server restarts, it's gone and nobody retries it. Fine for a "thanks for your order" email, not for charging a card. Use a real queue for work that must happen.
+- **Blocking calls in an async endpoint or WebSocket.** `time.sleep` or a synchronous HTTP call inside `async def` freezes every connection on that worker. Use `await asyncio.sleep`, an async client, or run the blocking part with `run_in_threadpool`.
+- **Not handling disconnects.** When a client closes the tab, `receive_text()` raises `WebSocketDisconnect`. Catch it and remove the connection from your list, or the next broadcast fails on a dead socket.
+- **Keeping connections in a module-level list with several workers.** Each worker has its own list, so a message sent on one worker never reaches clients on another. Use Redis pub/sub (or a similar broker) as soon as you run more than one process.
+- **No authentication on the socket.** Browsers can't set headers for WebSockets, so read a token from a query parameter or cookie in the handshake, and close the connection (code 1008) if it's invalid.
+
+```python
+from fastapi import WebSocket, WebSocketDisconnect
+
+@app.websocket("/ws/orders")
+async def orders_ws(ws: WebSocket):
+    await ws.accept()
+    clients.add(ws)
+    try:
+        while True:
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        clients.discard(ws)
+```

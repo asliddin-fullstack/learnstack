@@ -163,3 +163,23 @@ def refresh(response: Response, session: SessionDep, settings: SettingsDep,
 Logout marks the refresh token revoked and clears the cookie; the short access token expires on its own within minutes.
 
 <Warning>Generate the JWT secret with `secrets.token_urlsafe(64)`, keep it in environment variables, and always pass `algorithms=["HS256"]` to `jwt.decode` — accepting whatever algorithm the token claims is a classic vulnerability. Don't put personal data in the payload: anyone can decode a JWT, the signature only stops them changing it.</Warning>
+
+## Common mistakes
+
+- **A weak or committed `SECRET_KEY`.** Anyone with the key can mint tokens for any user. Generate it with `secrets.token_urlsafe(32)`, keep it in the environment, and rotate it if it ever reached git.
+- **Not pinning the algorithm.** Pass `algorithms=["HS256"]` to `jwt.decode`. Accepting whatever the token's header says is how "alg: none" and key-confusion attacks work.
+- **Long-lived access tokens.** A token valid for 30 days can't be taken back if it leaks. Keep access tokens short (15 minutes) and use a refresh token you can revoke.
+- **Different errors for "no such user" and "wrong password".** They let attackers find out which emails have accounts. Return the same 401 message for both, and still run the hash check when the user doesn't exist so timing doesn't give it away.
+- **Trusting claims you didn't put there.** Read the user id from `sub`, then load the user from the database to get the current role. A role baked into a long-lived token stays even after you demote the user.
+
+```python
+import jwt
+from fastapi import HTTPException
+
+def decode_token(token: str) -> int:
+    try:
+        payload = jwt.decode(token, settings.secret_key, algorithms=["HS256"])
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    return int(payload["sub"])
+```

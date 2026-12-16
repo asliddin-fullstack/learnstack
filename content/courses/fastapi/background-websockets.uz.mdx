@@ -158,3 +158,25 @@ async def relay():                                   # start in the app's lifesp
 Har bir nusxa har bir hodisani oʻzidagi soketlarga uzatadi, shuning uchun mijoz qaysi nusxaga ulanganining ahamiyati yoʻq.
 
 <Note>`relay()` kabi uzoq yashaydigan vazifalarni FastAPIʼning `lifespan` kontekst menejeridan ishga tushiring — ishga tushishda boshlang va toʻxtashda toza bekor qiling, shunda deploylar yetim ulanishlarni qoldirmaydi.</Note>
+
+## Koʻp uchraydigan xatolar
+
+- **Muhim ish uchun `BackgroundTasks` ishlatish.** Vazifa javobdan keyin oʻsha jarayonda bajariladi; server qayta ishga tushsa, u yoʻqoladi va hech kim uni qayta urinmaydi. “Buyurtmangiz uchun rahmat” xati uchun yaraydi, kartadan pul yechish uchun emas. Albatta bajarilishi kerak boʻlgan ish uchun haqiqiy navbat ishlating.
+- **Async endpoint yoki WebSocket da bloklaydigan chaqiruvlar.** `async def` ichidagi `time.sleep` yoki sinxron HTTP chaqiruv shu worker dagi barcha ulanishlarni muzlatadi. `await asyncio.sleep`, asinxron mijoz ishlating yoki bloklaydigan qismni `run_in_threadpool` bilan bajaring.
+- **Uzilishlarni ishlamaslik.** Mijoz tabni yopsa, `receive_text()` `WebSocketDisconnect` tashlaydi. Uni ushlang va ulanishni roʻyxatdan olib tashlang, aks holda keyingi tarqatish oʻlik soketda yiqiladi.
+- **Bir nechta worker da ulanishlarni modul roʻyxatida saqlash.** Har worker ning oʻz roʻyxati bor, shuning uchun biridan yuborilgan xabar boshqasidagi mijozlarga yetmaydi. Bittadan koʻp jarayon ishga tushirishingiz bilan Redis pub/sub (yoki shunga oʻxshash broker) ishlating.
+- **Soketda autentifikatsiya yoʻq.** Brauzer WebSocket uchun sarlavha oʻrnata olmaydi, shuning uchun tokenni handshake da query parametr yoki cookie dan oʻqing va u yaroqsiz boʻlsa, ulanishni yoping (1008 kodi).
+
+```python
+from fastapi import WebSocket, WebSocketDisconnect
+
+@app.websocket("/ws/orders")
+async def orders_ws(ws: WebSocket):
+    await ws.accept()
+    clients.add(ws)
+    try:
+        while True:
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        clients.discard(ws)
+```

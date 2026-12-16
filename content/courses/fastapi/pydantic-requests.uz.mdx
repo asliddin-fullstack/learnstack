@@ -163,3 +163,27 @@ DrinkOut.model_validate(drink_row)       # works with SQLAlchemy objects (next l
 ```
 
 <Warning>Endpointdan hech qachon baza obyektlarini yoki “hamma narsa” lugʻatlarini toʻgʻridan-toʻgʻri qaytarmang. Doim javob modelini eʼlon qiling — aynan shu bitta qator parol hashlari, ichki eslatmalar va tannarxlarning API javoblariga sizib chiqishini toʻxtatadi.</Warning>
+
+## Koʻp uchraydigan xatolar
+
+- **Baza modelini toʻgʻridan-toʻgʻri qaytarish.** `response_model` boʻlmasa, obyektdagi hamma narsa, jumladan `password_hash` va ichki bayroqlar ham tashqariga chiqadi. Javob sxemasini eʼlon qiling, FastAPI ortiqchasini filtrlaydi.
+- **Mijoz oʻrnatmasligi kerak boʻlgan maydonlarni qabul qilish.** `OrderIn` da `status` yoki `total` boʻlsa, mijoz `"total": 0` yuborishi mumkin. Server hisoblaydigan maydonlarni kirish sxemalariga qoʻshmang va nomaʼlum kalitlarni rad etish uchun `model_config = ConfigDict(extra="forbid")` ni oʻrnating.
+- **Satr va roʻyxatlarda chegara yoʻq.** `note: str` maydoni 50 MB li satrni qabul qiladi. Bitta soʻrov xotirani yeb qoʻymasligi uchun `Field(max_length=200)` va roʻyxatlar uchun uzunlik chegaralarini ishlating.
+- **Narxlar uchun float.** `price: float` `4.10` ni `4.0999999...` ga aylantiradi. `max_digits` va `decimal_places` bilan `Decimal` ishlating yoki butun tiyinlarni `int` sifatida saqlang.
+- **Tekshiruv mantiqi endpointda.** “Olib ketish vaqti kelajakda boʻlishi kerak” kabi tekshiruvlar `field_validator` yoki `model_validator` ga tegishli: shunda sxemani ishlatadigan har endpoint ularni oladi, xatolar esa oddiy 422 boʻlib qaytadi.
+
+```python
+from decimal import Decimal
+from pydantic import BaseModel, ConfigDict, Field
+
+class OrderIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    drink_id: int = Field(gt=0)
+    qty: int = Field(default=1, ge=1, le=10)
+    note: str | None = Field(default=None, max_length=200)
+
+class OrderOut(BaseModel):
+    id: int
+    qty: int
+    total: Decimal
+```

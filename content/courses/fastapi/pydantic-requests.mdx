@@ -168,3 +168,27 @@ DrinkOut.model_validate(drink_row)       # works with SQLAlchemy objects (next l
 ```
 
 <Warning>Never return database objects or "everything" dicts straight from an endpoint. Always declare a response model — it is the one line that stops password hashes, internal notes and cost prices from leaking into API responses.</Warning>
+
+## Common mistakes
+
+- **Returning the database model directly.** Without `response_model`, everything on the object goes out, including `password_hash` or internal flags. Declare an output schema and let FastAPI filter the response.
+- **Accepting fields the client shouldn't set.** If `OrderIn` has `status` or `total`, a client can send `"total": 0`. Keep server-computed fields out of input schemas, and set `model_config = ConfigDict(extra="forbid")` to reject unknown keys.
+- **No limits on strings and lists.** A `note: str` field accepts a 50 MB string. Use `Field(max_length=200)` and `conlist`/`Field(max_length=...)` on lists so one request can't eat your memory.
+- **Floats for prices.** `price: float` turns `4.10` into `4.0999999...`. Use `Decimal` with `max_digits` and `decimal_places`, or store whole cents as `int`.
+- **Validation logic in the endpoint.** Checks like "pickup time must be in the future" belong in a `field_validator` or `model_validator`, so every endpoint using the schema gets them and errors come back as a normal 422.
+
+```python
+from decimal import Decimal
+from pydantic import BaseModel, ConfigDict, Field
+
+class OrderIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    drink_id: int = Field(gt=0)
+    qty: int = Field(default=1, ge=1, le=10)
+    note: str | None = Field(default=None, max_length=200)
+
+class OrderOut(BaseModel):
+    id: int
+    qty: int
+    total: Decimal
+```

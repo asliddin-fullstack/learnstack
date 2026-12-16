@@ -163,3 +163,25 @@ app.dependency_overrides.clear()
 | testlardagi `overrideProvider` | `app.dependency_overrides` |
 
 <Note>Bogʻliqliklarni kichik va aniq saqlang — sozlamalar, sessiya, foydalanuvchi, ruxsatlar, sahifalash. Biznes mantiq bu qiymatlarni oladigan servis funksiyalarida turadi — shunda uni HTTPʼsiz test qilish mumkin.</Note>
+
+## Koʻp uchraydigan xatolar
+
+- **Bogʻliqlikni berish oʻrniga chaqirish.** `Depends(get_db())` funksiyani import paytida bir marta bajarib, natijasini beradi; sizga `Depends(get_db)` kerak — FastAPI uni har soʻrovda chaqirsin.
+- **Bogʻliqlikda ogʻir obyektlar yaratish.** Yangi HTTP mijoz yoki baza dvigatelini quradigan bogʻliqlik har soʻrovda ishlaydi. Bunday narsalarni bir marta (ishga tushishda yoki lifespan da) yarating va bogʻliqlikdan umumiy obyektni qaytaring.
+- **`yield` li bogʻliqliklarda tozalashni unutish.** `yield` dan keyingi kod endpoint yiqilsa ham bajarilishi kerak. Uni `finally` ga qoʻying — istisnodan keyin sessiya yopilsin, tranzaksiya esa orqaga qaytarilsin.
+- **Avtorizatsiyani har endpoint ichida tekshirish.** “Tokenni oʻqish, foydalanuvchini yuklash” ni har handlerga nusxalasangiz, bir kuni unutasiz. Uni bogʻliqlik (`current_user`) qiling va butun guruhlar uchun router darajasida `dependencies=[Depends(require_staff)]` bilan ulang.
+- **Testlar orasida sizib oʻtadigan almashtirishlar.** `app.dependency_overrides` global. Har testdan keyin uni tozalang (`yield` va `app.dependency_overrides.clear()` li fixture), aks holda bir testning soxta foydalanuvchisi keyingisida paydo boʻladi.
+
+```python
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+staff = APIRouter(prefix="/staff", dependencies=[Depends(require_staff)])
+
+@staff.get("/orders")
+def list_orders(db: Session = Depends(get_db)): ...
+```
