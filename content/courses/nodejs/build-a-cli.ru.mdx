@@ -132,6 +132,31 @@ rl.close();
 
 <Note>`npm unlink -g cafe-cli` убирает ссылку. Публикация в npm (`npm publish`) позволяет всем запускать утилиту через `npx cafe-cli`.</Note>
 
+## Частые ошибки
+
+- **Забыть шебанг или поле `bin`.** Без `#!/usr/bin/env node` в начале входного файла и поля `bin` в `package.json` `npm link` или `npx` не смогут запустить инструмент по имени.
+- **Печатать ошибки в stdout.** Другие программы получают ваш вывод через pipe; ошибки, смешанные с ним, портят их ввод. Отправляйте ошибки и прогресс в `console.error` (stderr), а stdout оставьте для результатов.
+- **Выходить с 0 при ошибке.** Скрипты и CI решают, что делать, по коду выхода. Ставьте `process.exitCode = 1` (или другой ненулевой код), если что-то пошло не так.
+- **Разбирать аргументы вручную.** Проверка `process.argv[2] === "--force"` ломается, как только флаги меняют порядок. Используйте встроенный в Node `util.parseArgs` для флагов и значений.
+- **Интерактивные вопросы без обхода.** CLI, который всегда задаёт вопросы, не запустить в CI. Принимайте каждый ответ и флагом, а вопрос пропускайте, когда `process.stdin.isTTY` ложно.
+
+```js
+#!/usr/bin/env node
+import { parseArgs } from "node:util";
+
+const { values } = parseArgs({
+  options: { month: { type: "string" }, json: { type: "boolean" } },
+});
+
+if (!values.month) {
+  console.error("error: --month is required (YYYY-MM)");
+  process.exitCode = 2;
+} else {
+  const report = await buildReport(values.month);
+  console.log(values.json ? JSON.stringify(report) : formatReport(report));
+}
+```
+
 ## Попробуйте
 
 Соберите `cafe order latte --size large --json`. Без аргументов команда должна печатать подсказку и завершаться с кодом `1`. С `--json` она печатает один JSON-объект и больше ничего, чтобы работало `cafe order latte --json | jq .price`. Затем выполните `echo $?` после успеха и после ошибки, чтобы проверить коды выхода.

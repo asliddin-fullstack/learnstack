@@ -109,3 +109,30 @@ Koʻp uchraydigan kodlar: `ENOENT` (topilmadi), `EACCES` (ruxsat yoʻq), `EEXIST
 <Warning>Fayl yoʻlini foydalanuvchi kiritgan maʼlumotdan tekshirmasdan hech qachon yasamang. `name = "../../.env"` boʻlganda `path.join(uploads, req.query.name)` sirlaringizni oʻqiydi. Yoʻlni normallashtiring va u ruxsat etilgan papka ichida qolishiga ishonch hosil qiling.</Warning>
 
 Kutilgan xatolarni qayta ishlang, qolganlari esa dasturni baland ovozda yiqitsin. Konfiguratsiya fayli yoʻqligi normal boʻlishi mumkin (standart qiymatlarni oling), ruxsat xatosi esa odatda deploy buzilganini bildiradi va bu haqda kimdir bilishi kerak.
+
+## Koʻp uchraydigan xatolar
+
+- **Serverda sinxron chaqiruvlar.** `fs.readFileSync` disk ishlayotganda butun jarayonni bloklaydi va boshqa barcha soʻrovlar kutadi. Ishga tushirish skripti yoki CLI da bu normal; soʻrov handlerlarida `fs/promises` ishlating.
+- **Ochishdan oldin `existsSync` ni tekshirish.** Fayl tekshiruv va oʻqish orasida yoʻqolishi mumkin. Shunchaki amalni bajaring va xatoni ishlang: `ENOENT` “topilmadi” degani.
+- **Kodlashni unutish.** `readFile(path)` `Buffer` qaytaradi va `JSON.parse` yoki satr metodlari gʻalati ishlaydi. Matn kerak boʻlsa, `"utf8"` ni bering.
+- **Fayllarni joyida qayta yozish.** Jarayon `writeFile` oʻrtasida yiqilsa, fayl yarim yozilgan qoladi. Muhim maʼlumot uchun vaqtinchalik faylga yozing va uni asl fayl ustiga `rename` qiling: qayta nomlash atomar.
+- **Ulkan fayllarni xotiraga oʻqish.** 2 GB li log uchun `readFile` uni butunlay yuklaydi. Uni qismma-qism qayta ishlash uchun oqim (`createReadStream`) yoki `readline` ishlating.
+- **Foydalanuvchilardan kelgan fayl nomlariga ishonish.** `../../etc/passwd` kabi nom papkangizdan chiqib ketadi. Yoʻlni hal qiling va u hali ham asosiy papkangiz bilan boshlanishini tekshiring.
+
+```js
+import { readFile, writeFile, rename } from "node:fs/promises";
+
+async function loadOrders(path) {
+  try {
+    return JSON.parse(await readFile(path, "utf8"));
+  } catch (err) {
+    if (err.code === "ENOENT") return [];
+    throw err;
+  }
+}
+
+async function saveOrders(path, orders) {
+  await writeFile(path + ".tmp", JSON.stringify(orders, null, 2));
+  await rename(path + ".tmp", path);
+}
+```

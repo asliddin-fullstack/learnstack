@@ -167,3 +167,36 @@ Test from the terminal: `curl -i localhost:3000/drinks`, `curl -i -X POST localh
 <Note>Doing routing, body parsing, errors and CORS by hand gets repetitive fast — that's exactly what Express does, and it's the next course.</Note>
 
 Status codes are part of your API's contract. Pick the most specific one that fits, and keep the error body consistent, for example always `{ "error": "..." }`, so clients can handle every failure the same way.
+
+## Common mistakes
+
+- **Forgetting to end the response.** If a code path never calls `res.end()`, the browser spins until it times out. Make sure every branch — including errors and 404s — ends the response exactly once.
+- **Sending twice.** Calling `res.end()` and then trying to write again throws "write after end" (or "headers already sent"). `return` right after you respond.
+- **Parsing the body without a size limit.** Collecting chunks into a string forever lets one client send gigabytes and fill your memory. Stop and respond 413 after a sensible limit (say 1 MB).
+- **Trusting `JSON.parse` on input.** Invalid JSON throws and, if uncaught inside the request handler, can crash the server. Wrap it and answer 400.
+- **Wrong or missing `Content-Type`.** Sending JSON without `Content-Type: application/json` makes clients guess. Set it on every response, and set the status code deliberately rather than relying on the default 200.
+
+```js
+import { createServer } from "node:http";
+
+createServer(async (req, res) => {
+  if (req.method === "POST" && req.url === "/orders") {
+    let body = "";
+    for await (const chunk of req) {
+      body += chunk;
+      if (body.length > 1e6) return send(res, 413, { error: "Too large" });
+    }
+    try {
+      return send(res, 201, createOrder(JSON.parse(body)));
+    } catch {
+      return send(res, 400, { error: "Invalid JSON" });
+    }
+  }
+  send(res, 404, { error: "Not found" });
+}).listen(3000);
+
+function send(res, status, data) {
+  res.writeHead(status, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(data));
+}
+```

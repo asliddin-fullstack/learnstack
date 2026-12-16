@@ -159,3 +159,23 @@ For real use, keep a **pool** of workers (e.g. the `piscina` package) instead of
 <Note>Node's async built-ins (`fs/promises`, `crypto.scrypt` with a callback, `zlib`) already run in a background thread pool. Worker threads are for **your own** CPU-heavy JavaScript.</Note>
 
 Workers don't share variables with the main thread. Data is copied between them with `postMessage`, so send compact inputs and results, not huge objects.
+
+## Common mistakes
+
+- **Using `async` to make CPU work "non-blocking".** Wrapping a heavy loop in an `async` function doesn't move it off the main thread; it still blocks every request. Split the work into chunks, or move it to a worker thread.
+- **`await` inside a `for` loop over independent items.** Each iteration waits for the previous one. If the calls don't depend on each other, start them all and `await Promise.all(...)` — with a limit if there are many.
+- **Piping streams without error handling.** `a.pipe(b)` doesn't forward errors, so a failed read leaves files open and requests hanging. Use `pipeline` from `node:stream/promises`, which cleans up and rejects on any error.
+- **Ignoring backpressure.** Calling `write()` in a loop without checking its return value fills memory when the destination is slower. `pipeline` handles this for you; with manual writes, wait for the `drain` event.
+- **A new worker per task.** Starting a worker costs tens of milliseconds and memory. Keep a small pool and send tasks to it.
+
+```js
+import { createReadStream, createWriteStream } from "node:fs";
+import { createGzip } from "node:zlib";
+import { pipeline } from "node:stream/promises";
+
+await pipeline(
+  createReadStream("orders.log"),
+  createGzip(),
+  createWriteStream("orders.log.gz"),
+);
+```

@@ -135,3 +135,22 @@ process.exit(1);                     // non-zero = failure
 <Note>Alternatives exist — **Deno** and **Bun** also run JavaScript/TypeScript on the server and are largely Node-compatible. Everything in this course applies to them with small differences.</Note>
 
 Node is a poor fit for heavy CPU work such as video encoding or large number crunching on the main thread, because one busy loop blocks every other request. It shines when the work is mostly waiting: for databases, files and other services.
+
+## Common mistakes
+
+- **Expecting browser globals.** `window`, `document` and `localStorage` don't exist in Node. Code that touches them crashes with "is not defined". Keep browser-only code out of scripts and servers, or check `typeof window !== "undefined"` in shared code.
+- **Using an old Node version.** Tutorials assume features such as top-level `await`, built-in `fetch` and `node --watch`. Install the current LTS (through nvm or fnm, so you can switch), and pin it in `package.json` under `engines` or in an `.nvmrc` file.
+- **Hard-coding secrets and settings.** A database URL written in the code ends up in git. Read it from `process.env`, and load a local `.env` with `node --env-file=.env app.js`, keeping `.env` out of git.
+- **Assuming `process.argv` starts with your arguments.** The first two items are the path to `node` and to your script. Your arguments start at `process.argv.slice(2)`.
+- **Ignoring the exit code.** A script that fails but exits with 0 looks successful to CI and shell scripts. Set `process.exitCode = 1` when something went wrong.
+
+```js
+// node --env-file=.env report.js 2026-12
+const [month] = process.argv.slice(2);
+if (!month) {
+  console.error("usage: node report.js YYYY-MM");
+  process.exitCode = 1;
+} else {
+  console.log("Report for", month, "from", process.env.DB_HOST);
+}
+```

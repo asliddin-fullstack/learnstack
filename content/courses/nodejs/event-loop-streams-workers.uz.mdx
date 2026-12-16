@@ -123,3 +123,23 @@ Haqiqiy loyihada har bir soʻrov uchun yangi worker ishga tushirish oʻrniga wor
 <Note>Nodeʼning asinxron ichki modullari (`fs/promises`, callbackʼli `crypto.scrypt`, `zlib`) allaqachon fon oqimlar pulida ishlaydi. Worker threadʼlar **oʻzingizning** CPUʼni koʻp talab qiladigan JavaScriptʼingiz uchun.</Note>
 
 Workerlar asosiy oqim bilan oʻzgaruvchilarni boʻlishmaydi. Maʼlumot ular orasida `postMessage` orqali nusxalanadi, shuning uchun ulkan obyektlarni emas, ixcham kirish va natijalarni yuboring.
+
+## Koʻp uchraydigan xatolar
+
+- **CPU ishini “bloklamaydigan” qilish uchun `async` dan foydalanish.** `async` funksiyaga oʻralgan ogʻir sikl asosiy oqimdan ketmaydi va baribir barcha soʻrovlarni bloklaydi. Ishni qismlarga boʻling yoki uni worker thread ga oʻtkazing.
+- **Mustaqil elementlar ustidagi `for` sikl ichida `await`.** Har iteratsiya oldingisini kutadi. Chaqiruvlar bir-biriga bogʻliq boʻlmasa, hammasini ishga tushiring va `await Promise.all(...)` qiling — koʻp boʻlsa, cheklov bilan.
+- **Oqimlarni xatolarni ishlamasdan ulash.** `a.pipe(b)` xatolarni uzatmaydi, shuning uchun muvaffaqiyatsiz oʻqish fayllarni ochiq, soʻrovlarni esa osilib qoldiradi. `node:stream/promises` dagi `pipeline` ni ishlating: u hammasini yopadi va har qanday xatoda rad etadi.
+- **Teskari bosimni eʼtiborsiz qoldirish.** Qaytgan qiymatni tekshirmasdan siklda `write()` ni chaqirish qabul qiluvchi sekinroq boʻlsa, xotirani toʻldiradi. `pipeline` buni siz uchun qiladi; qoʻlda yozishda `drain` hodisasini kuting.
+- **Har vazifaga yangi worker.** Worker ni ishga tushirish oʻnlab millisekund va xotira talab qiladi. Kichik pul saqlang va vazifalarni unga yuboring.
+
+```js
+import { createReadStream, createWriteStream } from "node:fs";
+import { createGzip } from "node:zlib";
+import { pipeline } from "node:stream/promises";
+
+await pipeline(
+  createReadStream("orders.log"),
+  createGzip(),
+  createWriteStream("orders.log.gz"),
+);
+```

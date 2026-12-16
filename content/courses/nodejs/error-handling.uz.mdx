@@ -115,6 +115,31 @@ process.on('unhandledRejection', (err) => { console.error('Unhandled:', err); pr
 
 `process.on('uncaughtException')` kabi global ishlovchilar — tiklanish rejasi emas, oxirgi himoya chizigʻi. Kutilmagan xatodan keyin jarayon buzilgan holatda boʻlishi mumkin, shuning uchun uni loglang, xavfsiz tugatish mumkin boʻlganini tugating va chiqing. Jarayon menejeri yoki platforma (Docker, Render, systemd) yangi nusxani qayta ishga tushiradi.
 
+## Koʻp uchraydigan xatolar
+
+- **Hech kim kutmaydigan promise.** `await` siz (yoki `.catch` siz) `saveOrder(order)` uning xatosi ishlanmagan rad etishga aylanishini bildiradi, bu esa zamonaviy Node da jarayonni yiqitadi. Uni kuting yoki haqiqatan fonda ishga tushirmoqchi boʻlsangiz, handler qoʻshing.
+- **Callback li API atrofida `try/catch`.** Xato keyinroq, `try` dan tashqarida yuz beradi va hech qachon ushlanmaydi. Promise versiyasidan (`fs/promises`, `util.promisify`) foydalaning va uni `await` qiling.
+- **Satr tashlash.** `throw "not found"` da stek va `name` yoʻq. `Error` obyektlarini yoki `code` yoki `status` li oʻz quyi klasslaringizni tashlang.
+- **Ushlab, hech narsa boʻlmagandek davom etish.** Xatoni logga yozib, `undefined` maʼlumot bilan davom etish muammoni tarqatadi. Yo uni toʻgʻri ishlang (qayta urinish, standart qiymat, foydalanuvchiga xabar), yo yuqoriga chiqishiga yoʻl qoʻying.
+- **Sababni yoʻqotish.** Xatoni oʻraganda aslini saqlang: `new Error("Could not load menu", { cause: err })`. Shunda stek ikkalasini ham koʻrsatadi.
+- **Ishlashda davom etish uchun `uncaughtException` dan foydalanish.** Ushlanmagan xatodan keyin jarayon buzilgan holatda boʻlishi mumkin. Uni logga yozing va chiqing, qayta ishga tushirishni esa jarayon menejeriga qoldiring.
+
+```js
+class NotFoundError extends Error {
+  constructor(what) {
+    super(`${what} not found`);
+    this.name = "NotFoundError";
+    this.status = 404;
+  }
+}
+
+try {
+  await loadMenu();
+} catch (err) {
+  throw new Error("Could not start the server", { cause: err });
+}
+```
+
 ## Sinab koʻring
 
 Fayl yoʻq boʻlganda (`ENOENT`) standart qiymatlarni qaytaradigan, JSON notoʻgʻri boʻlganda esa `{ cause }` bilan tushunarli xato tashlaydigan `readConfig(file)` ni yozing. Uni skriptdan chaqiring, xatoda tushunarli xabar chiqaring va `1` kodi bilan chiqing. `echo $?` bilan tekshiring.

@@ -132,6 +132,31 @@ Savollar odamlar uchun qulay, lekin skriptlarni bloklaydi. Har bir savolning `--
 
 <Note>`npm unlink -g cafe-cli` havolani olib tashlaydi. npmʼga nashr qilish (`npm publish`) uni hamma uchun `npx cafe-cli` bilan ishlatish imkonini beradi.</Note>
 
+## Koʻp uchraydigan xatolar
+
+- **Shebang yoki `bin` maydonini unutish.** Kirish faylining boshida `#!/usr/bin/env node` va `package.json` da `bin` maydoni boʻlmasa, `npm link` yoki `npx` vositangizni nomi bilan ishga tushira olmaydi.
+- **Xatolarni stdout ga chiqarish.** Boshqa dasturlar chiqishingizni pipe orqali oladi; unga aralashgan xatolar ularning kiritmasini buzadi. Xatolar va jarayon haqidagi xabarlarni `console.error` (stderr) ga yuboring, stdout ni esa natijalar uchun qoldiring.
+- **Xatoda 0 bilan chiqish.** Skriptlar va CI nima qilishni chiqish kodiga qarab hal qiladi. Biror narsa notoʻgʻri ketsa, `process.exitCode = 1` (yoki boshqa noldan farqli kod) ni oʻrnating.
+- **Argumentlarni qoʻlda ajratish.** `process.argv[2] === "--force"` tekshiruvi bayroqlar tartibi oʻzgarishi bilan buziladi. Bayroq va qiymatlar uchun Node ning oʻzidagi `util.parseArgs` ni ishlating.
+- **Chetlab oʻtib boʻlmaydigan interaktiv savollar.** Doim savol beradigan CLI ni CI da ishga tushirib boʻlmaydi. Har javobni bayroq sifatida ham qabul qiling va `process.stdin.isTTY` yolgʻon boʻlsa, savolni oʻtkazib yuboring.
+
+```js
+#!/usr/bin/env node
+import { parseArgs } from "node:util";
+
+const { values } = parseArgs({
+  options: { month: { type: "string" }, json: { type: "boolean" } },
+});
+
+if (!values.month) {
+  console.error("error: --month is required (YYYY-MM)");
+  process.exitCode = 2;
+} else {
+  const report = await buildReport(values.month);
+  console.log(values.json ? JSON.stringify(report) : formatReport(report));
+}
+```
+
 ## Sinab koʻring
 
 `cafe order latte --size large --json` ni yasang. Argumentlarsiz u foydalanish qoidasini chiqarib, `1` kodi bilan tugashi kerak. `--json` bilan u faqat bitta JSON obyektini chiqaradi, shunda `cafe order latte --json | jq .price` ishlaydi. Keyin chiqish kodlarini tekshirish uchun muvaffaqiyat va xatodan keyin `echo $?` ni bajaring.

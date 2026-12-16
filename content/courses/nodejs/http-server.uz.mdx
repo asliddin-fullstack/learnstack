@@ -130,3 +130,36 @@ Terminaldan sinang: `curl -i localhost:3000/drinks`, `curl -i -X POST localhost:
 <Note>Marshrutlash, tanani tahlil qilish, xatolar va CORSʼni qoʻlda qilish tezda zerikarli boʻladi — Express aynan shuni qiladi va u keyingi kurs.</Note>
 
 Status kodlari — API shartnomasining bir qismi. Eng aniq mosini tanlang va xato tanasini bir xil saqlang, masalan doim `{ "error": "..." }`, toki mijozlar har qanday nosozlikni bir xil qayta ishlasin.
+
+## Koʻp uchraydigan xatolar
+
+- **Javobni tugatishni unutish.** Kod shoxlaridan biri hech qachon `res.end()` ni chaqirmasa, brauzer taymautgacha aylanib turadi. Har shox — xatolar va 404 ham — javobni aynan bir marta tugatishiga ishonch hosil qiling.
+- **Ikki marta yuborish.** `res.end()` ni chaqirib, keyin yana yozishga urinish “write after end” (yoki “headers already sent”) tashlaydi. Javob bergandan keyin darhol `return` qiling.
+- **Tanani hajm chegarasisiz ajratish.** Qismlarni satrga cheksiz yigʻish bitta mijozga gigabaytlar yuborib, xotirani toʻldirishga imkon beradi. Oqilona chegaradan (masalan, 1 MB) keyin toʻxtang va 413 bilan javob bering.
+- **Kiritmadagi `JSON.parse` ga ishonish.** Yaroqsiz JSON istisno tashlaydi va soʻrov handlerida ushlanmasa, serverni yiqitishi mumkin. Uni oʻrang va 400 bilan javob bering.
+- **Notoʻgʻri yoki yoʻq `Content-Type`.** JSON ni `Content-Type: application/json` siz yuborish mijozlarni taxmin qilishga majbur qiladi. Uni har javobda oʻrnating, status kodini esa standart 200 ga tayanmasdan ongli ravishda qoʻying.
+
+```js
+import { createServer } from "node:http";
+
+createServer(async (req, res) => {
+  if (req.method === "POST" && req.url === "/orders") {
+    let body = "";
+    for await (const chunk of req) {
+      body += chunk;
+      if (body.length > 1e6) return send(res, 413, { error: "Too large" });
+    }
+    try {
+      return send(res, 201, createOrder(JSON.parse(body)));
+    } catch {
+      return send(res, 400, { error: "Invalid JSON" });
+    }
+  }
+  send(res, 404, { error: "Not found" });
+}).listen(3000);
+
+function send(res, status, data) {
+  res.writeHead(status, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(data));
+}
+```

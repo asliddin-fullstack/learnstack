@@ -154,6 +154,31 @@ process.on('unhandledRejection', (err) => { console.error('Unhandled:', err); pr
 
 Global handlers like `process.on('uncaughtException')` are a last line of defence, not a recovery plan. After an unexpected error the process may be in a broken state, so log it, finish what you safely can and exit. A process manager or the platform (Docker, Render, systemd) restarts a fresh copy.
 
+## Common mistakes
+
+- **A promise nobody awaits.** `saveOrder(order)` without `await` (or `.catch`) means its error becomes an unhandled rejection, which crashes the process in modern Node. Await it, or attach a handler if you really mean to run it in the background.
+- **`try/catch` around a callback-style API.** The error happens later, outside the `try`, so it's never caught. Use the promise version (`fs/promises`, `util.promisify`) and `await` it.
+- **Throwing strings.** `throw "not found"` has no stack trace and no `name`. Throw `Error` objects, or your own subclasses with a `code` or `status`.
+- **Catching and continuing as if nothing happened.** Logging an error and carrying on with `undefined` data spreads the problem. Either handle it properly (retry, default, user message) or let it bubble up.
+- **Losing the cause.** When you wrap an error, keep the original: `new Error("Could not load menu", { cause: err })`. The stack then shows both.
+- **Using `uncaughtException` to keep running.** After an uncaught error, the process may be in a broken state. Log it and exit, and let the process manager restart it.
+
+```js
+class NotFoundError extends Error {
+  constructor(what) {
+    super(`${what} not found`);
+    this.name = "NotFoundError";
+    this.status = 404;
+  }
+}
+
+try {
+  await loadMenu();
+} catch (err) {
+  throw new Error("Could not start the server", { cause: err });
+}
+```
+
 ## Try it
 
 Write `readConfig(file)` that returns defaults when the file doesn't exist (`ENOENT`) but throws a clear error with `{ cause }` when the JSON is invalid. Call it from a script, print a friendly message on failure and exit with code `1`. Check with `echo $?`.

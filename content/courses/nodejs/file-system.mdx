@@ -159,3 +159,30 @@ Common codes: `ENOENT` (not found), `EACCES` (permission), `EEXIST` (already exi
 <Warning>Never build a file path from user input without checking it. `path.join(uploads, req.query.name)` with `name = "../../.env"` reads your secrets. Normalise the path and make sure it stays inside the allowed folder.</Warning>
 
 Handle the errors you expect and let the others crash loudly. A missing config file may be fine (use defaults), but a permission error usually means the deployment is broken and someone should know.
+
+## Common mistakes
+
+- **Sync calls in a server.** `fs.readFileSync` blocks the whole process while the disk works, so every other request waits. It's fine in a startup script or a CLI; in request handlers use `fs/promises`.
+- **Checking `existsSync` before opening.** The file can disappear between the check and the read. Just try the operation and handle the error: `ENOENT` means "not found".
+- **Forgetting the encoding.** `readFile(path)` returns a `Buffer`, so `JSON.parse` or string methods behave oddly. Pass `"utf8"` when you want text.
+- **Overwriting files in place.** If the process crashes halfway through `writeFile`, the file is left half-written. For important data, write to a temporary file and `rename` it over the original; the rename is atomic.
+- **Reading huge files into memory.** `readFile` on a 2 GB log loads all of it. Use a stream (`createReadStream`) or `readline` to process it piece by piece.
+- **Trusting file names from users.** A name like `../../etc/passwd` escapes your folder. Resolve the path and check it still starts with your base directory.
+
+```js
+import { readFile, writeFile, rename } from "node:fs/promises";
+
+async function loadOrders(path) {
+  try {
+    return JSON.parse(await readFile(path, "utf8"));
+  } catch (err) {
+    if (err.code === "ENOENT") return [];
+    throw err;
+  }
+}
+
+async function saveOrders(path, orders) {
+  await writeFile(path + ".tmp", JSON.stringify(orders, null, 2));
+  await rename(path + ".tmp", path);
+}
+```

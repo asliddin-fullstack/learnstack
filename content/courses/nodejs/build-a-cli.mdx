@@ -174,6 +174,31 @@ Prompts are friendly for people but block scripts. Every question should also ha
 
 <Note>`npm unlink -g cafe-cli` removes the link. Publishing to npm (`npm publish`) makes it installable for everyone with `npx cafe-cli`.</Note>
 
+## Common mistakes
+
+- **Forgetting the shebang or `bin` entry.** Without `#!/usr/bin/env node` at the top of the entry file and a `bin` field in `package.json`, `npm link` or `npx` can't run your tool by name.
+- **Printing errors to stdout.** Other programs pipe your output; errors mixed into it corrupt their input. Send errors and progress to `console.error` (stderr) and keep stdout for results.
+- **Exiting with 0 on failure.** Scripts and CI decide what to do based on the exit code. Set `process.exitCode = 1` (or another non-zero code) when something went wrong.
+- **Hand-parsing arguments.** Checking `process.argv[2] === "--force"` breaks as soon as flags change order. Use `util.parseArgs` from Node itself for flags and values.
+- **Interactive prompts with no way around them.** A CLI that always asks questions can't run in CI. Accept every answer as a flag too, and skip the prompt when `process.stdin.isTTY` is false.
+
+```js
+#!/usr/bin/env node
+import { parseArgs } from "node:util";
+
+const { values } = parseArgs({
+  options: { month: { type: "string" }, json: { type: "boolean" } },
+});
+
+if (!values.month) {
+  console.error("error: --month is required (YYYY-MM)");
+  process.exitCode = 2;
+} else {
+  const report = await buildReport(values.month);
+  console.log(values.json ? JSON.stringify(report) : formatReport(report));
+}
+```
+
 ## Try it
 
 Build `cafe order latte --size large --json`. Without arguments it should print usage and exit with code `1`. With `--json` it prints one JSON object and nothing else, so `cafe order latte --json | jq .price` works. Then run `echo $?` after a success and after an error to check the exit codes.

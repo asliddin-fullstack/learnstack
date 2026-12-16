@@ -128,6 +128,23 @@ Available everywhere without importing: `process`, `console`, `setTimeout`/`setI
 
 `process.env` holds configuration such as ports, database URLs and API keys. Read it once at startup, check that the required values exist, and pass them on as a plain config object. Code that reads `process.env` deep inside functions is hard to test and fails late, only when that branch finally runs.
 
+## Common mistakes
+
+- **Mixing `require` and `import`.** In an ES module, `require` is not defined; in a CommonJS file, `import` is a syntax error. Pick one per package: set `"type": "module"` in `package.json` for ESM, and use `.cjs` for the odd CommonJS file.
+- **Leaving out the file extension.** ESM in Node needs the full path: `import { total } from "./cart.js"`, not `"./cart"`. The error is "Cannot find module".
+- **`__dirname` in ESM.** It doesn't exist there. Use `import.meta.dirname` (Node 20.11+), or build a path from `import.meta.url` with `new URL("./data.json", import.meta.url)`.
+- **Paths relative to where you ran the command.** `fs.readFile("data.json")` looks in the current working directory, so the script works from its own folder and fails from anywhere else. Build paths from the module's location instead.
+- **Default exports everywhere.** They let each importer pick a different name, which makes searching and refactoring harder. Prefer named exports for your own modules.
+
+```js
+// package.json: { "type": "module" }
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+
+const menuPath = join(import.meta.dirname, "data", "menu.json");
+export const menu = JSON.parse(await readFile(menuPath, "utf8"));
+```
+
 ## Try it
 
 Split a one-file script into `config.js` (reads and checks env vars), `price.js` (pure functions) and `main.js` (wires them together). Run it with `node --env-file=.env main.js`, then delete a required variable and check that it fails immediately with a clear message.
