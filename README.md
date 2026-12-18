@@ -139,4 +139,4 @@ Add the production web domain to the Google client's authorized origins.
 - **An infinite loop in a learner's JavaScript can freeze the tab.** The checks time out after 4 seconds (15 s for SQL, 45 s for Python, which downloads its runtime of about 12 MB on the first run), but the iframe shares the page's thread.
 - **SQL tasks run on SQLite, while the course teaches Postgres.** The tasks stick to syntax the two share. Postgres-only features such as `SERIAL`, `JSONB` or `ILIKE` fail in a task.
 - **MongoDB, Django, FastAPI and Java/Spring have no runnable tasks.** They would need a server-side runner.
-- **Cold starts.** The API runs on Render's free plan, which sleeps after 15 idle minutes (about a minute to wake).
+- **Cold starts.** The API runs on Render's free plan, which sleeps after 15 idle minutes (about a minute to wake). To prevent that, the API pings its own public URL every 14 minutes (`api/src/lib/keepAwake.ts`). One always-on service fits in the free plan's 750 hours a month. If it does fall asleep anyway (for example during Render maintenance), the next visitor wakes it slowly once, and the pings start again.

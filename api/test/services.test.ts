@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { levelFromXp, nextStreak, visibleStreak } from '../src/services/gamification.js';
 import { scoreQuiz } from '../src/services/quiz.js';
 import { sm2 } from '../src/services/srs.js';
 import { getLesson } from '../src/lib/content.js';
 import { addDays } from '../src/lib/dates.js';
+import { startKeepAwake } from '../src/lib/keepAwake.js';
 
 describe('sm2', () => {
   const fresh = { easeFactor: 2.5, intervalDays: 0, repetitions: 0 };
@@ -68,5 +69,34 @@ describe('quiz scoring', () => {
     const r = scoreQuiz(lesson, wrong);
     expect(r.total).toBe(lesson.quiz.length);
     expect(r.results.every((x, i) => x.correct === (wrong[i] === correct[i]))).toBe(true);
+  });
+});
+
+describe('keep-awake', () => {
+  it('stays off without a public URL or when disabled', () => {
+    expect(startKeepAwake({ url: undefined })).toBeNull();
+    expect(startKeepAwake({ url: 'https://x.onrender.com', enabled: false })).toBeNull();
+  });
+
+  it('pings /api/health/ready on every interval and logs failures', async () => {
+    vi.useFakeTimers();
+    const fetchFn = vi.fn()
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }))
+      .mockResolvedValueOnce(new Response('{}', { status: 503 }));
+    const log = vi.fn();
+    const stop = startKeepAwake({ url: 'https://x.onrender.com/', intervalMs: 1000, fetchFn, log })!;
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fetchFn).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchFn).toHaveBeenCalledWith('https://x.onrender.com/api/health/ready', expect.anything());
+    expect(log).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('503'));
+
+    stop();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
   });
 });
