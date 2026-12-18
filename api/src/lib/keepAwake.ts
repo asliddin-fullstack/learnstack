@@ -2,7 +2,7 @@
 // The API pings its own public URL every 14 minutes, so it never sits idle long enough to sleep.
 // The request goes out and back in through Render's edge, so it counts as traffic.
 // It hits /api/health/ready, which also touches the database and keeps Supabase's free project from pausing.
-// Render sets RENDER_EXTERNAL_URL itself. Set KEEP_AWAKE=false to turn this off (for example on a paid plan).
+// The URL comes from KEEP_AWAKE_URL, or RENDER_EXTERNAL_URL where Render provides it. Set KEEP_AWAKE=false to turn this off (for example on a paid plan).
 
 export const KEEP_AWAKE_MS = 14 * 60 * 1000;
 
@@ -15,7 +15,7 @@ type Options = {
 };
 
 export function startKeepAwake({
-  url = process.env.RENDER_EXTERNAL_URL,
+  url = process.env.KEEP_AWAKE_URL || process.env.RENDER_EXTERNAL_URL,
   enabled = process.env.KEEP_AWAKE !== 'false',
   intervalMs = KEEP_AWAKE_MS,
   fetchFn = fetch,
