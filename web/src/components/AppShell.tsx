@@ -17,7 +17,7 @@ import { Tour } from './learn/Tour';
 import { Avatar } from './Avatar';
 import { TitleTag } from './shop/TitleTag';
 import { Logo } from './Logo';
-import { SettingsMenu } from './Settings';
+import { LanguageMenu, SettingsMenu } from './Settings';
 
 const NAV = [
   { path: '/learn', key: 'dashboard', icon: IconHome },
@@ -143,6 +143,7 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
                 <IconSearch width={16} height={16} />
                 <kbd className="hidden font-mono text-[10px] text-faint xl:inline">Ctrl K</kbd>
               </button>
+              <LanguageMenu />
               <SettingsMenu />
               {me.data && <AccountMenu user={me.data} onSignOut={logout} />}
               {guest && <Link href={signInHref} className="btn-primary ml-1 min-h-9 px-3 text-sm">{t.nav.signIn}</Link>}

@@ -1,13 +1,27 @@
 'use client';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback } from 'react';
+import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import { useCallback, useSyncExternalStore } from 'react';
 import { usePathname } from 'next/navigation';
 import { api, type Progress, type Reward, type Stats, type User } from './api';
 import { useToast } from '@/components/Toast';
 import { useI18n } from '@/i18n/I18nProvider';
 
+const noSubscribe = () => () => {};
+/** False while React hydrates server HTML (including a Suspense boundary that hydrates late), true after. */
+export const useHydrated = () => useSyncExternalStore(noSubscribe, () => true, () => false);
+
+/**
+ * The server renders account data as "loading". A boundary that hydrates after the query has
+ * already answered must render that same first frame, or React throws a hydration mismatch.
+ */
+function asServerSaw<T>(q: UseQueryResult<T>, hydrated: boolean): UseQueryResult<T> {
+  return hydrated ? q : ({ ...q, data: undefined, status: 'pending', isPending: true, isLoading: true, isSuccess: false } as UseQueryResult<T>);
+}
+
+const useMeQuery = () => useQuery({ queryKey: ['me'], queryFn: () => api<{ user: User | null }>('/auth/session').then((r) => r.user), retry: false });
+
 /** The signed-in user, or null for a visitor (public lesson pages). undefined while loading. */
-export const useMe = () => useQuery({ queryKey: ['me'], queryFn: () => api<{ user: User | null }>('/auth/session').then((r) => r.user), retry: false });
+export const useMe = () => asServerSaw(useMeQuery(), useHydrated());
 
 /** True once the API has said there is no session: a visitor reading a public lesson. False while still loading. */
 export function useGuest() {
@@ -22,8 +36,14 @@ export function useSignInHref() {
 }
 
 // Account data is only fetched once someone is signed in, so visitors never hit 401s.
-export const useStats = () => { const me = useMe(); return useQuery({ queryKey: ['stats'], queryFn: () => api<Stats>('/me/stats'), enabled: !!me.data }); };
-export const useProgress = () => { const me = useMe(); return useQuery({ queryKey: ['progress'], queryFn: () => api<Progress>('/progress'), enabled: !!me.data }); };
+export const useStats = () => {
+  const me = useMeQuery();
+  return asServerSaw(useQuery({ queryKey: ['stats'], queryFn: () => api<Stats>('/me/stats'), enabled: !!me.data }), useHydrated());
+};
+export const useProgress = () => {
+  const me = useMeQuery();
+  return asServerSaw(useQuery({ queryKey: ['progress'], queryFn: () => api<Progress>('/progress'), enabled: !!me.data }), useHydrated());
+};
 
 /** Refresh XP/progress after an XP-earning action and announce what was earned. */
 export function useCelebrate() {

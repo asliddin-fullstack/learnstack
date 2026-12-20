@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { Logo } from '@/components/Logo';
 import { IconArrowRight } from '@/components/Icons';
-import { SettingsMenu } from '@/components/Settings';
+import { LanguageMenu, SettingsMenu } from '@/components/Settings';
 import { localePath, type Locale } from '@/i18n/config';
 import { DICTS } from '@/i18n';
 import { loadCatalog } from '@/lib/content';
@@ -18,6 +18,7 @@ export default async function Home({ params }: PageProps<'/[lang]'>) {
       <header className="flex h-16 items-center justify-between">
         <Logo href={href('/')} />
         <div className="flex items-center gap-2">
+          <LanguageMenu />
           <SettingsMenu withTour={false} />
           <Link href={href('/login')} className="btn-ghost min-h-10">{t.nav.signIn}</Link>
         </div>

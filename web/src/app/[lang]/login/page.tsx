@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Suspense } from 'react';
 import { Logo } from '@/components/Logo';
-import { SettingsMenu } from '@/components/Settings';
+import { LanguageMenu, SettingsMenu } from '@/components/Settings';
 import { localePath, type Locale } from '@/i18n/config';
 import { DICTS } from '@/i18n';
 import { LoginButtons } from './LoginButtons';
@@ -19,7 +19,7 @@ export default async function LoginPage({ params }: PageProps<'/[lang]/login'>) 
       <div className="w-full max-w-sm">
         <div className="flex items-center justify-between">
           <Logo href={localePath(locale, '/')} />
-          <SettingsMenu withTour={false} />
+          <div className="flex items-center gap-1"><LanguageMenu /><SettingsMenu withTour={false} /></div>
         </div>
         <h1 className="mt-10 text-2xl font-semibold tracking-tight">{t.login.title}</h1>
         <p className="mt-2 text-sm text-muted">{t.login.lead}</p>
