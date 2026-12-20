@@ -109,7 +109,7 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
         <div className="flex min-w-0 flex-1 flex-col">
           <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-line bg-bg/85 px-4 backdrop-blur md:px-8">
             <div className="flex min-w-0 items-center gap-3">
-              <span className="md:hidden"><Logo compact href={href('/learn')} /></span>
+              <span className="shrink-0 md:hidden"><Logo compact href={href('/learn')} /></span>
               <nav aria-label="Breadcrumb" className="hidden min-w-0 truncate font-mono text-xs text-muted sm:block">
                 ~/{crumbs.map((c, i, all) => (
                   <span key={c.path}>
@@ -119,19 +119,19 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
                 ))}
               </nav>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
               {stats.data && (
                 <>
                   {stats.data.dueCards > 0 && (
-                    <Link href={href('/learn/review')} className="pill tap border-info/40 text-info hover:border-info" title={t.header.dueTitle}>
+                    <Link href={href('/learn/review')} className="pill tap border-info/40 text-info hover:border-info max-[420px]:hidden" title={t.header.dueTitle}>
                       <IconCards width={13} height={13} />{stats.data.dueCards}
                     </Link>
                   )}
-                  <Link href={href('/learn/shop')} className="pill tap hover:border-line-strong" title={t.header.coinsTitle}>
+                  <Link href={href('/learn/shop')} className="pill tap hover:border-line-strong max-[420px]:hidden" title={t.header.coinsTitle}>
                     <IconCoin width={13} height={13} className="text-amber" />{stats.data.coins.toLocaleString()}
                   </Link>
                   <Link href={href('/learn/profile')} className="pill tap gap-2.5 hover:border-line-strong">
-                    <span className="inline-flex items-center gap-1" title={t.header.xpTitle}><IconBolt width={13} height={13} className="text-accent" />{stats.data.xp.toLocaleString()}</span>
+                    <span className="inline-flex items-center gap-1 max-[420px]:hidden" title={t.header.xpTitle}><IconBolt width={13} height={13} className="text-accent" />{stats.data.xp.toLocaleString()}</span>
                     <span className="inline-flex items-center gap-1" title={stats.data.activeToday ? t.header.streakKept : t.header.streakTodo}>
                       <IconFlame width={13} height={13} className={stats.data.activeToday ? 'text-amber' : 'text-faint'} />{t.header.days(stats.data.streak)}
                     </span>
