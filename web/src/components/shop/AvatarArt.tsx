@@ -104,9 +104,20 @@ const ART: Record<string, { bg: string; body: ReactNode }> = {
   </> },
 };
 
-export const hasAvatarArt = (id: string | null | undefined): id is string => !!id && id in ART;
+/**
+ * Avatars that have a rendered 3D portrait in web/public/avatars/<id>.webp (256px).
+ * Add an id here when its file lands; until then the cartoon above is shown.
+ */
+export const RENDERED_AVATARS = new Set(['avatar-duck', 'avatar-ghost', 'avatar-bug']);
+
+export const hasAvatarArt = (id: string | null | undefined): id is string => !!id && (id in ART || RENDERED_AVATARS.has(id));
 
 export function AvatarArt({ id, className = 'size-8' }: { id: string; className?: string }) {
+  if (RENDERED_AVATARS.has(id)) {
+    // eslint-disable-next-line @next/next/no-img-element -- tiny static file; next/image would add a resize hop for 5 KB
+    return <img src={`/avatars/${id}.webp`} alt="" aria-hidden width={256} height={256} loading="lazy" decoding="async"
+      className={`rounded-full border border-line-strong bg-surface-2 object-cover ${className}`} />;
+  }
   const art = ART[id];
   if (!art) return null;
   return (
