@@ -36,7 +36,7 @@ export default async function CourseQuizPage({ params }: PageProps<'/[lang]/lear
   return (
     <div className="page-narrow">
       <Link href={localePath(locale, `/learn/${slug}`)} className="font-mono text-xs text-muted hover:text-ink">← {course.title}</Link>
-      <h1 className="mt-2 mb-8 text-3xl font-semibold tracking-tight">{t.course.reviewQuiz}</h1>
+      <h1 className="page-title mt-2 mb-8">{t.course.reviewQuiz}</h1>
       <CourseQuiz courseSlug={slug} lessonIds={lessonIds} pool={pool} />
     </div>
   );

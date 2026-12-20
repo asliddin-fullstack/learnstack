@@ -10,7 +10,7 @@ export function LegalPage({ locale, title, sections }: { locale: Locale; title: 
   return (
     <div className="page-narrow">
       <Logo href={localePath(locale, '/')} />
-      <h1 className="mt-12 text-3xl font-semibold tracking-tight">{title}</h1>
+      <h1 className="page-title mt-12">{title}</h1>
       <p className="mt-2 font-mono text-xs text-faint">{t.updated(t.date)}</p>
       <div className="prose-lesson mt-8">
         {sections.map(([h, p], i) => (

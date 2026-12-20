@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm';
 import { highlight, type LanguageName } from 'sugar-high';
 import type { Dict } from '@/i18n';
 import { Preview } from './Preview';
+import { idMaker, nodeText } from '@/lib/toc';
 
 const LANG_ALIASES: Record<string, LanguageName> = {
   js: 'javascript', jsx: 'javascript', javascript: 'javascript', ts: 'typescript', tsx: 'typescript', typescript: 'typescript',
@@ -81,8 +82,10 @@ function Layers({ items }: { items: string[] }) {
 }
 
 function components(l: Labels) {
+  const nextId = idMaker(); // a fresh counter per lesson, matching lessonHeadings()
   return {
     pre: Pre, Layers,
+    h2: ({ children }: { children?: ReactNode }) => <h2 id={nextId(nodeText(children))} className="rm-anchor">{children}</h2>,
     Analogy: makeAnalogy(l), Note: makeNote(l), Warning: makeWarning(l), Draft: makeDraft(l),
     Preview: (p: Parameters<typeof Preview>[0]) => <Preview title={l.result} {...p} />,
   };

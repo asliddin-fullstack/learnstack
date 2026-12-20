@@ -123,14 +123,14 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
               {stats.data && (
                 <>
                   {stats.data.dueCards > 0 && (
-                    <Link href={href('/learn/review')} className="pill border-info/40 text-info hover:border-info" title={t.header.dueTitle}>
+                    <Link href={href('/learn/review')} className="pill tap border-info/40 text-info hover:border-info" title={t.header.dueTitle}>
                       <IconCards width={13} height={13} />{stats.data.dueCards}
                     </Link>
                   )}
-                  <Link href={href('/learn/shop')} className="pill hover:border-line-strong" title={t.header.coinsTitle}>
+                  <Link href={href('/learn/shop')} className="pill tap hover:border-line-strong" title={t.header.coinsTitle}>
                     <IconCoin width={13} height={13} className="text-amber" />{stats.data.coins.toLocaleString()}
                   </Link>
-                  <Link href={href('/learn/profile')} className="pill gap-2.5 hover:border-line-strong">
+                  <Link href={href('/learn/profile')} className="pill tap gap-2.5 hover:border-line-strong">
                     <span className="inline-flex items-center gap-1" title={t.header.xpTitle}><IconBolt width={13} height={13} className="text-accent" />{stats.data.xp.toLocaleString()}</span>
                     <span className="inline-flex items-center gap-1" title={stats.data.activeToday ? t.header.streakKept : t.header.streakTodo}>
                       <IconFlame width={13} height={13} className={stats.data.activeToday ? 'text-amber' : 'text-faint'} />{t.header.days(stats.data.streak)}
@@ -139,7 +139,7 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
                 </>
               )}
               <button onClick={() => window.dispatchEvent(new Event('rm:search'))} title={`${t.nav.search} (Ctrl+K)`} aria-label={t.nav.search}
-                className="ml-1 flex h-9 items-center gap-2 rounded-lg px-2 text-muted hover:bg-surface-2 hover:text-ink">
+                className="ml-1 flex h-10 min-w-10 items-center justify-center gap-2 rounded-lg px-2 text-muted hover:bg-surface-2 hover:text-ink">
                 <IconSearch width={16} height={16} />
                 <kbd className="hidden font-mono text-[10px] text-faint xl:inline">Ctrl K</kbd>
               </button>
@@ -179,7 +179,7 @@ function AccountMenu({ user, onSignOut }: { user: User; onSignOut: () => void })
   return (
     <div ref={box} className="relative ml-1">
       <button onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-haspopup="menu" aria-label={t.nav.account} title={user.name}
-        className="grid place-items-center rounded-full focus-visible:outline-2 focus-visible:outline-accent">
+        className="tap grid place-items-center rounded-full focus-visible:outline-2 focus-visible:outline-accent">
         <Avatar user={user} />
       </button>
       {open && (

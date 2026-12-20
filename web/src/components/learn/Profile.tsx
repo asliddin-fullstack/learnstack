@@ -29,6 +29,7 @@ export function Profile() {
   ];
   return (
     <div className="page-wide">
+      {!me && <div className="card h-[14.5rem] animate-pulse" aria-busy="true" />}
       {me && (editing ? <ProfileForm me={me} onDone={() => setEditing(false)} /> : (
         <div className="card overflow-hidden">
           <div className={`h-28 ${me.equipped?.background ? `rm-bg rm-${me.equipped.background}` : 'bg-surface-2'}`} />

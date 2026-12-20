@@ -30,7 +30,7 @@ export default async function CoursePage({ params }: PageProps<'/[lang]/learn/[c
   return (
     <div className="page-narrow">
       <div className="font-mono text-xs text-muted">{t.common.tracks[course.track]} · {t.course.label(String(course.n).padStart(2, '0'))}{course.optional && ` · ${t.common.optional}`}</div>
-      <h1 className="mt-2 text-3xl font-semibold tracking-tight">{course.title}</h1>
+      <h1 className="page-title mt-2">{course.title}</h1>
       <p className="mt-3 font-mono text-xs text-muted">
         {t.common.lessons(course.lessons.length)} · {t.course.hours(Math.round(minutes / 60 * 10) / 10)} · {raw.source}
       </p>

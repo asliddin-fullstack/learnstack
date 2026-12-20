@@ -58,7 +58,7 @@ export const en = {
     practice: 'practice', tasks: (n: number) => s(n, 'task', 'tasks'), takeaways: 'Key takeaways', flashcards: 'Flashcards',
     flashcardsHint: 'Added to your review queue when you complete the lesson.',
     notTranslated: 'This lesson has not been translated yet, so it is shown in English.',
-    contents: 'Course contents', analogy: 'In real life', note: 'Note', warning: 'Watch out', outline: 'Outline',
+    onThisPage: 'On this page', contents: 'Course contents', analogy: 'In real life', note: 'Note', warning: 'Watch out', outline: 'Outline',
     outlineText: 'This lesson is an outline from the syllabus. The full explanation, examples and exercises are coming in a later batch — the key points and flashcard below are ready to use.',
     result: 'Result',
   },

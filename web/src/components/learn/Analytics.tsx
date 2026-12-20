@@ -53,7 +53,7 @@ export function Analytics() {
   return (
     <div className="page-wide">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h1 className="text-2xl font-semibold tracking-tight">Analytics</h1>
+        <h1 className="page-title">Analytics</h1>
         <p className="font-mono text-xs text-muted">Only visible to you · refreshes every minute</p>
       </div>
 

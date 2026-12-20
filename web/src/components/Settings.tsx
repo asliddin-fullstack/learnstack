@@ -51,7 +51,7 @@ export function SettingsMenu({ withTour = true }: { withTour?: boolean }) {
   return (
     <div ref={box} className="relative">
       <button onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-haspopup="dialog" title={t.settings.title} aria-label={t.settings.title}
-        className="grid size-9 place-items-center rounded-lg text-muted hover:bg-surface-2 hover:text-ink">
+        className="grid size-10 place-items-center rounded-lg text-muted hover:bg-surface-2 hover:text-ink">
         <IconGear width={18} height={18} />
       </button>
       {open && (

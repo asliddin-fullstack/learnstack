@@ -7,6 +7,8 @@ import { Mdx } from '@/components/lesson/Mdx';
 import { Quiz } from '@/components/lesson/Quiz';
 import { TaskButton, TaskPanel } from '@/components/lesson/TaskPanel';
 import { CardDeck } from '@/components/lesson/CardDeck';
+import { LessonToc } from '@/components/lesson/LessonToc';
+import { lessonHeadings } from '@/lib/toc';
 import { localePath, type Locale } from '@/i18n/config';
 import { DICTS } from '@/i18n';
 import { lessonNav, loadAllLessons, loadCatalog, loadLesson, publicLesson } from '@/lib/content';
@@ -33,9 +35,15 @@ export default async function LessonPage({ params }: PageProps<'/[lang]/learn/[c
   const pub = publicLesson(lesson);
   const nav = lessonNav(lesson.id, locale);
   const hasTasks = pub.tasks.length > 0;
+  const toc = lesson.stub ? [] : [
+    ...lessonHeadings(lesson.body),
+    ...(pub.takeaways.length ? [{ id: 'takeaways', text: t.lesson.takeaways }] : []),
+    ...(pub.quiz.length ? [{ id: 'quiz', text: t.quiz.title }] : []),
+    ...(pub.cards.length ? [{ id: 'flashcards', text: t.lesson.flashcards }] : []),
+  ];
 
   return (
-    <div className="page-narrow">
+    <div className="page-narrow relative">
         <article className="min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="font-mono text-xs text-muted">
@@ -59,7 +67,7 @@ export default async function LessonPage({ params }: PageProps<'/[lang]/learn/[c
           <div className="mt-10"><Mdx source={lesson.body} labels={t.lesson} /></div>
 
           {pub.takeaways.length > 0 && (
-            <section className="mt-12">
+            <section id="takeaways" className="rm-anchor mt-12">
               <h2 className="label">{t.lesson.takeaways}</h2>
               <ul className="mt-3 space-y-2">
                 {pub.takeaways.map((x, i) => (
@@ -71,10 +79,10 @@ export default async function LessonPage({ params }: PageProps<'/[lang]/learn/[c
 
           {hasTasks && <div className="mt-12"><TaskButton count={pub.tasks.length} variant="card" /></div>}
 
-          {pub.quiz.length > 0 && <div className="mt-12"><Quiz lessonId={lesson.id} questions={pub.quiz} /></div>}
+          {pub.quiz.length > 0 && <div id="quiz" className="rm-anchor mt-12"><Quiz lessonId={lesson.id} questions={pub.quiz} /></div>}
 
           {pub.cards.length > 0 && (
-            <section className="mt-12">
+            <section id="flashcards" className="rm-anchor mt-12">
               <h2 className="label">{t.lesson.flashcards}</h2>
               <p className="mt-1 text-sm text-muted">{t.lesson.flashcardsHint}</p>
               <div className="mt-5"><CardDeck cards={pub.cards} /></div>
@@ -83,6 +91,7 @@ export default async function LessonPage({ params }: PageProps<'/[lang]/learn/[c
 
           <div className="mt-12"><LessonActions lessonId={lesson.id} xp={lesson.xp} prev={nav.prev} next={nav.next} /></div>
         </article>
+        <LessonToc items={toc} />
         {hasTasks && <TaskPanel tasks={pub.tasks} />}
     </div>
   );

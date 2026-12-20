@@ -73,13 +73,20 @@ export function Review() {
   // Touch: swipe a flipped card left for Again, right for Good.
   const swipe = useSwipe(() => grade(1), () => grade(4), revealed && !busy);
 
-  if (due.isLoading) return <div className="page-narrow"><div className="mt-6 h-72 animate-pulse rounded-xl bg-surface" /></div>;
+  if (due.isLoading) return (
+    <div className="page-narrow" aria-busy="true">
+      <div className="flex justify-between"><div className="h-4 w-16 animate-pulse rounded bg-surface" /><div className="h-4 w-10 animate-pulse rounded bg-surface" /></div>
+      <div className="mt-2 h-1 rounded-full bg-surface-3" />
+      <div className="mt-6 h-64 animate-pulse rounded-xl bg-surface sm:mt-8" />
+      <div className="mt-9 h-12 animate-pulse rounded-lg bg-surface" />
+    </div>
+  );
 
   if (!card) {
     return (
       <div className="page-narrow text-center">
         <div className="label mt-6">{t.review.label}</div>
-        <h1 className="mt-3 text-2xl font-semibold tracking-tight">{reviewed ? t.review.done(reviewed) : t.review.nothing}</h1>
+        <h1 className="page-title mt-3">{reviewed ? t.review.done(reviewed) : t.review.nothing}</h1>
         <p className="mt-2 text-muted">{reviewed ? t.review.doneHint : t.review.emptyHint}</p>
         <div className="mt-8 flex justify-center gap-3">
           <Link href={href('/learn')} className="btn-ghost">{t.common.backToDashboard}</Link>
@@ -93,6 +100,7 @@ export function Review() {
 
   return (
     <div className="page-narrow">
+      <h1 className="sr-only">{t.review.label}</h1>
       <div className="flex items-center justify-between font-mono text-xs text-muted">
         <span>{t.review.label.toLowerCase()}</span>
         <span>{index + 1} / {cards.length}</span>

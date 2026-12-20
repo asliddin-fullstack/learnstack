@@ -54,7 +54,7 @@ export function Shop() {
     <div className="page-wide">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="max-w-xl">
-          <h1 className="text-2xl font-semibold tracking-tight">{t.shop.title}</h1>
+          <h1 className="page-title">{t.shop.title}</h1>
           <p className="mt-2 text-sm text-ink-2">{t.shop.intro}</p>
         </div>
         <div className="card flex items-center gap-3 px-4 py-3" aria-live="polite">
