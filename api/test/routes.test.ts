@@ -334,19 +334,26 @@ describe('admin analytics', () => {
       args.by[0] === 'date' ? [{ date: '2026-12-09', _count: { userId: 2 }, _sum: { xp: 120 } }] : [{ userId: 'u1' }, { userId: 'u2' }]);
     p.lessonProgress.groupBy.mockResolvedValue([
       { lessonId: 'css/box-model', _count: { lessonId: 1 } },
-      { lessonId: 'html/forms', _count: { lessonId: 4 } },
+      { lessonId: 'html/forms-inputs', _count: { lessonId: 4 } },
+      { lessonId: 'gone/removed-lesson', _count: { lessonId: 9 } },
     ]);
     p.quizResult.groupBy.mockResolvedValue([
       { lessonId: 'css/box-model', _count: { lessonId: 2 }, _sum: { bestScore: 3, total: 6 } },
-      { lessonId: 'html/forms', _count: { lessonId: 1 }, _sum: { bestScore: 3, total: 3 } },
+      { lessonId: 'html/forms-inputs', _count: { lessonId: 1 }, _sum: { bestScore: 3, total: 3 } },
+      { lessonId: 'gone/removed-lesson', _count: { lessonId: 5 }, _sum: { bestScore: 0, total: 5 } },
+      { lessonId: 'html/how-it-works', _count: { lessonId: 1 }, _sum: { bestScore: 2, total: 3 } },
     ]);
 
     const res = await request(app).get('/api/admin/stats').set('Cookie', cookie).set('X-Local-Date', new Date().toISOString().slice(0, 10));
     expect(res.status).toBe(200);
     expect(res.body.totals).toMatchObject({ users: 3, active7: 2, lessonsDone: 5, quizAttempts: 3, cardsReviewed: 40 });
     expect(res.body.days).toHaveLength(30);
-    expect(res.body.topLessons[0]).toMatchObject({ id: 'html/forms', count: 4 });
+    expect(res.body.topLessons[0]).toMatchObject({ id: 'html/forms-inputs', count: 4 });
     expect(res.body.hardestQuizzes[0]).toMatchObject({ id: 'css/box-model', avgPct: 50 });
+    // Removed lessons are left out; a moved lesson shows under its new id and title.
+    const ids = [...res.body.topLessons, ...res.body.hardestQuizzes].map((r: { id: string }) => r.id);
+    expect(ids).not.toContain('gone/removed-lesson');
+    expect(res.body.hardestQuizzes.find((q: { id: string }) => q.id === 'cs-fundamentals/how-it-works')?.title).not.toContain('/');
     expect(res.body.recentUsers[0]).toMatchObject({ name: 'Bo', lessons: 2 });
     expect(res.body.recentUsers[0].email).toBeUndefined();
   });

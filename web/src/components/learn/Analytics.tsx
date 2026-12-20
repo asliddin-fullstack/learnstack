@@ -79,7 +79,7 @@ export function Analytics() {
         <ActiveChart days={days} />
       </section>
 
-      <div className="mt-6 grid items-start gap-6 lg:grid-cols-2">
+      <div className="mt-6 space-y-6">
         <Panel title="Top courses" sub="completed lessons" empty={topCourses.length ? null : 'No lessons completed yet.'}>
           <BarList rows={topCourses.map((c) => ({ key: c.slug, label: link(c.slug, c.title), value: c.completions, max: topCourses[0].completions, text: full(c.completions) }))} />
         </Panel>
@@ -229,7 +229,7 @@ function Panel({ title, sub, empty, className = '', children }: { title: string;
 /** A ranked list: the name, a thin bar on a track, and one number at the end. */
 function BarList({ rows }: { rows: { key: string; label: ReactNode; value: number; max: number; text: string; title?: string }[] }) {
   return (
-    <ul className="space-y-3.5">
+    <ul className="grid gap-x-12 gap-y-3.5 md:grid-cols-2">
       {rows.map((r) => (
         <li key={r.key} title={r.title}>
           <div className="flex items-baseline justify-between gap-3 text-sm">

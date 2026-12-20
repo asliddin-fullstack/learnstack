@@ -58,9 +58,12 @@ adminRouter.get('/stats', async (req, res) => {
     return { date, active: byDay.get(date)?.active ?? 0, xp: byDay.get(date)?.xp ?? 0, signups: signupsByDay.get(date) ?? 0 };
   });
 
-  const title = (id: string) => getLesson(id)?.title ?? id;
+  const MOVED: Record<string, string> = { 'html/how-it-works': 'cs-fundamentals/how-it-works' };
+  const current = (id: string) => MOVED[id] ?? id;
+  const title = (id: string) => getLesson(current(id))?.title ?? id;
+  const exists = (id: string) => !!getLesson(current(id));
   const completions = new Map(lessonGroups.map((g) => [g.lessonId, g._count.lessonId]));
-  const topLessons = [...completions].sort((a, b) => b[1] - a[1]).slice(0, 15)
+  const topLessons = [...completions].filter(([id]) => exists(id)).sort((a, b) => b[1] - a[1]).slice(0, 15)
     .map(([id, count]) => ({ id, title: title(id), count }));
 
   const courses = catalog.map((c) => {
@@ -70,8 +73,8 @@ adminRouter.get('/stats', async (req, res) => {
 
   // Lowest average best score first: the quizzes learners find hardest.
   const hardestQuizzes = quizGroups
-    .filter((q) => (q._sum.total ?? 0) > 0)
-    .map((q) => ({ id: q.lessonId, title: title(q.lessonId), takers: q._count.lessonId, avgPct: Math.round(100 * (q._sum.bestScore ?? 0) / (q._sum.total ?? 1)) }))
+    .filter((q) => (q._sum.total ?? 0) > 0 && exists(q.lessonId))
+    .map((q) => ({ id: current(q.lessonId), title: title(q.lessonId), takers: q._count.lessonId, avgPct: Math.round(100 * (q._sum.bestScore ?? 0) / (q._sum.total ?? 1)) }))
     .sort((a, b) => a.avgPct - b.avgPct || b.takers - a.takers)
     .slice(0, 10);
 
