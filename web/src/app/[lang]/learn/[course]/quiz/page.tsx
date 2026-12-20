@@ -34,7 +34,7 @@ export default async function CourseQuizPage({ params }: PageProps<'/[lang]/lear
   const pool = lessonIds.flatMap((id) => (all.get(id)?.quiz ?? []).map(({ q, options }, index) => ({ q, options, lessonId: id, index })));
   if (!pool.length) notFound();
   return (
-    <div className="mx-auto max-w-3xl px-4 py-6 md:px-8 md:py-10">
+    <div className="page-narrow">
       <Link href={localePath(locale, `/learn/${slug}`)} className="font-mono text-xs text-muted hover:text-ink">← {course.title}</Link>
       <h1 className="mt-2 mb-8 text-3xl font-semibold tracking-tight">{t.course.reviewQuiz}</h1>
       <CourseQuiz courseSlug={slug} lessonIds={lessonIds} pool={pool} />

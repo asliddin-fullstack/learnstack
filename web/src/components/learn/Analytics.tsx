@@ -51,7 +51,7 @@ export function Analytics() {
   const link = (path: string, label: string) => <Link key={path} href={href(`/learn/${path}`)} className="hover:text-accent">{label}</Link>;
 
   return (
-    <div className="mx-auto max-w-5xl px-5 py-10 md:px-8">
+    <div className="page-wide">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h1 className="text-2xl font-semibold tracking-tight">Analytics</h1>
         <p className="font-mono text-xs text-muted">Only visible to you · refreshes every minute</p>
@@ -147,7 +147,7 @@ function Table({ title, head, rows, empty }: { title: string; head: string[]; ro
 
 function Skeleton() {
   return (
-    <div className="mx-auto max-w-5xl px-5 py-10 md:px-8">
+    <div className="page-wide">
       <div className="h-8 w-40 animate-pulse rounded bg-surface" />
       <div className="mt-8 grid grid-cols-2 gap-3 sm:grid-cols-3">
         {Array.from({ length: 9 }, (_, i) => <div key={i} className="h-20 animate-pulse rounded-xl bg-surface" />)}

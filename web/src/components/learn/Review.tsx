@@ -73,12 +73,12 @@ export function Review() {
   // Touch: swipe a flipped card left for Again, right for Good.
   const swipe = useSwipe(() => grade(1), () => grade(4), revealed && !busy);
 
-  if (due.isLoading) return <div className="mx-auto mt-16 h-72 max-w-2xl animate-pulse rounded-xl bg-surface" />;
+  if (due.isLoading) return <div className="page-narrow"><div className="mt-6 h-72 animate-pulse rounded-xl bg-surface" /></div>;
 
   if (!card) {
     return (
-      <div className="mx-auto max-w-2xl px-5 py-16 text-center">
-        <div className="label">{t.review.label}</div>
+      <div className="page-narrow text-center">
+        <div className="label mt-6">{t.review.label}</div>
         <h1 className="mt-3 text-2xl font-semibold tracking-tight">{reviewed ? t.review.done(reviewed) : t.review.nothing}</h1>
         <p className="mt-2 text-muted">{reviewed ? t.review.doneHint : t.review.emptyHint}</p>
         <div className="mt-8 flex justify-center gap-3">
@@ -92,7 +92,7 @@ export function Review() {
   }
 
   return (
-    <div className="mx-auto max-w-2xl px-5 py-10">
+    <div className="page-narrow">
       <div className="flex items-center justify-between font-mono text-xs text-muted">
         <span>{t.review.label.toLowerCase()}</span>
         <span>{index + 1} / {cards.length}</span>

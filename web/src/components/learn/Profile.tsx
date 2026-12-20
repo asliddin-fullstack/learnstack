@@ -28,7 +28,7 @@ export function Profile() {
     [t.profile.cardsReviewed, s.cardsReviewed],
   ];
   return (
-    <div className="mx-auto max-w-4xl px-5 py-10 md:px-8">
+    <div className="page-wide">
       {me && (editing ? <ProfileForm me={me} onDone={() => setEditing(false)} /> : (
         <div className="card overflow-hidden">
           <div className={`h-28 ${me.equipped?.background ? `rm-bg rm-${me.equipped.background}` : 'bg-surface-2'}`} />

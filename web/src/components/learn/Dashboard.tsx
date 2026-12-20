@@ -32,7 +32,7 @@ export function Dashboard() {
   const fmt = (n: number) => n.toLocaleString(locale);
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-6 md:px-8 md:py-10">
+    <div className="page-wide">
       <div className="grid gap-4 lg:grid-cols-[1.5fr_1fr]">
         <section className="card flex flex-col justify-between gap-8 p-5 md:p-7">
           <div>

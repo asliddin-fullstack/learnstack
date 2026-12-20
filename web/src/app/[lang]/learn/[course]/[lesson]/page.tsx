@@ -35,7 +35,7 @@ export default async function LessonPage({ params }: PageProps<'/[lang]/learn/[c
   const hasTasks = pub.tasks.length > 0;
 
   return (
-    <div className="mx-auto max-w-3xl px-4 py-6 md:px-8 md:py-10">
+    <div className="page-narrow">
         <article className="min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="font-mono text-xs text-muted">

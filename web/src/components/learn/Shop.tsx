@@ -51,7 +51,7 @@ export function Shop() {
   const busy = buy.isPending || equip.isPending;
 
   return (
-    <div className="mx-auto max-w-5xl px-5 py-10 md:px-8">
+    <div className="page-wide">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="max-w-xl">
           <h1 className="text-2xl font-semibold tracking-tight">{t.shop.title}</h1>

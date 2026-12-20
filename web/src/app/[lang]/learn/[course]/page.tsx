@@ -28,7 +28,7 @@ export default async function CoursePage({ params }: PageProps<'/[lang]/learn/[c
   const all = loadAllLessons();
   const hasQuiz = course.lessons.some((l) => all.get(l.id)?.quiz.length);
   return (
-    <div className="mx-auto max-w-3xl px-5 py-10 md:px-8">
+    <div className="page-narrow">
       <div className="font-mono text-xs text-muted">{t.common.tracks[course.track]} · {t.course.label(String(course.n).padStart(2, '0'))}{course.optional && ` · ${t.common.optional}`}</div>
       <h1 className="mt-2 text-3xl font-semibold tracking-tight">{course.title}</h1>
       <p className="mt-3 font-mono text-xs text-muted">

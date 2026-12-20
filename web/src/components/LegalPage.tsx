@@ -8,7 +8,7 @@ const contact = process.env.NEXT_PUBLIC_CONTACT_EMAIL;
 export function LegalPage({ locale, title, sections }: { locale: Locale; title: string; sections: [string, string][] }) {
   const t = DICTS[locale].legal;
   return (
-    <div className="mx-auto max-w-2xl px-6 py-10">
+    <div className="page-narrow">
       <Logo href={localePath(locale, '/')} />
       <h1 className="mt-12 text-3xl font-semibold tracking-tight">{title}</h1>
       <p className="mt-2 font-mono text-xs text-faint">{t.updated(t.date)}</p>
