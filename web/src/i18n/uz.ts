@@ -67,6 +67,9 @@ export const uz: Dict = {
     complete: 'Tugallangan deb belgilash', saving: 'Saqlanmoqda…', done: 'Dars tugallandi', next: 'Keyingi dars',
     prevShort: 'Oldingi', nextShort: 'Keyingi', nav: 'Darslar boʻyicha navigatsiya',
   },
+  guest: {
+    complete: 'Natijani saqlash uchun tizimga kiring', quiz: 'Natijani saqlash va XP olish uchun tizimga kiring.', task: 'Bajarildi! Saqlash va XP olish uchun tizimga kiring.',
+  },
   quiz: {
     title: 'Oʻzingizni tekshiring', best: (a, b) => `eng yaxshi ${a}/${b}`, correct: 'toʻgʻri', retry: 'Qayta urinish',
     answered: (a, b) => `${a}/${b} ta javob berildi`, check: 'Javoblarni tekshirish', checking: 'Tekshirilmoqda…',

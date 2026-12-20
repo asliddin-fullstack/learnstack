@@ -46,7 +46,7 @@ export function Shop() {
 
   const coins = shop.data?.coins ?? 0;
   const owned = new Set(shop.data?.owned ?? []);
-  const user = shop.data?.user ?? me;
+  const user = shop.data?.user ?? me ?? undefined;
   const items = SHOP_ITEMS.filter((i) => i.kind === kind);
   const busy = buy.isPending || equip.isPending;
 

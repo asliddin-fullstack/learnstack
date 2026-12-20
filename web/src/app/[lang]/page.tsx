@@ -23,6 +23,7 @@ export default async function Home({ params }: PageProps<'/[lang]'>) {
         </div>
       </header>
 
+      <main>
       <section className="py-16 md:py-28">
         <div className="font-mono text-xs text-accent">{t.home.stats(courses.length, lessons)}</div>
         <h1 className="mt-5 max-w-3xl text-[2.1rem] leading-[1.1] font-semibold tracking-tight sm:text-4xl md:text-6xl">{t.home.title}</h1>
@@ -51,8 +52,8 @@ export default async function Home({ params }: PageProps<'/[lang]'>) {
             <ol className="mt-2 grid gap-x-10 sm:grid-cols-2 lg:grid-cols-3">
               {group.map((c) => (
                 <li key={c.slug} className="flex items-baseline gap-4 border-b border-line py-3.5">
-                  <span className="font-mono text-xs text-faint">{String(c.n).padStart(2, '0')}</span>
-                  <span className="flex-1">{c.title}</span>
+                  <span className="font-mono text-xs text-muted">{String(c.n).padStart(2, '0')}</span>
+                  <Link href={href(`/learn/${c.slug}`)} className="flex-1 hover:text-accent">{c.title}</Link>
                   <span className="font-mono text-xs text-muted">{c.lessons.length}</span>
                 </li>
               ))}
@@ -60,8 +61,9 @@ export default async function Home({ params }: PageProps<'/[lang]'>) {
           </div>
         ))}
       </section>
+      </main>
 
-      <footer className="flex justify-between border-t border-line py-8 font-mono text-xs text-faint">
+      <footer className="flex justify-between border-t border-line py-8 font-mono text-xs text-muted">
         <span>Route Map</span>
         <span className="flex gap-5">
           <Link href={href('/privacy')} className="hover:text-ink">{t.legal.privacyTitle}</Link>

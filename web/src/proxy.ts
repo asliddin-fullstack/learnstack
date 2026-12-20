@@ -1,9 +1,12 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { needsAccount } from './lib/access';
 
-// Cheap gate: the API still verifies the session on every request.
+// Cheap gate for account-only pages (see lib/access.ts); course and lesson pages are public.
+// The API still verifies the session on every request.
 export function proxy(request: NextRequest) {
+  const prefix = request.nextUrl.pathname.match(/^\/(ru|uz)(?=\/|$)/)?.[0] ?? '';
+  if (!needsAccount(request.nextUrl.pathname.slice(prefix.length) || '/')) return NextResponse.next();
   if (!request.cookies.has('rm_session')) {
-    const prefix = request.nextUrl.pathname.match(/^\/(ru|uz)(?=\/)/)?.[0] ?? '';
     const url = new URL(`${prefix}/login`, request.url);
     url.searchParams.set('next', request.nextUrl.pathname);
     return NextResponse.redirect(url);

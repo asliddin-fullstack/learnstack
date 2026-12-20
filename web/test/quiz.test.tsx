@@ -9,7 +9,13 @@ const RIGHT = 2;
 const api = vi.hoisted(() => vi.fn());
 const celebrate = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/api', () => ({ api }));
-vi.mock('@/lib/hooks', () => ({ useCelebrate: () => celebrate, useProgress: () => ({ data: { lessons: [], tasks: [], quizzes: {} } }) }));
+const session = vi.hoisted(() => ({ guest: false }));
+vi.mock('@/lib/hooks', () => ({
+  useCelebrate: () => celebrate,
+  useProgress: () => ({ data: { lessons: [], tasks: [], quizzes: {} } }),
+  useGuest: () => session.guest,
+  useSignInHref: () => '/login?next=%2Flearn%2Fcss%2Fbox-model',
+}));
 
 const questions = [
   { q: 'First question?', options: ['a0', 'a1', 'a2', 'a3'] },
@@ -27,6 +33,7 @@ function setup(props: Partial<Parameters<typeof Quiz>[0]> = { lessonId: 'css/box
 }
 
 beforeEach(() => {
+  session.guest = false;
   api.mockReset();
   celebrate.mockReset();
   api.mockImplementation(async (path: string, init: { body: { index?: number; answer?: number; answers?: number[] } }) => {
@@ -99,5 +106,20 @@ describe('Quiz', () => {
     expect(celebrate).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: /new questions/i }));
     expect(onNewSet).toHaveBeenCalledOnce();
+  });
+
+  it('lets a visitor take the quiz with feedback, saves nothing, and offers sign-in', async () => {
+    session.guest = true;
+    setup();
+    fireEvent.click(screen.getByRole('button', { name: /start/i }));
+    await act(async () => fireEvent.click(within(slide('First question?')).getByRole('button', { name: /a2/ })));
+    expect(within(slide('First question?')).getByText('why 0')).toBeTruthy();
+    fireEvent.click(within(slide('First question?')).getByRole('button', { name: /next/i }));
+    await act(async () => fireEvent.click(within(slide('Second question?')).getByRole('button', { name: /b0/ })));
+    await act(async () => fireEvent.click(within(slide('Second question?')).getByRole('button', { name: /see result/i })));
+    expect(api).toHaveBeenCalledTimes(2); // the two checks, no submit
+    expect(celebrate).not.toHaveBeenCalled();
+    expect(screen.getByText('/2')).toBeTruthy(); // still gets a score
+    expect(screen.getByRole('link', { name: /sign in to save your score/i }).getAttribute('href')).toBe('/login?next=%2Flearn%2Fcss%2Fbox-model');
   });
 });

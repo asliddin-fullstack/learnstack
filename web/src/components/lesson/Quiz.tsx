@@ -1,8 +1,9 @@
 'use client';
+import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { api, type Reward } from '@/lib/api';
 import { errorText, useI18n } from '@/i18n/I18nProvider';
-import { useCelebrate, useProgress } from '@/lib/hooks';
+import { useCelebrate, useGuest, useProgress, useSignInHref } from '@/lib/hooks';
 import { IconArrowLeft, IconArrowRight, IconCheck, IconReset, IconX } from '../Icons';
 
 interface Check { correct: boolean; answer: number; explain: string | null }
@@ -44,6 +45,8 @@ export function Quiz({ lessonId, questions, onNewSet }: { lessonId?: string; que
   const [error, setError] = useState<string | null>(null);
   const celebrate = useCelebrate();
   const progress = useProgress().data;
+  const guest = useGuest();
+  const signInHref = useSignInHref();
   const best = lessonId ? progress?.quizzes[lessonId] : undefined;
   const slides = useRef<(HTMLDivElement | null)[]>([]);
   // order[qi][pos] = original index of the option shown at position pos. Identity on the server render.
@@ -77,7 +80,8 @@ export function Quiz({ lessonId, questions, onNewSet }: { lessonId?: string; que
 
   async function finish() {
     if (final) return setSlide(n + 1);
-    if (courseMode) {
+    // Course review quizzes and visitors score locally from the per-question checks; nothing is saved.
+    if (courseMode || guest) {
       const results = checks.filter((c): c is Check => !!c);
       setFinal({ score: results.filter((c) => c.correct).length, total: n, results, xpGained: 0, newBadges: [] });
       return setSlide(n + 1);
@@ -185,6 +189,7 @@ export function Quiz({ lessonId, questions, onNewSet }: { lessonId?: string; que
           </button>
         ))}
       </div>
+      {guest && !courseMode && <Link href={signInHref} className="text-sm text-accent underline underline-offset-4 hover:no-underline">{t.guest.quiz}</Link>}
       <button className="btn-ghost min-h-10" onClick={retry}><IconReset width={15} height={15} />{onNewSet ? t.quiz.newSet : t.quiz.retry}</button>
     </div>,
   ];

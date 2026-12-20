@@ -66,6 +66,9 @@ export const en = {
     complete: 'Mark as complete', saving: 'Saving…', done: 'Lesson complete', next: 'Next lesson',
     prevShort: 'Previous', nextShort: 'Next', nav: 'Lesson navigation',
   },
+  guest: {
+    complete: 'Sign in to save your progress', quiz: 'Sign in to save your score and earn XP.', task: 'Passed! Sign in to save it and earn XP.',
+  },
   quiz: {
     title: 'Quick check', best: (a: number, b: number) => `best ${a}/${b}`, correct: 'correct', retry: 'Try again',
     answered: (a: number, b: number) => `${a}/${b} answered`, check: 'Check answers', checking: 'Checking…',

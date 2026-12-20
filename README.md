@@ -25,6 +25,7 @@ I used Claude Code as a pair programmer, for most of the lesson text and for a l
 
 ## What's interesting here
 
+- **Lessons are public; an account saves progress.** Anyone can read every lesson, run its tasks and take its quiz, and the pages are listed in a sitemap for search engines. Signing in is needed only to save progress, earn XP and use review, the dashboard, the shop and the profile. One rule in `web/src/lib/access.ts` decides which pages need an account, for both the server-side redirect and the app, so a paid plan can plug in at the same place.
 - **Quiz answers never reach the browser.** Pages carry questions only. Each pick is checked by the API, options are shuffled per attempt, and XP is given only once. Missed questions turn into review flashcards.
 - **Spaced repetition (SM-2)** for flashcards and missed questions, with streaks counted in the learner's own time zone.
 - **Three runtimes in one sandboxed iframe, with no code-execution server.**

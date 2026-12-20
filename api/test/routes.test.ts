@@ -88,6 +88,14 @@ describe('auth', () => {
     expect(res.status).toBe(401);
   });
 
+  it('reports the session without an error for visitors', async () => {
+    expect((await request(app).get('/api/auth/session')).body).toEqual({ user: null });
+    expect((await request(app).get('/api/auth/session').set('Cookie', cookie.slice(0, -2) + 'xx')).body).toEqual({ user: null });
+    const res = await request(app).get('/api/auth/session').set('Cookie', cookie);
+    expect(res.status).toBe(200);
+    expect(res.body.user).toBeTruthy();
+  });
+
   it('signs in with a verified Google token and sets an httpOnly cookie', async () => {
     google.verifyIdToken.mockResolvedValue({ getPayload: () => ({ sub: 'g1', email: 'ada@example.com', email_verified: true, name: 'Ada' }) });
     db.prisma.user.upsert.mockResolvedValue(user);
@@ -219,7 +227,7 @@ describe('learning', () => {
     expect(ru.body.cards[0].q).not.toBe(quiz[1].q);
   });
 
-  it('checks one quiz question without recording anything', async () => {
+  it('checks one quiz question without recording anything, signed in or not', async () => {
     const { getLesson } = await import('../src/lib/content.js');
     const q = getLesson('css/box-model')!.quiz[0];
     const wrong = (q.answer + 1) % q.options.length;
@@ -229,7 +237,8 @@ describe('learning', () => {
     expect(no.body.correct).toBe(false);
     expect((await request(app).post('/api/quiz/css/box-model/check').set('Cookie', cookie).send({ index: 49, answer: 0 })).status).toBe(404);
     expect((await request(app).post('/api/quiz/css/box-model/check').set('Cookie', cookie).send({ index: -1, answer: 0 })).status).toBe(400);
-    expect((await request(app).post('/api/quiz/css/box-model/check').send({ index: 0, answer: 0 })).status).toBe(401);
+    // Public, so visitors can try a quiz; it still records nothing.
+    expect((await request(app).post('/api/quiz/css/box-model/check').send({ index: 0, answer: q.answer })).body.correct).toBe(true);
     expect(db.prisma.quizResult.create).not.toHaveBeenCalled();
   });
 

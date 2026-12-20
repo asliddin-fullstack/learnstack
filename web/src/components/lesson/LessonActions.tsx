@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { api, type Reward } from '@/lib/api';
 import { errorText, useI18n } from '@/i18n/I18nProvider';
-import { useCelebrate, useProgress } from '@/lib/hooks';
+import { useCelebrate, useGuest, useProgress, useSignInHref } from '@/lib/hooks';
 import { IconArrowLeft, IconArrowRight, IconCheck } from '../Icons';
 
 type NavLink = { href: string; title: string } | null;
@@ -11,6 +11,8 @@ type NavLink = { href: string; title: string } | null;
 export function LessonActions({ lessonId, xp, prev, next }: { lessonId: string; xp: number; prev: NavLink; next: NavLink }) {
   const { t } = useI18n();
   const progress = useProgress();
+  const guest = useGuest();
+  const signInHref = useSignInHref();
   const celebrate = useCelebrate();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -31,7 +33,9 @@ export function LessonActions({ lessonId, xp, prev, next }: { lessonId: string; 
   return (
     <div className="border-t border-line pt-8">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        {done ? (
+        {guest ? (
+          <Link href={signInHref} className="btn-primary min-h-11 px-5">{t.guest.complete}</Link>
+        ) : done ? (
           <span className="flex items-center gap-2 font-mono text-sm text-accent"><IconCheck width={16} height={16} />{t.actions.done}</span>
         ) : (
           <button className="btn-primary min-h-11 px-5" onClick={complete} disabled={busy || progress.isLoading}>

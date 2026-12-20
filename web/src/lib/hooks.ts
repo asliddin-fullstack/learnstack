@@ -1,13 +1,29 @@
 'use client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
+import { usePathname } from 'next/navigation';
 import { api, type Progress, type Reward, type Stats, type User } from './api';
 import { useToast } from '@/components/Toast';
 import { useI18n } from '@/i18n/I18nProvider';
 
-export const useMe = () => useQuery({ queryKey: ['me'], queryFn: () => api<{ user: User }>('/auth/me').then((r) => r.user), retry: false });
-export const useStats = () => useQuery({ queryKey: ['stats'], queryFn: () => api<Stats>('/me/stats') });
-export const useProgress = () => useQuery({ queryKey: ['progress'], queryFn: () => api<Progress>('/progress') });
+/** The signed-in user, or null for a visitor (public lesson pages). undefined while loading. */
+export const useMe = () => useQuery({ queryKey: ['me'], queryFn: () => api<{ user: User | null }>('/auth/session').then((r) => r.user), retry: false });
+
+/** True once the API has said there is no session: a visitor reading a public lesson. False while still loading. */
+export function useGuest() {
+  return useMe().data === null;
+}
+
+/** Login URL that comes back to the current page after signing in. */
+export function useSignInHref() {
+  const { href } = useI18n();
+  const pathname = usePathname();
+  return `${href('/login')}?next=${encodeURIComponent(pathname)}`;
+}
+
+// Account data is only fetched once someone is signed in, so visitors never hit 401s.
+export const useStats = () => { const me = useMe(); return useQuery({ queryKey: ['stats'], queryFn: () => api<Stats>('/me/stats'), enabled: !!me.data }); };
+export const useProgress = () => { const me = useMe(); return useQuery({ queryKey: ['progress'], queryFn: () => api<Progress>('/progress'), enabled: !!me.data }); };
 
 /** Refresh XP/progress after an XP-earning action and announce what was earned. */
 export function useCelebrate() {

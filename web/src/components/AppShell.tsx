@@ -5,10 +5,11 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { stripLocale } from '@/i18n/config';
 import { useI18n } from '@/i18n/I18nProvider';
-import { api, ApiError, type User } from '@/lib/api';
+import { api, type User } from '@/lib/api';
+import { needsAccount } from '@/lib/access';
 import { useDismiss } from '@/lib/useDismiss';
 import type { CatalogSummary } from '@/lib/content';
-import { useMe, useStats } from '@/lib/hooks';
+import { useGuest, useMe, useSignInHref, useStats } from '@/lib/hooks';
 import { IconBag, IconBolt, IconCards, IconChart, IconCoin, IconFlame, IconHome, IconLogout, IconSearch, IconSidebar, IconUser } from './Icons';
 import { CatalogProvider } from './learn/CatalogContext';
 import { SearchPalette } from './learn/SearchPalette';
@@ -41,6 +42,8 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
   const router = useRouter();
   const qc = useQueryClient();
   const me = useMe();
+  const guest = useGuest();
+  const signInHref = useSignInHref();
   const stats = useStats();
   const nav = me.data?.isAdmin ? [...NAV, ...ADMIN_NAV] : NAV;
   // Wide state lives on <html data-sidebar> (set before paint from localStorage); React mirrors it for aria/tooltips.
@@ -53,9 +56,10 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
     try { localStorage.setItem('rm:sidebar', next ? 'wide' : 'narrow'); } catch {}
   }
 
+  // Course and lesson pages stay open to visitors (lib/access.ts); only account pages send them to sign in.
   useEffect(() => {
-    if (me.error instanceof ApiError && me.error.status === 401) router.replace(`${href('/login')}?next=${encodeURIComponent(pathname)}`);
-  }, [me.error, pathname, router, href]);
+    if (guest && needsAccount(path)) router.replace(signInHref);
+  }, [guest, path, router, signInHref]);
 
   async function logout() {
     await api('/auth/logout', { method: 'POST', body: {} }).catch(() => {});
@@ -141,6 +145,7 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
               </button>
               <SettingsMenu />
               {me.data && <AccountMenu user={me.data} onSignOut={logout} />}
+              {guest && <Link href={signInHref} className="btn-primary ml-1 min-h-9 px-3 text-sm">{t.nav.signIn}</Link>}
             </div>
           </header>
 
@@ -157,7 +162,8 @@ export function AppShell({ catalog, children }: { catalog: CatalogSummary; child
         </nav>
 
         <SearchPalette />
-        <Tour />
+        {/* Signed-in only: a visitor arriving on a lesson from search should see the lesson, not a modal. */}
+        {me.data && <Tour />}
       </div>
     </CatalogProvider>
   );

@@ -10,9 +10,21 @@ import { checkQuestion, scoreQuiz } from '../services/quiz.js';
 import { sm2 } from '../services/srs.js';
 
 export const learningRouter = Router();
-learningRouter.use(requireAuth);
 
 const lessonParams = z.object({ course: z.string().max(60), lesson: z.string().max(80) });
+
+// Public: instant feedback for one question, so visitors can try a quiz before signing up.
+// It stores nothing and gives no XP (the signed-in submit below does that). Still rate-limited per IP by apiLimiter.
+learningRouter.post('/quiz/:course/:lesson/check', async (req, res) => {
+  const lesson = lessonOr404(req.params);
+  const { index, answer } = z.object({ index: z.number().int().min(0).max(49), answer: z.number().int().min(0).max(20) }).parse(req.body);
+  const result = checkQuestion(localized(lesson.id, requestLocale(req)) ?? lesson, index, answer);
+  if (!result) throw new HttpError(404, 'No such question');
+  res.json(result);
+});
+
+// Everything below needs a session.
+learningRouter.use(requireAuth);
 
 function lessonOr404(params: unknown) {
   const { course, lesson } = lessonParams.parse(params);
@@ -109,15 +121,6 @@ learningRouter.post('/tasks/attempt', async (req, res) => {
     throw e;
   }
   res.json(await reward(userId, XP.task, localDate(req)));
-});
-
-// Instant feedback for one question; stores nothing and gives no XP (the full submit below does that).
-learningRouter.post('/quiz/:course/:lesson/check', async (req, res) => {
-  const lesson = lessonOr404(req.params);
-  const { index, answer } = z.object({ index: z.number().int().min(0).max(49), answer: z.number().int().min(0).max(20) }).parse(req.body);
-  const result = checkQuestion(localized(lesson.id, requestLocale(req)) ?? lesson, index, answer);
-  if (!result) throw new HttpError(404, 'No such question');
-  res.json(result);
 });
 
 learningRouter.post('/quiz/:course/:lesson', async (req, res) => {

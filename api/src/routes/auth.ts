@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { prisma } from '../db.js';
 import { devLoginEnabled, env, isAdminEmail } from '../env.js';
 import { HttpError } from '../lib/errors.js';
-import { SESSION_COOKIE, sessionCookieOptions, signSession } from '../lib/session.js';
+import { SESSION_COOKIE, sessionCookieOptions, signSession, verifySession } from '../lib/session.js';
 import { requireAuth, uid } from '../middleware/auth.js';
 import { authLimiter } from '../middleware/security.js';
 
@@ -67,6 +67,14 @@ authRouter.post('/dev', authLimiter, async (req, res) => {
     update: {},
   });
   res.cookie(SESSION_COOKIE, signSession(user.id), sessionCookieOptions).json({ user: publicUser(user) });
+});
+
+// Who is signed in, without an error for visitors: public lesson pages ask this on every load,
+// and a 401 there would show up as a console error for everyone reading without an account.
+authRouter.get('/session', async (req, res) => {
+  const userId = verifySession(req.cookies?.[SESSION_COOKIE]);
+  const user = userId ? await prisma.user.findUnique({ where: { id: userId } }) : null;
+  res.json({ user: user ? publicUser(user) : null });
 });
 
 authRouter.get('/me', requireAuth, async (req, res) => {

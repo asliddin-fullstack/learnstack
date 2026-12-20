@@ -14,7 +14,8 @@ import CodeMirror from '@uiw/react-codemirror';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type Reward } from '@/lib/api';
 import { errorText, useI18n } from '@/i18n/I18nProvider';
-import { useCelebrate } from '@/lib/hooks';
+import Link from 'next/link';
+import { useCelebrate, useGuest, useSignInHref } from '@/lib/hooks';
 import { buildSrcdoc, parseRunnerMessage, type Files, type LogLine, type TestResult } from '@/lib/srcdoc';
 import { IconCheck, IconPlay, IconReset, IconX } from '../Icons';
 
@@ -88,6 +89,9 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
   const [logs, setLogs] = useState<LogLine[]>([]);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const guest = useGuest();
+  const signInHref = useSignInHref();
+  const [guestPass, setGuestPass] = useState(false);
   const runId = useRef(newRunId());
   const frame = useRef<HTMLIFrameElement>(null);
   const timeout = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -118,14 +122,16 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
     if (timeout.current) clearTimeout(timeout.current);
     setResults(res);
     setRunning(false);
+    setGuestPass(false);
     if (res.length > 0 && res.every((r) => r.pass)) {
+      if (guest) return setGuestPass(true); // visitors run tasks freely; saving the pass needs an account
       try {
         celebrate(await api<Reward>('/tasks/attempt', { body: { taskId: task.id, passed: true, code: files } }));
       } catch (e) {
         setError(errorText(t, e));
       }
     }
-  }, [celebrate, files, task.id, t]);
+  }, [celebrate, files, task.id, t, guest]);
 
   useEffect(() => {
     function onMessage(e: MessageEvent) {
@@ -244,6 +250,7 @@ export function CodeTask({ task, passed }: { task: TaskData; passed: boolean }) 
         )}
         {!results && !logs.length && !running && <div className="text-faint">{t.task.ready}</div>}
         {error && <div role="alert" className="text-danger">{error}</div>}
+        {guestPass && <Link href={signInHref} className="text-accent underline underline-offset-4 hover:no-underline">{t.guest.task}</Link>}
       </div>
     </section>
   );
