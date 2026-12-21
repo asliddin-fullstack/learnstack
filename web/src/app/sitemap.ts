@@ -4,7 +4,7 @@ import { catalogSummary } from '@/lib/content';
 
 // Every public course and lesson page in all three languages, so search engines can find them.
 // English has no prefix (/learn/...); Russian and Uzbek live under /ru and /uz.
-export const SITE = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://learnstack-three.vercel.app';
+export const SITE = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://learnstack.uz';
 
 const url = (locale: Locale, path: string) => `${SITE}${locale === 'en' ? '' : `/${locale}`}${path}`;
 const languages = (path: string) => Object.fromEntries(LOCALES.map((l) => [l, url(l, path)]));

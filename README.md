@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/asliddin-fullstack/learnstack/actions/workflows/ci.yml/badge.svg)](https://github.com/asliddin-fullstack/learnstack/actions/workflows/ci.yml)
 
-**Live:** https://learnstack-three.vercel.app · **Architecture and decisions:** [docs/architecture.md](docs/architecture.md)
+**Live:** https://learnstack.uz · **Architecture and decisions:** [docs/architecture.md](docs/architecture.md)
 
 ![Landing page](docs/screenshots/home.png)
 
