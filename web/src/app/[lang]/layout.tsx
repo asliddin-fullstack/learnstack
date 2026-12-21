@@ -18,7 +18,12 @@ export function generateStaticParams() {
 export async function generateMetadata({ params }: LayoutProps<'/[lang]'>): Promise<Metadata> {
   const { lang } = await params;
   const t = DICTS[isLocale(lang) ? lang : 'en'];
-  return { title: { default: t.meta.title, template: '%s · Route Map' }, description: t.meta.description };
+  return {
+    title: { default: t.meta.title, template: '%s · Route Map' },
+    description: t.meta.description,
+    // Google Search Console ownership check (not a secret).
+    verification: { google: 'ZFBrb9VmnbzVRBDOIEVQroKKFJhIiT7SenXh5HYvl8Y' },
+  };
 }
 
 // Runs before first paint so a saved light theme, text size or wide sidebar never flashes the default.
