@@ -16,6 +16,8 @@ const config: NextConfig = {
   async redirects() {
     // One URL per page: /en/... is the internal path, the public one has no prefix.
     return [
+      // The old Vercel address moved to the real domain.
+      { source: '/:path*', has: [{ type: 'host', value: 'learnstack-three.vercel.app' }], destination: 'https://learnstack.uz/:path*', permanent: true },
       { source: '/en', destination: '/', permanent: false },
       { source: '/en/:path*', destination: '/:path*', permanent: false },
       // Lessons that moved to another course keep their old links working.
