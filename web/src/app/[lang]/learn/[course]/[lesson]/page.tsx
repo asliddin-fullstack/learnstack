@@ -43,7 +43,7 @@ export default async function LessonPage({ params }: PageProps<'/[lang]/learn/[c
   ];
 
   return (
-    <div className="page-narrow relative">
+    <div className="rm-lesson relative">
         <article className="min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="font-mono text-xs text-muted">
